@@ -117,6 +117,43 @@ jobs:
           CIWF_LIB="$RUNNER_TEMP/ciwf-lib"
           mkdir -p "$CIWF_LIB/ciwf"
           : > "$CIWF_LIB/ciwf/__init__.py"
+          cat > "$CIWF_LIB/ciwf/cargo.py" <<'CIWF_PY'
+          """Cargo workspace discovery shared by supply-chain (cargo-deny) and lint (fmt, clippy)."""
+
+          from __future__ import annotations
+
+          import json
+          import os
+          import subprocess
+          from collections.abc import Callable
+
+
+          def cargo_workspaces(manifests: list[str], metadata: Callable[[str], dict], cwd: str) -> list[dict]:
+              """Cargo.toml paths -> one entry per workspace root, found with `cargo metadata --no-deps`, not by
+              directory ancestry: an independent nested project is its own workspace (review P2)."""
+              seen: dict[str, dict] = {}
+              for manifest in manifests:
+                  try:
+                      ws_root = metadata(manifest)["workspace_root"]
+                  except (KeyError, ValueError, subprocess.CalledProcessError) as exc:
+                      seen.setdefault(
+                          manifest, {"target": os.path.dirname(manifest) or ".", "error": f"cargo metadata failed for {manifest}: {exc}"}
+                      )
+                      continue
+                  rel = os.path.relpath(ws_root, cwd).replace(os.sep, "/")
+                  seen.setdefault(rel, {"target": rel, "locked": os.path.isfile(os.path.join(ws_root, "Cargo.lock"))})
+              return list(seen.values())
+
+
+          def cargo_metadata(manifest: str) -> dict:
+              out = subprocess.run(
+                  ["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", manifest],
+                  check=True,
+                  capture_output=True,
+                  text=True,
+              ).stdout
+              return json.loads(out)
+          CIWF_PY
           cat > "$CIWF_LIB/ciwf/ecosystems.py" <<'CIWF_PY'
           """The single table of file kinds that ci-workflows reads.
 
@@ -581,19 +618,11 @@ jobs:
           import json
           import os
           import subprocess
+          from collections.abc import Callable
 
           from ciwf import gha, languages
+          from ciwf.cargo import cargo_metadata, cargo_workspaces
           from ciwf.gha import CiwfError, run
-
-
-          def top_level(paths: list[str], name: str) -> list[str]:
-              """Directories holding `name` that are not inside another such directory."""
-              dirs = sorted({os.path.dirname(p) or "." for p in paths if os.path.basename(p) == name}, key=len)
-              out: list[str] = []
-              for d in dirs:
-                  if not any(o == "." or d.startswith(o + "/") for o in out):
-                      out.append(d)
-              return out
 
 
           def js_install(pkg_dir: str, root_abs: str) -> tuple[list[str], str] | None:
@@ -613,7 +642,7 @@ jobs:
                   d = os.path.dirname(d) or "."
 
 
-          def plan_checks(cfg: dict, files: list[str]) -> list[dict]:
+          def plan_checks(cfg: dict, files: list[str], metadata: Callable[[str], dict] = cargo_metadata) -> list[dict]:
               """-> [{name, cmd, cwd}] in run order. Paths in `files` are root-relative."""
               root = cfg["root"]
               at = lambda d: gha.from_root(d, root) if d != "." else root
@@ -631,13 +660,19 @@ jobs:
                   return checks
               langs = cfg["languages"]
               if "rust" in langs:
-                  for d in top_level(files, "Cargo.toml"):
-                      checks.append({"name": "cargo-fmt", "cmd": ["cargo", "fmt", "--all", "--check"], "cwd": at(d)})
+                  # Workspace roots from `cargo metadata`, not directory ancestry: a nested project with its
+                  # own [workspace] is linted on its own.
+                  manifests = sorted(at(p) for p in files if os.path.basename(p) == "Cargo.toml")
+                  for ws in cargo_workspaces(manifests, metadata, os.getcwd()):
+                      d = ws["target"]
+                      if "error" in ws:
+                          gha.annotate("warning", ws["error"])
+                      checks.append({"name": "cargo-fmt", "cmd": ["cargo", "fmt", "--all", "--check"], "cwd": d})
                       checks.append(
                           {
                               "name": "clippy",
                               "cmd": ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"],
-                              "cwd": at(d),
+                              "cwd": d,
                           }
                       )
               if "js" in langs:
@@ -790,8 +825,9 @@ jobs:
             mise | builtin) t="$TOOLCHAIN" ;;
             *) echo "::error::toolchain must be auto, mise or builtin, not '$TOOLCHAIN'"; exit 1 ;;
           esac
-          # setup-go reads the Go version from the shallowest go.mod under root.
-          gomod=$(git -C "$ROOT" ls-files -- 'go.mod' '*/go.mod' | grep -Ev '(^|/)(vendor|testdata|node_modules)/' | awk '{ print length($0) "\t" $0 }' | sort -n | head -n 1 | cut -f 2- || true)
+          # setup-go reads the Go version from the shallowest go.mod under root: fewest path
+          # components first, then by name.
+          gomod=$(git -C "$ROOT" ls-files -- 'go.mod' '*/go.mod' | grep -Ev '(^|/)(vendor|testdata|node_modules)/' | awk -F/ '{ print NF "\t" $0 }' | sort -t "$(printf '\t')" -k1,1n -k2,2 | head -n 1 | cut -f 2- || true)
           {
             echo "go-mod=${gomod:+$ROOT/$gomod}"
             echo "toolchain=$t"

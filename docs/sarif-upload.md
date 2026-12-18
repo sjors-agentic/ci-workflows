@@ -12,7 +12,7 @@ nightly wrapper calls this file, and only that job grants the write:
 jobs:
   sarif:
     needs: [supply-chain]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.supply-chain.outputs.sarif == 'true' }}
     uses: srobroek/ci-workflows/.github/workflows/sarif-upload.yml@<sha> # vX.Y.Z
     permissions: {contents: read, security-events: write, actions: read}
     with:

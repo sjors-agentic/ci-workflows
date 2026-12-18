@@ -35,21 +35,44 @@ jobs:
     permissions:
       contents: read
 
-  sarif:
-    needs: [supply-chain, security, secrets-scan]
-    if: ${{ !cancelled() }}
-    strategy:
-      fail-fast: false
-      matrix:
-        source: [supply-chain, security, secrets-scan]
+  # Upload only what the scan saved: a scan with nothing to report writes no artifact.
+  sarif-supply-chain:
+    needs: supply-chain
+    if: ${{ !cancelled() && needs.supply-chain.outputs.sarif == 'true' }}
     uses: ./.github/workflows/sarif-upload.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
       security-events: write
       actions: read
     with:
-      artifact-name: sarif-${{ matrix.source }}
-      category-prefix: ${{ matrix.source }}
+      artifact-name: sarif-supply-chain
+      category-prefix: supply-chain
+
+  # Upload only what the scan saved: a scan with nothing to report writes no artifact.
+  sarif-security:
+    needs: security
+    if: ${{ !cancelled() && needs.security.outputs.sarif == 'true' }}
+    uses: ./.github/workflows/sarif-upload.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    with:
+      artifact-name: sarif-security
+      category-prefix: security
+
+  # Upload only what the scan saved: a scan with nothing to report writes no artifact.
+  sarif-secrets-scan:
+    needs: secrets-scan
+    if: ${{ !cancelled() && needs.secrets-scan.outputs.sarif == 'true' }}
+    uses: ./.github/workflows/sarif-upload.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    with:
+      artifact-name: sarif-secrets-scan
+      category-prefix: secrets-scan
 
   codeql:
     uses: ./.github/workflows/codeql.yml # zizmor: ignore[self-repository]

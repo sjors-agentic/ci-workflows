@@ -7,8 +7,8 @@
 #
 # One job that declares contents: write and pull-requests: write. With a non-empty app-client-id
 # it mints a GitHub App installation token inside the job (actions/create-github-app-token), so CI
-# runs on the release PR; otherwise it uses GITHUB_TOKEN, and a release PR opened with it does not
-# trigger CI. The token is never an output. bot-login sets the git identity for the App's bot
+# runs on the release PR; otherwise it uses GITHUB_TOKEN, and CI on a release PR opened with it
+# does not start on its own (a maintainer approves or starts it). The token is never an output. bot-login sets the git identity for the App's bot
 # and exposes it as committer-name and committer-email for the caller's later jobs.
 #
 # Publication (crates, npm, attestations) stays in the caller's own job and environment: check

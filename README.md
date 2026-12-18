@@ -154,18 +154,30 @@ jobs:
   secrets-scan:
     uses: srobroek/ci-workflows/.github/workflows/secrets-scan.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
-  sarif:
-    needs: [supply-chain, security, secrets-scan]
-    if: ${{ !cancelled() }}
-    strategy:
-      fail-fast: false
-      matrix:
-        source: [supply-chain, security, secrets-scan]
+  sarif-supply-chain:
+    needs: supply-chain
+    if: ${{ !cancelled() && needs.supply-chain.outputs.sarif == 'true' }}
     uses: srobroek/ci-workflows/.github/workflows/sarif-upload.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read, security-events: write, actions: read}
     with:
-      artifact-name: sarif-${{ matrix.source }}
-      category-prefix: ${{ matrix.source }}
+      artifact-name: sarif-supply-chain
+      category-prefix: supply-chain
+  sarif-security:
+    needs: security
+    if: ${{ !cancelled() && needs.security.outputs.sarif == 'true' }}
+    uses: srobroek/ci-workflows/.github/workflows/sarif-upload.yml@<40-hex> # vX.Y.Z
+    permissions: {contents: read, security-events: write, actions: read}
+    with:
+      artifact-name: sarif-security
+      category-prefix: security
+  sarif-secrets-scan:
+    needs: secrets-scan
+    if: ${{ !cancelled() && needs.secrets-scan.outputs.sarif == 'true' }}
+    uses: srobroek/ci-workflows/.github/workflows/sarif-upload.yml@<40-hex> # vX.Y.Z
+    permissions: {contents: read, security-events: write, actions: read}
+    with:
+      artifact-name: sarif-secrets-scan
+      category-prefix: secrets-scan
   codeql:
     uses: srobroek/ci-workflows/.github/workflows/codeql.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read, security-events: write, actions: read}
@@ -173,7 +185,7 @@ jobs:
       languages: '["actions", "rust"]'
 ```
 
-Only the `sarif` and `codeql` jobs grant `security-events: write`. CodeQL and Scorecard run here
+Only the `sarif-*` and `codeql` jobs grant `security-events: write`. Each upload runs only when its scan saved SARIF. CodeQL and Scorecard run here
 and nowhere else: no ruleset requires them.
 
 ## Renovate presets

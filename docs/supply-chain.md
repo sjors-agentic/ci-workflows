@@ -98,6 +98,7 @@ workflow with [sarif-upload.yml](sarif-upload.md), the only file that needs
 
 | Output | Description |
 |---|---|
+| `sarif` | 'true' when the run saved SARIF in the `sarif-supply-chain` artifact. A caller uploads it only then. |
 | `verdict` | pass, fail, error, empty (nothing to audit) or skipped (a merge group that changed no audited file). |
 | `findings` | Findings at or above the threshold, summed over every auditor (report-only included). |
 | `failed` | Comma-separated auditors that failed the verdict. |

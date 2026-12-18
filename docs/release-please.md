@@ -29,8 +29,8 @@ jobs:
   `actions/create-github-app-token` and runs release-please with it. A release PR opened by the
   App triggers CI like any other PR. The token is never an output. The secret
   `app-private-key` is required.
-- **`app-client-id` empty:** the job uses `GITHUB_TOKEN`. A release PR opened with it does not
-  trigger CI, so a maintainer has to start CI on that PR by hand.
+- **`app-client-id` empty:** the job uses `GITHUB_TOKEN`. CI on a release PR opened with it
+  doesn't start on its own. A maintainer approves the pending runs or starts them by hand.
 
 Because the caller passes the variable, a repository switches to the App by setting
 `RELEASE_APP_CLIENT_ID`, `RELEASE_APP_BOT_LOGIN` and the `RELEASE_APP_PRIVATE_KEY` secret. It

@@ -32,6 +32,7 @@ rotated.
 
 | Output | Description |
 |---|---|
+| `sarif` | 'true' when the run saved SARIF in the `sarif-secrets-scan` artifact. A caller uploads it only then. |
 | `verdict` | pass, fail (leaks found) or error. |
 | `findings` | Number of leaks found. |
 

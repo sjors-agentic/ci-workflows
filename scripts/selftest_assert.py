@@ -56,7 +56,8 @@ EXPECT: dict[str, dict[str, dict]] = {
         # Every switch off on the vulnerable fixture: nothing runs, so nothing fails.
         "security-switches-off": {"verdict": "empty", "off": ["actionlint", "pins", "trivy", "checkov"]},
     },
-    "scorecard": {"security-scorecard": {"verdict": "empty", "scorecard_ran": True}},
+    # A report-only check that ran makes the verdict pass, never fail.
+    "scorecard": {"security-scorecard": {"verdict": "pass"}},
     "secrets": {
         "secrets": {"verdict": "fail", "min_findings": 1},
         "secrets-clean": {"verdict": "pass", "findings": "0"},
@@ -128,18 +129,33 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
         return [] if r.get("status") == "ran" else [f"dependency-review status {r.get('status')!r} ({r.get('reason', '')})"]
     if group == "scorecard":
         r = json.loads(out.get("results") or "{}").get("scorecard", {})
+        errs = []
         if r.get("status") != "ran" or not r.get("report_only"):
-            return [f"scorecard: status {r.get('status')!r} ({r.get('reason')}), expected a report-only run"]
-        return []
+            errs.append(f"scorecard: status {r.get('status')!r} ({r.get('reason')}), expected a report-only run")
+        if out.get("verdict") != exp["verdict"]:
+            errs.append(f"verdict {out.get('verdict')!r}, expected {exp['verdict']!r}")
+        return errs
     if group == "merge-group":
         # The live merge queue run: the base commit was found, and nothing errored.
         errs = []
         if out.get("mode-reason") == "merge_group base commit not found":
             errs.append("merge_group.base_sha was not in the checkout")
-        if out.get("mode") not in ("diff", "no-op", "full") or out.get("verdict") == "error":
-            errs.append(f"mode {out.get('mode')!r} verdict {out.get('verdict')!r}")
-        if out.get("mode") == "no-op" and out.get("verdict") != "skipped":
-            errs.append(f"no-op run has verdict {out.get('verdict')!r}, expected 'skipped'")
+        results = json.loads(out.get("results") or "{}")
+        mode, verdict = out.get("mode"), out.get("verdict")
+        if mode == "no-op":
+            if verdict != "skipped":
+                errs.append(f"no-op run has verdict {verdict!r}, expected 'skipped'")
+            ran = [n for n, r in results.items() if r.get("status") != "skipped"]
+            if ran:
+                errs.append(f"no-op run did not skip {ran}")
+        elif mode in ("diff", "full"):
+            # The fixture is the clean Rust twin: an audit must run osv-scanner and pass.
+            if verdict != "pass":
+                errs.append(f"{mode} run on the clean fixture has verdict {verdict!r}, expected 'pass'")
+            if results.get("osv-scanner", {}).get("status") != "ran":
+                errs.append(f"osv-scanner status {results.get('osv-scanner', {}).get('status')!r}, expected 'ran'")
+        else:
+            errs.append(f"mode {mode!r}, expected diff, full or no-op")
         return errs
     errs = []
     if group == "security":

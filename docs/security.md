@@ -97,6 +97,7 @@ the `sarif-security` artifact for [sarif-upload.yml](sarif-upload.md).
 
 | Output | Description |
 |---|---|
+| `sarif` | 'true' when the run saved SARIF in the `sarif-security` artifact. A caller uploads it only then. |
 | `verdict` | pass, fail, error or empty. |
 | `findings` | Findings that count toward the verdict, summed over the checks. |
 | `languages` | The resolved languages, as a JSON array. |
