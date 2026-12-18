@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # yamllint disable rule:line-length
 #
-# nightly.yml: this repository's own audits, in full, with SARIF uploaded to code scanning.
+# nightly.yml: this repository's own audits, in full, with SARIF uploaded to code scanning, and
+# CodeQL. No ruleset requires any of these jobs.
 # The fixtures are deliberately vulnerable, so every scan excludes them.
 name: nightly
 
@@ -49,3 +50,13 @@ jobs:
     with:
       artifact-name: sarif-${{ matrix.source }}
       category-prefix: ${{ matrix.source }}
+
+  codeql:
+    uses: ./.github/workflows/codeql.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    with:
+      languages: '["actions", "python"]'
+      config-file: ./.github/codeql/codeql-config.yml

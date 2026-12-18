@@ -57,7 +57,10 @@ EXPECT: dict[str, dict[str, dict]] = {
         "security-switches-off": {"verdict": "empty", "off": ["actionlint", "pins", "trivy", "checkov"]},
     },
     "scorecard": {"security-scorecard": {"verdict": "empty", "scorecard_ran": True}},
-    "secrets": {"secrets": {"verdict": "fail", "min_findings": 1}},
+    "secrets": {
+        "secrets": {"verdict": "fail", "min_findings": 1},
+        "secrets-clean": {"verdict": "pass", "findings": "0"},
+    },
     "lint": {
         "lint-rust-bad": {"verdict": "fail", "failed": "cargo-fmt"},
         "lint-rust-clean": {"verdict": "pass"},
@@ -153,7 +156,7 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
             r = results.get(name, {})
             if r.get("status") != "ran" or r.get("count"):
                 errs.append(f"{name}: status {r.get('status')!r} count {r.get('count')} {r.get('ids')}, expected ran with 0")
-    if group == "secrets" and int(out.get("findings") or 0) < exp["min_findings"]:
+    if group == "secrets" and "min_findings" in exp and int(out.get("findings") or 0) < exp["min_findings"]:
         errs.append(f"findings {out.get('findings')}, expected >= {exp['min_findings']}")
     if group == "lint" and "failed" in exp:
         results = json.loads(out.get("results") or "{}")
