@@ -209,3 +209,12 @@ def test_cargo_workspaces_dedupe_by_workspace_root(tmp_path):
     roots = {"core/Cargo.toml": "core", "core/member/Cargo.toml": "core", "sibling/Cargo.toml": "sibling"}
     ws = cargo_workspaces(list(roots), lambda m: {"workspace_root": str(tmp_path / roots[m])}, str(tmp_path))
     assert ws == [{"target": "core", "locked": True}, {"target": "sibling", "locked": False}]
+
+
+def test_uses_pins_read_quoted_values_right_after_a_quoted_flow_key():
+    workflow = """steps:
+  - {"name":"Check out PR #${{ github.event.pull_request.number }}","uses":"actions/checkout@v4"}
+  - {'name':'build # 2','uses':'actions/cache@v4'}
+"""
+    issues = pins.check_uses("w.yml", workflow)
+    assert [(i.line, i.ref) for i in issues] == [(2, "actions/checkout@v4"), (3, "actions/cache@v4")]

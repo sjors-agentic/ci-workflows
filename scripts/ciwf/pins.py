@@ -71,12 +71,14 @@ def _outside_block_scalars(text: str):
 def _strip_comment(line: str) -> str:
     """Drop a YAML comment: a `#` at the line start or after whitespace, outside quotes.
 
-    A quote opens a quoted scalar only where a scalar starts: at the line start, or after
-    whitespace or a flow indicator (`[`, `{`, `,`). Inside a plain scalar such as
-    `name: project's deps` it is a literal character. `''` inside single quotes and a
-    backslash escape inside double quotes do not close the scalar.
+    A quote opens a quoted scalar only where a scalar starts: at the line start, after whitespace
+    or a flow indicator (`[`, `{`, `,`), or right after the colon of a quoted key
+    (`{"name":"x"}`). Inside a plain scalar such as `name: project's deps` it is a literal
+    character. `''` inside single quotes and a backslash escape inside double quotes do not
+    close the scalar.
     """
     quote = ""
+    closed = -1  # index of the last closing quote
     i = 0
     while i < len(line):
         ch = line[i]
@@ -86,13 +88,13 @@ def _strip_comment(line: str) -> str:
                 if line[i + 1 : i + 2] == "'":
                     i += 1
                 else:
-                    quote = ""
+                    quote, closed = "", i
         elif quote == '"':
             if ch == "\\":
                 i += 1
             elif ch == '"':
-                quote = ""
-        elif ch in "'\"" and (prev.isspace() or prev in "[{,"):
+                quote, closed = "", i
+        elif ch in "'\"" and (prev.isspace() or prev in "[{," or (prev == ":" and closed == i - 2)):
             quote = ch
         elif ch == "#" and prev.isspace():
             return line[:i]
