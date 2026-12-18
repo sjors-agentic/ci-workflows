@@ -25,7 +25,7 @@ With `plan-adapter: booleans` (the default), the gate passes only when all of th
 - the plan keys equal the gated jobs.
 
 `matrix` also accepts arrays, where a non-empty array means selected. `none` requires every
-gated job to succeed. A draft PR fails with "Mark the PR ready for review".
+gated job to succeed. A PR that is not ready for review fails with "Mark the PR ready for review".
 
 A private repository on GitHub Free has no rulesets, so the gate there is a signal only (owner
 decision 3).

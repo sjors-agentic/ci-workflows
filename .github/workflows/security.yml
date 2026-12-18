@@ -26,7 +26,7 @@ on:
   workflow_call:
     inputs:
       languages:
-        description: 'auto, or a JSON array of names to force ("docker"), exclude ("!k8s") or detect ("auto"). Names: actions, docker, terraform, k8s; others are ignored with a notice.'
+        description: 'auto, or a JSON array to force ("docker"), exclude ("!k8s") or detect ("auto"). Names: actions, docker, terraform, k8s. Others are ignored with a notice.'
         type: string
         default: auto
       root:

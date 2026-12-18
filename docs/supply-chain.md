@@ -16,8 +16,8 @@ in every ecosystem. On top of it run the ecosystem auditors that `languages` sel
 ## Calling it
 
 Call it from the CI workflow that runs on `pull_request` and `merge_group`, and nightly with
-`mode: full`. Don't put `paths:` on that trigger: the job runs on every change and decides
-inside the planner what to audit, so a required gate never waits on a skipped check.
+`mode: full`. Don't put `paths:` on that trigger. The job runs on every change and decides
+inside the planner what to audit. A required gate therefore never waits on a skipped check.
 
 ```yaml
 # Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
@@ -48,17 +48,17 @@ policy file (`osv-scanner.toml`) or `ignore-file` runs every auditor. A reposito
 
 ## Verdict
 
-The `Verdict` step sets the outputs, then fails the job when the verdict is `fail` or `error`.
-`error` means an auditor could not produce a trusted result: it crashed, its output did not
+The `Verdict` step sets the outputs. It then fails the job when the verdict is `fail` or `error`.
+`error` means an auditor could not produce a trusted result. It crashed, its output did not
 parse, or a forced language had no inputs. An error fails the job even for a report-only
-auditor. `empty` means nothing had inputs. `skipped` means a merge group changed no audited file. With `enforce: false` the job always succeeds and
-the caller reads `verdict`.
+auditor. `empty` means nothing had inputs. `skipped` means a merge group changed no audited file.
+With `enforce: false` the job always succeeds and the caller reads `verdict`.
 
 ## Waivers
 
 An `osv-scanner.toml` with `[[IgnoredVulns]]` waives an ID for its own directory and below, for
-every auditor. A waiver whose `effectiveUntil` (or the deprecated `ignoreUntil`) has passed no
-longer applies and raises a warning. `ignore-file` adds waivers for the whole repository.
+every auditor. A waiver whose `effectiveUntil` (or the deprecated `ignoreUntil`) is in the past
+is ignored and raises a warning. `ignore-file` adds waivers for the whole repository.
 
 ## SARIF
 
@@ -76,8 +76,8 @@ workflow with [sarif-upload.yml](sarif-upload.md), the only file that needs
 
 | Input | Type | Default | Description |
 |---|---|---|---|
-| `languages` | string | `auto` | auto, or a JSON array of names to force ("rust"), exclude ("!go") or detect ("auto"). Names: rust, python, js, go, ruby, actions; others are ignored with a notice. |
-| `mode` | string | `auto` | auto: on pull_request and merge_group an auditor runs when the change touched its files or its language is forced (a merge group that touched no audited file is a no-op); full otherwise. full: every resolved auditor. |
+| `languages` | string | `auto` | auto, or a JSON array to force ("rust"), exclude ("!go"), detect ("auto"). Names: rust, python, js, go, ruby, actions. Others are ignored with a notice. |
+| `mode` | string | `auto` | auto: diff on pull_request and merge_group, full otherwise. full: every resolved auditor. A merge group with no audited file is a no-op. |
 | `full-scan-reason` | string | `""` | Non-empty forces full mode on a PR or merge group, for example when your CI classifier saw a .github/actions or mise.toml change. |
 | `dependency-review` | string | `auto` | auto: run actions/dependency-review-action on pull_request when the repository is public or code-security is true. off: never. It compares the whole PR, not only root. |
 | `code-security` | boolean | `false` | Set true for a private repository with GitHub Code Security (dependency graph). Public repositories have it. |
@@ -102,8 +102,8 @@ workflow with [sarif-upload.yml](sarif-upload.md), the only file that needs
 | `findings` | Findings at or above the threshold, summed over every auditor (report-only included). |
 | `failed` | Comma-separated auditors that failed the verdict. |
 | `languages` | The resolved languages, as a JSON array. |
-| `mode` | How the run was planned: full, diff (pull_request or merge_group) or no-op (a merge group that changed no audited file). |
-| `mode-reason` | Why the run was planned that way. |
+| `mode` | The plan the run follows: full, diff (pull_request or merge_group) or no-op (a merge group that changed no audited file). |
+| `mode-reason` | The reason for the plan in mode. |
 | `results` | JSON: auditor -> {"status": ran\|empty\|skipped\|error, "count", "ids", "waived", "report_only", "reason", "targets"}. |
 
 #### Secrets

@@ -8,7 +8,7 @@
    - rust: `cargo fmt --check` and `clippy -D warnings` per workspace root;
    - js: `biome ci .` (Biome 2.6.10 lint and format check), then a frozen install without
      scripts and `tsc --noEmit` per `tsconfig.json`. Biome reads the repository's `biome.json`
-     when it has one, and its defaults (tab indentation) otherwise. tsc stays the type check;
+     when one exists, and its defaults (tab indentation) otherwise. tsc stays the type check;
    - python: `ruff check`, `ruff format --check`, and pyright when it is configured;
    - go: `go vet` and `golangci-lint`.
 
@@ -29,7 +29,7 @@ This is the job to route to the pool with [select-runner.yml](select-runner.md).
 
 | Input | Type | Default | Description |
 |---|---|---|---|
-| `languages` | string | `auto` | auto, or a JSON array of names to force ("rust"), exclude ("!go") or detect ("auto"). Names: rust, python, js, go; others are ignored with a notice. |
+| `languages` | string | `auto` | auto, or a JSON array to force ("rust"), exclude ("!go") or detect ("auto"). Names: rust, python, js, go. Others are ignored with a notice. |
 | `recipe` | string | `""` | A just recipe that replaces the built-in checks when the justfile lists it. Empty means built-ins. |
 | `toolchain` | string | `auto` | auto: mise when mise.toml exists under root, else builtin. mise: jdx/mise-action. builtin: the installs listed above. |
 | `install-args` | string | `""` | Passed to mise-action install_args (for example the lint tool set only). Empty installs everything in mise.toml. |

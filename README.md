@@ -45,17 +45,17 @@ jobs:
 
 `languages` is `auto` or a JSON array. In the array, `"auto"` detects languages, `"name"` forces
 one, and `"!name"` excludes one. Excluding needs `"auto"` in the same array. A forced language
-with no files is an error. A name that a workflow does not use is ignored with a notice.
-supply-chain, lint and security take `languages`. secrets-scan has none: gitleaks reads every
-file.
+with no files is an error. A workflow ignores a name it does not use, with a notice.
+supply-chain, lint and security take `languages`. secrets-scan takes no such input. It does not
+need one, because gitleaks reads every file.
 
 ## A full consumer
 
 `ci.yml` routes its jobs through two selectors, one per job class. `select-light` feeds the
-light jobs (`pool-x86`, 2 CPU / 4 GB) and `select-heavy` the heavy ones (`pool-x86-large`,
-4 CPU / 6 GB). `min-idle` is the number of jobs in the class. Routing is best-effort: a busy or
+light jobs (`pool-x86`, 2 CPU / 4 GB). The `select-heavy` job feeds the heavy ones (`pool-x86-large`,
+4 CPU / 6 GB). The `min-idle` input is the number of jobs in the class. Routing is best-effort. A busy or
 unreachable pool sends the job to the fallback. Jobs that need Docker, secrets or write grants
-stay on hosted runners, and the required `ci-gate` never needs a selector.
+stay on hosted runners. The required `ci-gate` never needs a selector.
 
 ```yaml
 # Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.

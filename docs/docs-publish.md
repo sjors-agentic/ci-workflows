@@ -1,8 +1,9 @@
 # docs-publish.yml
 
-Builds a docs site and pushes it to a branch of another repository. platevault pushes to
-`platevault/platevault.github.io` `gh-pages`. prompting-press pushes to `main`, where that
-repository's `deploy.yml` deploys Pages and survives through `preserve: .github`.
+Builds a docs site and pushes it to a branch of another repository.
+platevault pushes to `platevault/platevault.github.io` `gh-pages`.
+prompting-press pushes to `main`. There, that repository's `deploy.yml` deploys Pages and
+survives through `preserve: .github`.
 
 - `build` runs `just <build-recipe>` in `root` (through mise when `mise.toml` exists) and
   uploads `output-dir`. A caller with its own build passes `artifact-name` instead.
@@ -11,8 +12,8 @@ repository's `deploy.yml` deploys Pages and survives through `preserve: .github`
   nothing changed it reports "No documentation changes" and succeeds.
 - With a non-empty `environment`, that environment's required reviewers approve each publish.
 
-With `auth: deploy-key`, the key is written to a `0600` file, used with `IdentitiesOnly=yes`
-and checked against GitHub's published `github.com` ed25519 host key, pinned in the workflow.
+With `auth: deploy-key`, the workflow writes the key to a `0600` file and uses it with
+`IdentitiesOnly=yes`. The workflow checks it against GitHub's published `github.com` ed25519 host key, pinned in the workflow.
 With `auth: app`, the token is minted for the target repository only.
 
 ## Interface

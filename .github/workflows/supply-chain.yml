@@ -25,11 +25,11 @@ on:
   workflow_call:
     inputs:
       languages:
-        description: 'auto, or a JSON array of names to force ("rust"), exclude ("!go") or detect ("auto"). Names: rust, python, js, go, ruby, actions; others are ignored with a notice.'
+        description: 'auto, or a JSON array to force ("rust"), exclude ("!go"), detect ("auto"). Names: rust, python, js, go, ruby, actions. Others are ignored with a notice.'
         type: string
         default: auto
       mode:
-        description: "auto: on pull_request and merge_group an auditor runs when the change touched its files or its language is forced (a merge group that touched no audited file is a no-op); full otherwise. full: every resolved auditor."
+        description: "auto: diff on pull_request and merge_group, full otherwise. full: every resolved auditor. A merge group with no audited file is a no-op."
         type: string
         default: auto
       full-scan-reason:
@@ -106,10 +106,10 @@ on:
         description: The resolved languages, as a JSON array.
         value: ${{ jobs.audit.outputs.languages }}
       mode:
-        description: "How the run was planned: full, diff (pull_request or merge_group) or no-op (a merge group that changed no audited file)."
+        description: "The plan the run follows: full, diff (pull_request or merge_group) or no-op (a merge group that changed no audited file)."
         value: ${{ jobs.audit.outputs.mode }}
       mode-reason:
-        description: Why the run was planned that way.
+        description: The reason for the plan in mode.
         value: ${{ jobs.audit.outputs.mode-reason }}
       results:
         description: 'JSON: auditor -> {"status": ran|empty|skipped|error, "count", "ids", "waived", "report_only", "reason", "targets"}.'

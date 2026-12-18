@@ -55,7 +55,7 @@ empty and the job falls back to `GITHUB_TOKEN`.
 
 `outputs-json` holds every release-please output, including per-path keys such as
 `packages/server--release_created`. `dry-run: true` validates the inputs, the config and the
-manifest and resolves `bot-login`, but mints no token and runs no release-please.
+manifest, and resolves `bot-login`. It mints no token and runs no release-please.
 
 ## Which callers switch
 
@@ -78,7 +78,7 @@ manifest and resolves `bot-login`, but mints no token and runs no release-please
 | `manifest-file` | string | `.release-please-manifest.json` | release-please manifest, relative to the repository root. |
 | `target-branch` | string | `""` | Branch the release PR targets. Empty means the repository default branch. |
 | `app-client-id` | string | `""` | Client ID of the release App. Non-empty mints an App token (pass vars.RELEASE_APP_CLIENT_ID); empty uses GITHUB_TOKEN. |
-| `bot-login` | string | `""` | Login of the App's bot user, such as my-release-app[bot] (pass vars.RELEASE_APP_BOT_LOGIN). Sets git user.name and user.email (<id>+<login>@users.noreply.github.com). Empty keeps the runner's identity. |
+| `bot-login` | string | `""` | Login of the App's bot user, such as my-release-app[bot]. Sets the git identity. Empty keeps the runner's identity. |
 | `skip-github-release` | boolean | `false` | Do not create GitHub releases. |
 | `skip-github-pull-request` | boolean | `false` | Do not open or update the release PR. |
 | `dry-run` | boolean | `false` | Validate the inputs, the config and the manifest, and resolve bot-login; mint no token and run no action. |

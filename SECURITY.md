@@ -8,9 +8,9 @@ Do not open a public issue.
 
 ## Intentionally vulnerable fixtures
 
-Everything under `fixtures/` exists to prove that the scanners fire. The
-lockfiles pin known-vulnerable versions, the fixture workflows are unsafe on
-purpose, and `fixtures/secrets/canary.txt` holds a canary string that only the
+Everything under `fixtures/` proves that the scanners fire. The
+lockfiles pin known-vulnerable versions. The fixture workflows are unsafe on
+purpose. Also, `fixtures/secrets/canary.txt` holds a canary string that only the
 self-test's own gitleaks rule matches. Nothing under `fixtures/` is built,
 installed or run outside the self-test.
 

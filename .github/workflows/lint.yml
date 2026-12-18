@@ -22,7 +22,7 @@ on:
   workflow_call:
     inputs:
       languages:
-        description: 'auto, or a JSON array of names to force ("rust"), exclude ("!go") or detect ("auto"). Names: rust, python, js, go; others are ignored with a notice.'
+        description: 'auto, or a JSON array to force ("rust"), exclude ("!go") or detect ("auto"). Names: rust, python, js, go. Others are ignored with a notice.'
         type: string
         default: auto
       recipe:

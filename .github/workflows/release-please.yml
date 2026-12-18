@@ -35,7 +35,7 @@ on:
         type: string
         default: ""
       bot-login:
-        description: "Login of the App's bot user, such as my-release-app[bot] (pass vars.RELEASE_APP_BOT_LOGIN). Sets git user.name and user.email (<id>+<login>@users.noreply.github.com). Empty keeps the runner's identity."
+        description: "Login of the App's bot user, such as my-release-app[bot]. Sets the git identity. Empty keeps the runner's identity."
         type: string
         default: ""
       skip-github-release:

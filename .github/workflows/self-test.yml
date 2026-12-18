@@ -7,9 +7,8 @@
 #
 # Case jobs call a workflow with `enforce: false` (or `dry-run`), so a case that finds what it
 # should still succeeds; the assert-* jobs then compare its outputs with
-# scripts/selftest_assert.py. CodeQL and Scorecard run only on schedule and workflow_dispatch:
-# a maintainer runs `gh workflow run self-test.yml --ref <branch>` on a release PR before
-# merging it, because a PR opened with GITHUB_TOKEN does not trigger this workflow.
+# scripts/selftest_assert.py. CodeQL and Scorecard run only on schedule and workflow_dispatch.
+# Release PRs come from the release App, so they trigger this workflow like any other PR.
 name: self-test
 
 on:

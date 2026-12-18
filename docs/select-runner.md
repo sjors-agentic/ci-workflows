@@ -85,7 +85,7 @@ The odd/even split spends hosted minutes and Blacksmith minutes about evenly. Pa
 `${{ vars.BLACKSMITH_ENABLED || 'false' }}` so an organization switches Blacksmith on with one
 variable.
 
-Routing applies on every event, the merge queue included; nothing is forced to the fallback.
+Routing applies on every event, the merge queue included. Nothing is forced to the fallback.
 `untrusted` stays at the action's default, so fork pull requests and Dependabot runs get the
 fallback. Without the secret, or when the selector step fails, the output is the fallback, never
 empty. Jobs that need Docker, secrets or write grants stay on hosted runners: don't route them.

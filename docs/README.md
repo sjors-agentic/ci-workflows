@@ -7,7 +7,7 @@
 - Pin `srobroek/ci-workflows/.github/workflows/<file>.yml@<40-hex> # vX.Y.Z`. Renovate
   updates the SHA and the comment. `@v1` is for trying the workflows out, and zizmor flags it.
 
-## What is breaking
+## What counts as breaking
 
 A major release is required when:
 
@@ -22,7 +22,7 @@ A major release is required when:
 
 A new auditor ships off by default in a minor release, behind an input that opts in. It turns on
 by default in the next major release. A tool version bump (osv-scanner, cargo-deny, zizmor) is a
-minor or patch release, and its changelog lists the new rules that may fire. zizmor adds audits
+minor or patch release. Its changelog lists the new rules that may fire. zizmor adds audits
 in minor releases, so treat a zizmor bump as a minor release.
 
 ## Deprecation
@@ -36,12 +36,12 @@ major. Only the latest major gets fixes. The previous major gets security fixes 
 - gitleaks, actionlint, trivy, scorecard and golangci-lint carry hand-copied sha256 values.
   Renovate skips them. Bump them by hand with the values from the release's checksums file.
 - A tool that taiki-e/install-action installs needs the taiki-e pin bumped first when the new
-  version is missing from its manifest.
+  version does not appear in its manifest.
 - `self-test` gates every change.
 
 ## Self-test
 
 `self-test.yml` calls every workflow against `fixtures/` and checks the outputs with
 `scripts/selftest_assert.py`. CodeQL and Scorecard run only on the weekly schedule and on a
-manual dispatch. release-please runs as the release App, so its release PR triggers self-test
-like any other PR.
+manual dispatch. release-please runs as the release App. Its release PR therefore triggers
+self-test like any other PR.

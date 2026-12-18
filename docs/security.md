@@ -79,7 +79,7 @@ the `sarif-security` artifact for [sarif-upload.yml](sarif-upload.md).
 
 | Input | Type | Default | Description |
 |---|---|---|---|
-| `languages` | string | `auto` | auto, or a JSON array of names to force ("docker"), exclude ("!k8s") or detect ("auto"). Names: actions, docker, terraform, k8s; others are ignored with a notice. |
+| `languages` | string | `auto` | auto, or a JSON array to force ("docker"), exclude ("!k8s") or detect ("auto"). Names: actions, docker, terraform, k8s. Others are ignored with a notice. |
 | `root` | string | `.` | Directory to check, relative to the repository root. |
 | `exclude-paths` | string | `""` | Newline-separated fnmatch globs (repository-relative) that no check reads. |
 | `actionlint` | boolean | `true` | Run actionlint on workflow and action files. |
