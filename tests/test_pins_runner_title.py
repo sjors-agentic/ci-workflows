@@ -56,6 +56,37 @@ def test_uses_pins_report_multiline_values_as_unverified_and_ignore_comments():
     assert [(i.line, i.status) for i in issues] == [(2, "unverified"), (4, "unverified")]
 
 
+def test_uses_pins_see_sibling_keys_after_a_block_scalar_on_the_sequence_line():
+    workflow = """steps:
+      - name: >-
+          Checkout
+        uses: actions/checkout@v4
+      - |
+        uses: shell/text@v1
+      - run: echo
+"""
+    issues = pins.check_uses("w.yml", workflow)
+    assert [(i.line, i.ref) for i in issues] == [(4, "actions/checkout@v4")]
+
+
+def test_uses_pins_read_flow_mappings_across_lines():
+    workflow = f"""steps:
+  - {{name: a,
+     uses: actions/cache@v4}}
+  - {{name: b,
+     uses: actions/cache@{SHA}}}
+  - {{name: c, uses:
+       actions/cache@v4}}
+  - uses: "actions/setup-go@v5"
+"""
+    issues = pins.check_uses("w.yml", workflow)
+    assert [(i.line, i.ref, i.status) for i in issues] == [
+        (3, "actions/cache@v4", "unpinned"),
+        (6, "uses", "unverified"),
+        (8, "actions/setup-go@v5", "unpinned"),
+    ]
+
+
 def test_uses_pins_check_composite_action_steps():
     action = f"""runs:
   using: composite

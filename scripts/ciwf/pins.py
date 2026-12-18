@@ -16,13 +16,17 @@ from dataclasses import asdict, dataclass
 from ciwf import ecosystems, gha, languages
 
 # A `uses` key, bare or quoted, as a mapping key or the first key of a sequence item.
-_USES = re.compile(r"""^\s*(?:-\s+)?(?P<q>["']?)uses(?P=q)\s*:\s*(?P<ref>[^\s#]+)""")
+_USES = re.compile(r"""^\s*(?:-\s+)?(?P<q>["']?)uses(?P=q)\s*:\s*(?P<ref>[^\s#,}\]]+)""")
 # A `uses` key with no value on its line, or with a block scalar: `uses:` / `uses: >-`.
 _EMPTY_USES = re.compile(r"""^\s*(?:-\s+)?(?P<q>["']?)uses(?P=q)\s*:\s*(?:[|>][-+0-9]*)?\s*$""")
 # A `uses` key inside a flow mapping: `- {uses: actions/checkout@v4, with: {...}}`.
 _FLOW_USES = re.compile(r"""[{,]\s*(?P<q>["']?)uses(?P=q)\s*:\s*(?P<ref>[^\s,}#]+)""")
+# A flow-mapping `uses` key whose value continues on the next line: `- {name: x, uses:`.
+_FLOW_EMPTY_USES = re.compile(r"""[{,]\s*(?P<q>["']?)uses(?P=q)\s*:\s*$""")
 # A key (or sequence item) whose value starts a block scalar: `run: |`, `- >-`, `script: |2`.
-_BLOCK = re.compile(r"""^(?P<indent>\s*)(?:-\s+)*(?:(?:["'][^"']*["']|[^\s#'"][^:#]*?)\s*:\s*)?[|>][-+0-9]*\s*(?:#.*)?$""")
+_BLOCK = re.compile(
+    r"""^(?P<indent>\s*)(?P<dash>(?:-\s+)*)(?P<key>(?:["'][^"']*["']|[^\s#'"][^:#]*?)\s*:\s*)?[|>][-+0-9]*\s*(?:#.*)?$"""
+)
 _SHA = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 _DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 _ARG = re.compile(r"^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)(?:=(\S*))?", re.IGNORECASE)
@@ -44,7 +48,9 @@ def _outside_block_scalars(text: str):
     """Yield (line number, line) for lines outside YAML block scalars (`run: |` bodies).
 
     The standard library has no YAML parser, so this tracks indentation: a block scalar's body is
-    every following line indented deeper than the line that opened it (blank lines included).
+    every following line indented deeper than the node that owns it (blank lines included). For a
+    key on a sequence line (`- name: >-`) that node is the key, so a sibling key such as `uses:`
+    at the key's column ends the body.
     """
     block_indent = None
     for no, line in enumerate(text.splitlines(), 1):
@@ -55,7 +61,10 @@ def _outside_block_scalars(text: str):
             block_indent = None
         m = _BLOCK.match(line)
         if m:
-            block_indent = len(m.group("indent"))
+            owner = len(m.group("indent"))
+            if m.group("key"):
+                owner += len(m.group("dash"))
+            block_indent = owner
         yield no, line  # the opening line itself is a key, so `uses: >-` is still seen
 
 
@@ -76,7 +85,7 @@ def check_uses(path: str, text: str) -> list[Issue]:
     issues = []
     for no, line in _outside_block_scalars(text):
         line = _strip_comment(line)
-        empty = _EMPTY_USES.match(line)
+        empty = _EMPTY_USES.match(line) or _FLOW_EMPTY_USES.search(line)
         if empty:
             # `uses: |`, `uses: >-` or a value on the next line: valid YAML this scanner cannot
             # read, so it is reported as unverified, never as pinned.
