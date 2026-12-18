@@ -44,27 +44,36 @@ def test_dockerfile_pins(dockerfile, statuses):
 
 
 @pytest.mark.parametrize(
-    ("private", "run_number", "heavy", "expected"),
+    ("cls", "blacksmith", "owner_type", "run_number", "expected"),
     [
-        (False, 3, False, "ubuntu-latest"),
-        (True, 4, False, "ubuntu-latest"),
-        (True, 5, False, "blacksmith-2vcpu-ubuntu-2404"),
-        (True, 5, True, "blacksmith-4vcpu-ubuntu-2404"),
-        (True, 6, True, "ubuntu-latest"),
+        ("light", False, "Organization", 5, "ubuntu-latest"),
+        ("light", True, "Organization", 4, "ubuntu-latest"),
+        ("light", True, "Organization", 5, "blacksmith-2vcpu-ubuntu-2404"),
+        ("heavy", True, "Organization", 5, "blacksmith-4vcpu-ubuntu-2404"),
+        ("heavy", True, "User", 5, "ubuntu-latest"),
+        ("heavy", True, "", 5, "ubuntu-latest"),
     ],
 )
-def test_runner_fallback_parity(private, run_number, heavy, expected):
-    assert runner.fallback_label(private=private, run_number=run_number, heavy=heavy, fallback="ubuntu-latest") == expected
+def test_runner_fallback(cls, blacksmith, owner_type, run_number, expected):
+    label, _ = runner.fallback_label(cls=cls, override="", blacksmith=blacksmith, owner_type=owner_type, run_number=run_number)
+    assert label == expected
 
 
-def test_runner_public_uses_the_callers_fallback():
-    assert runner.fallback_label(private=False, run_number=1, heavy=False, fallback="ubuntu-24.04") == "ubuntu-24.04"
+def test_runner_fallback_input_overrides_blacksmith():
+    label, why = runner.fallback_label(
+        cls="heavy", override="ubuntu-24.04", blacksmith=True, owner_type="Organization", run_number=5
+    )
+    assert (label, why) == ("ubuntu-24.04", "fallback input")
 
 
-def test_runner_rejects_unknown_pool():
-    with pytest.raises(CiwfError, match="labels must be one of"):
-        runner.pool_labels("pool-gpu")
-    assert runner.pool_labels("pool-x86-large") == "self-hosted, linux, x64, pool-x86-large"
+@pytest.mark.parametrize(("cls", "labels"), [("light", "pool-x86"), ("heavy", "pool-x86-large")])
+def test_runner_class_labels(cls, labels):
+    assert runner.pool_labels(cls) == f"self-hosted, linux, x64, {labels}"
+
+
+def test_runner_rejects_unknown_class():
+    with pytest.raises(CiwfError, match="class must be one of"):
+        runner.pool_labels("gpu")
 
 
 @pytest.mark.parametrize(

@@ -70,7 +70,12 @@ EXPECT: dict[str, dict[str, dict]] = {
         "gate-extra-key": {"verdict": "fail"},
         "gate-no-plan": {"verdict": "fail"},
     },
-    "runner": {"runner": {"runs-on": '"ubuntu-latest"', "self-hosted": "false"}},
+    "runner": {
+        "runner-light": {"runs-on": '"ubuntu-latest"', "self-hosted": "false", "fallback": "ubuntu-latest"},
+        # Filled in by runner_expectations(): depends on the owner type and the run number.
+        "runner-heavy-blacksmith": {},
+        "runner-override": {"runs-on": '"ubuntu-24.04"', "self-hosted": "false", "fallback": "ubuntu-24.04"},
+    },
     "pr-title": {"pr-title-accepted": {"verdict": "pass"}, "pr-title-rejected": {"verdict": "fail"}},
     "docs": {"docs": {"published": ""}},
     "smoke": {"smoke-release-please": {}, "smoke-pages-deploy": {}},
@@ -132,9 +137,19 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
     return errs
 
 
+def runner_expectations() -> None:
+    """blacksmith: 'true' picks Blacksmith only for an organization owner on an odd run number."""
+    org = os.environ.get("OWNER_TYPE") == "Organization"
+    odd = int(os.environ.get("RUN_NUMBER") or "0") % 2 == 1
+    label = "blacksmith-4vcpu-ubuntu-2404" if org and odd else "ubuntu-latest"
+    EXPECT["runner"]["runner-heavy-blacksmith"] = {"runs-on": json.dumps(label), "self-hosted": "false", "fallback": label}
+
+
 def main() -> int:
     group = sys.argv[1]
     needs = json.loads(os.environ["NEEDS"])
+    if group == "runner":
+        runner_expectations()
     failures = 0
     for job, exp in EXPECT[group].items():
         n = needs.get(job)

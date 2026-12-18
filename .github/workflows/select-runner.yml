@@ -2,44 +2,43 @@
 # SPDX-License-Identifier: Apache-2.0
 # yamllint disable rule:line-length
 #
-# select-runner.yml: choose the runner for the caller's heavy jobs (docs/select-runner.md).
+# select-runner.yml: choose the runner for one class of the caller's jobs (docs/select-runner.md).
 #
-# The pool is used when it has `min-idle` idle runners. Otherwise the job falls back: a public
-# repository gets `fallback`, and a private repository alternates by run number between
-# ubuntu-latest (even) and Blacksmith (odd; 4 vCPU when `heavy`). The output is never empty.
-#
-# Unlike ci-standard workflows/ci.yml:273, merge_group is not forced to the fallback (owner).
-# Fork pull requests, pull_request_target and Dependabot runs always get the fallback
-# (`untrusted: fallback`). Caller use:
-#   runs-on: ${{ fromJSON(needs.select-runner.outputs.runs-on) }}
+# One call per class: `light` (pool-x86, 2 CPU / 4 GB) or `heavy` (pool-x86-large, 4 CPU / 6 GB).
+# The pool is used when it has `min-idle` idle runners; set `min-idle` to the number of jobs in the
+# class. Otherwise the job falls back to `fallback` when set, else to Blacksmith when `blacksmith`
+# is 'true', the owner is an organization and the run number is odd, else to ubuntu-latest.
+# Routing is best-effort and applies on every event, the merge queue included. The output is
+# never empty. Caller use:
+#   runs-on: ${{ fromJSON(needs.<selector>.outputs.runs-on || '"ubuntu-latest"') }}
 name: select-runner
 
 on:
   workflow_call:
     inputs:
-      labels:
-        description: "Pool: pool-x86 or pool-x86-large, expanded to self-hosted, linux, x64, <label>."
+      class:
+        description: "Job class: light (pool-x86) or heavy (pool-x86-large)."
         type: string
-        default: pool-x86
+        default: light
       min-idle:
-        description: Idle pool runners required before the pool is chosen.
+        description: Idle pool runners required before the pool is chosen. Set it to the number of jobs in this class.
         type: number
         default: 1
-      heavy:
-        description: In a private repository, the Blacksmith fallback uses 4 vCPU instead of 2.
-        type: boolean
-        default: false
       fallback:
-        description: Fallback label for a public repository.
+        description: Fallback runner label. Empty computes it (see blacksmith).
         type: string
-        default: ubuntu-latest
+        default: ""
+      blacksmith:
+        description: "'true' lets an organization repository fall back to Blacksmith on odd run numbers. Callers pass vars.BLACKSMITH_ENABLED || 'false'."
+        type: string
+        default: "false"
       app-client-id:
         description: Client ID of the GitHub App that may read the pool's runners.
         type: string
         default: Iv23liL0O77mmlrJuQgw
     secrets:
       app-private-key:
-        description: Private key of that App (the standard's RUNNER_SELECT_APP_KEY). Without it the fallback is used.
+        description: Private key of that App (RUNNER_SELECT_APP_KEY). Without it the fallback is used.
         required: false
     outputs:
       runs-on:
@@ -48,6 +47,9 @@ on:
       self-hosted:
         description: "'true' when the pool was chosen."
         value: ${{ jobs.select.outputs.self-hosted }}
+      fallback:
+        description: The fallback label computed for this call, chosen or not.
+        value: ${{ jobs.select.outputs.fallback }}
       reason:
         description: Why this runner was chosen.
         value: ${{ jobs.select.outputs.reason }}
@@ -63,6 +65,7 @@ jobs:
     outputs:
       runs-on: ${{ steps.out.outputs.runs-on }}
       self-hosted: ${{ steps.out.outputs.self-hosted }}
+      fallback: ${{ steps.fallback.outputs.fallback }}
       reason: ${{ steps.out.outputs.reason }}
     steps:
       - name: Unpack ciwf scripts
@@ -189,11 +192,13 @@ jobs:
               return rc
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/runner.py" <<'CIWF_PY'
-          """select-runner.yml fallback: the label a job gets when the pool selector cannot answer.
+          """select-runner.yml: the pool labels for a job class, and the fallback when the pool cannot take the job.
 
-          Public repositories get the caller's `fallback`. Private repositories alternate between GitHub's
-          hosted runner and Blacksmith by run number, so hosted minutes and Blacksmith minutes are spent
-          about evenly.
+          One call selects one class. `light` maps to the pool-x86 runners (2 CPU / 4 GB) and `heavy` to
+          pool-x86-large (4 CPU / 6 GB). A non-empty `fallback` input wins. Otherwise the fallback is
+          Blacksmith only when the caller enabled it, the repository belongs to an organization (Blacksmith
+          works only for org-owned repositories) and the run number is odd, so hosted and Blacksmith minutes
+          are spent about evenly; in every other case it is ubuntu-latest.
           """
 
           from __future__ import annotations
@@ -203,20 +208,33 @@ jobs:
           from ciwf import gha
           from ciwf.gha import CiwfError
 
-          POOL_LABELS = ("pool-x86", "pool-x86-large")
-          BLACKSMITH = {False: "blacksmith-2vcpu-ubuntu-2404", True: "blacksmith-4vcpu-ubuntu-2404"}
+          CLASSES = {"light": "pool-x86", "heavy": "pool-x86-large"}
+          BLACKSMITH = {"light": "blacksmith-2vcpu-ubuntu-2404", "heavy": "blacksmith-4vcpu-ubuntu-2404"}
+          HOSTED = "ubuntu-latest"
 
 
-          def fallback_label(*, private: bool, run_number: int, heavy: bool, fallback: str) -> str:
-              if not private:
-                  return fallback
-              return "ubuntu-latest" if run_number % 2 == 0 else BLACKSMITH[heavy]
+          def check_class(cls: str) -> str:
+              if cls not in CLASSES:
+                  raise CiwfError(f"class must be one of {', '.join(CLASSES)}, not '{cls}'")
+              return cls
 
 
-          def pool_labels(label: str) -> str:
-              if label not in POOL_LABELS:
-                  raise CiwfError(f"labels must be one of {', '.join(POOL_LABELS)}, not '{label}'")
-              return f"self-hosted, linux, x64, {label}"
+          def pool_labels(cls: str) -> str:
+              return f"self-hosted, linux, x64, {CLASSES[check_class(cls)]}"
+
+
+          def fallback_label(*, cls: str, override: str, blacksmith: bool, owner_type: str, run_number: int) -> tuple[str, str]:
+              """Return (label, why)."""
+              check_class(cls)
+              if override.strip():
+                  return override.strip(), "fallback input"
+              if not blacksmith:
+                  return HOSTED, "blacksmith disabled"
+              if owner_type != "Organization":
+                  return HOSTED, f"blacksmith needs an organization owner, not '{owner_type or 'unknown'}'"
+              if run_number % 2 == 0:
+                  return HOSTED, "even run number"
+              return BLACKSMITH[cls], "odd run number"
 
 
           def main() -> int:
@@ -224,16 +242,19 @@ jobs:
                   run_number = int(gha.env("CIWF_RUN_NUMBER", "0"))
               except ValueError as exc:
                   raise CiwfError("run number is not an integer") from exc
-              label = fallback_label(
-                  private=gha.env("CIWF_PRIVATE") == "true",
+              blacksmith = gha.env("CIWF_BLACKSMITH", "false")
+              if blacksmith not in ("true", "false"):
+                  raise CiwfError(f"blacksmith must be 'true' or 'false', not '{blacksmith}'")
+              cls = gha.env("CIWF_CLASS", "light") or "light"
+              label, why = fallback_label(
+                  cls=cls,
+                  override=gha.env("CIWF_FALLBACK", ""),
+                  blacksmith=blacksmith == "true",
+                  owner_type=gha.env("CIWF_OWNER_TYPE", ""),
                   run_number=run_number,
-                  heavy=gha.env_bool("CIWF_HEAVY"),
-                  fallback=gha.env("CIWF_FALLBACK", "ubuntu-latest") or "ubuntu-latest",
               )
-              gha.write_outputs(
-                  {"labels": pool_labels(gha.env("CIWF_LABELS", "pool-x86")), "fallback": label, "fallback-json": json.dumps(label)}
-              )
-              print(f"fallback: {label}")
+              gha.write_outputs({"labels": pool_labels(cls), "fallback": label, "fallback-json": json.dumps(label), "fallback-reason": why})
+              print(f"class {cls}: pool '{pool_labels(cls)}', fallback {label} ({why})")
               return 0
 
 
@@ -255,11 +276,11 @@ jobs:
       - name: Compute the fallback
         id: fallback
         env:
-          CIWF_PRIVATE: ${{ github.event.repository.private }}
-          CIWF_RUN_NUMBER: ${{ github.run_number }}
-          CIWF_HEAVY: ${{ inputs.heavy }}
+          CIWF_CLASS: ${{ inputs.class }}
           CIWF_FALLBACK: ${{ inputs.fallback }}
-          CIWF_LABELS: ${{ inputs.labels }}
+          CIWF_BLACKSMITH: ${{ inputs.blacksmith }}
+          CIWF_OWNER_TYPE: ${{ github.event.repository.owner.type }}
+          CIWF_RUN_NUMBER: ${{ github.run_number }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -m ciwf.runner
 
       - name: Check for the App key
@@ -278,8 +299,6 @@ jobs:
           labels: ${{ steps.fallback.outputs.labels }}
           min-idle: ${{ inputs.min-idle }}
           fallback: ${{ steps.fallback.outputs.fallback }}
-          untrusted: fallback
-          force: auto
           app-client-id: ${{ inputs.app-client-id }}
           app-private-key: ${{ secrets.app-private-key }}
 
@@ -291,6 +310,7 @@ jobs:
           SELECTED_REASON: ${{ steps.select.outputs.reason }}
           OUTCOME: ${{ steps.select.outcome }}
           FALLBACK_JSON: ${{ steps.fallback.outputs.fallback-json }}
+          FALLBACK_REASON: ${{ steps.fallback.outputs.fallback-reason }}
         run: |
           set -euo pipefail
           if [ "$OUTCOME" = success ] && [ -n "$SELECTED" ]; then
@@ -298,8 +318,8 @@ jobs:
           else
             runs_on="$FALLBACK_JSON"; self_hosted=false
             case "$OUTCOME" in
-              skipped) reason="no app-private-key secret: fallback" ;;
-              *) reason="select-runner $OUTCOME: fallback" ;;
+              skipped) reason="no app-private-key secret: fallback ($FALLBACK_REASON)" ;;
+              *) reason="select-runner $OUTCOME: fallback ($FALLBACK_REASON)" ;;
             esac
           fi
           { echo "runs-on=$runs_on"; echo "self-hosted=$self_hosted"; echo "reason=${reason//$'\n'/ }"; } >> "$GITHUB_OUTPUT"

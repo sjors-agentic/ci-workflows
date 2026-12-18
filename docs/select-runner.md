@@ -1,30 +1,97 @@
 # select-runner.yml
 
-Chooses the runner for the caller's heavy jobs:
+Chooses the runner for one class of the caller's jobs. Call it once per class: `light` maps to
+`self-hosted, linux, x64, pool-x86` (2 CPU / 4 GB) and `heavy` to
+`self-hosted, linux, x64, pool-x86-large` (4 CPU / 6 GB). Set `min-idle` to the number of jobs in
+that class. Routing is best-effort: when the pool is busy, offline or unreachable, the job runs on
+the fallback.
 
 ```yaml
-  select-runner:
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+jobs:
+  select-light:
     uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@<sha> # vX.Y.Z
     permissions: {}
+    with:
+      class: light
+      min-idle: 2 # lint and docs
+      blacksmith: ${{ vars.BLACKSMITH_ENABLED || 'false' }}
     secrets:
       app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
-  lint:
-    needs: select-runner
-    uses: srobroek/ci-workflows/.github/workflows/lint.yml@<sha> # vX.Y.Z
+
+  select-heavy:
+    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@<sha> # vX.Y.Z
+    permissions: {}
     with:
-      runs-on: ${{ needs.select-runner.outputs.runs-on }}
+      class: heavy
+      min-idle: 1 # test
+      blacksmith: ${{ vars.BLACKSMITH_ENABLED || 'false' }}
+    secrets:
+      app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
+
+  lint:
+    needs: select-light
+    if: ${{ !cancelled() }}
+    uses: srobroek/ci-workflows/.github/workflows/lint.yml@<sha> # vX.Y.Z
+    permissions:
+      contents: read
+    with:
+      runs-on: ${{ needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
+
+  docs:
+    needs: select-light
+    if: ${{ !cancelled() }}
+    runs-on: ${{ fromJSON(needs.select-light.outputs.runs-on || '"ubuntu-latest"') }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: just docs
+
+  test:
+    needs: select-heavy
+    if: ${{ !cancelled() }}
+    runs-on: ${{ fromJSON(needs.select-heavy.outputs.runs-on || '"ubuntu-latest"') }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: just test
 ```
 
-The pool wins when it has `min-idle` idle runners. Otherwise:
+A consumer job keeps its own predicate behind `!cancelled()`
+(`if: ${{ !cancelled() && <original predicate> }}`), so a failed or skipped selector never skips
+it. The `|| '"ubuntu-latest"'` guard covers a selector that produced no output. The required
+`ci-gate` job never needs a selector.
 
-- a public repository gets `fallback`;
-- a private repository alternates by run number between `ubuntu-latest` (even) and Blacksmith
-  (odd; 4 vCPU with `heavy`), to split hosted minutes and Blacksmith minutes. Blacksmith needs
-  its GitHub App on the account.
+## Fallback
 
-Fork PRs, `pull_request_target` and Dependabot runs always get the fallback. Unlike
-ci-standard, `merge_group` is not forced to the fallback. Without the secret, or when the
-selector fails, the output is the fallback, never empty. The call adds one nesting level.
+The pool wins when it has `min-idle` idle runners. Otherwise the job gets the fallback:
+
+1. the `fallback` input, when it is non-empty;
+2. Blacksmith (`blacksmith-2vcpu-ubuntu-2404` for light, `blacksmith-4vcpu-ubuntu-2404` for heavy)
+   when `blacksmith` is `'true'`, the repository owner is an organization and the run number is
+   odd. Blacksmith works only for organization-owned repositories and needs its GitHub App on the
+   organization;
+3. `ubuntu-latest` in every other case.
+
+The odd/even split spends hosted minutes and Blacksmith minutes about evenly. Pass
+`${{ vars.BLACKSMITH_ENABLED || 'false' }}` so an organization switches Blacksmith on with one
+variable.
+
+Routing applies on every event, the merge queue included; nothing is forced to the fallback.
+`untrusted` stays at the action's default, so fork pull requests and Dependabot runs get the
+fallback. Without the secret, or when the selector step fails, the output is the fallback, never
+empty. Jobs that need Docker, secrets or write grants stay on hosted runners: don't route them.
+
+The pool image runs jobs as root today, with mise, uv, Node with pnpm through corepack, rustup,
+Go, just, prek, sccache and gh. It has no Docker.
 
 ## Interface
 
@@ -35,10 +102,10 @@ selector fails, the output is the fallback, never empty. The call adds one nesti
 
 | Input | Type | Default | Description |
 |---|---|---|---|
-| `labels` | string | `pool-x86` | Pool: pool-x86 or pool-x86-large, expanded to self-hosted, linux, x64, <label>. |
-| `min-idle` | number | `1` | Idle pool runners required before the pool is chosen. |
-| `heavy` | boolean | `false` | In a private repository, the Blacksmith fallback uses 4 vCPU instead of 2. |
-| `fallback` | string | `ubuntu-latest` | Fallback label for a public repository. |
+| `class` | string | `light` | Job class: light (pool-x86) or heavy (pool-x86-large). |
+| `min-idle` | number | `1` | Idle pool runners required before the pool is chosen. Set it to the number of jobs in this class. |
+| `fallback` | string | `""` | Fallback runner label. Empty computes it (see blacksmith). |
+| `blacksmith` | string | `false` | 'true' lets an organization repository fall back to Blacksmith on odd run numbers. Callers pass vars.BLACKSMITH_ENABLED \|\| 'false'. |
 | `app-client-id` | string | `Iv23liL0O77mmlrJuQgw` | Client ID of the GitHub App that may read the pool's runners. |
 
 #### Outputs
@@ -47,12 +114,13 @@ selector fails, the output is the fallback, never empty. The call adds one nesti
 |---|---|
 | `runs-on` | JSON runs-on value, for fromJSON() in the caller's runs-on. |
 | `self-hosted` | 'true' when the pool was chosen. |
+| `fallback` | The fallback label computed for this call, chosen or not. |
 | `reason` | Why this runner was chosen. |
 
 #### Secrets
 
 | Secret | Required | Description |
 |---|---|---|
-| `app-private-key` | no | Private key of that App (the standard's RUNNER_SELECT_APP_KEY). Without it the fallback is used. |
+| `app-private-key` | no | Private key of that App (RUNNER_SELECT_APP_KEY). Without it the fallback is used. |
 
 <!-- interface:end -->

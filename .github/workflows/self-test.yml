@@ -359,9 +359,30 @@ jobs:
       plan: ''
       dry-run: true
 
-  runner:
+  # No app-private-key: each call takes its computed fallback, so the outputs are deterministic.
+  runner-light:
     uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
     permissions: {}
+    with:
+      class: light
+      min-idle: 1
+      blacksmith: ${{ 'false' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
+
+  runner-heavy-blacksmith:
+    uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      class: heavy
+      min-idle: 2
+      blacksmith: ${{ 'true' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
+
+  runner-override:
+    uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      class: heavy
+      fallback: ubuntu-24.04
+      blacksmith: ${{ 'true' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
 
   pr-title-accepted:
     uses: ./.github/workflows/pr-title.yml # zizmor: ignore[self-repository]
@@ -507,7 +528,7 @@ jobs:
         run: python3 scripts/selftest_assert.py gate
 
   assert-runner:
-    needs: [runner]
+    needs: [runner-light, runner-heavy-blacksmith, runner-override]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -520,6 +541,8 @@ jobs:
           sparse-checkout: scripts
       - env:
           NEEDS: ${{ toJSON(needs) }}
+          OWNER_TYPE: ${{ github.event.repository.owner.type }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: python3 scripts/selftest_assert.py runner
 
   assert-pr-title:
