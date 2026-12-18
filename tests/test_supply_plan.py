@@ -66,11 +66,15 @@ def test_pr_diff_runs_only_auditors_whose_files_changed():
 
 
 def test_pr_diff_renamed_lockfile_selects_its_auditor():
-    p = plan({"go.mod": "", "go.sum": ""}, event="pull_request", changed=supply_plan.parse_name_status("R090\0old/go.sum\0go.sum\0"))
+    p = plan(
+        {"go.mod": "", "go.sum": ""}, event="pull_request", changed=supply_plan.parse_name_status("R090\0old/go.sum\0go.sum\0")
+    )
     assert status(p, "govulncheck") == "run"
 
 
-@pytest.mark.parametrize("path", [".github/workflows/ci.yml", ".github/actions/setup/action.yml", "mise.toml", "sub/osv-scanner.toml"])
+@pytest.mark.parametrize(
+    "path", [".github/workflows/ci.yml", ".github/actions/setup/action.yml", "mise.toml", "sub/osv-scanner.toml"]
+)
 def test_ci_and_policy_changes_force_full_mode(path):
     p = plan({"go.mod": "", "Cargo.toml": ""}, event="pull_request", changed=[path])
     assert p["full"]
@@ -137,8 +141,14 @@ def test_dependency_review_only_on_public_or_code_security_prs():
     [
         ({"uv.lock": ""}, [("uv", "uv.lock")]),
         ({"pylock.toml": "", "pylock.dev.toml": ""}, [("pylock", "pylock.dev.toml"), ("pylock", "pylock.toml")]),
-        ({"requirements.txt": "requests==2.0 ; python_version >= '3'\nidna==3.1 --hash=sha256:abc\n"}, [("requirements", "requirements.txt")]),
-        ({"requirements.txt": "-r requirements/base.txt\n", "requirements/base.txt": "x==1\n"}, [("requirements", "requirements.txt")]),
+        (
+            {"requirements.txt": "requests==2.0 ; python_version >= '3'\nidna==3.1 --hash=sha256:abc\n"},
+            [("requirements", "requirements.txt")],
+        ),
+        (
+            {"requirements.txt": "-r requirements/base.txt\n", "requirements/base.txt": "x==1\n"},
+            [("requirements", "requirements.txt")],
+        ),
         ({"requirements.txt": "requests>=2\n"}, []),
         ({"requirements.txt": "-r requirements-base.txt\n", "requirements-base.txt": "flask\n"}, []),
         ({"poetry.lock": ""}, []),

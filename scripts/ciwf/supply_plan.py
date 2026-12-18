@@ -241,6 +241,7 @@ def build_plan(
         if changed is None:
             why = "no test merge commit (HEAD^2) to diff against"
         else:
+
             def full_trigger(p: str) -> bool:
                 r = gha.to_root(p, root)
                 return (
@@ -351,7 +352,9 @@ def step_outputs(plan: dict, versions: dict[str, str]) -> dict[str, str]:
             "tools": ",".join(tools),
             "go": str(a["govulncheck"]["run"] or (a["osv-scanner"]["run"] and plan["go_call_analysis"])).lower(),
             "languages": json.dumps(plan["languages"], separators=(",", ":")),
-            "allow-ghsas": ",".join(sorted({w["id"] for w in plan["waivers"] if w["scope"] == "" and w["id"].startswith("GHSA-")})),
+            "allow-ghsas": ",".join(
+                sorted({w["id"] for w in plan["waivers"] if w["scope"] == "" and w["id"].startswith("GHSA-")})
+            ),
             "fail-on-severity": plan["severity"],
         }
     )

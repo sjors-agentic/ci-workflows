@@ -69,7 +69,13 @@ def test_runner_rejects_unknown_pool():
 
 @pytest.mark.parametrize(
     "title",
-    ["feat: add x", "fix(beads): catalog refresh fails when offline", "feat(api)!: drop v1", "ci(.github/workflows): pin", "docs(a.b_c-d): x"],
+    [
+        "feat: add x",
+        "fix(beads): catalog refresh fails when offline",
+        "feat(api)!: drop v1",
+        "ci(.github/workflows): pin",
+        "docs(a.b_c-d): x",
+    ],
 )
 def test_pr_title_accepted(title):
     assert pr_title.check(title) == []

@@ -42,7 +42,9 @@ def osv_result(tmp_path, groups, plan=None, src="a/package-lock.json", rc=1):
 
 
 def test_osv_threshold_and_unscored_and_uncalled(tmp_path):
-    r = osv_result(tmp_path, [group("HI", "7.2"), group("LO", "5.3"), group("UNSCORED", None), group("UNCALLED", "9.8", called=False)])
+    r = osv_result(
+        tmp_path, [group("HI", "7.2"), group("LO", "5.3"), group("UNSCORED", None), group("UNCALLED", "9.8", called=False)]
+    )
     assert (r["status"], r["count"], r["ids"]) == ("ran", 1, ["HI"])
 
 
@@ -93,7 +95,15 @@ def test_zizmor_counts_sarif_results_at_threshold(tmp_path):
     assert (r["status"], r["count"], r["ids"]) == ("ran", 1, ["zizmor/template-injection"])
 
 
-@pytest.mark.parametrize("content", [None, "{not json", {"version": "2.1.0", "runs": []}, {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "other"}}}]}])
+@pytest.mark.parametrize(
+    "content",
+    [
+        None,
+        "{not json",
+        {"version": "2.1.0", "runs": []},
+        {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "other"}}}]},
+    ],
+)
 def test_zizmor_missing_or_malformed_sarif_is_an_error_even_report_only(tmp_path, content):
     r = zizmor_result(tmp_path, content, report_only=["zizmor"])
     assert r["status"] == "error"
@@ -113,7 +123,15 @@ def test_pip_audit_skip_reason_is_unassessed_error(tmp_path):
 
 def test_pip_audit_ids_include_aliases(tmp_path):
     plan = selected(base_plan(), "pip-audit")
-    out = write(tmp_path, "pa.json", {"dependencies": [{"name": "jinja2", "version": "2.10", "vulns": [{"id": "PYSEC-2019-217", "aliases": ["GHSA-462w-v97r-4m45"]}]}]})
+    out = write(
+        tmp_path,
+        "pa.json",
+        {
+            "dependencies": [
+                {"name": "jinja2", "version": "2.10", "vulns": [{"id": "PYSEC-2019-217", "aliases": ["GHSA-462w-v97r-4m45"]}]}
+            ]
+        },
+    )
     r = sv.evaluate(plan, {"pip-audit": [{"target": "uv.lock", "rc": 1, "out": out}]}, str(tmp_path), {})["pip-audit"]
     assert r["ids"] == ["GHSA-462w-v97r-4m45", "PYSEC-2019-217"]
 
@@ -126,7 +144,9 @@ def test_govulncheck_counts_only_reachable_findings(tmp_path):
     ])  # fmt: skip
     plan = selected(base_plan(), "govulncheck")
     out = write(tmp_path, "gv.json", stream)
-    r = sv.evaluate(plan, {"govulncheck": [{"target": ".", "goos": "linux", "rc": 0, "out": out}]}, str(tmp_path), {})["govulncheck"]
+    r = sv.evaluate(plan, {"govulncheck": [{"target": ".", "goos": "linux", "rc": 0, "out": out}]}, str(tmp_path), {})[
+        "govulncheck"
+    ]
     assert (r["count"], r["ids"]) == (1, ["CVE-2021-38561", "GO-2021-0113"])
 
 
@@ -136,7 +156,9 @@ def test_bundler_audit_insecure_source_is_a_finding_not_an_error(tmp_path):
                          "advisory": {"id": "CVE-2022-30123", "cve": "2022-30123", "ghsa": "wq4h-7r42-5hrr"}}]}  # fmt: skip
     plan = selected(base_plan(), "bundler-audit")
     out = write(tmp_path, "ba.json", data)
-    r = sv.evaluate(plan, {"bundler-audit": [{"target": "Gemfile.lock", "rc": 1, "out": out}]}, str(tmp_path), {})["bundler-audit"]
+    r = sv.evaluate(plan, {"bundler-audit": [{"target": "Gemfile.lock", "rc": 1, "out": out}]}, str(tmp_path), {})[
+        "bundler-audit"
+    ]
     assert (r["status"], r["count"]) == ("ran", 2)
     assert "GHSA-wq4h-7r42-5hrr" in r["ids"] and "insecure-source" in r["ids"]
 

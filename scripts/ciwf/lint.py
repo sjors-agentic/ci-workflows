@@ -61,7 +61,13 @@ def plan_checks(cfg: dict, files: list[str]) -> list[dict]:
     if "rust" in langs:
         for d in top_level(files, "Cargo.toml"):
             checks.append({"name": "cargo-fmt", "cmd": ["cargo", "fmt", "--all", "--check"], "cwd": at(d)})
-            checks.append({"name": "clippy", "cmd": ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"], "cwd": at(d)})
+            checks.append(
+                {
+                    "name": "clippy",
+                    "cmd": ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"],
+                    "cwd": at(d),
+                }
+            )
     if "js" in langs:
         tsconfigs = sorted(p for p in files if os.path.basename(p) == "tsconfig.json")
         if not tsconfigs:
@@ -78,7 +84,9 @@ def plan_checks(cfg: dict, files: list[str]) -> list[dict]:
         ruff = f"ruff@{cfg['ruff_version']}"
         checks.append({"name": "ruff-check", "cmd": ["uvx", ruff, "check", "."], "cwd": root})
         checks.append({"name": "ruff-format", "cmd": ["uvx", ruff, "format", "--check", "."], "cwd": root})
-        if os.path.isfile(os.path.join(root, "pyrightconfig.json")) or "[tool.pyright]" in _read(os.path.join(root, "pyproject.toml")):
+        if os.path.isfile(os.path.join(root, "pyrightconfig.json")) or "[tool.pyright]" in _read(
+            os.path.join(root, "pyproject.toml")
+        ):
             if os.path.isfile(os.path.join(root, "uv.lock")):
                 checks.append({"name": "uv-sync", "cmd": ["uv", "sync", "--frozen"], "cwd": root})
             pyright = ["uv", "run", "--with", f"pyright[nodejs]=={cfg['pyright_version']}", "pyright"]
@@ -104,7 +112,9 @@ def recipe_listed(recipe: str, root: str) -> bool:
     try:
         out = subprocess.run(["just", "--summary"], cwd=root, capture_output=True, text=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):
-        gha.annotate("notice", f"recipe '{recipe}' requested but `just --summary` failed under '{root}'; using the built-in checks")
+        gha.annotate(
+            "notice", f"recipe '{recipe}' requested but `just --summary` failed under '{root}'; using the built-in checks"
+        )
         return False
     listed = recipe in out.split()
     if not listed:
@@ -159,7 +169,14 @@ def main() -> int:
             "results": json.dumps(results, separators=(",", ":")),
         }
     )
-    lines = [f"### lint: {verdict}", "", f"Root: `{root}`. Languages: `{json.dumps(cfg['languages'])}`.", "", "| Check | Status | Directory |", "|---|---|---|"]
+    lines = [
+        f"### lint: {verdict}",
+        "",
+        f"Root: `{root}`. Languages: `{json.dumps(cfg['languages'])}`.",
+        "",
+        "| Check | Status | Directory |",
+        "|---|---|---|",
+    ]
     lines += [f"| {k} | {v['status']} | `{v['cwd']}` |" for k, v in results.items()]
     gha.write_summary("\n".join(lines))
     print("\n".join(lines))

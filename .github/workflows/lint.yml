@@ -66,10 +66,15 @@ on:
 permissions: {}
 
 env:
+  # renovate: datasource=pypi depName=uv
   UV_VERSION: 0.13.16
+  # renovate: datasource=pypi depName=prek
   PREK_VERSION: 0.6.1
+  # renovate: datasource=crate depName=just
   JUST_VERSION: 1.59.0
+  # renovate: datasource=pypi depName=ruff
   RUFF_VERSION: 0.17.7
+  # renovate: datasource=pypi depName=pyright
   PYRIGHT_VERSION: 1.1.414
   GOLANGCI_LINT_VERSION: 2.16.0
   GOLANGCI_LINT_SHA256_X64: 9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758
@@ -500,8 +505,7 @@ jobs:
               chosen = (set(detected) if spec.auto else set()) | set(spec.forced)
               chosen -= set(spec.excluded)
               notices = [
-                  f"languages: '{name}' has no effect on this workflow; ignored"
-                  for name in sorted((spec.forced | spec.excluded) - used)
+                  f"languages: '{name}' has no effect on this workflow; ignored" for name in sorted((spec.forced | spec.excluded) - used)
               ]
               ordered = [lang for lang in ecosystems.LANGUAGES if lang in chosen and lang in used]
               return Resolution(languages=ordered, forced=set(spec.forced) & used, notices=notices)
@@ -622,7 +626,13 @@ jobs:
               if "rust" in langs:
                   for d in top_level(files, "Cargo.toml"):
                       checks.append({"name": "cargo-fmt", "cmd": ["cargo", "fmt", "--all", "--check"], "cwd": at(d)})
-                      checks.append({"name": "clippy", "cmd": ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"], "cwd": at(d)})
+                      checks.append(
+                          {
+                              "name": "clippy",
+                              "cmd": ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"],
+                              "cwd": at(d),
+                          }
+                      )
               if "js" in langs:
                   tsconfigs = sorted(p for p in files if os.path.basename(p) == "tsconfig.json")
                   if not tsconfigs:
@@ -639,7 +649,9 @@ jobs:
                   ruff = f"ruff@{cfg['ruff_version']}"
                   checks.append({"name": "ruff-check", "cmd": ["uvx", ruff, "check", "."], "cwd": root})
                   checks.append({"name": "ruff-format", "cmd": ["uvx", ruff, "format", "--check", "."], "cwd": root})
-                  if os.path.isfile(os.path.join(root, "pyrightconfig.json")) or "[tool.pyright]" in _read(os.path.join(root, "pyproject.toml")):
+                  if os.path.isfile(os.path.join(root, "pyrightconfig.json")) or "[tool.pyright]" in _read(
+                      os.path.join(root, "pyproject.toml")
+                  ):
                       if os.path.isfile(os.path.join(root, "uv.lock")):
                           checks.append({"name": "uv-sync", "cmd": ["uv", "sync", "--frozen"], "cwd": root})
                       pyright = ["uv", "run", "--with", f"pyright[nodejs]=={cfg['pyright_version']}", "pyright"]
@@ -665,7 +677,9 @@ jobs:
               try:
                   out = subprocess.run(["just", "--summary"], cwd=root, capture_output=True, text=True, check=True).stdout
               except (OSError, subprocess.CalledProcessError):
-                  gha.annotate("notice", f"recipe '{recipe}' requested but `just --summary` failed under '{root}'; using the built-in checks")
+                  gha.annotate(
+                      "notice", f"recipe '{recipe}' requested but `just --summary` failed under '{root}'; using the built-in checks"
+                  )
                   return False
               listed = recipe in out.split()
               if not listed:
@@ -720,7 +734,14 @@ jobs:
                       "results": json.dumps(results, separators=(",", ":")),
                   }
               )
-              lines = [f"### lint: {verdict}", "", f"Root: `{root}`. Languages: `{json.dumps(cfg['languages'])}`.", "", "| Check | Status | Directory |", "|---|---|---|"]
+              lines = [
+                  f"### lint: {verdict}",
+                  "",
+                  f"Root: `{root}`. Languages: `{json.dumps(cfg['languages'])}`.",
+                  "",
+                  "| Check | Status | Directory |",
+                  "|---|---|---|",
+              ]
               lines += [f"| {k} | {v['status']} | `{v['cwd']}` |" for k, v in results.items()]
               gha.write_summary("\n".join(lines))
               print("\n".join(lines))

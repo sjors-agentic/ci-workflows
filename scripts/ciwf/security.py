@@ -205,9 +205,13 @@ def main() -> int:
     lines = [f"### security: {outcome}", "", f"Root: `{cfg['root']}`. Languages: `{json.dumps(cfg['languages'])}`.", "",
              "| Check | Status | Findings | Note |", "|---|---|---|---|"]  # fmt: skip
     for n, r in results.items():
-        lines.append(f"| {n} | {r['status']} | {r['count'] if r['status'] == 'ran' else ''} | {r['reason']}{' (report-only)' if r['report_only'] else ''} |")
+        lines.append(
+            f"| {n} | {r['status']} | {r['count'] if r['status'] == 'ran' else ''} | {r['reason']}{' (report-only)' if r['report_only'] else ''} |"
+        )
     lines.append("")
-    lines.append(f"SARIF: {len(sarif_files)} file(s) in the `sarif-security` artifact." if sarif_files else "SARIF: none written.")
+    lines.append(
+        f"SARIF: {len(sarif_files)} file(s) in the `sarif-security` artifact." if sarif_files else "SARIF: none written."
+    )
     gha.write_summary("\n".join(lines))
     print("\n".join(lines))
     if outcome in ("fail", "error"):

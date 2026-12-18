@@ -1,7 +1,7 @@
 """Render docs/supply-chain-paths.yml, the caller's `on.pull_request.paths`, from ciwf/ecosystems.py.
 
-    python3 scripts/gen_paths.py          # rewrite
-    python3 scripts/gen_paths.py --check  # fail on drift
+python3 scripts/gen_paths.py          # rewrite
+python3 scripts/gen_paths.py --check  # fail on drift
 """
 
 from __future__ import annotations
