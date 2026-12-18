@@ -5,13 +5,14 @@
 # release-please.yml: open the release PR and create releases with release-please
 # (docs/release-please.md).
 #
-# token-mode app: the job declares `permissions: {}` and mints an App installation token inside
-# the job. The token is never an output. token-mode github-token: the job declares
-# contents: write and pull-requests: write, so only those callers grant them. These are two jobs
-# selected by `if`, because GitHub validates a called job's grant even when it is skipped.
+# One job that declares contents: write and pull-requests: write. With a non-empty app-client-id
+# it mints a GitHub App installation token inside the job (actions/create-github-app-token), so CI
+# runs on the release PR; otherwise it uses GITHUB_TOKEN, and a release PR opened with it does not
+# trigger CI. The token is never an output. bot-login sets the git identity for the App's bot
+# and exposes it as committer-name and committer-email for the caller's later jobs.
 #
 # Publication (crates, npm, attestations) stays in the caller's own job and environment: check
-# out `tag_name` there. A release PR opened with GITHUB_TOKEN does not trigger CI.
+# out `tag_name` there.
 name: release-please
 
 on:
@@ -29,12 +30,12 @@ on:
         description: Branch the release PR targets. Empty means the repository default branch.
         type: string
         default: ""
-      token-mode:
-        description: "app: mint a GitHub App token (CI runs on the release PR). github-token: use GITHUB_TOKEN (the caller grants contents and pull-requests write)."
-        type: string
-        default: app
       app-client-id:
-        description: Client ID of the release App (token-mode app).
+        description: Client ID of the release App. Non-empty mints an App token (pass vars.RELEASE_APP_CLIENT_ID); empty uses GITHUB_TOKEN.
+        type: string
+        default: ""
+      bot-login:
+        description: "Login of the App's bot user, such as my-release-app[bot] (pass vars.RELEASE_APP_BOT_LOGIN). Sets git user.name and user.email (<id>+<login>@users.noreply.github.com). Empty keeps the runner's identity."
         type: string
         default: ""
       skip-github-release:
@@ -46,7 +47,7 @@ on:
         type: boolean
         default: false
       dry-run:
-        description: Validate token-mode, the config and the manifest; mint no token and run no action.
+        description: Validate the inputs, the config and the manifest, and resolve bot-login; mint no token and run no action.
         type: boolean
         default: false
       timeout-minutes:
@@ -55,69 +56,49 @@ on:
         default: 10
     secrets:
       app-private-key:
-        description: Private key of the release App. Required for token-mode app.
+        description: Private key of the release App. Required when app-client-id is set.
         required: false
     outputs:
       releases_created:
         description: "'true' when any release was created."
-        value: ${{ jobs.app.outputs.releases_created || jobs.github-token.outputs.releases_created }}
+        value: ${{ jobs.release.outputs.releases_created }}
       release_created:
         description: "'true' when the root component was released."
-        value: ${{ jobs.app.outputs.release_created || jobs.github-token.outputs.release_created }}
+        value: ${{ jobs.release.outputs.release_created }}
       paths_released:
         description: JSON array of the released paths.
-        value: ${{ jobs.app.outputs.paths_released || jobs.github-token.outputs.paths_released }}
+        value: ${{ jobs.release.outputs.paths_released }}
       tag_name:
         description: Tag of the root release.
-        value: ${{ jobs.app.outputs.tag_name || jobs.github-token.outputs.tag_name }}
+        value: ${{ jobs.release.outputs.tag_name }}
       version:
         description: Version of the root release.
-        value: ${{ jobs.app.outputs.version || jobs.github-token.outputs.version }}
+        value: ${{ jobs.release.outputs.version }}
       body:
         description: Release notes of the root release.
-        value: ${{ jobs.app.outputs.body || jobs.github-token.outputs.body }}
+        value: ${{ jobs.release.outputs.body }}
       pr:
         description: JSON of the release PR, when one was opened or updated.
-        value: ${{ jobs.app.outputs.pr || jobs.github-token.outputs.pr }}
+        value: ${{ jobs.release.outputs.pr }}
       outputs-json:
         description: Every release-please output as JSON, including per-path keys such as `packages/server--release_created`.
-        value: ${{ jobs.app.outputs.outputs-json || jobs.github-token.outputs.outputs-json }}
+        value: ${{ jobs.release.outputs.outputs-json }}
+      committer-name:
+        description: git user.name from bot-login (the login itself); empty without bot-login.
+        value: ${{ jobs.release.outputs.committer-name }}
+      committer-email:
+        description: git user.email from bot-login (<id>+<login>@users.noreply.github.com); empty without bot-login.
+        value: ${{ jobs.release.outputs.committer-email }}
 
 permissions: {}
 
 jobs:
-  validate:
-    if: ${{ inputs.dry-run }}
+  release:
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
-    permissions: {}
-    steps:
-      # A dry run in a private repository needs the caller to grant contents: read.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Validate inputs, config and manifest
-        env:
-          MODE: ${{ inputs.token-mode }}
-          CLIENT_ID: ${{ inputs.app-client-id }}
-          CONFIG: ${{ inputs.config-file }}
-          MANIFEST: ${{ inputs.manifest-file }}
-        run: |
-          set -euo pipefail
-          case "$MODE" in
-            app) [ -n "$CLIENT_ID" ] || { echo "::error::token-mode app needs app-client-id"; exit 1; } ;;
-            github-token) ;;
-            *) echo "::error::token-mode must be app or github-token, not '$MODE'"; exit 1 ;;
-          esac
-          jq -e 'type == "object" and (.packages | type == "object")' "$CONFIG" >/dev/null || { echo "::error::$CONFIG is not a release-please config with a packages map"; exit 1; }
-          jq -e 'type == "object"' "$MANIFEST" >/dev/null || { echo "::error::$MANIFEST is not a JSON object"; exit 1; }
-          echo "release-please inputs are valid ($MODE mode); no token minted, no action run"
-
-  app:
-    if: ${{ !inputs.dry-run && inputs.token-mode == 'app' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
-    permissions: {}
+    permissions:
+      contents: write # tags and releases (GITHUB_TOKEN mode)
+      pull-requests: write # the release PR (GITHUB_TOKEN mode)
     outputs:
       releases_created: ${{ steps.rp.outputs.releases_created }}
       release_created: ${{ steps.rp.outputs.release_created }}
@@ -127,9 +108,63 @@ jobs:
       body: ${{ steps.rp.outputs.body }}
       pr: ${{ steps.rp.outputs.pr }}
       outputs-json: ${{ toJSON(steps.rp.outputs) }}
+      committer-name: ${{ steps.committer.outputs.name }}
+      committer-email: ${{ steps.committer.outputs.email }}
     steps:
+      - name: Validate inputs
+        env:
+          CLIENT_ID: ${{ inputs.app-client-id }}
+          HAS_KEY: ${{ secrets.app-private-key != '' }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          BOT_LOGIN: ${{ inputs.bot-login }}
+        run: |
+          set -euo pipefail
+          if [ -n "$CLIENT_ID" ] && [ "$HAS_KEY" != true ] && [ "$DRY_RUN" != true ]; then
+            echo "::error::app-client-id is set but the app-private-key secret is empty; pass secrets.RELEASE_APP_PRIVATE_KEY, or leave app-client-id empty to use GITHUB_TOKEN"
+            exit 1
+          fi
+          if [ -n "$BOT_LOGIN" ] && ! [[ "$BOT_LOGIN" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]]; then
+            echo "::error::bot-login '$BOT_LOGIN' is not a GitHub login such as my-release-app[bot]"
+            exit 1
+          fi
+          echo "token: $([ -n "$CLIENT_ID" ] && echo "GitHub App $CLIENT_ID" || echo GITHUB_TOKEN)"
+
+      # A dry run in a private repository needs the caller to grant contents: read.
+      - if: ${{ inputs.dry-run }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate the config and manifest
+        if: ${{ inputs.dry-run }}
+        env:
+          CONFIG: ${{ inputs.config-file }}
+          MANIFEST: ${{ inputs.manifest-file }}
+        run: |
+          set -euo pipefail
+          jq -e 'type == "object" and (.packages | type == "object")' "$CONFIG" >/dev/null || { echo "::error::$CONFIG is not a release-please config with a packages map"; exit 1; }
+          jq -e 'type == "object"' "$MANIFEST" >/dev/null || { echo "::error::$MANIFEST is not a JSON object"; exit 1; }
+          echo "release-please config and manifest are valid; dry run: no token minted, no action run"
+
+      - name: Resolve the committer identity
+        id: committer
+        if: ${{ inputs.bot-login != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOT_LOGIN: ${{ inputs.bot-login }}
+        run: |
+          set -euo pipefail
+          path="users/${BOT_LOGIN//[/%5B}"; path="${path//]/%5D}"
+          id=$(gh api "$path" --jq .id)
+          case "$id" in ''|*[!0-9]*) echo "::error::GET /$path returned no numeric id"; exit 1 ;; esac
+          email="${id}+${BOT_LOGIN}@users.noreply.github.com"
+          git config --global user.name "$BOT_LOGIN"
+          git config --global user.email "$email"
+          { echo "name=$BOT_LOGIN"; echo "email=$email"; } >> "$GITHUB_OUTPUT"
+          echo "committer: $BOT_LOGIN <$email>"
+
       - name: Mint the App token
         id: token
+        if: ${{ !inputs.dry-run && inputs.app-client-id != '' }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ inputs.app-client-id }}
@@ -137,37 +172,12 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
           permission-issues: write
-      - id: rp
-        uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
-        with:
-          token: ${{ steps.token.outputs.token }}
-          config-file: ${{ inputs.config-file }}
-          manifest-file: ${{ inputs.manifest-file }}
-          target-branch: ${{ inputs.target-branch }}
-          skip-github-release: ${{ inputs.skip-github-release }}
-          skip-github-pull-request: ${{ inputs.skip-github-pull-request }}
 
-  github-token:
-    if: ${{ !inputs.dry-run && inputs.token-mode == 'github-token' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
-    permissions:
-      contents: write # tags and releases
-      pull-requests: write # the release PR
-    outputs:
-      releases_created: ${{ steps.rp.outputs.releases_created }}
-      release_created: ${{ steps.rp.outputs.release_created }}
-      paths_released: ${{ steps.rp.outputs.paths_released }}
-      tag_name: ${{ steps.rp.outputs.tag_name }}
-      version: ${{ steps.rp.outputs.version }}
-      body: ${{ steps.rp.outputs.body }}
-      pr: ${{ steps.rp.outputs.pr }}
-      outputs-json: ${{ toJSON(steps.rp.outputs) }}
-    steps:
       - id: rp
+        if: ${{ !inputs.dry-run }}
         uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
         with:
-          token: ${{ github.token }}
+          token: ${{ steps.token.outputs.token || github.token }}
           config-file: ${{ inputs.config-file }}
           manifest-file: ${{ inputs.manifest-file }}
           target-branch: ${{ inputs.target-branch }}

@@ -19,7 +19,7 @@ against intentionally broken fixtures first (`self-test.yml`).
 | `lint.yml` | prek, then a just recipe or built-in checks per language | any | `contents: read` | none | [doc](docs/lint.md) |
 | `select-runner.yml` | pool runner, or a hosted or Blacksmith fallback | any | none | `app-private-key` (optional) | [doc](docs/select-runner.md) |
 | `pr-title.yml` | Conventional Commits title check | pull_request, merge_group | none | none | [doc](docs/pr-title.md) |
-| `release-please.yml` | release PR and releases | push | none (`app`) or `contents, pull-requests: write` | `app-private-key` (`app`) | [doc](docs/release-please.md) |
+| `release-please.yml` | release PR and releases | push | `contents, pull-requests: write` | `app-private-key` (with `app-client-id`) | [doc](docs/release-please.md) |
 | `pages-deploy.yml` | deploy a Pages artifact in the same repository | push | `pages: write, id-token: write` | none | [doc](docs/pages-deploy.md) |
 | `docs-publish.yml` | build a site and push it to another repository | push, pull_request (build only) | `contents: read` | `deploy-key` or `app-private-key` | [doc](docs/docs-publish.md) |
 
@@ -150,9 +150,8 @@ Append `#vX.Y.Z` to a preset to pin it.
 ## Versioning
 
 Releases are `vX.Y.Z` tags. `v1` follows the latest `v1.Y.Z`. The rules for breaking changes,
-new checks and deprecations are in [docs/README.md](docs/README.md). A release PR opened with
-`GITHUB_TOKEN` does not trigger CI. A maintainer runs
-`gh workflow run self-test.yml --ref release-please--branches--main` on it before merging.
+new checks and deprecations are in [docs/README.md](docs/README.md). This repository releases
+through the release App, so its release PRs run self-test like any other PR.
 
 ## Private repositories on GitHub Free
 

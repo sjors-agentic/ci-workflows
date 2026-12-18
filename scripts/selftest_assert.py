@@ -79,7 +79,14 @@ EXPECT: dict[str, dict[str, dict]] = {
     },
     "pr-title": {"pr-title-accepted": {"verdict": "pass"}, "pr-title-rejected": {"verdict": "fail"}},
     "docs": {"docs": {"published": ""}},
-    "smoke": {"smoke-release-please": {}, "smoke-pages-deploy": {}},
+    "smoke": {
+        "release-please-github-token": {"committer-name": "", "committer-email": ""},
+        "release-please-app": {
+            "committer-name": "github-actions[bot]",
+            "committer-email": "41898282+github-actions[bot]@users.noreply.github.com",
+        },
+        "smoke-pages-deploy": {},
+    },
 }
 
 

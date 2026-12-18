@@ -1,14 +1,61 @@
 # release-please.yml
 
-Opens the release PR and creates releases. Choose a token mode:
+Opens the release PR and creates releases. It runs one job that declares `contents: write` and
+`pull-requests: write`, so the caller grants both.
 
-- `app` (default): the job declares `permissions: {}` and mints an App token inside the job.
-  CI then runs on the release PR. The token is never an output.
-- `github-token`: the job declares `contents: write` and `pull-requests: write`, so the caller
-  grants both. A release PR opened with `GITHUB_TOKEN` does not trigger CI.
+```yaml
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+name: release
+on:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  release:
+    uses: srobroek/ci-workflows/.github/workflows/release-please.yml@<sha> # vX.Y.Z
+    permissions:
+      contents: write
+      pull-requests: write
+    with:
+      app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+      bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+    secrets:
+      app-private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+```
 
-`outputs-json` holds every output, including per-path keys such as
-`packages/server--release_created`.
+## Token
+
+- **`app-client-id` set:** the job mints a GitHub App installation token with
+  `actions/create-github-app-token` and runs release-please with it. A release PR opened by the
+  App triggers CI like any other PR. The token is never an output. The secret
+  `app-private-key` is required.
+- **`app-client-id` empty:** the job uses `GITHUB_TOKEN`. A release PR opened with it does not
+  trigger CI, so a maintainer has to start CI on that PR by hand.
+
+Because the caller passes the variable, a repository switches to the App by setting
+`RELEASE_APP_CLIENT_ID`, `RELEASE_APP_BOT_LOGIN` and the `RELEASE_APP_PRIVATE_KEY` secret. It
+needs no workflow change.
+
+## Committer identity
+
+`bot-login` names the App's bot user, for example `my-release-app[bot]`. The job reads its
+numeric id from `GET /users/<login>` and sets git `user.name` to the login and `user.email` to
+`<id>+<login>@users.noreply.github.com`. It exposes both as the `committer-name` and
+`committer-email` outputs, so a later job in the caller (a tag move, a changelog push) commits as
+the same bot. Without `bot-login` the outputs are empty.
+
+## Private repositories on GitHub Free
+
+Organization variables and secrets reach private repositories only on paid plans. A private
+repository on GitHub Free needs repository-level copies of `RELEASE_APP_CLIENT_ID`,
+`RELEASE_APP_BOT_LOGIN` and `RELEASE_APP_PRIVATE_KEY`. Without them `app-client-id` arrives
+empty and the job falls back to `GITHUB_TOKEN`.
+
+## Outputs
+
+`outputs-json` holds every release-please output, including per-path keys such as
+`packages/server--release_created`. `dry-run: true` validates the inputs, the config and the
+manifest and resolves `bot-login`, but mints no token and runs no release-please.
 
 ## Which callers switch
 
@@ -30,11 +77,11 @@ Opens the release PR and creates releases. Choose a token mode:
 | `config-file` | string | `release-please-config.json` | release-please config, relative to the repository root. |
 | `manifest-file` | string | `.release-please-manifest.json` | release-please manifest, relative to the repository root. |
 | `target-branch` | string | `""` | Branch the release PR targets. Empty means the repository default branch. |
-| `token-mode` | string | `app` | app: mint a GitHub App token (CI runs on the release PR). github-token: use GITHUB_TOKEN (the caller grants contents and pull-requests write). |
-| `app-client-id` | string | `""` | Client ID of the release App (token-mode app). |
+| `app-client-id` | string | `""` | Client ID of the release App. Non-empty mints an App token (pass vars.RELEASE_APP_CLIENT_ID); empty uses GITHUB_TOKEN. |
+| `bot-login` | string | `""` | Login of the App's bot user, such as my-release-app[bot] (pass vars.RELEASE_APP_BOT_LOGIN). Sets git user.name and user.email (<id>+<login>@users.noreply.github.com). Empty keeps the runner's identity. |
 | `skip-github-release` | boolean | `false` | Do not create GitHub releases. |
 | `skip-github-pull-request` | boolean | `false` | Do not open or update the release PR. |
-| `dry-run` | boolean | `false` | Validate token-mode, the config and the manifest; mint no token and run no action. |
+| `dry-run` | boolean | `false` | Validate the inputs, the config and the manifest, and resolve bot-login; mint no token and run no action. |
 | `timeout-minutes` | number | `10` | Job timeout. |
 
 #### Outputs
@@ -49,11 +96,13 @@ Opens the release PR and creates releases. Choose a token mode:
 | `body` | Release notes of the root release. |
 | `pr` | JSON of the release PR, when one was opened or updated. |
 | `outputs-json` | Every release-please output as JSON, including per-path keys such as `packages/server--release_created`. |
+| `committer-name` | git user.name from bot-login (the login itself); empty without bot-login. |
+| `committer-email` | git user.email from bot-login (<id>+<login>@users.noreply.github.com); empty without bot-login. |
 
 #### Secrets
 
 | Secret | Required | Description |
 |---|---|---|
-| `app-private-key` | no | Private key of the release App. Required for token-mode app. |
+| `app-private-key` | no | Private key of the release App. Required when app-client-id is set. |
 
 <!-- interface:end -->

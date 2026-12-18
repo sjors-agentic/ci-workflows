@@ -434,12 +434,19 @@ jobs:
       publish-from: srobroek/ci-workflows
       publish-ref: self-test-never-publishes
 
-  smoke-release-please:
+  # Dry runs: validate the inputs and config, resolve bot-login; no token, no release-please run.
+  release-please-github-token:
     uses: ./.github/workflows/release-please.yml # zizmor: ignore[self-repository]
-    permissions: {contents: read}
+    permissions: {contents: write, pull-requests: write}
     with:
-      token-mode: app
+      dry-run: true
+
+  release-please-app:
+    uses: ./.github/workflows/release-please.yml # zizmor: ignore[self-repository]
+    permissions: {contents: write, pull-requests: write}
+    with:
       app-client-id: Iv-self-test
+      bot-login: github-actions[bot]
       dry-run: true
 
   smoke-pages-deploy:
@@ -619,7 +626,7 @@ jobs:
         run: python3 scripts/selftest_assert.py docs
 
   assert-smoke:
-    needs: [smoke-release-please, smoke-pages-deploy]
+    needs: [release-please-github-token, release-please-app, smoke-pages-deploy]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

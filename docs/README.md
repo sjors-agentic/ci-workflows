@@ -43,6 +43,5 @@ major. Only the latest major gets fixes. The previous major gets security fixes 
 
 `self-test.yml` calls every workflow against `fixtures/` and checks the outputs with
 `scripts/selftest_assert.py`. CodeQL and Scorecard run only on the weekly schedule and on a
-manual dispatch. A release PR opened by release-please with `GITHUB_TOKEN` does not trigger CI.
-Before merging one, a maintainer runs
-`gh workflow run self-test.yml --ref release-please--branches--main` and waits for it to pass.
+manual dispatch. release-please runs as the release App, so its release PR triggers self-test
+like any other PR.
