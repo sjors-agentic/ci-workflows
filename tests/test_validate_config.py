@@ -1,5 +1,6 @@
 import json
 import shutil
+import subprocess
 
 import pytest
 from ciwf import validate_config
@@ -95,7 +96,14 @@ def test_verdict_ignores_off_and_empty_never_passes():
     assert validate_config.verdict({"a": {"status": "pass"}, "b": {"status": "fail"}}) == "fail"
 
 
-@pytest.mark.skipif(shutil.which("jsonschema") is None, reason="needs Sourcemeta jsonschema")
+def sourcemeta() -> bool:
+    """Sourcemeta's CLI has a `version` command; the Python jsonschema CLI of the same name does not."""
+    if shutil.which("jsonschema") is None:
+        return False
+    return subprocess.run(["jsonschema", "version"], check=False, capture_output=True).returncode == 0
+
+
+@pytest.mark.skipif(not sourcemeta(), reason="needs Sourcemeta jsonschema")
 def test_vendored_workflow_schema_reads_yaml_1_2(tmp_path):
     """`on:` stays a string key (YAML 1.2), so a workflow whose only trigger is `on: push` passes."""
     wf = tmp_path / "a.yml"

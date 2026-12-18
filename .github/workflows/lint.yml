@@ -1342,6 +1342,7 @@ jobs:
           CIWF_TYPECHECK_REQUIRED: ${{ inputs.typecheck-required }}
         run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.typecheck merge
 
+      # toJSON keeps an absent switch (null) apart from false: `null != false` is false in expressions.
       - name: config
         id: config
         if: ${{ !cancelled() && steps.parts.outputs.config == 'true' }}
@@ -1351,10 +1352,10 @@ jobs:
           extra: ${{ fromJSON(inputs.config).extra && toJSON(fromJSON(inputs.config).extra) || '[]' }}
           exclude: ${{ fromJSON(inputs.config).exclude || 'archive/**,**/fixtures/**,**/node_modules/**' }}
           yamllint-config: ${{ fromJSON(inputs.config).yamllint-config || 'auto' }}
-          yamllint: ${{ fromJSON(inputs.config).yamllint != false }}
-          schemastore: ${{ fromJSON(inputs.config).schemastore != false }}
-          taplo: ${{ fromJSON(inputs.config).taplo != false }}
-          cargo-target-dir: ${{ fromJSON(inputs.config).cargo-target-dir != false }}
+          yamllint: ${{ toJSON(fromJSON(inputs.config).yamllint) != 'false' }}
+          schemastore: ${{ toJSON(fromJSON(inputs.config).schemastore) != 'false' }}
+          taplo: ${{ toJSON(fromJSON(inputs.config).taplo) != 'false' }}
+          cargo-target-dir: ${{ toJSON(fromJSON(inputs.config).cargo-target-dir) != 'false' }}
           enforce: "false"
 
       - name: Verdict
