@@ -15,7 +15,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 
-from ciwf import gha
+from ciwf import gha, languages
 from ciwf.gha import CiwfError, run, slug
 from ciwf.results import read_zizmor_sarif
 
@@ -47,6 +47,35 @@ def cargo_metadata(manifest: str) -> dict:
     return json.loads(out)
 
 
+def _repo_path(uri: str, cwd: str) -> str:
+    path = uri.removeprefix("file://")
+    return os.path.relpath(path, cwd) if os.path.isabs(path) else os.path.normpath(path)
+
+
+def drop_excluded_results(sarif_path: str, excludes: list[str], cwd: str) -> int:
+    """Remove SARIF results whose every location is under exclude-paths; return how many went."""
+    if not excludes:
+        return 0
+    with open(sarif_path, encoding="utf-8") as f:
+        data = json.load(f)
+    dropped = 0
+    for run_ in data.get("runs") or []:
+        kept = []
+        for r in run_.get("results") or []:
+            uris = [
+                loc.get("physicalLocation", {}).get("artifactLocation", {}).get("uri", "") for loc in r.get("locations") or []
+            ]
+            paths = [_repo_path(u, cwd) for u in uris if u]
+            if paths and all(languages.is_excluded(p, excludes) for p in paths):
+                dropped += 1
+            else:
+                kept.append(r)
+        run_["results"] = kept
+    with open(sarif_path, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    return dropped
+
+
 class Runner:
     def __init__(self, plan: dict, out_dir: str, sarif_dir: str):
         self.plan, self.out, self.sarif_dir = plan, out_dir, sarif_dir
@@ -74,6 +103,9 @@ class Runner:
         sarif = self.sarif("osv-scanner", root)
         if sarif and rc in (0, 1):
             run(args + ["--format", "sarif", "--output-file", sarif, root])
+            # The verdict drops findings under exclude-paths; the uploaded alerts must match it.
+            if os.path.isfile(sarif):
+                drop_excluded_results(sarif, self.plan["excludes"], os.getcwd())
         return [{"target": root, "rc": rc, "out": out}]
 
     def cargo_deny(self) -> list[dict]:

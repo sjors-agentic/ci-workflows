@@ -149,10 +149,17 @@ def _dependency_review(result: dict, dr: dict) -> None:
         vulns = json.loads(dr.get("vulns") or "[]")
     except json.JSONDecodeError:
         vulns = []
-    vulns = vulns if isinstance(vulns, list) else []
-    ids = sorted({v.get("advisory_ghsa_id", "") for v in vulns if isinstance(v, dict)} - {""})
-    if dr.get("outcome") == "success" or vulns:
-        result.update(status="ran", count=len(vulns), ids=ids)
+    changes = vulns if isinstance(vulns, list) else []
+    # `vulnerable-changes` lists changed packages, each with its advisories under `vulnerabilities`.
+    advisories: list[dict] = []
+    for c in changes:
+        if not isinstance(c, dict):
+            continue
+        nested = c.get("vulnerabilities")
+        advisories += [a for a in (nested if isinstance(nested, list) else [c]) if isinstance(a, dict)]
+    ids = sorted({a.get("advisory_ghsa_id", "") for a in advisories} - {""})
+    if dr.get("outcome") == "success" or changes:
+        result.update(status="ran", count=len(advisories), ids=ids)
     else:
         result.update(
             status="error",

@@ -235,3 +235,9 @@ def test_pr_changes_without_a_merge_commit_is_none(git_repo):
     git_repo.write("a", "x")
     git_repo.commit()
     assert supply_plan.pr_changes() is None
+
+
+def test_a_pinned_requirements_directory_alone_is_python_and_audited():
+    p = plan({"requirements/prod.txt": "requests==2.31.0\n"})
+    assert p["languages"] == ["python"]
+    assert p["auditors"]["pip-audit"]["targets"] == [{"kind": "requirements", "path": "requirements/prod.txt"}]

@@ -22,6 +22,7 @@ DETECT = {
     "python": (
         "**/pyproject.toml",
         "**/requirements*.txt",
+        "**/requirements/*.txt",
         "**/uv.lock",
         "**/pylock*.toml",
         "**/poetry.lock",

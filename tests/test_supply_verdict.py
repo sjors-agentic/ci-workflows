@@ -208,6 +208,17 @@ def test_dependency_review_outcomes(tmp_path, dr, status, count):
     assert (r["status"], r["count"]) == (status, count)
 
 
+def test_dependency_review_reads_advisories_nested_under_each_change(tmp_path):
+    change = {
+        "name": "lodash",
+        "version": "4.17.20",
+        "vulnerabilities": [{"advisory_ghsa_id": "GHSA-aaaa"}, {"advisory_ghsa_id": "GHSA-bbbb"}],
+    }
+    dr = {"outcome": "failure", "vulns": json.dumps([change])}
+    r = sv.evaluate(selected(base_plan(), "dependency-review"), {}, str(tmp_path), dr)["dependency-review"]
+    assert (r["status"], r["count"], r["ids"]) == ("ran", 2, ["GHSA-aaaa", "GHSA-bbbb"])
+
+
 def res(status="ran", count=0, report_only=False):
     return {"status": status, "count": count, "report_only": report_only}
 
@@ -266,3 +277,31 @@ def test_enforce_false_reports_without_failing(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert sv.main() == 0
     assert "verdict=fail" in (tmp_path / "gh_out").read_text()
+
+
+def test_osv_sarif_drops_results_under_exclude_paths(tmp_path):
+    from ciwf import supply_run
+
+    def result(uri):
+        return {"ruleId": "X", "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}]}
+
+    sarif = tmp_path / "osv.sarif"
+    sarif.write_text(
+        json.dumps(
+            {
+                "version": "2.1.0",
+                "runs": [
+                    {
+                        "results": [
+                            result(f"file://{tmp_path}/fixtures/a/package-lock.json"),
+                            result("fixtures/b/uv.lock"),
+                            result(f"file://{tmp_path}/app/package-lock.json"),
+                        ]
+                    }
+                ],
+            }
+        )
+    )
+    assert supply_run.drop_excluded_results(str(sarif), ["fixtures/**"], str(tmp_path)) == 2
+    [kept] = json.loads(sarif.read_text())["runs"][0]["results"]
+    assert kept["locations"][0]["physicalLocation"]["artifactLocation"]["uri"].endswith("/app/package-lock.json")

@@ -4,15 +4,17 @@
 commit on top of a base commit, and runs the ciwf planner and verdict as supply-chain.yml does on a
 merge_group event (CIWF_EVENT=merge_group, CIWF_MERGE_GROUP_BASE=<base>). Two cases:
 
-- the head changes only README.md: the plan is a no-op and the verdict is `skipped`, exit 0;
-- the head changes Cargo.lock: osv-scanner and cargo-deny run, the other auditors stay skipped.
+- the head changes only README.md: the plan is a no-op, the verdict is `skipped` with exit 0,
+  and the summary carries the no-op line;
+- the head changes Cargo.lock: the plan selects osv-scanner and cargo-deny and skips the other
+  auditors. The auditors themselves are proven by the supply-* fixture cases and, in the merge
+  queue, by supply-merge-group-live, so this case checks the plan only.
 
 embed.py --check keeps the embedded copies in the workflows identical to scripts/ciwf.
 """
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
@@ -22,6 +24,11 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 FIXTURE = REPO / "fixtures" / "supply" / "rust" / "clean"
+sys.path.insert(0, str(REPO / "scripts"))
+
+from ciwf.supply_plan import AUDITORS, MERGE_GROUP_NOOP
+
+NOOP_LINE = MERGE_GROUP_NOOP
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -37,7 +44,7 @@ def outputs(path: Path) -> dict[str, str]:
     return out
 
 
-def run_case(name: str, change: str) -> tuple[dict, dict, int]:
+def run_case(name: str, change: str, *, verdict: bool) -> tuple[dict, dict, int, str]:
     work = Path(tempfile.mkdtemp(prefix=f"ciwf-mg-{name}-"))
     try:
         shutil.copytree(FIXTURE, work, dirs_exist_ok=True)
@@ -66,28 +73,31 @@ def run_case(name: str, change: str) -> tuple[dict, dict, int]:
         }
         subprocess.run([sys.executable, "-m", "ciwf.supply_plan"], cwd=work, env=env, check=True)
         plan_out = outputs(work / ".plan-out")
+        if not verdict:
+            return plan_out, {}, 0, ""
         env["GITHUB_OUTPUT"] = str(work / ".verdict-out")
         rc = subprocess.run([sys.executable, "-m", "ciwf.supply_verdict"], cwd=work, env=env, check=False).returncode
-        return plan_out, outputs(work / ".verdict-out"), rc
+        summary = (work / ".summary").read_text(encoding="utf-8") if (work / ".summary").is_file() else ""
+        return plan_out, outputs(work / ".verdict-out"), rc, summary
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
 def main() -> int:
     errors = []
-    plan, verdict, rc = run_case("noop", "README.md")
+    plan, verdict, rc, summary = run_case("noop", "README.md", verdict=True)
     if not (verdict.get("verdict") == "skipped" and rc == 0 and verdict.get("mode") == "no-op"):
         errors.append(f"README-only merge group: verdict {verdict.get('verdict')!r} mode {verdict.get('mode')!r} rc {rc}")
-    if any(plan.get(f"run-{a}") != "false" for a in ("osv-scanner", "cargo-deny", "zizmor")):
+    if NOOP_LINE not in summary:
+        errors.append(f"README-only merge group: summary lacks the no-op line: {summary!r}")
+    if any(plan.get(f"run-{a}") != "false" for a in AUDITORS):
         errors.append(f"README-only merge group ran an auditor: {plan}")
 
-    plan, verdict, _ = run_case("lockfile", "Cargo.lock")
-    want = {"run-osv-scanner": "true", "run-cargo-deny": "true", "run-govulncheck": "false", "run-zizmor": "false"}
+    plan, _, _, _ = run_case("lockfile", "Cargo.lock", verdict=False)
+    want = {f"run-{a}": str(a in ("osv-scanner", "cargo-deny")).lower() for a in AUDITORS}
     got = {k: plan.get(k) for k in want}
-    if got != want or verdict.get("mode") != "diff":
-        errors.append(f"Cargo.lock merge group: plan {got} mode {verdict.get('mode')!r}, expected {want} and diff")
-    results = json.loads(verdict.get("results") or "{}")
-    print(json.dumps({k: (v["status"], v["reason"]) for k, v in results.items()}, indent=1))
+    if got != want:
+        errors.append(f"Cargo.lock merge group: plan {got}, expected {want}")
     for e in errors:
         print(f"::error title=supply-merge-group::{e}")
     print("merge_group planning: ok" if not errors else "merge_group planning: FAIL")

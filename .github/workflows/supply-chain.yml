@@ -135,6 +135,9 @@ env:
   # pip-audit's own dependencies resolve as of this date; bump it with PIP_AUDIT_VERSION.
   UV_EXCLUDE_NEWER: "2026-12-01T00:00:00Z"
   UV_NO_PROGRESS: "1"
+  RUSTUP_VERSION: 1.29.4
+  RUSTUP_INIT_SHA256_X64: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+  RUSTUP_INIT_SHA256_ARM64: 62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125
 
 jobs:
   audit:
@@ -199,6 +202,7 @@ jobs:
               "python": (
                   "**/pyproject.toml",
                   "**/requirements*.txt",
+                  "**/requirements/*.txt",
                   "**/uv.lock",
                   "**/pylock*.toml",
                   "**/poetry.lock",
@@ -1159,7 +1163,7 @@ jobs:
           import sys
           from collections.abc import Callable
 
-          from ciwf import gha
+          from ciwf import gha, languages
           from ciwf.gha import CiwfError, run, slug
           from ciwf.results import read_zizmor_sarif
 
@@ -1191,6 +1195,35 @@ jobs:
               return json.loads(out)
 
 
+          def _repo_path(uri: str, cwd: str) -> str:
+              path = uri.removeprefix("file://")
+              return os.path.relpath(path, cwd) if os.path.isabs(path) else os.path.normpath(path)
+
+
+          def drop_excluded_results(sarif_path: str, excludes: list[str], cwd: str) -> int:
+              """Remove SARIF results whose every location is under exclude-paths; return how many went."""
+              if not excludes:
+                  return 0
+              with open(sarif_path, encoding="utf-8") as f:
+                  data = json.load(f)
+              dropped = 0
+              for run_ in data.get("runs") or []:
+                  kept = []
+                  for r in run_.get("results") or []:
+                      uris = [
+                          loc.get("physicalLocation", {}).get("artifactLocation", {}).get("uri", "") for loc in r.get("locations") or []
+                      ]
+                      paths = [_repo_path(u, cwd) for u in uris if u]
+                      if paths and all(languages.is_excluded(p, excludes) for p in paths):
+                          dropped += 1
+                      else:
+                          kept.append(r)
+                  run_["results"] = kept
+              with open(sarif_path, "w", encoding="utf-8") as f:
+                  json.dump(data, f)
+              return dropped
+
+
           class Runner:
               def __init__(self, plan: dict, out_dir: str, sarif_dir: str):
                   self.plan, self.out, self.sarif_dir = plan, out_dir, sarif_dir
@@ -1218,6 +1251,9 @@ jobs:
                   sarif = self.sarif("osv-scanner", root)
                   if sarif and rc in (0, 1):
                       run(args + ["--format", "sarif", "--output-file", sarif, root])
+                      # The verdict drops findings under exclude-paths; the uploaded alerts must match it.
+                      if os.path.isfile(sarif):
+                          drop_excluded_results(sarif, self.plan["excludes"], os.getcwd())
                   return [{"target": root, "rc": rc, "out": out}]
 
               def cargo_deny(self) -> list[dict]:
@@ -1496,10 +1532,17 @@ jobs:
                   vulns = json.loads(dr.get("vulns") or "[]")
               except json.JSONDecodeError:
                   vulns = []
-              vulns = vulns if isinstance(vulns, list) else []
-              ids = sorted({v.get("advisory_ghsa_id", "") for v in vulns if isinstance(v, dict)} - {""})
-              if dr.get("outcome") == "success" or vulns:
-                  result.update(status="ran", count=len(vulns), ids=ids)
+              changes = vulns if isinstance(vulns, list) else []
+              # `vulnerable-changes` lists changed packages, each with its advisories under `vulnerabilities`.
+              advisories: list[dict] = []
+              for c in changes:
+                  if not isinstance(c, dict):
+                      continue
+                  nested = c.get("vulnerabilities")
+                  advisories += [a for a in (nested if isinstance(nested, list) else [c]) if isinstance(a, dict)]
+              ids = sorted({a.get("advisory_ghsa_id", "") for a in advisories} - {""})
+              if dr.get("outcome") == "success" or changes:
+                  result.update(status="ran", count=len(advisories), ids=ids)
               else:
                   result.update(
                       status="error",
@@ -1690,7 +1733,7 @@ jobs:
           command -v git >/dev/null || { echo "::error::git is required on the runner"; exit 1; }
           export CIWF_OUT="$RUNNER_TEMP/ciwf-supply" CIWF_SARIF_DIR="$RUNNER_TEMP/ciwf-sarif"
           { echo "CIWF_OUT=$CIWF_OUT"; echo "CIWF_SARIF_DIR=$CIWF_SARIF_DIR"; } >> "$GITHUB_ENV"
-          PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -m ciwf.supply_plan
+          PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.supply_plan
 
       - name: Install auditors
         if: ${{ steps.plan.outputs.tools != '' }}
@@ -1715,14 +1758,14 @@ jobs:
           set -euo pipefail
           if command -v cargo >/dev/null; then cargo --version; exit 0; fi
           case "$(uname -m)" in
-            x86_64) triple=x86_64-unknown-linux-gnu ;;
-            aarch64 | arm64) triple=aarch64-unknown-linux-gnu ;;
+            x86_64) triple=x86_64-unknown-linux-gnu; sum="$RUSTUP_INIT_SHA256_X64" ;;
+            aarch64 | arm64) triple=aarch64-unknown-linux-gnu; sum="$RUSTUP_INIT_SHA256_ARM64" ;;
             *) echo "::error::no cargo and no rustup-init for $(uname -m): run on a hosted runner"; exit 1 ;;
           esac
           dir="$RUNNER_TEMP/rustup-init"; mkdir -p "$dir"; cd "$dir"
-          base="https://static.rust-lang.org/rustup/dist/$triple"
-          curl --proto '=https' --tlsv1.2 -fsSLo rustup-init "$base/rustup-init"
-          curl --proto '=https' --tlsv1.2 -fsSL "$base/rustup-init.sha256" | awk '{print $1"  rustup-init"}' | sha256sum -c -
+          # A versioned installer checked against a digest pinned in this file, not the moving dist/ copy.
+          curl --proto '=https' --tlsv1.2 -fsSLo rustup-init "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$triple/rustup-init"
+          echo "$sum  rustup-init" | sha256sum -c -
           chmod +x rustup-init
           ./rustup-init -y --no-modify-path --profile minimal --default-toolchain stable
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
@@ -1769,7 +1812,7 @@ jobs:
       - name: osv-scanner
         if: ${{ steps.plan.outputs.run-osv-scanner == 'true' }}
         continue-on-error: true
-        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -m ciwf.supply_run osv-scanner
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.supply_run osv-scanner
 
       - name: cargo-deny
         if: ${{ steps.plan.outputs.run-cargo-deny == 'true' }}
@@ -1777,29 +1820,29 @@ jobs:
         env:
           # Metadata only: do not install the toolchain a rust-toolchain.toml pins.
           RUSTUP_TOOLCHAIN: stable
-        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -m ciwf.supply_run cargo-deny
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.supply_run cargo-deny
 
       - name: pip-audit
         if: ${{ steps.plan.outputs.run-pip-audit == 'true' }}
         continue-on-error: true
-        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -m ciwf.supply_run pip-audit
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.supply_run pip-audit
 
       - name: govulncheck
         if: ${{ steps.plan.outputs.run-govulncheck == 'true' }}
         continue-on-error: true
-        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -m ciwf.supply_run govulncheck
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.supply_run govulncheck
 
       - name: bundler-audit
         if: ${{ steps.plan.outputs.run-bundler-audit == 'true' }}
         continue-on-error: true
-        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -m ciwf.supply_run bundler-audit
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.supply_run bundler-audit
 
       - name: zizmor
         if: ${{ steps.plan.outputs.run-zizmor == 'true' }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ inputs.zizmor-online && github.token || '' }}
-        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -m ciwf.supply_run zizmor
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.supply_run zizmor
 
       - name: Verdict
         id: verdict
@@ -1807,7 +1850,7 @@ jobs:
         env:
           CIWF_DR_OUTCOME: ${{ steps.dependency-review.outcome }}
           CIWF_DR_VULNS: ${{ steps.dependency-review.outputs.vulnerable-changes }}
-        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -m ciwf.supply_verdict
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.supply_verdict
 
       - name: Save SARIF
         if: ${{ !cancelled() && steps.verdict.outputs.sarif == 'true' }}
