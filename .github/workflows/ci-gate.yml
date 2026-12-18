@@ -82,7 +82,7 @@ jobs:
             if [ "$1" = fail ] && [ "$DRY_RUN" != true ]; then exit 1; fi
             exit 0
           }
-          if [ "$DRAFT" = true ]; then
+          if [ "$DRAFT" = true ] && [ "$DRY_RUN" != true ]; then
             echo "::error::draft PR: CI did not run. Mark the PR ready for review."
             finish fail
           fi
