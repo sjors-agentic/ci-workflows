@@ -43,7 +43,7 @@ on:
         type: number
         default: 30
       cache:
-        description: Sets codeql-action's dependency-caching for the build dependencies (docs/caching.md). false disables it.
+        description: Sets codeql-action's dependency-caching for the build dependencies. Only trusted runs save (docs/caching.md). false disables it.
         type: boolean
         default: true
 
@@ -93,7 +93,9 @@ jobs:
           build-mode: ${{ fromJSON(inputs.build-mode)[matrix.language] || 'none' }}
           queries: ${{ inputs.queries }}
           config-file: ${{ inputs.config-file }}
-          dependency-caching: ${{ inputs.cache }}
+          # The cache rule (docs/caching.md) for the two events the guard allows: none with cache
+          # off, full (restore and save) on the default branch's schedule, restore on a dispatch.
+          dependency-caching: ${{ !inputs.cache && 'none' || (github.event_name == 'schedule' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && 'full' || 'restore' }}
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:${{ matrix.language }}

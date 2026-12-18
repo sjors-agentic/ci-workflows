@@ -13,7 +13,8 @@ protection rule that waits for it.
 because it needs build steps between `init` and `analyze`. Keep such a language in a local
 workflow.
 
-`cache` sets codeql-action's `dependency-caching` ([caching.md](caching.md)).
+`cache` sets codeql-action's `dependency-caching`: `full` on the default branch's schedule,
+`restore` on a dispatch, `none` when `cache` is false ([caching.md](caching.md)).
 
 ## Interface
 
@@ -30,7 +31,7 @@ workflow.
 | `config-file` | string | `""` | CodeQL config file in the caller's repository, for example to set paths-ignore. Empty means none. |
 | `runs-on` | string | `ubuntu-latest` | Runner label. Keep it hosted: CodeQL needs 4+ GB and preinstalled build tools. |
 | `timeout-minutes` | number | `30` | Per-language timeout. |
-| `cache` | boolean | `true` | Sets codeql-action's dependency-caching for the build dependencies (docs/caching.md). false disables it. |
+| `cache` | boolean | `true` | Sets codeql-action's dependency-caching for the build dependencies. Only trusted runs save (docs/caching.md). false disables it. |
 
 #### Secrets
 

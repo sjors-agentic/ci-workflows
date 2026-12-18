@@ -1,6 +1,7 @@
 """The cache rule (docs/caching.md): the cache plan step, the save gates and the cache report."""
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -55,16 +56,22 @@ def test_cache_false_turns_everything_off_even_in_a_merge_group(tmp_path):
 
 
 def test_a_pool_runner_skips_the_github_caches_and_copies_uv_links(tmp_path):
-    values, genv = plan(tmp_path, CIWF_RUNNER_ENVIRONMENT="self-hosted", SCCACHE_DIR="/pool-cache/sccache")
+    values, genv = plan(tmp_path, CIWF_RUNNER_ENVIRONMENT="self-hosted", CIWF_POOL_CACHE=str(tmp_path))
     assert (values["pool"], values["hosted"]) == ("true", "false")
     assert "UV_LINK_MODE=copy" in genv.splitlines()
 
 
-@pytest.mark.skipif(Path("/pool-cache").exists(), reason="this host looks like a pool runner")
-def test_another_self_hosted_runner_uses_the_github_caches(tmp_path):
-    values, genv = plan(tmp_path, CIWF_RUNNER_ENVIRONMENT="self-hosted")
+def test_another_self_hosted_runner_with_sccache_uses_the_github_caches(tmp_path):
+    values, genv = plan(
+        tmp_path, CIWF_RUNNER_ENVIRONMENT="self-hosted", SCCACHE_DIR=str(tmp_path), CIWF_POOL_CACHE=str(tmp_path / "absent")
+    )
     assert (values["pool"], values["hosted"]) == ("false", "true")
     assert genv == ""
+
+
+def test_a_hosted_runner_is_never_the_pool(tmp_path):
+    values, _ = plan(tmp_path, CIWF_POOL_CACHE=str(tmp_path))
+    assert values["pool"] == "false"
 
 
 @pytest.mark.parametrize(
@@ -89,7 +96,7 @@ CACHING = sorted(p for p in WORKFLOWS.glob("*.yml") if "steps.cache.outputs" in 
 
 
 def test_every_caching_workflow_carries_the_plan_and_a_cache_input():
-    assert {p.name for p in CACHING} >= {"lint.yml", "security.yml", "supply-chain.yml", "docs-publish.yml"}
+    assert {p.name for p in CACHING} == {"lint.yml", "security.yml", "supply-chain.yml", "docs-publish.yml"}
     for p in CACHING:
         text = p.read_text(encoding="utf-8")
         assert "# >>> snippet cache-plan" in text, p.name
@@ -112,13 +119,28 @@ def test_every_cache_write_is_gated_on_the_save_rule(path):
             assert w["save-if"] == "${{ steps.cache.outputs.save }}", s.get("name")
         if uses.startswith("jdx/mise-action@") and w.get("cache", "true") != "false":
             assert w["cache_save"] == "${{ steps.cache.outputs.save }}", s.get("name")
-        if uses.startswith(("actions/setup-node@", "actions/setup-go@")):
-            assert w.get("cache", "false") == w.get("package-manager-cache", "false") == "false", s.get("name")
+        # setup-go caches by default, and setup-node does when package.json names a package manager.
+        if uses.startswith("actions/setup-go@"):
+            assert w.get("cache") == "false", s.get("name")
+        if uses.startswith("actions/setup-node@"):
+            assert w.get("package-manager-cache") == "false" and "cache" not in w, s.get("name")
+
+
+def test_codeql_dependency_caching_follows_the_plan():
+    doc = yaml.safe_load((WORKFLOWS / "codeql.yml").read_text(encoding="utf-8"))
+    init = next(s for s in doc["jobs"]["analyze"]["steps"] if s.get("uses", "").startswith("github/codeql-action/init@"))
+    assert init["with"]["dependency-caching"] == (
+        "${{ !inputs.cache && 'none' || (github.event_name == 'schedule' && "
+        "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && 'full' || 'restore' }}"
+    )
+    guard = next(s for s in doc["jobs"]["guard"]["steps"] if s["name"] == "Check event and build modes")["run"]
+    assert "schedule | workflow_dispatch) ;;" in guard
 
 
 def test_sccache_is_read_only_unless_the_run_saves():
     text = (WORKFLOWS / "lint.yml").read_text(encoding="utf-8")
     assert 'if [ "$SAVE" != true ]; then echo "SCCACHE_GHA_RW_MODE=READ_ONLY"; fi' in text
+    assert re.search(r'elif \[ "\$SAVE" != true \]; then\s+echo "SCCACHE_LOCAL_RW_MODE=READ_ONLY"', text)
 
 
 @pytest.mark.parametrize(

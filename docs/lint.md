@@ -41,7 +41,7 @@ rust-cache restores under `root` is not linted.
 | `enforce` | boolean | `true` | false reports the verdict but never fails the job. |
 | `runs-on` | string | `ubuntu-latest` | Runner label, or JSON (a select-runner output). This is the job the pool selector routes. |
 | `timeout-minutes` | number | `20` | Job timeout. |
-| `cache` | boolean | `true` | Restore the dependency and tool caches. Only trusted runs save them (docs/caching.md). false disables every cache. |
+| `cache` | boolean | `true` | Restore the dependency and tool caches. Only trusted runs save them (docs/caching.md). false disables every GitHub cache. |
 
 #### Outputs
 

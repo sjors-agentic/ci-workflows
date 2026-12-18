@@ -54,7 +54,7 @@ on:
         type: number
         default: 20
       cache:
-        description: Restore the dependency and tool caches. Only trusted runs save them (docs/caching.md). false disables every cache.
+        description: Restore the dependency and tool caches. Only trusted runs save them (docs/caching.md). false disables every GitHub cache.
         type: boolean
         default: true
     outputs:
@@ -139,7 +139,8 @@ jobs:
               push | schedule) if [ "$CIWF_REF" = "refs/heads/$CIWF_DEFAULT_BRANCH" ]; then save=true; fi ;;
             esac
           fi
-          if [ "$CIWF_RUNNER_ENVIRONMENT" = self-hosted ] && { [ -n "${SCCACHE_DIR:-}" ] || [ -d /pool-cache ]; }; then
+          # The pool image mounts its host caches at /pool-cache; another self-hosted runner is not the pool.
+          if [ "$CIWF_RUNNER_ENVIRONMENT" = self-hosted ] && [ -d "${CIWF_POOL_CACHE:-/pool-cache}" ]; then
             pool=true
             echo "UV_LINK_MODE=copy" >> "$GITHUB_ENV"
           fi
@@ -729,6 +730,7 @@ jobs:
           import json
           import os
           import subprocess
+          import sys
           from collections.abc import Callable
 
           from ciwf import gha, languages
@@ -753,6 +755,19 @@ jobs:
                   d = os.path.dirname(d) or "."
 
 
+          def rust_workspaces(root: str, files: list[str], metadata: Callable[[str], dict] = cargo_metadata) -> list[dict]:
+              """Cargo workspace roots under root, from `cargo metadata`, not directory ancestry: a nested
+              project with its own [workspace] is its own entry. Paths in `files` are root-relative."""
+              at = lambda d: gha.from_root(d, root) if d != "." else root
+              manifests = sorted(at(p) for p in files if os.path.basename(p) == "Cargo.toml")
+              return cargo_workspaces(manifests, metadata, os.getcwd())
+
+
+          def cache_workspaces(workspaces: list[dict]) -> str:
+              """Swatinem/rust-cache `workspaces` lines (`<dir> -> target`) for the workspaces cargo resolved."""
+              return "\n".join(f"{ws['target']} -> target" for ws in workspaces if "error" not in ws)
+
+
           def plan_checks(cfg: dict, files: list[str], metadata: Callable[[str], dict] = cargo_metadata) -> list[dict]:
               """-> [{name, cmd, cwd}] in run order. Paths in `files` are root-relative."""
               root = cfg["root"]
@@ -771,10 +786,7 @@ jobs:
                   return checks
               langs = cfg["languages"]
               if "rust" in langs:
-                  # Workspace roots from `cargo metadata`, not directory ancestry: a nested project with its
-                  # own [workspace] is linted on its own.
-                  manifests = sorted(at(p) for p in files if os.path.basename(p) == "Cargo.toml")
-                  for ws in cargo_workspaces(manifests, metadata, os.getcwd()):
+                  for ws in rust_workspaces(root, files, metadata):
                       d = ws["target"]
                       if "error" in ws:
                           gha.annotate("warning", ws["error"])
@@ -860,6 +872,10 @@ jobs:
 
           def main() -> int:
               root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
+              if sys.argv[1:] == ["rust-workspaces"]:
+                  files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
+                  gha.write_outputs({"workspaces": cache_workspaces(rust_workspaces(root, files))})
+                  return 0
               recipe = gha.env("CIWF_RECIPE")
               if recipe and not recipe.replace("-", "").replace("_", "").replace(":", "").isalnum():
                   raise CiwfError(f"recipe must be a just recipe name, not '{recipe}'")
@@ -1019,9 +1035,23 @@ jobs:
             rustup component add rustfmt clippy
           fi
 
-      # Caches for the checks below. Keys hold the OS, the arch, the tool version and the lockfile
-      # hash; restore-keys fall back to the newest entry of the same tool. The matching save steps
-      # after Lint run on trusted runs only, under the key computed here.
+      # Caches for the checks below. Keys hold the OS, the arch, the tool versions and the lockfile
+      # hash; restore-keys fall back to the newest entry of the same tool versions. The matching
+      # save steps after Lint run on trusted runs only, under the key computed here.
+      - name: Toolchain versions
+        id: versions
+        if: ${{ steps.cache.outputs.hosted == 'true' && (steps.langs.outputs.js == 'true' || steps.langs.outputs.go == 'true') }}
+        run: |
+          set -euo pipefail
+          v() { # tool args...: the first line of its version output, or nothing when it is absent
+            command -v "$1" >/dev/null || return 0
+            COREPACK_ENABLE_DOWNLOAD_PROMPT=0 timeout 30 "$@" 2>/dev/null | head -n 1 | tr -cd '[:alnum:]._-' || true
+          }
+          {
+            echo "js=node$(v node --version)-npm$(v npm --version)-pnpm$(v pnpm --version)-yarn$(v yarn --version)-bun$(v bun --version)"
+            echo "go=$(v go env GOVERSION)"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Restore prek cache
         id: prek-cache
         if: ${{ steps.cache.outputs.enabled == 'true' && hashFiles(format('{0}.pre-commit-config.yaml', steps.cache.outputs.glob)) != '' }}
@@ -1042,8 +1072,8 @@ jobs:
             ~/.cache/yarn
             ~/.local/share/pnpm/store
             ~/.bun/install/cache
-          key: ciwf-js-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('{0}**/package-lock.json', steps.cache.outputs.glob), format('{0}**/pnpm-lock.yaml', steps.cache.outputs.glob), format('{0}**/yarn.lock', steps.cache.outputs.glob), format('{0}**/bun.lock', steps.cache.outputs.glob), '!**/node_modules/**') }}
-          restore-keys: ciwf-js-${{ runner.os }}-${{ runner.arch }}-
+          key: ciwf-js-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.js }}-${{ hashFiles(format('{0}**/package-lock.json', steps.cache.outputs.glob), format('{0}**/pnpm-lock.yaml', steps.cache.outputs.glob), format('{0}**/yarn.lock', steps.cache.outputs.glob), format('{0}**/bun.lock', steps.cache.outputs.glob), '!**/node_modules/**') }}
+          restore-keys: ciwf-js-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.js }}-
 
       # Module and build caches (what setup-go's own cache holds), plus golangci-lint's analysis
       # cache. setup-go always saves in its post step, so its cache stays off for the save rule.
@@ -1056,26 +1086,33 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
             ~/.cache/golangci-lint
-          key: ciwf-go-lint-${{ runner.os }}-${{ runner.arch }}-${{ env.GOLANGCI_LINT_VERSION }}-${{ hashFiles(format('{0}**/go.mod', steps.cache.outputs.glob), format('{0}**/go.sum', steps.cache.outputs.glob)) }}
-          restore-keys: ciwf-go-lint-${{ runner.os }}-${{ runner.arch }}-${{ env.GOLANGCI_LINT_VERSION }}-
+          key: ciwf-go-lint-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.go }}-${{ env.GOLANGCI_LINT_VERSION }}-${{ hashFiles(format('{0}**/go.mod', steps.cache.outputs.glob), format('{0}**/go.sum', steps.cache.outputs.glob)) }}
+          restore-keys: ciwf-go-lint-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.go }}-${{ env.GOLANGCI_LINT_VERSION }}-
 
-      # target/ and the registry for the workspace at root. Skipped on the pool, whose host cache
-      # holds the registry; the target directory stays inside the repository.
+      # target/ and the registry for every workspace clippy builds. Skipped on the pool, whose host
+      # cache holds the registry; each target directory stays inside its workspace.
+      - name: Find Cargo workspaces
+        id: rust-ws
+        if: ${{ steps.cache.outputs.hosted == 'true' && steps.langs.outputs.rust == 'true' }}
+        env:
+          CIWF_ROOT: ${{ inputs.root }}
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint rust-workspaces
+
       - name: Restore Rust cache
         id: rust-cache
-        if: ${{ steps.cache.outputs.hosted == 'true' && steps.langs.outputs.rust == 'true' }}
+        if: ${{ steps.rust-ws.outputs.workspaces != '' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ciwf-rust-lint
-          workspaces: ${{ inputs.root }} -> target
+          workspaces: ${{ steps.rust-ws.outputs.workspaces }}
           save-if: ${{ steps.cache.outputs.save }}
 
       - name: Install sccache
         if: ${{ steps.cache.outputs.hosted == 'true' && steps.langs.outputs.rust == 'true' }}
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
-      # Hosted: the GitHub cache backend, read-only unless the run may save. Pool: the image's
-      # sccache and its SCCACHE_DIR, which this step leaves alone.
+      # Hosted: the GitHub cache backend. Pool: the image's sccache and its SCCACHE_DIR, which this
+      # step leaves alone. Either cache is read-only unless the run may save.
       - name: Configure sccache
         if: ${{ steps.cache.outputs.enabled == 'true' && steps.langs.outputs.rust == 'true' }}
         env:
@@ -1089,6 +1126,8 @@ jobs:
             if [ "$HOSTED" = true ]; then
               echo "SCCACHE_GHA_ENABLED=true"
               if [ "$SAVE" != true ]; then echo "SCCACHE_GHA_RW_MODE=READ_ONLY"; fi
+            elif [ "$SAVE" != true ]; then
+              echo "SCCACHE_LOCAL_RW_MODE=READ_ONLY"
             fi
           } >> "$GITHUB_ENV"
 

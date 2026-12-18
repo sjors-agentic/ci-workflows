@@ -93,7 +93,7 @@ on:
         type: number
         default: 20
       cache:
-        description: Restore the auditors' caches. Only trusted runs save them (docs/caching.md). false disables every cache.
+        description: Restore the auditors' caches. Only trusted runs save them (docs/caching.md). false disables every GitHub cache.
         type: boolean
         default: true
     outputs:
@@ -202,7 +202,8 @@ jobs:
               push | schedule) if [ "$CIWF_REF" = "refs/heads/$CIWF_DEFAULT_BRANCH" ]; then save=true; fi ;;
             esac
           fi
-          if [ "$CIWF_RUNNER_ENVIRONMENT" = self-hosted ] && { [ -n "${SCCACHE_DIR:-}" ] || [ -d /pool-cache ]; }; then
+          # The pool image mounts its host caches at /pool-cache; another self-hosted runner is not the pool.
+          if [ "$CIWF_RUNNER_ENVIRONMENT" = self-hosted ] && [ -d "${CIWF_POOL_CACHE:-/pool-cache}" ]; then
             pool=true
             echo "UV_LINK_MODE=copy" >> "$GITHUB_ENV"
           fi
@@ -2464,20 +2465,10 @@ jobs:
           tool: ${{ steps.plan.outputs.tools }}
           fallback: none
 
-      # Caches for the auditors. Keys hold the OS, the arch, the tool version and the lockfile hash,
-      # or the UTC day for an advisory database; restore-keys fall back to the newest entry. The
-      # save steps after Verdict run on trusted runs only, under the key computed here.
-      - name: Restore Go cache
-        id: go-cache
-        if: ${{ steps.cache.outputs.hosted == 'true' && steps.plan.outputs.go == 'true' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: ciwf-go-supply-${{ runner.os }}-${{ runner.arch }}-${{ env.GOVULNCHECK_VERSION }}-${{ hashFiles(format('{0}**/go.mod', steps.cache.outputs.glob), format('{0}**/go.sum', steps.cache.outputs.glob)) }}
-          restore-keys: ciwf-go-supply-${{ runner.os }}-${{ runner.arch }}-${{ env.GOVULNCHECK_VERSION }}-
-
+      # Caches for the auditors. Keys hold the OS, the arch, the tool versions and the lockfile
+      # hash, or the UTC day for an advisory database; restore-keys fall back to the newest entry.
+      # The save steps after Verdict run on trusted runs only, under the key computed here.
+      #
       # The crates `cargo metadata` downloads, and cargo-deny's advisory database (refreshed daily,
       # and fetched incrementally on top of yesterday's copy). The pool's host cache holds both.
       - name: Restore cargo cache
@@ -2519,6 +2510,23 @@ jobs:
         with:
           go-version: ${{ inputs.go-version }}
           cache: false
+
+      # Keys the Go cache on the toolchain setup-go resolved.
+      - name: Go version
+        id: go-version
+        if: ${{ steps.cache.outputs.hosted == 'true' && steps.plan.outputs.go == 'true' }}
+        run: echo "go=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Go cache
+        id: go-cache
+        if: ${{ steps.cache.outputs.hosted == 'true' && steps.plan.outputs.go == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ciwf-go-supply-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-version.outputs.go }}-${{ env.GOVULNCHECK_VERSION }}-${{ hashFiles(format('{0}**/go.mod', steps.cache.outputs.glob), format('{0}**/go.sum', steps.cache.outputs.glob)) }}
+          restore-keys: ciwf-go-supply-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-version.outputs.go }}-${{ env.GOVULNCHECK_VERSION }}-
 
       # cargo-deny runs `cargo metadata`. Hosted Ubuntu has rustup; the pool does not.
       - name: Provide cargo

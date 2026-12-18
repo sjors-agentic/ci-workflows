@@ -1,7 +1,7 @@
 # Caching
 
 lint, security, supply-chain and docs-publish restore dependency and tool caches. Only trusted
-runs save them. codeql passes the same switch to CodeQL's dependency caching. Each of these
+runs save them. codeql applies the same rule to CodeQL's dependency caching. Each of these
 workflows takes a `cache` input (boolean, default `true`). `cache: false` disables every GitHub cache
 for that call.
 
@@ -26,7 +26,10 @@ trusted-write rule. Each cache enforces the decision in its own way:
 - setup-uv gets `save-cache: <save>`.
 - `Swatinem/rust-cache` gets `save-if: <save>`.
 - jdx/mise-action gets `cache_save: <save>`.
-- sccache's GitHub cache backend gets `SCCACHE_GHA_RW_MODE=READ_ONLY` unless the run saves.
+- codeql-action gets `dependency-caching: full` on the default branch's schedule, `restore` on a
+  dispatch and `none` with `cache: false`.
+- sccache gets `SCCACHE_GHA_RW_MODE=READ_ONLY` (GitHub backend) or `SCCACHE_LOCAL_RW_MODE=READ_ONLY`
+  (the pool's host directory) unless the run saves.
 
 GitHub scopes a cache to the ref that saved it. A pull request reads its own ref's caches and the
 default branch's caches. It cannot read caches saved on `gh-readonly-queue/*`, so a merge group's
@@ -46,18 +49,21 @@ do not change it.
 |---|---|---|---|
 | lint | uv (ruff, pyright, `uv sync --frozen`) | setup-uv's cache | setup-uv's key, `uv.lock`, ruff and pyright versions |
 | lint | prek hook environments | `~/.cache/prek` | prek version, `.pre-commit-config.yaml` |
-| lint | JS package store | `~/.npm`, `~/.cache/yarn`, `~/.local/share/pnpm/store`, `~/.bun/install/cache` | `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock` |
-| lint | Go modules, build cache, golangci-lint cache | `~/go/pkg/mod`, `~/.cache/go-build`, `~/.cache/golangci-lint` | golangci-lint version, `go.mod`, `go.sum` |
-| lint | Rust `target/` and registry | `Swatinem/rust-cache` for the workspace at `root` | rust-cache's key (rustc, `Cargo.lock`, Cargo env) |
+| lint | JS package store | `~/.npm`, `~/.cache/yarn`, `~/.local/share/pnpm/store`, `~/.bun/install/cache` | node, npm, pnpm, yarn and bun versions, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock` |
+| lint | Go modules, build cache, golangci-lint cache | `~/go/pkg/mod`, `~/.cache/go-build`, `~/.cache/golangci-lint` | Go and golangci-lint versions, `go.mod`, `go.sum` |
+| lint | Rust `target/` and registry | `Swatinem/rust-cache` for every Cargo workspace under `root` | rust-cache's key (rustc, each `Cargo.lock`, Cargo env) |
 | lint | Rust compiler outputs | sccache, GitHub cache backend | sccache's content hashes |
 | lint, docs-publish | mise tools | jdx/mise-action's cache | mise-action's key over its config and lock files |
 | security | uv (checkov) | setup-uv's cache | checkov version |
 | supply-chain | uv (pip-audit, `uv export`) | setup-uv's cache | pip-audit version, `uv.lock` |
-| supply-chain | Go modules and build cache (govulncheck) | `~/go/pkg/mod`, `~/.cache/go-build` | govulncheck version, `go.mod`, `go.sum` |
+| supply-chain | Go modules and build cache (govulncheck) | `~/go/pkg/mod`, `~/.cache/go-build` | Go and govulncheck versions, `go.mod`, `go.sum` |
 | supply-chain | cargo registry (`cargo metadata`) | `~/.cargo/registry/{index,cache}`, `~/.cargo/git/db` | `Cargo.lock`, `Cargo.toml` |
 | supply-chain | cargo-deny advisory database | `~/.cargo/advisory-dbs` | cargo-deny version, UTC day |
 | supply-chain | ruby-advisory-db | `~/.local/share/ruby-advisory-db` | UTC day |
 | codeql | build dependencies of the languages codeql-action supports | codeql-action's `dependency-caching` | codeql-action's key |
+
+A tool version in the key means a toolchain bump starts a new entry, even with an unchanged
+lockfile.
 
 The advisory databases use a daily key. The first trusted run of a UTC day saves a new entry.
 Each run fetches the day's changes on top of the restored copy. The osv-scanner, pip-audit
@@ -67,11 +73,13 @@ and govulncheck tools query their services online. `trivy config` runs with its 
 ### Rust
 
 - On hosted runners, `mozilla-actions/sccache-action` installs sccache, and the job sets
-  `RUSTC_WRAPPER=sccache` and `SCCACHE_GHA_ENABLED=true`. rust-cache holds `target/` and the
-  registry next to it.
+  `RUSTC_WRAPPER=sccache` and `SCCACHE_GHA_ENABLED=true`. rust-cache holds the registry. It also
+  holds the `target/` of each workspace under `root` that `cargo metadata` finds. clippy builds
+  the same workspaces.
 - On the pool, the image sets `SCCACHE_DIR` to a per-org, per-class host cache. The job sets
-  `RUSTC_WRAPPER=sccache` and never changes `SCCACHE_DIR`. rust-cache is skipped, because the
-  host cache holds the registry.
+  `RUSTC_WRAPPER=sccache` and never changes `SCCACHE_DIR`. A run that does not save sets
+  `SCCACHE_LOCAL_RW_MODE=READ_ONLY`, so it reads the host cache and adds nothing to it. The job
+  skips rust-cache, because the host cache holds the registry.
 - Every job sets `CARGO_INCREMENTAL=0` (sccache cannot cache incremental builds),
   `CARGO_TERM_COLOR=always` and `CARGO_NET_RETRY=10`.
 - `CARGO_TARGET_DIR` and `build.target-dir` are never set. `target/` stays inside the repository.
@@ -95,7 +103,8 @@ cache would therefore save on pull requests.
 ## Pool runners
 
 The `Cache plan` step treats a runner as a pool runner when `runner.environment` is
-`self-hosted` and `SCCACHE_DIR` is set or `/pool-cache` exists. The pool image points sccache, uv,
+`self-hosted` and `/pool-cache` exists. Another self-hosted runner uses the GitHub caches, even
+with `SCCACHE_DIR` set. The pool image points sccache, uv,
 pnpm and Go at persistent per-org, per-class host caches. On the pool:
 
 - the uv, JS, Go, cargo and Rust GitHub caches are skipped (`hosted` is `false`);
@@ -103,6 +112,11 @@ pnpm and Go at persistent per-org, per-class host caches. On the pool:
 - prek, mise and ruby-advisory-db still use GitHub caches, because the image does not cover them.
 
 `cache: false` disables the GitHub caches. It cannot disable the image's host caches.
+
+The restore-only rule reaches the host caches only through sccache's read-only mode. The uv,
+pnpm and Go caches have no read-only mode, so a pull request job on the pool writes to them. Only
+same-repository pull requests reach the pool. select-runner leaves `untrusted` at its default,
+which sends fork pull requests and Dependabot runs to the fallback runner.
 
 ## The `cache` output
 
@@ -141,8 +155,8 @@ nothing outside their group reads them.
 checks that every save in every workflow is gated on `save`. In `self-test.yml`:
 
 - `cache-off` calls lint on `fixtures/cache` with `cache: false`, and every cache must be `off`;
-- `cache-lint-cold`, then `cache-lint-warm`, call lint on `fixtures/cache` (Rust with serde,
-  TypeScript, Go and Python with pyright);
+- `cache-lint-cold`, then `cache-lint-warm`, call lint on `fixtures/cache`. It holds a
+  nested Rust workspace with serde, TypeScript, Go, and Python with pyright.
 - `cache-supply-cold`, then `cache-supply-warm`, call supply-chain on the same fixture;
 - `assert-cache` checks each `cache` output. On `merge_group` and `schedule`, the warm call must
   hit every cache (a daily database may be `partial`). On `pull_request`, no call may save, and

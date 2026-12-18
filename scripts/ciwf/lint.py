@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from collections.abc import Callable
 
 from ciwf import gha, languages
@@ -33,6 +34,19 @@ def js_install(pkg_dir: str, root_abs: str) -> tuple[list[str], str] | None:
         d = os.path.dirname(d) or "."
 
 
+def rust_workspaces(root: str, files: list[str], metadata: Callable[[str], dict] = cargo_metadata) -> list[dict]:
+    """Cargo workspace roots under root, from `cargo metadata`, not directory ancestry: a nested
+    project with its own [workspace] is its own entry. Paths in `files` are root-relative."""
+    at = lambda d: gha.from_root(d, root) if d != "." else root
+    manifests = sorted(at(p) for p in files if os.path.basename(p) == "Cargo.toml")
+    return cargo_workspaces(manifests, metadata, os.getcwd())
+
+
+def cache_workspaces(workspaces: list[dict]) -> str:
+    """Swatinem/rust-cache `workspaces` lines (`<dir> -> target`) for the workspaces cargo resolved."""
+    return "\n".join(f"{ws['target']} -> target" for ws in workspaces if "error" not in ws)
+
+
 def plan_checks(cfg: dict, files: list[str], metadata: Callable[[str], dict] = cargo_metadata) -> list[dict]:
     """-> [{name, cmd, cwd}] in run order. Paths in `files` are root-relative."""
     root = cfg["root"]
@@ -51,10 +65,7 @@ def plan_checks(cfg: dict, files: list[str], metadata: Callable[[str], dict] = c
         return checks
     langs = cfg["languages"]
     if "rust" in langs:
-        # Workspace roots from `cargo metadata`, not directory ancestry: a nested project with its
-        # own [workspace] is linted on its own.
-        manifests = sorted(at(p) for p in files if os.path.basename(p) == "Cargo.toml")
-        for ws in cargo_workspaces(manifests, metadata, os.getcwd()):
+        for ws in rust_workspaces(root, files, metadata):
             d = ws["target"]
             if "error" in ws:
                 gha.annotate("warning", ws["error"])
@@ -140,6 +151,10 @@ def outcome(results: dict[str, dict]) -> str:
 
 def main() -> int:
     root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
+    if sys.argv[1:] == ["rust-workspaces"]:
+        files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
+        gha.write_outputs({"workspaces": cache_workspaces(rust_workspaces(root, files))})
+        return 0
     recipe = gha.env("CIWF_RECIPE")
     if recipe and not recipe.replace("-", "").replace("_", "").replace(":", "").isalnum():
         raise CiwfError(f"recipe must be a just recipe name, not '{recipe}'")

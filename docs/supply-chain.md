@@ -96,7 +96,7 @@ on trusted runs only ([caching.md](caching.md)).
 | `sarif` | boolean | `true` | Off pull_request, write SARIF per tool and workspace into the `sarif-supply-chain` artifact. Upload it with sarif-upload.yml. |
 | `runs-on` | string | `ubuntu-latest` | Runner label, or JSON (a select-runner output). Ruby needs a runner with Ruby (hosted has it). |
 | `timeout-minutes` | number | `20` | Job timeout. |
-| `cache` | boolean | `true` | Restore the auditors' caches. Only trusted runs save them (docs/caching.md). false disables every cache. |
+| `cache` | boolean | `true` | Restore the auditors' caches. Only trusted runs save them (docs/caching.md). false disables every GitHub cache. |
 
 #### Outputs
 

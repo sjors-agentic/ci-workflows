@@ -59,3 +59,17 @@ def test_rust_lints_each_cargo_workspace_root(tmp_path, monkeypatch):
         ("cargo-fmt", "tools/gen"),
         ("clippy", "tools/gen"),
     ]
+
+
+def test_rust_cache_covers_every_nested_workspace_and_skips_a_failed_one(tmp_path, monkeypatch):
+    """rust-cache gets one `<dir> -> target` line per workspace clippy builds, for a root with no Cargo.toml of its own."""
+    monkeypatch.chdir(tmp_path)
+    roots = {"core/Cargo.toml": "core", "cli/Cargo.toml": "cli", "cli/plugin/Cargo.toml": "cli"}
+
+    def metadata(manifest: str) -> dict:
+        if manifest == "broken/Cargo.toml":
+            raise ValueError("bad manifest")
+        return {"workspace_root": str(tmp_path / roots[manifest])}
+
+    files = [*roots, "broken/Cargo.toml", "README.md"]
+    assert lint.cache_workspaces(lint.rust_workspaces(".", files, metadata)) == "cli -> target\ncore -> target"
