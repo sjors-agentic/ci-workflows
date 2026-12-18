@@ -279,6 +279,33 @@ jobs:
       scorecard: off
       sarif: false
 
+  # Scorecard runs only for a public repository on schedule or workflow_dispatch (scorecard: auto).
+  security-scorecard:
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    uses: ./.github/workflows/security.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read, actions: read}
+    with:
+      root: fixtures/security/clean
+      actionlint: false
+      pins: false
+      trivy: false
+      checkov: false
+      enforce: false
+      sarif: false
+
+  security-switches-off:
+    uses: ./.github/workflows/security.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read, actions: read}
+    with:
+      root: fixtures/security/vulnerable
+      actionlint: false
+      pins: false
+      trivy: false
+      checkov: false
+      scorecard: off
+      enforce: false
+      sarif: false
+
   secrets:
     uses: ./.github/workflows/secrets-scan.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
@@ -511,8 +538,24 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 scripts/selftest_assert.py dep-review
 
+  assert-scorecard:
+    needs: [security-scorecard]
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py scorecard
+
   assert-security:
-    needs: [security-vulnerable, security-clean]
+    needs: [security-vulnerable, security-clean, security-switches-off]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -642,7 +685,7 @@ jobs:
         run: python3 scripts/selftest_assert.py smoke
 
   self-test:
-    needs: [lint, codeql, supply-merge-group, assert-merge-group, assert-supply, assert-dep-review, assert-security, assert-secrets, assert-lint, assert-gate, assert-runner, assert-pr-title, assert-docs, assert-smoke]
+    needs: [lint, codeql, assert-scorecard, supply-merge-group, assert-merge-group, assert-supply, assert-dep-review, assert-security, assert-secrets, assert-lint, assert-gate, assert-runner, assert-pr-title, assert-docs, assert-smoke]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -653,16 +696,16 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          # codeql runs on schedule and dispatch; assert-dep-review on pull_request; assert-merge-group
-          # on merge_group. Otherwise skipped is a failure.
+          # codeql and assert-scorecard run on schedule and dispatch; assert-dep-review on pull_request;
+          # assert-merge-group on merge_group. Otherwise skipped is a failure.
           bad=$(jq -r --arg event "$EVENT" '
             to_entries[]
             | select(.value.result != "success")
             | select(.value.result != "skipped"
-                or (.key == "codeql" and ($event == "schedule" or $event == "workflow_dispatch"))
+                or ((.key == "codeql" or .key == "assert-scorecard") and ($event == "schedule" or $event == "workflow_dispatch"))
                 or (.key == "assert-dep-review" and $event == "pull_request")
                 or (.key == "assert-merge-group" and $event == "merge_group")
-                or (.key != "codeql" and .key != "assert-dep-review" and .key != "assert-merge-group"))
+                or (.key | IN("codeql", "assert-scorecard", "assert-dep-review", "assert-merge-group") | not))
             | "\(.key): \(.value.result)"' <<<"$NEEDS")
           if [ -n "$bad" ]; then while IFS= read -r l; do echo "::error::$l"; done <<<"$bad"; exit 1; fi
           echo "every self-test job passed"

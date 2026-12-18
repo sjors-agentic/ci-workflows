@@ -1,15 +1,46 @@
 # security.yml
 
-General security checks in one `scan` job:
+General security checks in one `scan` job. Each check runs only when `languages` resolves the
+files it reads, and each has its own input switch:
 
-- actionlint 1.7.12 with shellcheck, and zizmor, when `actions` resolves;
-- the pin check, when `actions` or `docker` resolves. Every `uses:` must name a full commit SHA
-  (or `docker://...@sha256:`). Every Dockerfile `FROM` must end in `@sha256:`, after stage
-  names and `scratch` are set aside. A base image that still holds an unresolved build argument
-  counts as unverified, and unverified fails;
-- `trivy config` with its embedded checks, when `docker`, `terraform` or `k8s` resolves;
-- the OpenSSF Scorecard CLI, report-only, on a public repository on `schedule` or
-  `workflow_dispatch` (`scorecard: always` forces it).
+| Check | Runs when | Switch | Fails on |
+|---|---|---|---|
+| actionlint 1.7.12 with shellcheck | `actions` resolves | `actionlint` | any error |
+| SHA-pin check | `actions` or `docker` resolves | `pins` | any unpinned or unverified reference |
+| `trivy config` 0.77.0, embedded checks | `docker` or `k8s` resolves | `trivy` | a misconfiguration at or above `severity` |
+| checkov 3.4.14 | `terraform` resolves | `checkov` | any failed check |
+| OpenSSF Scorecard CLI 5.7.0 | a public repository on `schedule` or `workflow_dispatch` | `scorecard` (`auto`, `always`, `off`) | never: report-only |
+
+- **Pin check:** every `uses:` must name a full commit SHA (or `docker://...@sha256:`). Every
+  Dockerfile `FROM` must end in `@sha256:`, after stage names and `scratch` are set aside. A base
+  image that still holds an unresolved build argument counts as unverified, and unverified fails.
+- **Trivy** reads Dockerfiles, Kubernetes manifests and Helm charts. **Checkov** reads
+  Terraform. They don't overlap, so one misconfiguration produces one finding.
+- **Checkov** runs with `--skip-download`, so it makes no Prisma Cloud calls. Its findings then
+  carry no severity, so any failed check counts. Suppress one inline with
+  `#checkov:skip=<id>:<reason>` inside the resource.
+- **zizmor** is not part of this workflow. supply-chain.yml runs it on every workflow change.
+
+Call it nightly, where Scorecard runs:
+
+```yaml
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  security:
+    uses: srobroek/ci-workflows/.github/workflows/security.yml@<sha> # vX.Y.Z
+    permissions:
+      contents: read
+      actions: read
+    with:
+      languages: '["auto", "!k8s"]'
+      checkov: false # this repository's Terraform is checked elsewhere
+```
 
 ## Trivy
 
@@ -26,7 +57,13 @@ uvx sigstore==4.1.0 verify identity trivy_0.77.0_checksums.txt \
   --cert-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-Repeat that check when bumping `TRIVY_VERSION`. Set `trivy: false` to skip the IaC scan.
+Repeat that check when bumping `TRIVY_VERSION`.
+
+## Checkov
+
+checkov is an exact PyPI version (`CHECKOV_VERSION`) installed with `uv tool install` under
+Python 3.12. Its dependencies resolve as of `UV_EXCLUDE_NEWER`, so a dependency released after
+that date can't enter the run. Bump both together.
 
 ## Verdict and SARIF
 
@@ -45,11 +82,13 @@ the `sarif-security` artifact for [sarif-upload.yml](sarif-upload.md).
 | `languages` | string | `auto` | auto, or a JSON array of names to force ("docker"), exclude ("!k8s") or detect ("auto"). Names: actions, docker, terraform, k8s; others are ignored with a notice. |
 | `root` | string | `.` | Directory to check, relative to the repository root. |
 | `exclude-paths` | string | `""` | Newline-separated fnmatch globs (repository-relative) that no check reads. |
-| `zizmor-online` | boolean | `false` | Run zizmor's online audits with the GITHUB_TOKEN. Costs REST calls; use it weekly. |
+| `actionlint` | boolean | `true` | Run actionlint on workflow and action files. |
+| `pins` | boolean | `true` | Run the SHA-pin check on `uses:` and `FROM` references. |
 | `scorecard` | string | `auto` | auto: public repositories on schedule or workflow_dispatch. always: every call. off: never. Always report-only. |
-| `trivy` | boolean | `true` | Run trivy config on Dockerfiles, Terraform and Kubernetes manifests. |
+| `trivy` | boolean | `true` | Run trivy config on Dockerfiles, Kubernetes manifests and Helm charts. |
+| `checkov` | boolean | `true` | Run checkov on Terraform. |
 | `enforce` | boolean | `true` | false reports the verdict but never fails the job. |
-| `severity` | string | `high` | Lowest severity that fails zizmor and trivy: low, moderate, high or critical. actionlint and the pin check fail on any finding. |
+| `severity` | string | `high` | Lowest severity that fails trivy: low, moderate, high or critical. actionlint, the pin check and checkov fail on any finding. |
 | `sarif` | boolean | `true` | Off pull_request, save SARIF per tool in the `sarif-security` artifact for sarif-upload.yml. |
 | `runs-on` | string | `ubuntu-latest` | Runner label, or JSON (a select-runner output). |
 | `timeout-minutes` | number | `15` | Job timeout. |

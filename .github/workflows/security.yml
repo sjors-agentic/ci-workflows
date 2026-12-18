@@ -2,12 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # yamllint disable rule:line-length
 #
-# security.yml: general-purpose security checks in one job (docs/security.md).
+# security.yml: general-purpose security checks in one job (docs/security.md). Each check runs
+# when its files are detected and its input is on:
 #
-#   actionlint (with shellcheck) and zizmor   when `actions` is resolved
-#   pin check (scripts/ciwf/pins.py)           when `actions` or `docker` is resolved
-#   trivy config (embedded checks, no pull)    when `docker`, `terraform` or `k8s` is resolved
-#   OpenSSF Scorecard CLI (report-only)        public repository on schedule or workflow_dispatch
+#   actionlint (with shellcheck)               `actions` resolved, input `actionlint`
+#   pin check (scripts/ciwf/pins.py)           `actions` or `docker` resolved, input `pins`
+#   trivy config (embedded checks, no pull)    `docker` or `k8s` resolved, input `trivy`
+#   checkov (IaC)                              `terraform` resolved, input `checkov`
+#   OpenSSF Scorecard CLI (report-only)        public repository on schedule or workflow_dispatch, input `scorecard`
+#
+# zizmor runs in supply-chain.yml. Each tool is a pinned release: actionlint, trivy and scorecard
+# are binaries checked against their sha256, and checkov is an exact PyPI version resolved with
+# UV_EXCLUDE_NEWER. The layout leaves room for actions/<name>/action.yml composites in v2.
 #
 # Trivy: GHSA-69fq-xp46-6x23 (2026-03-21) records the compromised trivy 0.69.4 and the retagged
 # aquasecurity/trivy-action (<0.35.0) and setup-trivy (<0.2.6) tags. This file uses neither
@@ -31,16 +37,24 @@ on:
         description: Newline-separated fnmatch globs (repository-relative) that no check reads.
         type: string
         default: ""
-      zizmor-online:
-        description: Run zizmor's online audits with the GITHUB_TOKEN. Costs REST calls; use it weekly.
+      actionlint:
+        description: Run actionlint on workflow and action files.
         type: boolean
-        default: false
+        default: true
+      pins:
+        description: "Run the SHA-pin check on `uses:` and `FROM` references."
+        type: boolean
+        default: true
       scorecard:
         description: "auto: public repositories on schedule or workflow_dispatch. always: every call. off: never. Always report-only."
         type: string
         default: auto
       trivy:
-        description: Run trivy config on Dockerfiles, Terraform and Kubernetes manifests.
+        description: Run trivy config on Dockerfiles, Kubernetes manifests and Helm charts.
+        type: boolean
+        default: true
+      checkov:
+        description: Run checkov on Terraform.
         type: boolean
         default: true
       enforce:
@@ -48,7 +62,7 @@ on:
         type: boolean
         default: true
       severity:
-        description: "Lowest severity that fails zizmor and trivy: low, moderate, high or critical. actionlint and the pin check fail on any finding."
+        description: "Lowest severity that fails trivy: low, moderate, high or critical. actionlint, the pin check and checkov fail on any finding."
         type: string
         default: high
       sarif:
@@ -82,8 +96,6 @@ permissions: {}
 env:
   # renovate: datasource=pypi depName=uv
   UV_VERSION: 0.13.16
-  # renovate: datasource=pypi depName=zizmor
-  ZIZMOR_VERSION: 1.33.1
   # renovate: datasource=github-releases depName=koalaman/shellcheck extractVersion=^v(?<version>.+)$
   SHELLCHECK_VERSION: 0.11.0
   ACTIONLINT_VERSION: 1.7.12
@@ -95,6 +107,11 @@ env:
   SCORECARD_VERSION: 5.7.0
   SCORECARD_SHA256_X64: 3b08ec0a8681806c3e744ec9210742a502c7d66f06f25523b70f7128738235d3
   SCORECARD_SHA256_ARM64: 4e1e472e629689aff5877ddf160e3df0d0bc9a94694342d91b17a5f3f83581e2
+  # renovate: datasource=pypi depName=checkov
+  CHECKOV_VERSION: 3.4.14
+  # checkov's own dependencies resolve as of this date; bump it with CHECKOV_VERSION.
+  UV_EXCLUDE_NEWER: "2026-12-02T00:00:00Z"
+  UV_NO_PROGRESS: "1"
 
 jobs:
   scan:
@@ -779,11 +796,19 @@ jobs:
               return "empty", failed
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/security.py" <<'CIWF_PY'
-          """security.yml: actionlint, zizmor, the pin check, trivy config and OpenSSF Scorecard in one job.
+          """security.yml: actionlint, the pin check, trivy config, checkov and OpenSSF Scorecard in one job.
 
-          Each check reports ran | empty | skipped | error with a count, like supply-chain. Scorecard is a
-          score, not a pass/fail test, so it is always report-only: it shows in the summary and never
-          fails the verdict.
+          Each check runs only when the files it reads were detected (through `languages`) and its input
+          switch is on. It reports ran | empty | skipped | error with a count, like supply-chain.
+
+          - actionlint: workflow and action files (`actions`);
+          - pins: `uses:` and `FROM` references (`actions`, `docker`);
+          - trivy config: Dockerfiles and Kubernetes manifests and Helm charts (`docker`, `k8s`);
+          - checkov: Terraform (`terraform`);
+          - scorecard: the repository itself. A score is not a pass/fail test, so it is always
+            report-only: it shows in the summary and never fails the verdict.
+
+          zizmor runs in supply-chain.yml, which audits workflow changes on every PR.
           """
 
           from __future__ import annotations
@@ -794,11 +819,12 @@ jobs:
 
           from ciwf import ecosystems, gha, languages, pins
           from ciwf.gha import CiwfError, run, slug
-          from ciwf.results import ZIZMOR_FLOOR, read_zizmor_sarif, verdict
+          from ciwf.results import verdict
 
-          CHECKS = ("actionlint", "zizmor", "pins", "trivy", "scorecard")
+          CHECKS = ("actionlint", "pins", "trivy", "checkov", "scorecard")
           USED_LANGUAGES = ("actions", "docker", "terraform", "k8s")
-          TRIVY_SCANNERS = {"docker": ["dockerfile"], "terraform": ["terraform"], "k8s": ["kubernetes", "helm"]}
+          TRIVY_SCANNERS = {"docker": ["dockerfile"], "k8s": ["kubernetes", "helm"]}
+          CHECKOV_FRAMEWORKS = {"terraform": "terraform"}
           TRIVY_SEVERITIES = {
               "low": "LOW,MEDIUM,HIGH,CRITICAL",
               "moderate": "MEDIUM,HIGH,CRITICAL",
@@ -829,6 +855,24 @@ jobs:
               ]
 
 
+          def parse_checkov(path: str) -> list[tuple[str, int, str]]:
+              """checkov -o json: one report object, or a list with one per framework -> (file, line, check id)."""
+              with open(path, encoding="utf-8") as f:
+                  text = f.read().strip()
+              if not text:
+                  return []
+              data = json.loads(text)
+              reports = data if isinstance(data, list) else [data]
+              out = []
+              for r in reports:
+                  if not isinstance(r, dict):
+                      raise TypeError("unexpected checkov report")
+                  for c in (r.get("results") or {}).get("failed_checks") or []:
+                      lines = c.get("file_line_range") or [0]
+                      out.append((c.get("file_path", "").lstrip("/"), int(lines[0] or 0), c.get("check_id", "")))
+              return out
+
+
           def parse_scorecard(path: str) -> tuple[float, list[str]]:
               with open(path, encoding="utf-8") as f:
                   data = json.load(f)
@@ -849,6 +893,8 @@ jobs:
                   return os.path.join(self.cfg["sarif_dir"], f"{tool}-{slug(self.cfg['root'])}.sarif") if self.cfg["sarif"] else None
 
               def actionlint(self) -> dict:
+                  if not self.cfg["actionlint"]:
+                      return result(reason="actionlint: false")
                   if "actions" not in self.cfg["languages"]:
                       return result(reason="actions not selected")
                   if not self.workflows:
@@ -868,30 +914,9 @@ jobs:
                       run(["actionlint", "-format", "{{sarif .}}", *self.workflows], stdout=sarif)
                   return result("ran", len(errors), [e.get("kind", "actionlint") for e in errors])
 
-              def zizmor(self) -> dict:
-                  if "actions" not in self.cfg["languages"]:
-                      return result(reason="actions not selected")
-                  if not self.workflows:
-                      return result("empty", reason="no workflow or action files")
-                  root = self.cfg["root"]
-                  args = ["zizmor", "--format", "sarif", "--min-severity", "low"] + ([] if self.cfg["zizmor_online"] else ["--offline"])
-                  cfg = next((c for c in (f"{root}/.github/zizmor.yml", f"{root}/zizmor.yml") if os.path.isfile(c)), "")
-                  out = os.path.join(self.out, "zizmor.sarif")
-                  rc = run(args + (["--config", cfg] if cfg else []) + self.workflows, stdout=out)
-                  if rc != 0:
-                      return result("error", reason=f"zizmor exited {rc}")
-                  found, err = read_zizmor_sarif(out)
-                  if err:
-                      return result("error", reason=err)
-                  hits = [f for f in found if f["severity"] >= ZIZMOR_FLOOR[self.cfg["severity"]]]
-                  for f in hits:
-                      gha.annotate("error", f"zizmor {f['ids'][0]}: {f['title']}", file=f["source"] or None)
-                  sarif = self.sarif("zizmor")
-                  if sarif:
-                      shutil.copyfile(out, sarif)
-                  return result("ran", len(hits), [f["ids"][0] for f in hits])
-
               def pins(self) -> dict:
+                  if not self.cfg["pins"]:
+                      return result(reason="pins: false")
                   langs = self.cfg["languages"]
                   if "actions" not in langs and "docker" not in langs:
                       return result(reason="actions and docker not selected")
@@ -901,11 +926,11 @@ jobs:
                   return result("ran", len(issues), [i.status for i in issues])
 
               def trivy(self) -> dict:
-                  scanners = [s for lang in ("docker", "terraform", "k8s") if lang in self.cfg["languages"] for s in TRIVY_SCANNERS[lang]]
+                  scanners = [s for lang in TRIVY_SCANNERS if lang in self.cfg["languages"] for s in TRIVY_SCANNERS[lang]]
                   if not self.cfg["trivy"]:
                       return result(reason="trivy: false")
                   if not scanners:
-                      return result(reason="docker, terraform and k8s not selected")
+                      return result(reason="docker and k8s not selected")
                   base = ["trivy", "config", "--quiet", "--skip-check-update", "--misconfig-scanners", ",".join(scanners),
                           "--severity", TRIVY_SEVERITIES[self.cfg["severity"]]]  # fmt: skip
                   for g in self.cfg["excludes"]:
@@ -924,6 +949,36 @@ jobs:
                   if sarif:
                       run(base + ["--format", "sarif", "--output", sarif, self.cfg["root"]])
                   return result("ran", len(hits), [c for _, c in hits])
+
+              def checkov(self) -> dict:
+                  frameworks = [CHECKOV_FRAMEWORKS[lang] for lang in CHECKOV_FRAMEWORKS if lang in self.cfg["languages"]]
+                  if not self.cfg["checkov"]:
+                      return result(reason="checkov: false")
+                  if not frameworks:
+                      return result(reason="terraform not selected")
+                  # --skip-download: no Prisma Cloud calls; findings carry no severity, so any failed check counts.
+                  base = ["checkov", "-d", self.cfg["root"], "--framework", ",".join(frameworks), "--quiet", "--compact",
+                          "--skip-download"]  # fmt: skip
+                  for g in self.cfg["excludes"]:
+                      base += ["--skip-path", g]
+                  out = os.path.join(self.out, "checkov.json")
+                  rc = run(base + ["-o", "json"], stdout=out)
+                  if rc not in (0, 1):
+                      return result("error", reason=f"checkov exited {rc}")
+                  try:
+                      hits = parse_checkov(out)
+                  except (OSError, ValueError, TypeError) as exc:
+                      return result("error", reason=f"unreadable checkov output: {exc}")
+                  for file, line, check in hits:
+                      gha.annotate("error", f"checkov {check}", file=gha.from_root(file, self.cfg["root"]), line=line or None)
+                  sarif = self.sarif("checkov")
+                  if sarif:
+                      sarif_dir = os.path.join(self.out, "checkov-sarif")
+                      run(base + ["-o", "sarif", "--output-file-path", sarif_dir])
+                      produced = os.path.join(sarif_dir, "results_sarif.sarif")
+                      if os.path.isfile(produced):
+                          shutil.copyfile(produced, sarif)
+                  return result("ran", len(hits), [c for _, _, c in hits])
 
               def scorecard(self) -> dict:
                   mode, event = self.cfg["scorecard"], self.cfg["event"]
@@ -956,8 +1011,10 @@ jobs:
                   "excludes": languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")),
                   "severity": severity,
                   "scorecard": scorecard,
+                  "actionlint": gha.env_bool("CIWF_ACTIONLINT", True),
+                  "pins": gha.env_bool("CIWF_PINS", True),
                   "trivy": gha.env_bool("CIWF_TRIVY", True),
-                  "zizmor_online": gha.env_bool("CIWF_ZIZMOR_ONLINE"),
+                  "checkov": gha.env_bool("CIWF_CHECKOV", True),
                   "enforce": gha.env_bool("CIWF_ENFORCE", True),
                   "sarif": gha.env_bool("CIWF_SARIF", True) and event not in ("pull_request", "pull_request_target"),
                   "sarif_dir": gha.env("CIWF_SARIF_DIR") or os.path.join(gha.env("RUNNER_TEMP", "/tmp"), "ciwf-sarif"),
@@ -1025,18 +1082,26 @@ jobs:
           CIWF_USED: actions,docker,terraform,k8s
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -m ciwf.languages
 
-      - name: Install zizmor and shellcheck
-        if: ${{ steps.langs.outputs.actions == 'true' }}
+      - name: Install shellcheck
+        if: ${{ inputs.actionlint && steps.langs.outputs.actions == 'true' }}
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: zizmor@${{ env.ZIZMOR_VERSION }},shellcheck@${{ env.SHELLCHECK_VERSION }}
+          tool: shellcheck@${{ env.SHELLCHECK_VERSION }}
           fallback: none
+
+      - name: Install checkov
+        if: ${{ inputs.checkov && steps.langs.outputs.terraform == 'true' }}
+        run: |
+          set -euo pipefail
+          export UV_TOOL_DIR="$RUNNER_TEMP/ciwf-uv-tools" UV_TOOL_BIN_DIR="$RUNNER_TEMP/ciwf-uv-bin"
+          uv tool install --python 3.12 "checkov==$CHECKOV_VERSION"
+          echo "$UV_TOOL_BIN_DIR" >> "$GITHUB_PATH"
 
       # Release downloads checked against the sha256 in each release's checksums file.
       - name: Install actionlint, trivy and scorecard
         env:
-          ACTIONS: ${{ steps.langs.outputs.actions }}
-          IAC: ${{ inputs.trivy && (steps.langs.outputs.docker == 'true' || steps.langs.outputs.terraform == 'true' || steps.langs.outputs.k8s == 'true') }}
+          ACTIONS: ${{ inputs.actionlint && steps.langs.outputs.actions == 'true' }}
+          IAC: ${{ inputs.trivy && (steps.langs.outputs.docker == 'true' || steps.langs.outputs.k8s == 'true') }}
           SCORECARD: ${{ inputs.scorecard == 'always' || (inputs.scorecard == 'auto' && !github.event.repository.private && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) }}
         run: |
           set -euo pipefail
@@ -1075,13 +1140,14 @@ jobs:
           CIWF_LANGUAGES_RESOLVED: ${{ steps.langs.outputs.languages }}
           CIWF_SEVERITY: ${{ inputs.severity }}
           CIWF_SCORECARD: ${{ inputs.scorecard }}
+          CIWF_ACTIONLINT: ${{ inputs.actionlint }}
+          CIWF_PINS: ${{ inputs.pins }}
           CIWF_TRIVY: ${{ inputs.trivy }}
-          CIWF_ZIZMOR_ONLINE: ${{ inputs.zizmor-online }}
+          CIWF_CHECKOV: ${{ inputs.checkov }}
           CIWF_ENFORCE: ${{ inputs.enforce }}
           CIWF_SARIF: ${{ inputs.sarif }}
           CIWF_EVENT: ${{ github.event_name }}
           CIWF_REPO_PRIVATE: ${{ github.event.repository.private }}
-          GH_TOKEN: ${{ inputs.zizmor-online && github.token || '' }}
           GITHUB_AUTH_TOKEN: ${{ github.token }} # scorecard; rate-limited per repository, not per user
         run: |
           export CIWF_SARIF_DIR="$RUNNER_TEMP/ciwf-sarif"

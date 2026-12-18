@@ -1,5 +1,6 @@
 # Deliberately open security group (ci-workflows self-test).
 resource "aws_security_group" "fixture" {
+  #checkov:skip=CKV2_AWS_5:the fixture is a lone resource with nothing to attach to
   name        = "ciwf-fixture"
   description = "ci-workflows fixture"
 

@@ -11,7 +11,7 @@ against intentionally broken fixtures first (`self-test.yml`).
 | Workflow | Purpose | Events | Caller grants | Secrets | Doc |
 |---|---|---|---|---|---|
 | `supply-chain.yml` | osv-scanner plus cargo-deny, pip-audit, govulncheck, bundler-audit, zizmor and dependency-review | pull_request, merge_group (diff-filtered), schedule, dispatch | `contents: read` | none | [doc](docs/supply-chain.md) |
-| `security.yml` | actionlint, zizmor, pin check, trivy config, Scorecard | any | `contents: read, actions: read` | none | [doc](docs/security.md) |
+| `security.yml` | actionlint, SHA-pin check, Trivy, Checkov, Scorecard (nightly, public repositories) | any | `contents: read, actions: read` | none | [doc](docs/security.md) |
 | `secrets-scan.yml` | gitleaks over the PR range or the full history | any | `contents: read` | none | [doc](docs/secrets-scan.md) |
 | `sarif-upload.yml` | upload a scanner's SARIF artifact to code scanning | nightly only | `contents: read, security-events: write, actions: read` | none | [doc](docs/sarif-upload.md) |
 | `codeql.yml` | CodeQL per language | schedule, dispatch | `contents: read, security-events: write, actions: read` | none | [doc](docs/codeql.md) |

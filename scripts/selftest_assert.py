@@ -51,9 +51,12 @@ EXPECT: dict[str, dict[str, dict]] = {
     "dep-review": {"supply-dep-review": {"dependency_review_ran": True}},
     "merge-group": {"supply-merge-group-live": {"merge_group_planned": True}},
     "security": {
-        "security-vulnerable": {"verdict": "fail", "fire": ["actionlint", "zizmor", "pins", "trivy"]},
-        "security-clean": {"verdict": "pass", "clean": ["actionlint", "zizmor", "pins", "trivy"]},
+        "security-vulnerable": {"verdict": "fail", "fire": ["actionlint", "pins", "trivy", "checkov"]},
+        "security-clean": {"verdict": "pass", "clean": ["actionlint", "pins", "trivy", "checkov"]},
+        # Every switch off on the vulnerable fixture: nothing runs, so nothing fails.
+        "security-switches-off": {"verdict": "empty", "off": ["actionlint", "pins", "trivy", "checkov"]},
     },
+    "scorecard": {"security-scorecard": {"verdict": "empty", "scorecard_ran": True}},
     "secrets": {"secrets": {"verdict": "fail", "min_findings": 1}},
     "lint": {
         "lint-rust-bad": {"verdict": "fail", "failed": "cargo-fmt"},
@@ -120,6 +123,11 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
     if group == "dep-review":
         r = json.loads(out.get("results") or "{}").get("dependency-review", {})
         return [] if r.get("status") == "ran" else [f"dependency-review status {r.get('status')!r} ({r.get('reason', '')})"]
+    if group == "scorecard":
+        r = json.loads(out.get("results") or "{}").get("scorecard", {})
+        if r.get("status") != "ran" or not r.get("report_only"):
+            return [f"scorecard: status {r.get('status')!r} ({r.get('reason')}), expected a report-only run"]
+        return []
     if group == "merge-group":
         # The live merge queue run: the base commit was found, and nothing errored.
         errs = []
@@ -137,6 +145,10 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
             r = results.get(name, {})
             if r.get("status") != "ran" or not r.get("count"):
                 errs.append(f"{name}: status {r.get('status')!r} count {r.get('count')}, expected a finding")
+        for name in exp.get("off", []):
+            r = results.get(name, {})
+            if (r.get("status"), r.get("reason")) != ("skipped", f"{name}: false"):
+                errs.append(f"{name}: status {r.get('status')!r} ({r.get('reason')}), expected skipped by its switch")
         for name in exp.get("clean", []):
             r = results.get(name, {})
             if r.get("status") != "ran" or r.get("count"):
@@ -148,7 +160,7 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
         if r.get("status") != "fail":
             errs.append(f"{exp['failed']}: status {r.get('status')!r}, expected fail")
     for key, want in exp.items():
-        if key in ("fire", "clean", "min_findings", "failed"):
+        if key in ("fire", "clean", "off", "min_findings", "failed"):
             continue
         if out.get(key, "") != want:
             errs.append(f"{key} {out.get(key)!r}, expected {want!r}")
