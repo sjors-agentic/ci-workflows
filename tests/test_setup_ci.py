@@ -1,0 +1,213 @@
+import json
+import os
+import shutil
+import subprocess
+
+import pytest
+from ciwf import setup_ci
+from ciwf.gha import CiwfError
+
+TRUSTED = {"cache_save": "auto", "default_branch": "main", "pool": False, "actor": "someone", "fork": False}
+
+
+@pytest.mark.parametrize(
+    ("event", "ref", "over", "want"),
+    [
+        ("push", "refs/heads/main", {}, True),
+        ("schedule", "refs/heads/main", {}, True),
+        ("push", "refs/heads/feature", {}, False),
+        ("push", "refs/tags/v1.2.3", {}, False),
+        ("pull_request", "refs/pull/7/merge", {}, False),
+        ("pull_request", "refs/pull/7/merge", {"cache_save": "trusted"}, False),
+        ("pull_request_target", "refs/heads/main", {"cache_save": "trusted"}, False),
+        ("workflow_dispatch", "refs/heads/main", {"cache_save": "trusted"}, False),
+        ("release", "refs/tags/v1.2.3", {"cache_save": "trusted"}, False),
+        ("merge_group", "refs/heads/gh-readonly-queue/main/pr-7-abc", {}, False),
+        ("merge_group", "refs/heads/gh-readonly-queue/main/pr-7-abc", {"cache_save": "trusted"}, True),
+        ("merge_group", "refs/heads/gh-readonly-queue/main/pr-7-abc", {"pool": True}, True),
+        ("push", "refs/heads/main", {"cache_save": "never"}, False),
+        ("push", "refs/heads/main", {"actor": "dependabot[bot]"}, False),
+        ("schedule", "refs/heads/main", {"fork": True}, False),
+    ],
+)
+def test_may_save_follows_t4(event, ref, over, want):
+    assert setup_ci.may_save(event=event, ref=ref, **{**TRUSTED, **over}) is want
+
+
+@pytest.mark.parametrize(
+    ("pool", "declared", "cpus", "want"),
+    [(False, "heavy", 4.0, "none"), (True, "light", 4.0, "light"), (True, "", 4.0, "heavy"), (True, "", 2.0, "light")],
+)
+def test_pool_class(pool, declared, cpus, want):
+    assert setup_ci.pool_class(pool, declared, cpus) == want
+
+
+def test_download_stores_restore_from_the_family_prefix_and_build_caches_never():
+    key, restore = setup_ci.make_key("uv", "Linux", "X64", "t1", "l1", "")
+    assert (key, restore) == ("ciwf-v1-uv-Linux-X64-t1-l1", "ciwf-v1-uv-Linux-X64-")
+    assert setup_ci.make_key("go-build", "Linux", "X64", "t1", "l1", "")[1] == ""
+
+
+def test_cache_key_is_the_last_segment_and_starts_a_separate_cache():
+    key, restore = setup_ci.make_key("pnpm", "macOS", "ARM64", "t", "l", "cold-42")
+    assert key == "ciwf-v1-pnpm-macOS-ARM64-t-l-cold-42" and restore == ""
+
+
+def test_lock_hash_changes_with_any_lockfile_of_the_family(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "a" / "go.sum").write_text("x")
+    before = setup_ci.lock_hash(str(tmp_path), ["a", "b"], ("go.mod", "go.sum"))
+    (tmp_path / "b" / "go.mod").write_text("module b")
+    assert setup_ci.lock_hash(str(tmp_path), ["a", "b"], ("go.mod", "go.sum")) != before
+
+
+def test_versioned_tools_become_the_config_when_the_repo_has_none():
+    toml, args = setup_ci.mise_inputs("node@24 uv@0.13.16", "", "")
+    assert toml == '[tools]\n"node" = "24"\n"uv" = "0.13.16"\n' and args == ""
+
+
+def test_tools_are_a_subset_of_an_existing_config():
+    assert setup_ci.mise_inputs("node", "", "mise.toml") == ("", "node")
+
+
+@pytest.mark.parametrize(("tools", "inline", "existing"), [("node", "", ""), ("", "[tools]\n", "mise.toml")])
+def test_mise_inputs_refuse_an_ambiguous_config(tools, inline, existing):
+    with pytest.raises(CiwfError):
+        setup_ci.mise_inputs(tools, inline, existing)
+
+
+@pytest.mark.parametrize("raw", ['["../x"]', '["/abs"]', "[]", '"."', '["missing"]'])
+def test_install_dirs_must_be_directories_in_the_repository(tmp_path, raw):
+    with pytest.raises(CiwfError):
+        setup_ci.parse_dirs(raw, str(tmp_path))
+
+
+def test_families_by_lockfile_with_pnpm_before_npm(tmp_path):
+    for rel in ("ui/pnpm-lock.yaml", "ui/package-lock.json", "uv.lock", "svc/go.mod", "Cargo.toml"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("")
+    assert setup_ci.families([".", "ui", "svc"], str(tmp_path)) == {
+        "uv": ["."],
+        "rust": ["."],
+        "pnpm": ["ui"],
+        "go": ["svc"],
+    }
+
+
+def test_install_commands_are_frozen_and_install_args_go_to_uv_only():
+    cmds = setup_ci.install_commands({"pnpm": ["ui"], "uv": ["."], "go": ["svc"]}, "--all-packages")
+    assert cmds == [
+        (["pnpm", "install", "--frozen-lockfile"], "ui"),
+        (["uv", "sync", "--locked", "--all-packages"], "."),
+        (["go", "mod", "download"], "svc"),
+    ]
+
+
+def test_report_statuses_and_sizes():
+    caches = {
+        "uv": {"key": "k", "hit": "true", "path": "/a\n/b", "saved": "skipped"},
+        "npm": {"key": "k", "hit": "false", "matched": "ciwf-v1-npm-x", "path": "/c", "saved": "success"},
+        "go-mod": {"key": "k", "hit": "", "matched": "", "path": "/d"},
+        "bun": {"key": ""},
+    }
+    r = setup_ci.build_report(caches, sizes=lambda p: 10)
+    assert {k: v["hit"] for k, v in r.items()} == {"uv": "hit", "npm": "partial", "go-mod": "miss", "bun": "off"}
+    assert r["uv"]["size"] == 20 and r["npm"]["saved"] is True and r["go-mod"]["saved"] is None and "size" not in r["bun"]
+
+
+def test_tool_versions_from_mise_action_output():
+    raw = json.dumps({"node": [{"version": "24.1.0", "install_path": "/x"}], "uv": [{"version": "0.13.16"}]})
+    assert setup_ci.tool_versions(raw) == {"node": "24.1.0", "uv": "0.13.16"}
+
+
+cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="needs cargo")
+
+
+def crate(path, config: str = "") -> None:
+    (path / "src").mkdir(parents=True)
+    (path / "Cargo.toml").write_text('[package]\nname = "c"\nversion = "0.0.0"\nedition = "2021"\n\n[workspace]\n')
+    (path / "src" / "lib.rs").write_text("")
+    if config:
+        (path / ".cargo").mkdir()
+        (path / ".cargo" / "config.toml").write_text(config)
+
+
+@cargo
+def test_cargo_config_target_dir_outside_the_workspace_fails(tmp_path):
+    ws = tmp_path / "ws"
+    crate(ws, '[build]\ntarget-dir = "../shared-target"\n')
+    with pytest.raises(CiwfError, match="outside the workspace"):
+        setup_ci.check_target_dirs(str(ws), ["."], {}, setup_ci.cargo_metadata)
+
+
+@cargo
+def test_nested_workspaces_keep_their_own_target(tmp_path):
+    crate(tmp_path)
+    crate(tmp_path / "tools")
+    lines = setup_ci.check_target_dirs(str(tmp_path), [".", "tools"], {}, setup_ci.cargo_metadata)
+    assert lines == [". -> target", "tools -> target"]
+
+
+@cargo
+def test_a_symlinked_target_outside_the_workspace_fails(tmp_path):
+    ws = tmp_path / "ws"
+    crate(ws)
+    (tmp_path / "elsewhere").mkdir()
+    os.symlink(tmp_path / "elsewhere", ws / "target")
+    with pytest.raises(CiwfError, match="outside the workspace"):
+        setup_ci.check_target_dirs(str(ws), ["."], {}, setup_ci.cargo_metadata)
+
+
+@pytest.mark.parametrize(("value", "bad"), [("/tmp/shared", True), ("../up", True), ("target-ci", False)])
+def test_the_environment_check_comes_first(tmp_path, value, bad):
+    def no_cargo(_: str) -> dict:
+        raise AssertionError("cargo metadata must not run for this case")
+
+    env = {"CARGO_TARGET_DIR": value}
+    if bad:
+        with pytest.raises(CiwfError, match="outside the workspace"):
+            setup_ci.check_target_dirs(str(tmp_path), [], env, no_cargo)
+    else:
+        assert setup_ci.check_target_dirs(str(tmp_path), [], env, no_cargo) == []
+
+
+def test_plan_writes_outputs_and_env(tmp_path, monkeypatch):
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web" / "package-lock.json").write_text("{}")
+    (tmp_path / "mise.lock").write_text("")
+    out, env = tmp_path / "out", tmp_path / "env"
+    for k, v in {
+        "GITHUB_WORKSPACE": str(tmp_path),
+        "GITHUB_OUTPUT": str(out),
+        "GITHUB_ENV": str(env),
+        "CIWF_INSTALL_DIRS": '["web"]',
+        "CIWF_EVENT": "pull_request",
+        "CIWF_CACHE_SAVE": "trusted",
+        "CIWF_RUNNER_ENVIRONMENT": "self-hosted",
+        "CIWF_POOL_CACHE": str(tmp_path),
+        "CIWF_POOL_CLASS": "heavy",
+    }.items():
+        monkeypatch.setenv(k, v)
+    assert setup_ci.plan() == 0
+    text = out.read_text()
+    for line in ("pool=true", "pool-class=heavy", "may-save=false", "hosted=false", 'families={"npm":["web"]}'):
+        assert line in text.splitlines()
+    assert env.read_text().splitlines() == ["MISE_LOCKED=1", "UV_LINK_MODE=copy"]
+
+
+def test_a_missing_package_manager_names_the_lockfile(tmp_path, monkeypatch):
+    (tmp_path / "bun.lock").write_text("")
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setenv("CIWF_FAMILIES", '{"bun":["."]}')
+    monkeypatch.setenv("CIWF_HOSTED", "true")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(CiwfError, match=r"\./bun\.lock needs bun"):
+        setup_ci.keys()
+
+
+def test_the_module_runs_as_a_script(tmp_path):
+    env = {**os.environ, "PYTHONPATH": os.path.join(os.path.dirname(__file__), "..", "scripts")}
+    p = subprocess.run(["python3", "-m", "ciwf.setup_ci", "nope"], check=False, capture_output=True, text=True, env=env)
+    assert p.returncode == 1 and "usage" in p.stdout

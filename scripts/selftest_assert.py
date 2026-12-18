@@ -29,6 +29,28 @@ def supply(verdict: str, languages: list[str], **auditors) -> dict:
     return {"verdict": verdict, "languages": languages, "auditors": auditors}
 
 
+def tc(verdict: str, checks: dict[str, str] | None = None, **langs: str) -> dict:
+    return {"verdict": verdict, "langs": langs, "checks": checks or {}}
+
+
+BAD_YML = "fixtures/config/bad-yml/.github/workflows/x.yml"
+BAD_YAML = "fixtures/config/bad-yaml/.github/workflows/x.yaml"
+CONFIG_OK = {"yamllint": "pass", "schemastore": "pass", "taplo": "pass", "cargo-target-dir": "pass"}
+
+# setup-ci legs: the cache families each language set must restore (actions/setup-ci).
+SETUP_FAMILIES = {
+    "rust": {"rust"},
+    "python": {"uv"},
+    "npm": {"npm"},
+    "pnpm": {"pnpm"},
+    "bun": {"bun"},
+    "go": {"go-mod", "go-build"},
+    "everything": {"uv", "npm", "go-mod", "go-build", "rust"},
+}
+SETUP_TOOLS = {"rust": {"rust"}, "python": {"uv", "python"}, "npm": {"node"}, "pnpm": {"node"}, "bun": {"bun"}, "go": {"go"}}
+SETUP_TOOLS["everything"] = {"uv", "python", "node", "go", "rust"}
+
+
 EXPECT: dict[str, dict[str, dict]] = {
     "supply": {
         "supply-rust-vulnerable": supply(
@@ -75,6 +97,47 @@ EXPECT: dict[str, dict[str, dict]] = {
         "lint-ts-clean": {"verdict": "pass"},
         "lint-go-bad": {"verdict": "fail", "failed": "go-vet"},
         "lint-go-clean": {"verdict": "pass"},
+    },
+    # results.typecheck: languages -> status, and named checks -> status.
+    "typecheck": {
+        "tc-ts-ok": tc("pass", ts="pass"),
+        "tc-ts-bad": tc("fail", ts="fail", checks={"tsc": "fail"}),
+        "tc-ts-solution": tc("pass", ts="pass", checks={"tsc": "pass"}),
+        "tc-ts-vacuous": tc("fail", ts="fail", checks={"typecheck-script": "fail"}),
+        "tc-py-pyright-ok": tc("pass", python="pass", checks={"pyright": "pass"}),
+        "tc-py-pyright-bad": tc("fail", python="fail", checks={"pyright": "fail"}),
+        "tc-py-mypy-ok": tc("pass", python="pass", checks={"mypy": "pass"}),
+        "tc-py-mypy-bad": tc("fail", python="fail", checks={"mypy": "fail"}),
+        "tc-py-unconfigured": tc("empty", python="not-run"),
+        "tc-py-required": tc("fail", python="fail"),
+        "tc-rust-ok": tc("pass", rust="pass", checks={"cargo-check": "pass"}),
+        "tc-rust-bad": tc("fail", rust="fail", checks={"cargo-check": "fail"}),
+        "tc-rust-covered": tc("pass", rust="covered"),
+        "tc-go-ok": tc("pass", go="pass", checks={"go-build": "pass", "go-vet": "pass"}),
+        "tc-go-bad": tc("fail", go="fail", checks={"go-build": "pass", "go-vet": "fail"}),
+        "tc-shell": tc("fail", shell="fail", checks={"sh -n": "fail"}),
+    },
+    # config: sub-check -> status, or (status, the files that must fail).
+    "config": {
+        "cfg-lint-ok": {"verdict": "pass", "config": CONFIG_OK},
+        "cfg-lint-bad-yml": {"verdict": "fail", "config": {"schemastore": ("fail", [BAD_YML])}},
+        "cfg-lint-bad-yaml": {"verdict": "fail", "config": {"schemastore": ("fail", [BAD_YAML])}},
+        "config-direct": {
+            "direct": {
+                "ok": {"verdict": "pass", "config": CONFIG_OK},
+                "bad-yml": {"verdict": "fail", "config": {"schemastore": ("fail", [BAD_YML])}},
+                "bad-yaml": {"verdict": "fail", "config": {"schemastore": ("fail", [BAD_YAML])}},
+                "bad-other": {
+                    "verdict": "fail",
+                    "config": {
+                        "yamllint": ("fail", ["fixtures/config/bad-other/dup.yml"]),
+                        "schemastore": ("fail", ["fixtures/config/bad-other/multi/two.yml"]),
+                        "taplo": ("fail", ["fixtures/config/bad-other/mise.toml"]),
+                        "cargo-target-dir": ("fail", ["fixtures/config/bad-other/.github/workflows/target.yml"]),
+                    },
+                },
+            }
+        },
     },
     "gate": {
         "gate-pass": {"verdict": "pass"},
@@ -196,7 +259,72 @@ def check_cache(out: dict, exp: dict, event: str) -> list[str]:
     return errs
 
 
+def check_config(verdict: str, results: dict, exp: dict) -> list[str]:
+    errs = [] if verdict == exp["verdict"] else [f"verdict {verdict!r}, expected {exp['verdict']!r}"]
+    for name, want in exp["config"].items():
+        status, files = want if isinstance(want, tuple) else (want, None)
+        r = results.get(name, {})
+        if r.get("status") != status:
+            errs.append(f"config {name}: status {r.get('status')!r}, expected {status!r}")
+        if files is not None and r.get("failed") != files:
+            errs.append(f"config {name}: failed {r.get('failed')}, expected {files}")
+    return errs
+
+
+def check_typecheck(out: dict, exp: dict) -> list[str]:
+    errs = [] if out.get("verdict") == exp["verdict"] else [f"verdict {out.get('verdict')!r}, expected {exp['verdict']!r}"]
+    part = json.loads(out.get("results") or "{}").get("typecheck", {})
+    langs = part.get("languages", {})
+    got = {k: v.get("status") for k, v in langs.items()}
+    if got != exp["langs"]:
+        errs.append(f"typecheck languages {got}, expected {exp['langs']}")
+    checks = {k: v.get("status") for lang in langs.values() for k, v in lang.get("checks", {}).items()}
+    errs += [f"check {k}: {checks.get(k)!r}, expected {v!r}" for k, v in exp["checks"].items() if checks.get(k) != v]
+    return errs
+
+
+def check_setup() -> list[str]:
+    """One setup-ci leg, inside its own job: CASE, EXPECT, OUTCOME and OUT (the step outputs)."""
+    case, outcome = os.environ["CASE"], os.environ["OUTCOME"]
+    if os.environ["EXPECT"] == "fail":
+        return [] if outcome == "failure" else [f"setup-ci {case}: outcome {outcome}, expected failure"]
+    if outcome != "success":
+        return [f"setup-ci {case}: outcome {outcome}"]
+    out = json.loads(os.environ["OUT"])
+    errs = []
+    want_save = os.environ.get("EVENT") == "schedule"  # self-test has no push trigger; hosted merge_group skips (T4)
+    for key, want in (("pool", "false"), ("pool-class", "none"), ("may-save", str(want_save).lower())):
+        if out.get(key) != want:
+            errs.append(f"{key} {out.get(key)!r}, expected {want!r}")
+    report = json.loads(out.get("cache-report") or "{}")
+    on = {name for name, r in report.get("caches", {}).items() if r["hit"] != "off"}
+    if on != SETUP_FAMILIES[case] | {"mise"}:
+        errs.append(f"caches on {sorted(on)}, expected {sorted(SETUP_FAMILIES[case] | {'mise'})}")
+    for name in SETUP_FAMILIES[case] - {"rust"}:
+        key = report["caches"].get(name, {}).get("key", "")
+        if not key.startswith(f"ciwf-v1-{name}-Linux-X64-"):
+            errs.append(f"{name} key {key!r} does not follow ciwf-v1-<family>-<os>-<arch>-...")
+    if not want_save and any(r.get("saved") for r in report.get("caches", {}).values()):
+        errs.append(f"a {os.environ.get('EVENT')} run saved a cache: {report}")
+    tools = set(json.loads(out.get("tools") or "{}"))
+    if not SETUP_TOOLS[case] <= tools:
+        errs.append(f"tools {sorted(tools)}, expected at least {sorted(SETUP_TOOLS[case])}")
+    print(f"setup-ci {case}: {json.dumps(report)}")
+    return errs
+
+
 def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
+    if group == "typecheck":
+        return check_typecheck(out, exp)
+    if group == "config":
+        if "direct" in exp:
+            errs = []
+            for step, e in exp["direct"].items():
+                o = json.loads(out.get(step) or "{}")
+                errs += [f"{step}: {x}" for x in check_config(o.get("verdict", ""), json.loads(o.get("results") or "{}"), e)]
+            return errs
+        results = json.loads(out.get("results") or "{}").get("config", {}).get("checks", {})
+        return check_config(out.get("verdict", ""), results, exp)
     if group == "cache":
         print(f"{job}: cache {out.get('cache')}")
         errs = check_cache(out, exp["cache"], os.environ.get("EVENT", ""))
@@ -259,6 +387,11 @@ def runner_expectations() -> None:
 
 def main() -> int:
     group = sys.argv[1]
+    if group == "setup-ci":
+        errs = check_setup()
+        for e in errs:
+            print(f"::error title=setup-ci {os.environ['CASE']}::{e}")
+        return 1 if errs else 0
     needs = json.loads(os.environ["NEEDS"])
     if group == "runner":
         runner_expectations()

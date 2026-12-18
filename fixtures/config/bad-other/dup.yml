@@ -1,0 +1,4 @@
+---
+# yamllint: a duplicate key.
+key: 1
+key: 2

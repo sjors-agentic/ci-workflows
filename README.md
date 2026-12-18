@@ -16,7 +16,7 @@ against intentionally broken fixtures first (`self-test.yml`).
 | `sarif-upload.yml` | upload a scanner's SARIF artifact to code scanning | nightly only | `contents: read, security-events: write, actions: read` | none | [doc](docs/sarif-upload.md) |
 | `codeql.yml` | CodeQL per language | schedule, dispatch | `contents: read, security-events: write, actions: read` | none | [doc](docs/codeql.md) |
 | `ci-gate.yml` | the single required check | any | none | none | [doc](docs/ci-gate.md) |
-| `lint.yml` | prek, then a just recipe or built-in checks per language (Biome and tsc for JS and TS) | any | `contents: read` | none | [doc](docs/lint.md) |
+| `lint.yml` | prek, then a just recipe or built-in checks per language (Biome and tsc for JS and TS); opt-in `typecheck` and `config` parts | any | `contents: read` | none | [doc](docs/lint.md) |
 | `select-runner.yml` | pool runner, or a hosted or Blacksmith fallback | any | none | `app-private-key` (optional) | [doc](docs/select-runner.md) |
 | `pr-title.yml` | Conventional Commits title check | pull_request, merge_group | none | none | [doc](docs/pr-title.md) |
 | `release-please.yml` | release PR and releases | push | `contents, pull-requests: write` | `app-private-key` (with `app-client-id`) | [doc](docs/release-please.md) |
@@ -24,6 +24,13 @@ against intentionally broken fixtures first (`self-test.yml`).
 | `docs-publish.yml` | build a site and push it to another repository | push, pull_request (build only) | `contents: read` | `deploy-key` or `app-private-key` | [doc](docs/docs-publish.md) |
 
 Never pass `secrets: inherit`. Name each secret.
+
+Composite actions, for a caller's own job steps ([actions/README.md](actions/README.md)):
+
+| Action | Purpose | Doc |
+|---|---|---|
+| `actions/setup-ci` | tools through mise, the project install from its lockfiles, and caches that only trusted runs save | [README](actions/setup-ci/README.md) |
+| `actions/validate-config` | yamllint, schema validation of YAML, JSON and TOML config, and the `CARGO_TARGET_DIR` rule | [README](actions/validate-config/README.md) |
 
 lint, security, supply-chain, docs-publish and codeql cache their dependencies and tools. Every
 run restores; only `merge_group` runs and default-branch `push` or `schedule` runs save. Pass

@@ -1,0 +1,10 @@
+---
+# Schema-invalid: jobs.x has no runs-on.
+name: x
+on: push
+permissions: {}
+jobs:
+  x:
+    timeout-minutes: 5
+    steps:
+      - run: echo x

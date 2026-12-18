@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "validate-config self-test: every document needs a string name and a boolean enabled.",
+  "type": "object",
+  "required": ["name", "enabled"],
+  "properties": {"name": {"type": "string"}, "enabled": {"type": "boolean"}},
+  "additionalProperties": false
+}

@@ -12,6 +12,46 @@
    - python: `ruff check`, `ruff format --check`, and pyright when it is configured;
    - go: `go vet` and `golangci-lint`.
 
+## Parts
+
+`parts` selects what runs. It is a JSON array of `prek`, `lang`, `typecheck` and `config`. The
+default is an empty string, which means `["prek","lang"]`. Those are the v1 checks above. `typecheck` and `config`
+are new checks, so they are opt-in until the next major release (see [README.md](README.md)).
+Both run this repository's scripts and composites from a checkout of ci-workflows at
+`job.workflow_sha`, the commit the caller pinned. The checkout sits in `.ci-workflows/` and is
+listed in `.git/info/exclude`.
+
+- `typecheck` runs one step per language, named `typecheck / <language>`, and takes tsc, pyright
+  and go vet out of `lang`:
+  - ts: the `typecheck` script when `package.json` defines it. Otherwise `tsc -b` when
+    `tsconfig.json` has `references`, else `tsc --noEmit -p tsconfig.json`, plus `vue-tsc
+    --noEmit` for `.vue` files and `astro check` beside an `astro.config.*`. A `typecheck` script
+    of `tsc --noEmit` on a config with `"files": []` and `references` fails, because it checks
+    nothing. A lockfile directory without `node_modules` gets a frozen install first;
+  - python: `uv sync --locked` (with `--all-packages` in a uv workspace), then pyright when
+    `pyrightconfig.json` or `[tool.pyright]` exists, and mypy when `[tool.mypy]`, `mypy.ini`,
+    `.mypy.ini` or a `setup.cfg` `[mypy]` section exists. A checker in `uv.lock` runs from the
+    lock (`uv run --locked pyright`). Otherwise the pinned version runs (`PYRIGHT_VERSION`,
+    `MYPY_VERSION`). mypy gets `.` unless its config names `files`;
+  - rust: `cargo check --workspace --all-targets --locked` per workspace. When the `lang` part
+    ran clippy, the language is `covered` instead, because clippy type-checks every target;
+  - go: `go build ./...` then `go vet ./...` per module, or `go build work` and `go vet work` in a
+    `go.work` root;
+  - shell: `bash -n`, `sh -n` or `zsh -n`, chosen by the shebang or the `.sh`, `.bash` or `.zsh`
+    extension;
+  - terraform: `init -backend=false` then `validate` per directory, with `terraform` or `tofu`.
+
+  A language with no configured checker is `not-run`, which never counts as a pass. With
+  `typecheck-required: true` it fails. `results.typecheck` holds `{"status", "languages":
+  {<language>: {"status", "reason", "checks"}}}`.
+- `config` runs [actions/validate-config](../actions/validate-config/README.md) on `root`. The
+  `config` input passes its options as JSON, for example
+  `'{"extra": [{"glob": "deploy/*.yml", "schema": "schemas/deploy.json"}], "taplo": false}'`.
+  `results.config` holds `{"status", "checks"}`.
+
+With either part on, the verdict covers every part, and the job fails at the end when `enforce`
+is true.
+
 With `toolchain: auto`, a `mise.toml` under `root` installs the tools through mise. Otherwise
 the tools come from pinned and checksummed installs.
 
@@ -42,14 +82,17 @@ rust-cache restores under `root` is not linted.
 | `runs-on` | string | `ubuntu-latest` | Runner label, or JSON (a select-runner output). This is the job the pool selector routes. |
 | `timeout-minutes` | number | `20` | Job timeout. |
 | `cache` | boolean | `true` | Restore the dependency and tool caches. Only trusted runs save them (docs/caching.md). false disables every GitHub cache. |
+| `parts` | string | `""` | JSON array of prek, lang, typecheck and config. Empty means v1: ["prek","lang"]. |
+| `typecheck-required` | boolean | `false` | Fail when a detected language has no configured type checker (not run). false reports it as not run. |
+| `config` | string | `{}` | JSON object of actions/validate-config inputs for the config part: extra, exclude, yamllint-config, and the yamllint, schemastore, taplo and cargo-target-dir switches. |
 
 #### Outputs
 
 | Output | Description |
 |---|---|
-| `verdict` | pass, fail, error or empty. |
+| `verdict` | pass, fail, error or empty, over every part that ran. |
 | `languages` | The resolved languages, as a JSON array. |
-| `results` | JSON: check -> {"status": pass\|fail\|error, "cwd", "rc"}. |
+| `results` | JSON: check -> {"status": pass\|fail\|error, "cwd", "rc"}. With the typecheck or config part, also "typecheck" ({"status", "languages"}) and "config" ({"status", "checks"}). |
 | `cache` | JSON: {"enabled", "save", "pool", "caches": {name: hit\|partial\|miss\|off}} (docs/caching.md). |
 
 #### Secrets

@@ -47,19 +47,59 @@ def cache_workspaces(workspaces: list[dict]) -> str:
     return "\n".join(f"{ws['target']} -> target" for ws in workspaces if "error" not in ws)
 
 
+PARTS = ("prek", "lang", "typecheck", "config")
+V1_PARTS = ["prek", "lang"]
+# With the typecheck part on, these lang checks move to its per-language steps (ciwf.typecheck).
+TYPECHECK_MOVES = frozenset({"js-install", "tsc", "uv-sync", "pyright", "go-vet"})
+
+
+def parse_parts(text: str) -> list[str]:
+    """The `parts` input: a JSON array of prek, lang, typecheck and config. Empty means v1's prek and lang."""
+    text = (text or "").strip()
+    if not text:
+        return list(V1_PARTS)
+    try:
+        parts = json.loads(text)
+    except json.JSONDecodeError:
+        parts = None
+    if not isinstance(parts, list) or not all(isinstance(p, str) for p in parts):
+        raise CiwfError(f'parts must be a JSON array, for example \'["prek","lang","typecheck","config"]\'; got \'{text}\'')
+    unknown = [p for p in parts if p not in PARTS]
+    if unknown:
+        raise CiwfError(f"parts: unknown {', '.join(unknown)}. Known: {', '.join(PARTS)}")
+    return [p for p in PARTS if p in parts]
+
+
 def plan_checks(cfg: dict, files: list[str], metadata: Callable[[str], dict] = cargo_metadata) -> list[dict]:
     """-> [{name, cmd, cwd}] in run order. Paths in `files` are root-relative."""
+    parts = cfg.get("parts", V1_PARTS)
+    checks = plan_v1_checks(cfg, files, metadata, prek="prek" in parts, lang="lang" in parts)
+    if "typecheck" in parts:
+        checks = [c for c in checks if c["name"] not in TYPECHECK_MOVES]
+    return checks
+
+
+def prek_check(cfg: dict) -> dict | None:
+    root = cfg["root"]
+    if not os.path.isfile(os.path.join(root, ".pre-commit-config.yaml")):
+        gha.annotate("notice", f"no .pre-commit-config.yaml under '{root}': prek skipped")
+        return None
+    if cfg["event"] == "pull_request" and cfg["base_sha"]:
+        cmd = ["prek", "run", "--show-diff-on-failure", "--from-ref", cfg["base_sha"], "--to-ref", "HEAD"]
+    else:
+        cmd = ["prek", "run", "--show-diff-on-failure", "--all-files"]
+    return {"name": "prek", "cmd": cmd, "cwd": root}
+
+
+def plan_v1_checks(
+    cfg: dict, files: list[str], metadata: Callable[[str], dict], *, prek: bool = True, lang: bool = True
+) -> list[dict]:
     root = cfg["root"]
     at = lambda d: gha.from_root(d, root) if d != "." else root
-    checks: list[dict] = []
-    if os.path.isfile(os.path.join(root, ".pre-commit-config.yaml")):
-        if cfg["event"] == "pull_request" and cfg["base_sha"]:
-            cmd = ["prek", "run", "--show-diff-on-failure", "--from-ref", cfg["base_sha"], "--to-ref", "HEAD"]
-        else:
-            cmd = ["prek", "run", "--show-diff-on-failure", "--all-files"]
-        checks.append({"name": "prek", "cmd": cmd, "cwd": root})
-    else:
-        gha.annotate("notice", f"no .pre-commit-config.yaml under '{root}': prek skipped")
+    first = prek_check(cfg) if prek else None
+    checks: list[dict] = [first] if first else []
+    if not lang:
+        return checks
     if cfg["recipe_listed"]:
         checks.append({"name": f"just {cfg['recipe']}", "cmd": ["just", cfg["recipe"]], "cwd": root})
         return checks
@@ -155,6 +195,15 @@ def main() -> int:
         files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
         gha.write_outputs({"workspaces": cache_workspaces(rust_workspaces(root, files))})
         return 0
+    if sys.argv[1:] == ["parts"]:
+        parts = parse_parts(gha.env("CIWF_PARTS"))
+        out = {p: str(p in parts).lower() for p in PARTS}
+        out["parts"] = json.dumps(parts, separators=(",", ":"))
+        out["v2"] = str(bool({"typecheck", "config"} & set(parts))).lower()
+        gha.write_outputs(out)
+        return 0
+    if sys.argv[1:] == ["verdict"]:
+        return final_verdict()
     recipe = gha.env("CIWF_RECIPE")
     if recipe and not recipe.replace("-", "").replace("_", "").replace(":", "").isalnum():
         raise CiwfError(f"recipe must be a just recipe name, not '{recipe}'")
@@ -167,6 +216,7 @@ def main() -> int:
         "recipe_listed": recipe_listed(recipe, root),
         "ruff_version": gha.env("RUFF_VERSION"),
         "pyright_version": gha.env("PYRIGHT_VERSION"),
+        "parts": parse_parts(gha.env("CIWF_PARTS")),
     }
     files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
     results: dict[str, dict] = {}
@@ -180,7 +230,8 @@ def main() -> int:
         if status != "pass":
             gha.annotate("error", f"{c['name']} {'failed' if status == 'fail' else 'could not run'} in {c['cwd']} (exit {rc})")
     verdict = outcome(results)
-    enforce = gha.env_bool("CIWF_ENFORCE", True)
+    # With the typecheck or config part on, the verdict step after them decides the exit code.
+    enforce = gha.env_bool("CIWF_ENFORCE", True) and not ({"typecheck", "config"} & set(cfg["parts"]))
     gha.write_outputs(
         {
             "verdict": verdict,
@@ -200,6 +251,35 @@ def main() -> int:
     gha.write_summary("\n".join(lines))
     print("\n".join(lines))
     return 1 if verdict in ("fail", "error") and enforce else 0
+
+
+PART_RANK = {"pass": 1, "fail": 2, "error": 3}
+
+
+def combine(lint_verdict: str, parts: dict[str, str]) -> str:
+    """The job verdict over lint's own verdict and each part's status. not-run and empty never pass."""
+    statuses = [lint_verdict, *parts.values()]
+    ranked = [s for s in statuses if s in PART_RANK]
+    return max(ranked, key=PART_RANK.__getitem__) if ranked else "empty"
+
+
+def final_verdict() -> int:
+    """lint.yml's verdict step: lint results plus results.typecheck and results.config."""
+    results = json.loads(gha.env("CIWF_LINT_RESULTS") or "{}")
+    parts: dict[str, str] = {}
+    typecheck = gha.env("CIWF_TYPECHECK")
+    if typecheck:
+        results["typecheck"] = json.loads(typecheck)
+        parts["typecheck"] = results["typecheck"]["status"]
+    if gha.env("CIWF_CONFIG_RAN") == "true":
+        config = json.loads(gha.env("CIWF_CONFIG_RESULTS") or "{}")
+        status = gha.env("CIWF_CONFIG_VERDICT") or "error"
+        results["config"] = {"status": status, "checks": config}
+        parts["config"] = status
+    verdict = combine(gha.env("CIWF_LINT_VERDICT") or "empty", parts)
+    gha.write_outputs({"verdict": verdict, "results": json.dumps(results, separators=(",", ":"))})
+    print(f"lint verdict: {verdict} ({', '.join(f'{k} {v}' for k, v in parts.items())})")
+    return 1 if verdict in ("fail", "error") and gha.env_bool("CIWF_ENFORCE", True) else 0
 
 
 if __name__ == "__main__":

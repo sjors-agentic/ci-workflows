@@ -80,6 +80,7 @@ jobs:
           python3 scripts/embed.py --check
           python3 scripts/gen_paths.py --check
           uv run --frozen scripts/gen_docs.py --check
+          python3 scripts/vendor_schemas.py --check
       - name: Pin check on this repository
         env:
           CIWF_ROOT: .
@@ -461,6 +462,331 @@ jobs:
       dependency-review: off
       sarif: false
 
+  # typecheck part (design §4.4): lint.yml with parts ["typecheck"], one case per language and
+  # checker, passing and failing. tc-rust-covered runs clippy (lang), so cargo check is skipped.
+
+  tc-ts-ok:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/ts/clean
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-ts-bad:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/ts/bad
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-ts-solution:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/typecheck/ts-solution
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-ts-vacuous:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/typecheck/ts-vacuous
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-py-pyright-ok:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/typecheck/python/pyright-ok
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-py-pyright-bad:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/typecheck/python/pyright-bad
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-py-mypy-ok:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/typecheck/python/mypy-ok
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-py-mypy-bad:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/typecheck/python/mypy-bad
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-py-unconfigured:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/typecheck/python/unconfigured
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-rust-ok:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/rust/clean
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-rust-bad:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/typecheck/rust/bad
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-go-ok:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/go/clean
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-go-bad:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/go/bad
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-shell:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/typecheck/shell/bad
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-py-required:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/typecheck/python/unconfigured
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+      typecheck-required: true
+
+  tc-rust-covered:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/rust/clean
+      enforce: false
+      toolchain: builtin
+      parts: '["lang","typecheck"]'
+
+  # config part (design §4.5): the same fixtures through lint.yml and as a direct composite call.
+  # Each schema-invalid workflow (.yml with an unknown key, .yaml without runs-on) must fail both ways.
+
+  cfg-lint-ok:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/config/ok
+      enforce: false
+      toolchain: builtin
+      parts: '["config"]'
+      config: '{"extra": [{"glob": "multi/*.yml", "schema": "fixtures/config/doc-schema.json"}]}'
+
+  cfg-lint-bad-yml:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/config/bad-yml
+      enforce: false
+      toolchain: builtin
+      parts: '["config"]'
+      config: '{"extra": [{"glob": "multi/*.yml", "schema": "fixtures/config/doc-schema.json"}]}'
+
+  cfg-lint-bad-yaml:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/config/bad-yaml
+      enforce: false
+      toolchain: builtin
+      parts: '["config"]'
+      config: '{"extra": [{"glob": "multi/*.yml", "schema": "fixtures/config/doc-schema.json"}]}'
+
+  config-direct:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      ok: ${{ toJSON(steps.ok.outputs) }}
+      bad-yml: ${{ toJSON(steps.bad-yml.outputs) }}
+      bad-yaml: ${{ toJSON(steps.bad-yaml.outputs) }}
+      bad-other: ${{ toJSON(steps.bad-other.outputs) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # This repository's own config, with the default catalog and excludes; it must pass.
+      - uses: ./actions/validate-config # zizmor: ignore[self-repository]
+      - id: ok
+        uses: ./actions/validate-config # zizmor: ignore[self-repository]
+        with:
+          root: fixtures/config/ok
+          extra: '[{"glob": "multi/*.yml", "schema": "fixtures/config/doc-schema.json"}]'
+          enforce: "false"
+      - id: bad-yml
+        uses: ./actions/validate-config # zizmor: ignore[self-repository]
+        with:
+          root: fixtures/config/bad-yml
+          extra: '[{"glob": "multi/*.yml", "schema": "fixtures/config/doc-schema.json"}]'
+          enforce: "false"
+      - id: bad-yaml
+        uses: ./actions/validate-config # zizmor: ignore[self-repository]
+        with:
+          root: fixtures/config/bad-yaml
+          extra: '[{"glob": "multi/*.yml", "schema": "fixtures/config/doc-schema.json"}]'
+          enforce: "false"
+      - id: bad-other
+        uses: ./actions/validate-config # zizmor: ignore[self-repository]
+        with:
+          root: fixtures/config/bad-other
+          extra: '[{"glob": "multi/*.yml", "schema": "fixtures/config/doc-schema.json"}]'
+          enforce: "false"
+
+  # setup-ci (actions/setup-ci): one leg per language set, then the CARGO_TARGET_DIR guard and an
+  # input check, which must fail. Each leg uses the tools it installed and asserts its outputs.
+  setup-ci:
+    name: setup-ci (${{ matrix.case }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: rust
+            dirs: '["fixtures/setup/rust-nested", "fixtures/setup/rust-nested/tools"]'
+            tools: rust@1.100.1
+          - case: python
+            dirs: '["fixtures/setup/python"]'
+            tools: uv@0.13.16 python@3.12.16
+          - case: npm
+            dirs: '["fixtures/setup/npm"]'
+            tools: node@24.24.0
+          # No pnpm in tools: setup-ci installs it with pnpm/action-setup (standalone) from packageManager.
+          - case: pnpm
+            dirs: '["fixtures/setup/pnpm"]'
+            tools: node@24.24.0
+          - case: bun
+            dirs: '["fixtures/setup/bun"]'
+            tools: bun@1.4.5
+          - case: go
+            dirs: '["fixtures/setup/go"]'
+            tools: go@1.27.5
+          - case: everything
+            dirs: '["fixtures/setup/python", "fixtures/setup/npm", "fixtures/setup/go", "fixtures/setup/rust-nested", "fixtures/setup/rust-nested/tools"]'
+            tools: uv@0.13.16 python@3.12.16 node@24.24.0 go@1.27.5 rust@1.100.1
+          - case: target-config
+            dirs: '["fixtures/setup/target-outside"]'
+            tools: rust@1.100.1
+            expect: fail
+          - case: target-symlink
+            dirs: '["fixtures/setup/target-symlink"]'
+            tools: rust@1.100.1
+            expect: fail
+          - case: target-env
+            dirs: '["fixtures/setup/rust-nested"]'
+            tools: rust@1.100.1
+            expect: fail
+          - case: bad-cache-save
+            dirs: '["fixtures/setup/python"]'
+            tools: uv@0.13.16
+            cache-save: always
+            expect: fail
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Arrange
+        env:
+          CASE: ${{ matrix.case }}
+        run: |
+          set -euo pipefail
+          case "$CASE" in
+            target-symlink) mkdir -p "$RUNNER_TEMP/elsewhere"; ln -s "$RUNNER_TEMP/elsewhere" fixtures/setup/target-symlink/target ;;
+            target-env) echo "CARGO_TARGET_DIR=$RUNNER_TEMP/shared-target" >> "$GITHUB_ENV" ;;
+          esac
+      - id: setup
+        uses: ./actions/setup-ci # zizmor: ignore[self-repository]
+        continue-on-error: ${{ matrix.expect == 'fail' }}
+        with:
+          install-dirs: ${{ matrix.dirs }}
+          tools: ${{ matrix.tools }}
+          cache-save: ${{ matrix.cache-save || 'auto' }}
+      - name: Use the tools
+        if: ${{ matrix.expect != 'fail' }}
+        env:
+          CASE: ${{ matrix.case }}
+        run: |
+          set -euo pipefail
+          s=fixtures/setup
+          has() { [ "$CASE" = "$1" ] || [ "$CASE" = everything ]; }
+          if has rust; then (cd $s/rust-nested && cargo build --locked) && (cd $s/rust-nested/tools && cargo build --locked); fi
+          if has python; then (cd $s/python && uv run --locked python -c "import idna, packaging; print('python ok')"); fi
+          if has npm; then $s/npm/node_modules/.bin/tsc --version; fi
+          if has go; then (cd $s/go && go build ./... && go vet ./...); fi
+          case "$CASE" in
+            pnpm) $s/pnpm/node_modules/.bin/tsc --version; pnpm --version ;;
+            bun) $s/bun/node_modules/.bin/tsc --version ;;
+          esac
+      # The caller saves the Go build cache after its own build (actions/setup-ci/README.md).
+      - name: Save the Go build cache
+        if: ${{ steps.setup.outputs.may-save == 'true' && steps.setup.outputs.go-build-key != '' && steps.setup.outputs.go-build-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.go-build-path }}
+          key: ${{ steps.setup.outputs.go-build-key }}
+      - name: Assert
+        env:
+          CASE: ${{ matrix.case }}
+          EXPECT: ${{ matrix.expect || 'pass' }}
+          OUTCOME: ${{ steps.setup.outcome }}
+          OUT: ${{ toJSON(steps.setup.outputs) }}
+          EVENT: ${{ github.event_name }}
+        run: python3 scripts/selftest_assert.py setup-ci
+
   gate-pass:
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
@@ -758,9 +1084,41 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 scripts/selftest_assert.py smoke
 
+  assert-typecheck:
+    needs: [tc-ts-ok, tc-ts-bad, tc-ts-solution, tc-ts-vacuous, tc-py-pyright-ok, tc-py-pyright-bad, tc-py-mypy-ok, tc-py-mypy-bad, tc-py-unconfigured, tc-rust-ok, tc-rust-bad, tc-go-ok, tc-go-bad, tc-shell, tc-py-required, tc-rust-covered]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py typecheck
+
+  assert-config:
+    needs: [cfg-lint-ok, cfg-lint-bad-yml, cfg-lint-bad-yaml, config-direct]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py config
+
   # Needs every job that restores a cache, so the cache list below is final.
   assert-cache:
-    needs: [lint, cache-off, cache-lint-cold, cache-lint-warm, cache-supply-cold, cache-supply-warm, assert-supply, assert-security, assert-lint, assert-docs]
+    needs: [lint, cache-off, cache-lint-cold, cache-lint-warm, cache-supply-cold, cache-supply-warm, assert-supply, assert-security, assert-lint, assert-docs, setup-ci, assert-typecheck, assert-config]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -793,7 +1151,7 @@ jobs:
           if [ -n "$saved" ]; then while IFS= read -r l; do echo "::error::a pull_request run saved $l"; done <<<"$saved"; exit 1; fi
 
   self-test:
-    needs: [lint, assert-cache, assert-scorecard, supply-merge-group, assert-merge-group, assert-supply, assert-dep-review, assert-security, assert-secrets, assert-lint, assert-gate, assert-runner, assert-pr-title, assert-docs, assert-smoke]
+    needs: [lint, setup-ci, assert-typecheck, assert-config, assert-cache, assert-scorecard, supply-merge-group, assert-merge-group, assert-supply, assert-dep-review, assert-security, assert-secrets, assert-lint, assert-gate, assert-runner, assert-pr-title, assert-docs, assert-smoke]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -112,7 +112,12 @@ def test_every_cache_write_is_gated_on_the_save_rule(path):
         w = {k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in s.get("with", {}).items()}
         assert not uses.startswith("actions/cache@"), f"{path.name}: actions/cache saves on every event; use restore and save"
         if uses.startswith("actions/cache/save@"):
-            assert "steps.cache.outputs.save == 'true'" in s["if"] or "env.CIWF_SELFTEST_SAVE == 'true'" in s["if"], s["name"]
+            gates = (
+                "steps.cache.outputs.save == 'true'",
+                "env.CIWF_SELFTEST_SAVE == 'true'",
+                "steps.setup.outputs.may-save == 'true'",
+            )
+            assert any(g in s["if"] for g in gates), s["name"]
         if uses.startswith("astral-sh/setup-uv@") and w.get("enable-cache", "false") != "false":
             assert w["save-cache"] in ("${{ steps.cache.outputs.save }}", "${{ env.CIWF_SELFTEST_SAVE }}"), s.get("name")
         if uses.startswith("Swatinem/rust-cache@"):
@@ -124,6 +129,27 @@ def test_every_cache_write_is_gated_on_the_save_rule(path):
             assert w.get("cache") == "false", s.get("name")
         if uses.startswith("actions/setup-node@"):
             assert w.get("package-manager-cache") == "false" and "cache" not in w, s.get("name")
+
+
+ACTIONS = sorted((REPO / "actions").glob("*/action.yml"))
+
+
+@pytest.mark.parametrize("path", ACTIONS, ids=lambda p: p.parent.name)
+def test_composites_write_caches_only_when_may_save(path):
+    """T4 in the composites: every writer is gated on setup-ci's may-save, or has its cache off."""
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    for s in doc["runs"]["steps"]:
+        uses = s.get("uses", "")
+        w = {k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in s.get("with", {}).items()}
+        assert not uses.startswith(("actions/cache@", "actions/setup-node@", "actions/setup-go@", "astral-sh/setup-uv@")), uses
+        if uses.startswith("actions/cache/save@"):
+            assert s["if"].startswith("${{ steps.plan.outputs.may-save == 'true' && "), s["name"]
+        if uses.startswith("Swatinem/rust-cache@"):
+            assert w["save-if"] == "${{ steps.plan.outputs.may-save == 'true' }}" and w["cache-on-failure"] == "false"
+        if uses.startswith("jdx/mise-action@"):
+            assert w.get("cache") == "false" or w["cache_save"] == "${{ steps.plan.outputs.may-save }}", s["name"]
+        if uses.startswith("pnpm/action-setup@"):
+            assert w.get("cache", "false") == "false", s["name"]
 
 
 def test_codeql_dependency_caching_follows_the_plan():

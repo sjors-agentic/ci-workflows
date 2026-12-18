@@ -13,6 +13,12 @@
 #              tsc --noEmit per tsconfig.json. python: ruff check, ruff format --check,
 #              pyright when configured. go: go vet, golangci-lint.
 #
+#   parts      (v2, opt-in) a JSON array of prek, lang, typecheck and config. The default is v1's
+#              prek and lang. typecheck runs one step per language (ciwf.typecheck; tsc, pyright
+#              or mypy, cargo check unless clippy ran, go build and vet, sh -n, terraform validate)
+#              and takes tsc, pyright and go vet out of lang. config runs actions/validate-config.
+#              Both come from a checkout of this repository at job.workflow_sha (.ci-workflows/).
+#
 # Tools: mise when `toolchain` is mise, or auto with a mise.toml; otherwise checksummed
 # installs (taiki-e, setup-node and setup-go only for resolved languages, rustup-init checked
 # against its sha256, golangci-lint against its release checksums).
@@ -57,15 +63,27 @@ on:
         description: Restore the dependency and tool caches. Only trusted runs save them (docs/caching.md). false disables every GitHub cache.
         type: boolean
         default: true
+      parts:
+        description: 'JSON array of prek, lang, typecheck and config. Empty means v1: ["prek","lang"].'
+        type: string
+        default: ""
+      typecheck-required:
+        description: Fail when a detected language has no configured type checker (not run). false reports it as not run.
+        type: boolean
+        default: false
+      config:
+        description: 'JSON object of actions/validate-config inputs for the config part: extra, exclude, yamllint-config, and the yamllint, schemastore, taplo and cargo-target-dir switches.'
+        type: string
+        default: "{}"
     outputs:
       verdict:
-        description: pass, fail, error or empty.
+        description: pass, fail, error or empty, over every part that ran.
         value: ${{ jobs.lint.outputs.verdict }}
       languages:
         description: The resolved languages, as a JSON array.
         value: ${{ jobs.lint.outputs.languages }}
       results:
-        description: 'JSON: check -> {"status": pass|fail|error, "cwd", "rc"}.'
+        description: 'JSON: check -> {"status": pass|fail|error, "cwd", "rc"}. With the typecheck or config part, also "typecheck" ({"status", "languages"}) and "config" ({"status", "checks"}).'
         value: ${{ jobs.lint.outputs.results }}
       cache:
         description: 'JSON: {"enabled", "save", "pool", "caches": {name: hit|partial|miss|off}} (docs/caching.md).'
@@ -84,6 +102,8 @@ env:
   RUFF_VERSION: 0.17.7
   # renovate: datasource=pypi depName=pyright
   PYRIGHT_VERSION: 1.1.414
+  # renovate: datasource=pypi depName=mypy
+  MYPY_VERSION: 2.5.0
   # renovate: datasource=npm depName=@biomejs/biome
   BIOME_VERSION: 2.6.10
   # renovate: datasource=github-releases depName=mozilla/sccache
@@ -109,9 +129,9 @@ jobs:
     permissions:
       contents: read
     outputs:
-      verdict: ${{ steps.lint.outputs.verdict }}
+      verdict: ${{ steps.verdict.outputs.verdict || steps.lint.outputs.verdict }}
       languages: ${{ steps.lint.outputs.languages }}
-      results: ${{ steps.lint.outputs.results }}
+      results: ${{ steps.verdict.outputs.results || steps.lint.outputs.results }}
       cache: ${{ steps.cache-report.outputs.cache }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -770,19 +790,59 @@ jobs:
               return "\n".join(f"{ws['target']} -> target" for ws in workspaces if "error" not in ws)
 
 
+          PARTS = ("prek", "lang", "typecheck", "config")
+          V1_PARTS = ["prek", "lang"]
+          # With the typecheck part on, these lang checks move to its per-language steps (ciwf.typecheck).
+          TYPECHECK_MOVES = frozenset({"js-install", "tsc", "uv-sync", "pyright", "go-vet"})
+
+
+          def parse_parts(text: str) -> list[str]:
+              """The `parts` input: a JSON array of prek, lang, typecheck and config. Empty means v1's prek and lang."""
+              text = (text or "").strip()
+              if not text:
+                  return list(V1_PARTS)
+              try:
+                  parts = json.loads(text)
+              except json.JSONDecodeError:
+                  parts = None
+              if not isinstance(parts, list) or not all(isinstance(p, str) for p in parts):
+                  raise CiwfError(f'parts must be a JSON array, for example \'["prek","lang","typecheck","config"]\'; got \'{text}\'')
+              unknown = [p for p in parts if p not in PARTS]
+              if unknown:
+                  raise CiwfError(f"parts: unknown {', '.join(unknown)}. Known: {', '.join(PARTS)}")
+              return [p for p in PARTS if p in parts]
+
+
           def plan_checks(cfg: dict, files: list[str], metadata: Callable[[str], dict] = cargo_metadata) -> list[dict]:
               """-> [{name, cmd, cwd}] in run order. Paths in `files` are root-relative."""
+              parts = cfg.get("parts", V1_PARTS)
+              checks = plan_v1_checks(cfg, files, metadata, prek="prek" in parts, lang="lang" in parts)
+              if "typecheck" in parts:
+                  checks = [c for c in checks if c["name"] not in TYPECHECK_MOVES]
+              return checks
+
+
+          def prek_check(cfg: dict) -> dict | None:
+              root = cfg["root"]
+              if not os.path.isfile(os.path.join(root, ".pre-commit-config.yaml")):
+                  gha.annotate("notice", f"no .pre-commit-config.yaml under '{root}': prek skipped")
+                  return None
+              if cfg["event"] == "pull_request" and cfg["base_sha"]:
+                  cmd = ["prek", "run", "--show-diff-on-failure", "--from-ref", cfg["base_sha"], "--to-ref", "HEAD"]
+              else:
+                  cmd = ["prek", "run", "--show-diff-on-failure", "--all-files"]
+              return {"name": "prek", "cmd": cmd, "cwd": root}
+
+
+          def plan_v1_checks(
+              cfg: dict, files: list[str], metadata: Callable[[str], dict], *, prek: bool = True, lang: bool = True
+          ) -> list[dict]:
               root = cfg["root"]
               at = lambda d: gha.from_root(d, root) if d != "." else root
-              checks: list[dict] = []
-              if os.path.isfile(os.path.join(root, ".pre-commit-config.yaml")):
-                  if cfg["event"] == "pull_request" and cfg["base_sha"]:
-                      cmd = ["prek", "run", "--show-diff-on-failure", "--from-ref", cfg["base_sha"], "--to-ref", "HEAD"]
-                  else:
-                      cmd = ["prek", "run", "--show-diff-on-failure", "--all-files"]
-                  checks.append({"name": "prek", "cmd": cmd, "cwd": root})
-              else:
-                  gha.annotate("notice", f"no .pre-commit-config.yaml under '{root}': prek skipped")
+              first = prek_check(cfg) if prek else None
+              checks: list[dict] = [first] if first else []
+              if not lang:
+                  return checks
               if cfg["recipe_listed"]:
                   checks.append({"name": f"just {cfg['recipe']}", "cmd": ["just", cfg["recipe"]], "cwd": root})
                   return checks
@@ -878,6 +938,15 @@ jobs:
                   files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
                   gha.write_outputs({"workspaces": cache_workspaces(rust_workspaces(root, files))})
                   return 0
+              if sys.argv[1:] == ["parts"]:
+                  parts = parse_parts(gha.env("CIWF_PARTS"))
+                  out = {p: str(p in parts).lower() for p in PARTS}
+                  out["parts"] = json.dumps(parts, separators=(",", ":"))
+                  out["v2"] = str(bool({"typecheck", "config"} & set(parts))).lower()
+                  gha.write_outputs(out)
+                  return 0
+              if sys.argv[1:] == ["verdict"]:
+                  return final_verdict()
               recipe = gha.env("CIWF_RECIPE")
               if recipe and not recipe.replace("-", "").replace("_", "").replace(":", "").isalnum():
                   raise CiwfError(f"recipe must be a just recipe name, not '{recipe}'")
@@ -890,6 +959,7 @@ jobs:
                   "recipe_listed": recipe_listed(recipe, root),
                   "ruff_version": gha.env("RUFF_VERSION"),
                   "pyright_version": gha.env("PYRIGHT_VERSION"),
+                  "parts": parse_parts(gha.env("CIWF_PARTS")),
               }
               files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
               results: dict[str, dict] = {}
@@ -903,7 +973,8 @@ jobs:
                   if status != "pass":
                       gha.annotate("error", f"{c['name']} {'failed' if status == 'fail' else 'could not run'} in {c['cwd']} (exit {rc})")
               verdict = outcome(results)
-              enforce = gha.env_bool("CIWF_ENFORCE", True)
+              # With the typecheck or config part on, the verdict step after them decides the exit code.
+              enforce = gha.env_bool("CIWF_ENFORCE", True) and not ({"typecheck", "config"} & set(cfg["parts"]))
               gha.write_outputs(
                   {
                       "verdict": verdict,
@@ -923,6 +994,35 @@ jobs:
               gha.write_summary("\n".join(lines))
               print("\n".join(lines))
               return 1 if verdict in ("fail", "error") and enforce else 0
+
+
+          PART_RANK = {"pass": 1, "fail": 2, "error": 3}
+
+
+          def combine(lint_verdict: str, parts: dict[str, str]) -> str:
+              """The job verdict over lint's own verdict and each part's status. not-run and empty never pass."""
+              statuses = [lint_verdict, *parts.values()]
+              ranked = [s for s in statuses if s in PART_RANK]
+              return max(ranked, key=PART_RANK.__getitem__) if ranked else "empty"
+
+
+          def final_verdict() -> int:
+              """lint.yml's verdict step: lint results plus results.typecheck and results.config."""
+              results = json.loads(gha.env("CIWF_LINT_RESULTS") or "{}")
+              parts: dict[str, str] = {}
+              typecheck = gha.env("CIWF_TYPECHECK")
+              if typecheck:
+                  results["typecheck"] = json.loads(typecheck)
+                  parts["typecheck"] = results["typecheck"]["status"]
+              if gha.env("CIWF_CONFIG_RAN") == "true":
+                  config = json.loads(gha.env("CIWF_CONFIG_RESULTS") or "{}")
+                  status = gha.env("CIWF_CONFIG_VERDICT") or "error"
+                  results["config"] = {"status": status, "checks": config}
+                  parts["config"] = status
+              verdict = combine(gha.env("CIWF_LINT_VERDICT") or "empty", parts)
+              gha.write_outputs({"verdict": verdict, "results": json.dumps(results, separators=(",", ":"))})
+              print(f"lint verdict: {verdict} ({', '.join(f'{k} {v}' for k, v in parts.items())})")
+              return 1 if verdict in ("fail", "error") and gha.env_bool("CIWF_ENFORCE", True) else 0
 
 
           if __name__ == "__main__":
@@ -965,6 +1065,30 @@ jobs:
             command -v node >/dev/null && echo "has-node=true" || echo "has-node=false"
             command -v cargo >/dev/null && echo "has-cargo=true" || echo "has-cargo=false"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Resolve parts
+        id: parts
+        env:
+          CIWF_PARTS: ${{ inputs.parts }}
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint parts
+
+      # The v2 parts run this repository's scripts and composites from the commit the caller
+      # pinned. .git/info/exclude hides the checkout from git status, prek and the other parts.
+      - name: Check out ci-workflows
+        if: ${{ steps.parts.outputs.v2 == 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            presets
+            scripts
+      - name: Hide the ci-workflows checkout
+        if: ${{ steps.parts.outputs.v2 == 'true' }}
+        run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
 
       - name: Install tools with mise
         id: mise
@@ -1166,7 +1290,85 @@ jobs:
           CIWF_EVENT: ${{ github.event_name }}
           CIWF_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CIWF_ENFORCE: ${{ inputs.enforce }}
+          CIWF_PARTS: ${{ steps.parts.outputs.parts }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint
+
+      - name: typecheck / ts
+        if: ${{ !cancelled() && steps.parts.outputs.typecheck == 'true' && steps.langs.outputs.js == 'true' }}
+        env:
+          CIWF_ROOT: ${{ inputs.root }}
+          CIWF_CLIPPY_RAN: ${{ contains(steps.lint.outputs.results, '"clippy"') }}
+        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.typecheck ts
+
+      - name: typecheck / python
+        if: ${{ !cancelled() && steps.parts.outputs.typecheck == 'true' && steps.langs.outputs.python == 'true' }}
+        env:
+          CIWF_ROOT: ${{ inputs.root }}
+          CIWF_CLIPPY_RAN: ${{ contains(steps.lint.outputs.results, '"clippy"') }}
+        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.typecheck python
+
+      - name: typecheck / rust
+        if: ${{ !cancelled() && steps.parts.outputs.typecheck == 'true' && steps.langs.outputs.rust == 'true' }}
+        env:
+          CIWF_ROOT: ${{ inputs.root }}
+          CIWF_CLIPPY_RAN: ${{ contains(steps.lint.outputs.results, '"clippy"') }}
+        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.typecheck rust
+
+      - name: typecheck / go
+        if: ${{ !cancelled() && steps.parts.outputs.typecheck == 'true' && steps.langs.outputs.go == 'true' }}
+        env:
+          CIWF_ROOT: ${{ inputs.root }}
+          CIWF_CLIPPY_RAN: ${{ contains(steps.lint.outputs.results, '"clippy"') }}
+        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.typecheck go
+
+      - name: typecheck / shell
+        if: ${{ !cancelled() && steps.parts.outputs.typecheck == 'true' }}
+        env:
+          CIWF_ROOT: ${{ inputs.root }}
+          CIWF_CLIPPY_RAN: ${{ contains(steps.lint.outputs.results, '"clippy"') }}
+        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.typecheck shell
+
+      - name: typecheck / terraform
+        if: ${{ !cancelled() && steps.parts.outputs.typecheck == 'true' }}
+        env:
+          CIWF_ROOT: ${{ inputs.root }}
+          CIWF_CLIPPY_RAN: ${{ contains(steps.lint.outputs.results, '"clippy"') }}
+        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.typecheck terraform
+
+      - name: typecheck
+        id: typecheck
+        if: ${{ !cancelled() && steps.parts.outputs.typecheck == 'true' }}
+        env:
+          CIWF_TYPECHECK_REQUIRED: ${{ inputs.typecheck-required }}
+        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.typecheck merge
+
+      - name: config
+        id: config
+        if: ${{ !cancelled() && steps.parts.outputs.config == 'true' }}
+        uses: ./.ci-workflows/actions/validate-config # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          root: ${{ inputs.root }}
+          extra: ${{ fromJSON(inputs.config).extra && toJSON(fromJSON(inputs.config).extra) || '[]' }}
+          exclude: ${{ fromJSON(inputs.config).exclude || 'archive/**,**/fixtures/**,**/node_modules/**' }}
+          yamllint-config: ${{ fromJSON(inputs.config).yamllint-config || 'auto' }}
+          yamllint: ${{ fromJSON(inputs.config).yamllint != false }}
+          schemastore: ${{ fromJSON(inputs.config).schemastore != false }}
+          taplo: ${{ fromJSON(inputs.config).taplo != false }}
+          cargo-target-dir: ${{ fromJSON(inputs.config).cargo-target-dir != false }}
+          enforce: "false"
+
+      - name: Verdict
+        id: verdict
+        if: ${{ !cancelled() && steps.parts.outputs.v2 == 'true' }}
+        env:
+          CIWF_LINT_VERDICT: ${{ steps.lint.outputs.verdict }}
+          CIWF_LINT_RESULTS: ${{ steps.lint.outputs.results }}
+          CIWF_TYPECHECK: ${{ steps.typecheck.outputs.typecheck }}
+          CIWF_CONFIG_RAN: ${{ steps.config.outcome == 'success' || steps.config.outcome == 'failure' }}
+          CIWF_CONFIG_VERDICT: ${{ steps.config.outputs.verdict }}
+          CIWF_CONFIG_RESULTS: ${{ steps.config.outputs.results }}
+          CIWF_ENFORCE: ${{ inputs.enforce }}
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint verdict
 
       - name: Save prek cache
         if: ${{ !cancelled() && steps.cache.outputs.save == 'true' && steps.prek-cache.outcome == 'success' && steps.prek-cache.outputs.cache-hit != 'true' }}

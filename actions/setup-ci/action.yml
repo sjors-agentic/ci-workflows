@@ -1,0 +1,347 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/setup-ci: one setup for every job (README.md beside this file, docs/setup-ci.md).
+#
+# Order: plan (T4 save decision, pool detection) -> mise -> probe (CARGO_TARGET_DIR guard) ->
+# pnpm when mise has none -> taiki-e cargo tools -> keys -> restore every family -> rust-cache ->
+# project install -> system packages -> Playwright -> separate save steps gated on may-save ->
+# report. A composite action has no post step, so the download stores are saved here, after the
+# install that fills them. rust-cache and mise save through their own inputs. The Go build cache
+# is restored here; the caller saves it after its build (README.md, "Go build cache").
+name: setup-ci
+description: Tools through mise, project install, and trusted-write caches for every CI job.
+
+inputs:
+  tools:
+    description: Empty installs everything in mise.toml. A space list installs that subset. Without a mise.toml, name@version entries become the config.
+    default: ""
+  mise-toml:
+    description: Inline mise.toml, for a repository without one.
+    default: ""
+  install:
+    description: "auto: pnpm, bun, npm, uv sync or go mod download, from the lockfiles in each install-dir. none: no project install."
+    default: auto
+  install-args:
+    description: Extra arguments for `uv sync --locked`, for example --all-packages.
+    default: ""
+  install-dirs:
+    description: JSON array of directories with lockfiles, relative to the repository root.
+    default: '["."]'
+  cargo-tools:
+    description: taiki-e/install-action tool list for CI-only cargo binaries, for example cargo-nextest,cargo-llvm-cov.
+    default: ""
+  rust-cache:
+    description: "auto: Swatinem/rust-cache on hosted runners, the host's sccache on the pool. rust-cache: the same. none: no Rust cache."
+    default: auto
+  cache-key:
+    description: Added to every cache key. A non-empty value also turns off the restore prefix, so it starts a separate cache.
+    default: ""
+  cache-save:
+    description: auto, trusted or never. README.md, "Who saves (T4)", lists the events each value saves on.
+    default: auto
+  system-packages:
+    description: apt packages, space or comma separated. Installed on hosted Linux; on the pool each must already be in the image.
+    default: ""
+  playwright:
+    description: Playwright browsers to install (for example chromium). Hosted runners only.
+    default: ""
+
+outputs:
+  pool:
+    description: true on the self-hosted pool (runner.environment self-hosted and /pool-cache present).
+    value: ${{ steps.plan.outputs.pool }}
+  pool-class:
+    description: light, heavy or none.
+    value: ${{ steps.plan.outputs.pool-class }}
+  may-save:
+    description: true when this job may write caches (T4). Gate any later cache save on it.
+    value: ${{ steps.plan.outputs.may-save }}
+  cache-hit:
+    description: true when every cache that ran hit its exact key.
+    value: ${{ steps.report.outputs.cache-hit }}
+  tools:
+    description: JSON object of the mise tool versions.
+    value: ${{ steps.report.outputs.tools }}
+  cache-report:
+    description: 'JSON: {"may_save", "pool", "restore_s", "save_s", "caches": {family: {"key", "hit": hit|partial|miss|off, "saved", "size"}}}.'
+    value: ${{ steps.report.outputs.cache-report }}
+  go-build-key:
+    description: The Go build cache key, for the caller's save step after its build. Empty when there is no Go or on the pool.
+    value: ${{ steps.keys.outputs.go-build-key }}
+  go-build-path:
+    description: The Go build cache directory (GOCACHE).
+    value: ${{ steps.keys.outputs.go-build-path }}
+  go-build-hit:
+    description: true when the Go build cache restored its exact key.
+    value: ${{ steps.restore-go-build.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: setup-ci / plan
+      id: plan
+      shell: bash
+      env:
+        CIWF_ACTION: ${{ github.action_path }}
+        CIWF_TOOLS: ${{ inputs.tools }}
+        CIWF_MISE_TOML: ${{ inputs.mise-toml }}
+        CIWF_INSTALL: ${{ inputs.install }}
+        CIWF_INSTALL_DIRS: ${{ inputs.install-dirs }}
+        CIWF_CARGO_TOOLS: ${{ inputs.cargo-tools }}
+        CIWF_RUST_CACHE: ${{ inputs.rust-cache }}
+        CIWF_CACHE_KEY: ${{ inputs.cache-key }}
+        CIWF_CACHE_SAVE: ${{ inputs.cache-save }}
+        CIWF_SYSTEM_PACKAGES: ${{ inputs.system-packages }}
+        CIWF_PLAYWRIGHT: ${{ inputs.playwright }}
+        CIWF_EVENT: ${{ github.event_name }}
+        CIWF_REF: ${{ github.ref }}
+        CIWF_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        CIWF_ACTOR: ${{ github.actor }}
+        CIWF_REPOSITORY: ${{ github.repository }}
+        CIWF_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        CIWF_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+      run: |
+        set -euo pipefail
+        # ciwf needs Python 3.11+: the runner's, else uv's.
+        py=""
+        for c in python3 python; do
+          if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+        done
+        if [ -z "$py" ] && command -v uv >/dev/null; then py=$(uv python find '>=3.11' 2>/dev/null || true); fi
+        if [ -z "$py" ]; then echo "::error::setup-ci needs Python 3.11+ or uv on the runner"; exit 1; fi
+        lib=$(cd "$CIWF_ACTION/../../scripts" && pwd)
+        { echo "CIWF_SETUP_PYTHON=$py"; echo "CIWF_SETUP_LIB=$lib"; } >> "$GITHUB_ENV"
+        PYTHONPATH="$lib" "$py" -m ciwf.setup_ci plan
+
+    - name: setup-ci / mise
+      id: mise
+      uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      with:
+        # renovate: datasource=github-releases depName=jdx/mise extractVersion=^v(?<version>.+)$
+        version: 2026.12.12
+        install_args: ${{ steps.plan.outputs.install-args }}
+        mise_toml: ${{ steps.plan.outputs.mise-toml }}
+        cache: ${{ steps.plan.outputs.hosted }}
+        cache_save: ${{ steps.plan.outputs.may-save }}
+        cache_key_prefix: ciwf-v1-mise
+
+    - name: setup-ci / hide the generated mise.toml
+      if: ${{ steps.plan.outputs.mise-generated == 'true' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        # git status, prek and the lint parts must not see the config written above.
+        if git rev-parse --git-dir >/dev/null 2>&1; then echo "/mise.toml" >> "$(git rev-parse --git-path info/exclude)"; fi
+
+    - name: setup-ci / probe
+      id: probe
+      shell: bash
+      env:
+        CIWF_FAMILIES: ${{ steps.plan.outputs.families }}
+      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -m ciwf.setup_ci probe
+
+    - name: setup-ci / pnpm
+      if: ${{ steps.probe.outputs.pnpm-missing == 'true' }}
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      with:
+        standalone: true
+        package_json_file: ${{ steps.probe.outputs.pnpm-package-json }}
+
+    - name: setup-ci / cargo tools
+      if: ${{ inputs.cargo-tools != '' }}
+      uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      with:
+        tool: ${{ inputs.cargo-tools }}
+        fallback: none
+
+    - name: setup-ci / keys
+      id: keys
+      shell: bash
+      env:
+        CIWF_FAMILIES: ${{ steps.plan.outputs.families }}
+        CIWF_HOSTED: ${{ steps.plan.outputs.hosted }}
+        CIWF_INSTALL: ${{ inputs.install }}
+        CIWF_CACHE_KEY: ${{ inputs.cache-key }}
+        CIWF_OS: ${{ runner.os }}
+        CIWF_ARCH: ${{ runner.arch }}
+      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -m ciwf.setup_ci keys
+
+    - name: setup-ci / restore uv
+      id: restore-uv
+      if: ${{ steps.keys.outputs.uv-key != '' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.keys.outputs.uv-path }}
+        key: ${{ steps.keys.outputs.uv-key }}
+        restore-keys: ${{ steps.keys.outputs.uv-restore }}
+    - name: setup-ci / restore pnpm
+      id: restore-pnpm
+      if: ${{ steps.keys.outputs.pnpm-key != '' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.keys.outputs.pnpm-path }}
+        key: ${{ steps.keys.outputs.pnpm-key }}
+        restore-keys: ${{ steps.keys.outputs.pnpm-restore }}
+    - name: setup-ci / restore npm
+      id: restore-npm
+      if: ${{ steps.keys.outputs.npm-key != '' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.keys.outputs.npm-path }}
+        key: ${{ steps.keys.outputs.npm-key }}
+        restore-keys: ${{ steps.keys.outputs.npm-restore }}
+    - name: setup-ci / restore bun
+      id: restore-bun
+      if: ${{ steps.keys.outputs.bun-key != '' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.keys.outputs.bun-path }}
+        key: ${{ steps.keys.outputs.bun-key }}
+        restore-keys: ${{ steps.keys.outputs.bun-restore }}
+    - name: setup-ci / restore Go modules
+      id: restore-go-mod
+      if: ${{ steps.keys.outputs.go-mod-key != '' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.keys.outputs.go-mod-path }}
+        key: ${{ steps.keys.outputs.go-mod-key }}
+        restore-keys: ${{ steps.keys.outputs.go-mod-restore }}
+    - name: setup-ci / restore Go build cache
+      id: restore-go-build
+      if: ${{ steps.keys.outputs.go-build-key != '' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.keys.outputs.go-build-path }}
+        key: ${{ steps.keys.outputs.go-build-key }}
+
+    - name: setup-ci / rust-cache
+      id: rust-cache
+      if: ${{ steps.plan.outputs.rust-cache == 'true' }}
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        prefix-key: ciwf-v1
+        key: ${{ inputs.cache-key }}
+        workspaces: ${{ steps.probe.outputs.rust-workspaces }}
+        save-if: ${{ steps.plan.outputs.may-save == 'true' }}
+        cache-on-failure: false
+        cache-all-crates: false
+
+    - name: setup-ci / install
+      id: install
+      shell: bash
+      env:
+        CIWF_FAMILIES: ${{ steps.plan.outputs.families }}
+        CIWF_INSTALL: ${{ inputs.install }}
+        CIWF_INSTALL_ARGS: ${{ inputs.install-args }}
+      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -m ciwf.setup_ci install
+
+    - name: setup-ci / system packages
+      if: ${{ inputs.system-packages != '' }}
+      shell: bash
+      env:
+        CIWF_SYSTEM_PACKAGES: ${{ inputs.system-packages }}
+        CIWF_POOL: ${{ steps.plan.outputs.pool }}
+        CIWF_RUNNER_OS: ${{ runner.os }}
+      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -m ciwf.setup_ci system-packages
+
+    - name: setup-ci / Playwright plan
+      id: playwright
+      if: ${{ inputs.playwright != '' }}
+      shell: bash
+      env:
+        CIWF_PLAYWRIGHT: ${{ inputs.playwright }}
+        CIWF_FAMILIES: ${{ steps.plan.outputs.families }}
+        CIWF_POOL: ${{ steps.plan.outputs.pool }}
+        CIWF_RUNNER_OS: ${{ runner.os }}
+        CIWF_CACHE_KEY: ${{ inputs.cache-key }}
+        CIWF_OS: ${{ runner.os }}
+        CIWF_ARCH: ${{ runner.arch }}
+      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -m ciwf.setup_ci playwright
+    - name: setup-ci / restore Playwright browsers
+      id: restore-playwright
+      if: ${{ steps.playwright.outputs.key != '' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.playwright.outputs.path }}
+        key: ${{ steps.playwright.outputs.key }}
+    - name: setup-ci / Playwright install
+      if: ${{ steps.playwright.outputs.key != '' }}
+      shell: bash
+      env:
+        CIWF_PLAYWRIGHT_CMD: ${{ steps.playwright.outputs.cmd }}
+        CIWF_PLAYWRIGHT_DIR: ${{ steps.playwright.outputs.dir }}
+      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -m ciwf.setup_ci playwright-install
+
+    # T4: separate save steps, each gated on may-save and a missed exact key. The combined
+    # actions/cache is never used: its post step saves on any successful job.
+    - name: setup-ci / start saving
+      id: mark-save
+      shell: bash
+      run: echo "t=$(date +%s.%N)" >> "$GITHUB_OUTPUT"
+    - name: setup-ci / prune the uv cache
+      if: ${{ steps.plan.outputs.may-save == 'true' && steps.keys.outputs.uv-key != '' && steps.restore-uv.outputs.cache-hit != 'true' }}
+      shell: bash
+      run: uv cache prune --ci
+    - name: setup-ci / save uv
+      id: save-uv
+      if: ${{ steps.plan.outputs.may-save == 'true' && steps.keys.outputs.uv-key != '' && steps.restore-uv.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.keys.outputs.uv-path }}
+        key: ${{ steps.keys.outputs.uv-key }}
+    - name: setup-ci / save pnpm
+      id: save-pnpm
+      if: ${{ steps.plan.outputs.may-save == 'true' && steps.keys.outputs.pnpm-key != '' && steps.restore-pnpm.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.keys.outputs.pnpm-path }}
+        key: ${{ steps.keys.outputs.pnpm-key }}
+    - name: setup-ci / save npm
+      id: save-npm
+      if: ${{ steps.plan.outputs.may-save == 'true' && steps.keys.outputs.npm-key != '' && steps.restore-npm.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.keys.outputs.npm-path }}
+        key: ${{ steps.keys.outputs.npm-key }}
+    - name: setup-ci / save bun
+      id: save-bun
+      if: ${{ steps.plan.outputs.may-save == 'true' && steps.keys.outputs.bun-key != '' && steps.restore-bun.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.keys.outputs.bun-path }}
+        key: ${{ steps.keys.outputs.bun-key }}
+    - name: setup-ci / save Go modules
+      id: save-go-mod
+      if: ${{ steps.plan.outputs.may-save == 'true' && steps.keys.outputs.go-mod-key != '' && steps.restore-go-mod.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.keys.outputs.go-mod-path }}
+        key: ${{ steps.keys.outputs.go-mod-key }}
+    - name: setup-ci / save Playwright browsers
+      id: save-playwright
+      if: ${{ steps.plan.outputs.may-save == 'true' && steps.playwright.outputs.key != '' && steps.restore-playwright.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.playwright.outputs.path }}
+        key: ${{ steps.playwright.outputs.key }}
+
+    - name: setup-ci / report
+      id: report
+      shell: bash
+      env:
+        CIWF_MAY_SAVE: ${{ steps.plan.outputs.may-save }}
+        CIWF_POOL: ${{ steps.plan.outputs.pool }}
+        CIWF_MISE_VERSIONS: ${{ steps.mise.outputs.versions }}
+        CIWF_TIMES: '{"keys": "${{ steps.keys.outputs.t }}", "install": "${{ steps.install.outputs.t }}", "save": "${{ steps.mark-save.outputs.t }}"}'
+        CIWF_CACHES: >-
+          {"mise": {"key": "${{ steps.plan.outputs.hosted == 'true' && 'mise-action' || '' }}", "hit": "${{ steps.mise.outputs.cache-hit }}"},
+          "uv": {"key": "${{ steps.keys.outputs.uv-key }}", "hit": "${{ steps.restore-uv.outputs.cache-hit }}", "matched": "${{ steps.restore-uv.outputs.cache-matched-key }}", "path": ${{ toJSON(steps.keys.outputs.uv-path) }}, "saved": "${{ steps.save-uv.outcome }}"},
+          "pnpm": {"key": "${{ steps.keys.outputs.pnpm-key }}", "hit": "${{ steps.restore-pnpm.outputs.cache-hit }}", "matched": "${{ steps.restore-pnpm.outputs.cache-matched-key }}", "path": ${{ toJSON(steps.keys.outputs.pnpm-path) }}, "saved": "${{ steps.save-pnpm.outcome }}"},
+          "npm": {"key": "${{ steps.keys.outputs.npm-key }}", "hit": "${{ steps.restore-npm.outputs.cache-hit }}", "matched": "${{ steps.restore-npm.outputs.cache-matched-key }}", "path": ${{ toJSON(steps.keys.outputs.npm-path) }}, "saved": "${{ steps.save-npm.outcome }}"},
+          "bun": {"key": "${{ steps.keys.outputs.bun-key }}", "hit": "${{ steps.restore-bun.outputs.cache-hit }}", "matched": "${{ steps.restore-bun.outputs.cache-matched-key }}", "path": ${{ toJSON(steps.keys.outputs.bun-path) }}, "saved": "${{ steps.save-bun.outcome }}"},
+          "go-mod": {"key": "${{ steps.keys.outputs.go-mod-key }}", "hit": "${{ steps.restore-go-mod.outputs.cache-hit }}", "matched": "${{ steps.restore-go-mod.outputs.cache-matched-key }}", "path": ${{ toJSON(steps.keys.outputs.go-mod-path) }}, "saved": "${{ steps.save-go-mod.outcome }}"},
+          "go-build": {"key": "${{ steps.keys.outputs.go-build-key }}", "hit": "${{ steps.restore-go-build.outputs.cache-hit }}", "matched": "", "path": ${{ toJSON(steps.keys.outputs.go-build-path) }}},
+          "rust": {"key": "${{ steps.plan.outputs.rust-cache == 'true' && 'rust-cache' || '' }}", "hit": "${{ steps.rust-cache.outputs.cache-hit }}"},
+          "playwright": {"key": "${{ steps.playwright.outputs.key }}", "hit": "${{ steps.restore-playwright.outputs.cache-hit }}", "matched": "", "path": ${{ toJSON(steps.playwright.outputs.path) }}, "saved": "${{ steps.save-playwright.outcome }}"}}
+      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -m ciwf.setup_ci report

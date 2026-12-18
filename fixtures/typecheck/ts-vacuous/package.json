@@ -1,0 +1,11 @@
+{
+  "name": "ciwf-typecheck-ts-vacuous",
+  "version": "0.0.0",
+  "private": true,
+  "devDependencies": {
+    "typescript": "5.9.3"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  }
+}

@@ -1,4 +1,6 @@
+import pytest
 from ciwf import lint
+from ciwf.gha import CiwfError
 
 
 def cfg(root, languages, **over) -> dict:
@@ -73,3 +75,38 @@ def test_rust_cache_covers_every_nested_workspace_and_skips_a_failed_one(tmp_pat
 
     files = [*roots, "broken/Cargo.toml", "README.md"]
     assert lint.cache_workspaces(lint.rust_workspaces(".", files, metadata)) == "cli -> target\ncore -> target"
+
+
+def test_parts_default_to_v1_and_reject_unknown_names():
+    assert lint.parse_parts("") == ["prek", "lang"]
+    assert lint.parse_parts('["config", "typecheck"]') == ["typecheck", "config"]
+    with pytest.raises(CiwfError):
+        lint.parse_parts('["header"]')
+
+
+def test_the_typecheck_part_takes_tsc_pyright_and_go_vet_out_of_lang(tmp_path):
+    (tmp_path / "package-lock.json").write_text("{}")
+    (tmp_path / "pyproject.toml").write_text("[tool.pyright]\n")
+    (tmp_path / "uv.lock").write_text("")
+    files = ["package-lock.json", "tsconfig.json", "pyproject.toml", "go.mod"]
+    names = [c["name"] for c in lint.plan_checks(cfg(tmp_path, ["js", "python", "go"], parts=["lang", "typecheck"]), files)]
+    assert names == ["biome", "ruff-check", "ruff-format", "golangci-lint"]
+
+
+def test_without_the_lang_part_only_prek_runs(tmp_path):
+    (tmp_path / ".pre-commit-config.yaml").write_text("repos: []\n")
+    checks = lint.plan_checks(cfg(tmp_path, ["js"], parts=["prek", "typecheck"]), ["package.json"])
+    assert [c["name"] for c in checks] == ["prek"]
+
+
+@pytest.mark.parametrize(
+    ("lint_verdict", "parts", "want"),
+    [
+        ("empty", {"typecheck": "pass"}, "pass"),
+        ("empty", {"typecheck": "not-run"}, "empty"),
+        ("pass", {"typecheck": "fail", "config": "pass"}, "fail"),
+        ("fail", {"config": "error"}, "error"),
+    ],
+)
+def test_combine(lint_verdict, parts, want):
+    assert lint.combine(lint_verdict, parts) == want

@@ -1,0 +1,3 @@
+# setup-ci fixture: a target directory outside the workspace, which setup-ci refuses.
+[build]
+target-dir = "../../../../shared-target"

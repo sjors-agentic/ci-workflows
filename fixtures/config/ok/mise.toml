@@ -1,0 +1,5 @@
+[tools]
+node = "24"
+
+[env]
+CI_EXAMPLE = "1"
