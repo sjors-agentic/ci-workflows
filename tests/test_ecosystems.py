@@ -71,3 +71,19 @@ def test_selftest_assert_knows_every_supply_chain_auditor():
     from ciwf import supply_plan
 
     assert selftest_assert.SUPPLY_AUDITORS == supply_plan.AUDITORS
+
+
+def _merge_group_out(mode: str, cargo_deny: str) -> dict:
+    import json
+
+    results = {"osv-scanner": {"status": "ran"}, "cargo-deny": {"status": cargo_deny}}
+    return {"mode": mode, "mode-reason": "merge_group diff (1 files)", "verdict": "pass", "results": json.dumps(results)}
+
+
+@pytest.mark.parametrize("mode", ["diff", "full"])
+def test_live_merge_group_assertion_requires_cargo_deny(mode):
+    import selftest_assert
+
+    assert selftest_assert.check_merge_group(_merge_group_out(mode, "ran")) == []
+    errs = selftest_assert.check_merge_group(_merge_group_out(mode, "skipped"))
+    assert errs == ["cargo-deny status 'skipped', expected 'ran'"]

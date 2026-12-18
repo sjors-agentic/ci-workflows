@@ -125,6 +125,35 @@ def check_supply(out: dict, exp: dict) -> list[str]:
     return errs
 
 
+def check_merge_group(out: dict) -> list[str]:
+    # The live merge queue run: the base commit was found, and nothing errored.
+    errs = []
+    if out.get("mode-reason") == "merge_group base commit not found":
+        errs.append("merge_group.base_sha was not in the checkout")
+    results = json.loads(out.get("results") or "{}")
+    mode, verdict = out.get("mode"), out.get("verdict")
+    if mode == "no-op":
+        if verdict != "skipped":
+            errs.append(f"no-op run has verdict {verdict!r}, expected 'skipped'")
+        if sorted(results) != sorted(SUPPLY_AUDITORS):
+            errs.append(f"no-op results cover {sorted(results)}, expected every auditor")
+        ran = [n for n, r in results.items() if r.get("status") != "skipped"]
+        if ran:
+            errs.append(f"no-op run did not skip {ran}")
+    elif mode in ("diff", "full"):
+        # The fixture is the clean Rust twin, and every audited file under it is a Cargo file. A
+        # diff therefore changed Cargo.toml or Cargo.lock, and a full scan changed a workflow:
+        # both run osv-scanner and cargo-deny, and both pass.
+        if verdict != "pass":
+            errs.append(f"{mode} run on the clean fixture has verdict {verdict!r}, expected 'pass'")
+        for name in ("osv-scanner", "cargo-deny"):
+            if results.get(name, {}).get("status") != "ran":
+                errs.append(f"{name} status {results.get(name, {}).get('status')!r}, expected 'ran'")
+    else:
+        errs.append(f"mode {mode!r}, expected diff, full or no-op")
+    return errs
+
+
 def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
     if group == "supply":
         return check_supply(out, exp)
@@ -140,32 +169,7 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
             errs.append(f"verdict {out.get('verdict')!r}, expected {exp['verdict']!r}")
         return errs
     if group == "merge-group":
-        # The live merge queue run: the base commit was found, and nothing errored.
-        errs = []
-        if out.get("mode-reason") == "merge_group base commit not found":
-            errs.append("merge_group.base_sha was not in the checkout")
-        results = json.loads(out.get("results") or "{}")
-        mode, verdict = out.get("mode"), out.get("verdict")
-        if mode == "no-op":
-            if verdict != "skipped":
-                errs.append(f"no-op run has verdict {verdict!r}, expected 'skipped'")
-            if sorted(results) != sorted(SUPPLY_AUDITORS):
-                errs.append(f"no-op results cover {sorted(results)}, expected every auditor")
-            ran = [n for n, r in results.items() if r.get("status") != "skipped"]
-            if ran:
-                errs.append(f"no-op run did not skip {ran}")
-        elif mode in ("diff", "full"):
-            # The fixture is the clean Rust twin. Any audit runs osv-scanner and passes; a full
-            # scan (the group changed a workflow) also runs cargo-deny on its lockfile.
-            if verdict != "pass":
-                errs.append(f"{mode} run on the clean fixture has verdict {verdict!r}, expected 'pass'")
-            must_run = ["osv-scanner"] + (["cargo-deny"] if mode == "full" else [])
-            for name in must_run:
-                if results.get(name, {}).get("status") != "ran":
-                    errs.append(f"{name} status {results.get(name, {}).get('status')!r}, expected 'ran'")
-        else:
-            errs.append(f"mode {mode!r}, expected diff, full or no-op")
-        return errs
+        return check_merge_group(out)
     errs = []
     if group == "security":
         results = json.loads(out.get("results") or "{}")
