@@ -1,0 +1,22 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "srobroek/ci-workflows pins: fast lane, any time, minor/patch/digest automerge.",
+  "packageRules": [
+    {
+      "matchPackageNames": ["srobroek/ci-workflows"],
+      "groupName": "ci-workflows",
+      "schedule": ["at any time"],
+      "minimumReleaseAge": "1 day"
+    },
+    {
+      "matchPackageNames": ["srobroek/ci-workflows"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "automerge": true
+    },
+    {
+      "matchPackageNames": ["srobroek/ci-workflows"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    }
+  ]
+}

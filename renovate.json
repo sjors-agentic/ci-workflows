@@ -1,0 +1,34 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "local>srobroek/ci-workflows//renovate/default"
+  ],
+  "ignorePaths": [
+    "fixtures/**"
+  ],
+  "customManagers": [
+    {
+      "description": "Tool versions in workflow env blocks: `# renovate: datasource=... depName=...` above `X_VERSION: v`.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)(?: extractVersion=(?<extractVersion>\\S+))?\\n\\s+[A-Z_]+_VERSION: \"?(?<currentValue>[^\"\\s]+)\"?"
+      ]
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Binaries pinned by a hand-copied sha256: bump them by hand with the new checksums.",
+      "matchPackageNames": [
+        "gitleaks/gitleaks",
+        "rhysd/actionlint",
+        "aquasecurity/trivy",
+        "ossf/scorecard",
+        "golangci/golangci-lint"
+      ],
+      "enabled": false
+    }
+  ]
+}
