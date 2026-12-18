@@ -17,6 +17,8 @@ from ciwf import ecosystems, gha, languages
 
 # A `uses` key, bare or quoted, as a mapping key or the first key of a sequence item.
 _USES = re.compile(r"""^\s*(?:-\s+)?(?P<q>["']?)uses(?P=q)\s*:\s*(?P<ref>[^\s#]+)""")
+# A `uses` key with no value on its line, or with a block scalar: `uses:` / `uses: >-`.
+_EMPTY_USES = re.compile(r"""^\s*(?:-\s+)?(?P<q>["']?)uses(?P=q)\s*:\s*(?:[|>][-+0-9]*)?\s*$""")
 # A `uses` key inside a flow mapping: `- {uses: actions/checkout@v4, with: {...}}`.
 _FLOW_USES = re.compile(r"""[{,]\s*(?P<q>["']?)uses(?P=q)\s*:\s*(?P<ref>[^\s,}#]+)""")
 # A key (or sequence item) whose value starts a block scalar: `run: |`, `- >-`, `script: |2`.
@@ -54,13 +56,40 @@ def _outside_block_scalars(text: str):
         m = _BLOCK.match(line)
         if m:
             block_indent = len(m.group("indent"))
-            continue
-        yield no, line
+        yield no, line  # the opening line itself is a key, so `uses: >-` is still seen
+
+
+def _strip_comment(line: str) -> str:
+    """Drop a YAML comment: a `#` at the line start or after whitespace, outside quotes."""
+    quote = ""
+    for i, ch in enumerate(line):
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (i == 0 or line[i - 1].isspace()):
+            return line[:i]
+    return line
 
 
 def check_uses(path: str, text: str) -> list[Issue]:
     issues = []
     for no, line in _outside_block_scalars(text):
+        line = _strip_comment(line)
+        empty = _EMPTY_USES.match(line)
+        if empty:
+            # `uses: |`, `uses: >-` or a value on the next line: valid YAML this scanner cannot
+            # read, so it is reported as unverified, never as pinned.
+            issues.append(
+                Issue(
+                    path,
+                    no,
+                    "uses",
+                    "unverified",
+                    "a multi-line `uses:` value cannot be checked; write the reference on one line",
+                )
+            )
+            continue
         block = _USES.match(line)
         for m in [block] if block else _FLOW_USES.finditer(line):
             issue = _check_ref(path, no, m.group("ref").strip("'\""))

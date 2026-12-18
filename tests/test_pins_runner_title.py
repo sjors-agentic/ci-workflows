@@ -43,6 +43,19 @@ def test_uses_pins_read_quoted_keys_and_skip_shell_text():
     assert [(i.line, i.ref) for i in issues] == [(4, "actions/checkout@v4"), (13, "actions/cache@v4")]
 
 
+def test_uses_pins_report_multiline_values_as_unverified_and_ignore_comments():
+    workflow = f"""steps:
+  - uses: >-
+      actions/checkout@v4
+  - uses:
+      actions/cache@v4
+  - uses: actions/setup-go@{SHA} # {{uses: not/real@v1}}
+  # - {{uses: commented/out@v1}}
+"""
+    issues = pins.check_uses("w.yml", workflow)
+    assert [(i.line, i.status) for i in issues] == [(2, "unverified"), (4, "unverified")]
+
+
 def test_uses_pins_check_composite_action_steps():
     action = f"""runs:
   using: composite
