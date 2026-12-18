@@ -672,15 +672,34 @@ jobs:
 
 
           def _strip_comment(line: str) -> str:
-              """Drop a YAML comment: a `#` at the line start or after whitespace, outside quotes."""
+              """Drop a YAML comment: a `#` at the line start or after whitespace, outside quotes.
+
+              A quote opens a quoted scalar only where a scalar starts: at the line start, or after
+              whitespace or a flow indicator (`[`, `{`, `,`). Inside a plain scalar such as
+              `name: project's deps` it is a literal character. `''` inside single quotes and a
+              backslash escape inside double quotes do not close the scalar.
+              """
               quote = ""
-              for i, ch in enumerate(line):
-                  if quote:
-                      quote = "" if ch == quote else quote
-                  elif ch in "'\"":
+              i = 0
+              while i < len(line):
+                  ch = line[i]
+                  prev = line[i - 1] if i else " "
+                  if quote == "'":
+                      if ch == "'":
+                          if line[i + 1 : i + 2] == "'":
+                              i += 1
+                          else:
+                              quote = ""
+                  elif quote == '"':
+                      if ch == "\\":
+                          i += 1
+                      elif ch == '"':
+                          quote = ""
+                  elif ch in "'\"" and (prev.isspace() or prev in "[{,"):
                       quote = ch
-                  elif ch == "#" and (i == 0 or line[i - 1].isspace()):
+                  elif ch == "#" and prev.isspace():
                       return line[:i]
+                  i += 1
               return line
 
 

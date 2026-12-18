@@ -69,6 +69,19 @@ def test_uses_pins_see_sibling_keys_after_a_block_scalar_on_the_sequence_line():
     assert [(i.line, i.ref) for i in issues] == [(4, "actions/checkout@v4")]
 
 
+def test_uses_pins_treat_quotes_inside_plain_scalars_as_text():
+    workflow = f"""steps:
+  - name: Install project's dependencies # replaces {{uses: acme/install@v1}}
+    run: npm ci
+  - name: 'it''s quoted' # {{uses: acme/a@v1}}
+  - name: "say \\"hi\\"" # {{uses: acme/b@v1}}
+  - {{name: 'a # b', uses: actions/cache@v4}}
+  - {{name: it's, uses: actions/setup-go@{SHA}}}
+"""
+    issues = pins.check_uses("w.yml", workflow)
+    assert [(i.line, i.ref) for i in issues] == [(6, "actions/cache@v4")]
+
+
 def test_uses_pins_read_flow_mappings_across_lines():
     workflow = f"""steps:
   - {{name: a,
