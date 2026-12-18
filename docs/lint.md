@@ -6,12 +6,17 @@
    checks.
 3. Otherwise the built-in checks run for each resolved language:
    - rust: `cargo fmt --check` and `clippy -D warnings` per workspace root;
-   - js: a frozen install without scripts, then `tsc --noEmit` per `tsconfig.json`;
+   - js: `biome ci .` (Biome 2.6.10 lint and format check), then a frozen install without
+     scripts and `tsc --noEmit` per `tsconfig.json`. Biome reads the repository's `biome.json`
+     when it has one, and its defaults (tab indentation) otherwise. tsc stays the type check;
    - python: `ruff check`, `ruff format --check`, and pyright when it is configured;
    - go: `go vet` and `golangci-lint`.
 
 With `toolchain: auto`, a `mise.toml` under `root` installs the tools through mise. Otherwise
 the tools come from pinned and checksummed installs.
+
+Biome replaces ESLint and Prettier for JavaScript and TypeScript. It is installed whatever the
+toolchain, from a release binary checked against a sha256.
 
 This is the job to route to the pool with [select-runner.yml](select-runner.md).
 

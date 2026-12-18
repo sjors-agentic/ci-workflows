@@ -8,8 +8,9 @@
 #   prek       pull_request: --from-ref <base> --to-ref HEAD; otherwise --all-files.
 #              Skipped with a notice when root has no .pre-commit-config.yaml.
 #   recipe     when set and `just --summary` lists it, `just <recipe>` replaces the built-ins.
-#   built-ins  rust: cargo fmt --check, clippy -D warnings. js: frozen install without scripts,
-#              then tsc --noEmit per tsconfig.json. python: ruff check, ruff format --check,
+#   built-ins  rust: cargo fmt --check, clippy -D warnings. js: biome ci (lint and format, with
+#              the repository's biome.json), then a frozen install without scripts and
+#              tsc --noEmit per tsconfig.json. python: ruff check, ruff format --check,
 #              pyright when configured. go: go vet, golangci-lint.
 #
 # Tools: mise when `toolchain` is mise, or auto with a mise.toml; otherwise checksummed
@@ -76,6 +77,8 @@ env:
   RUFF_VERSION: 0.17.7
   # renovate: datasource=pypi depName=pyright
   PYRIGHT_VERSION: 1.1.414
+  # renovate: datasource=npm depName=@biomejs/biome
+  BIOME_VERSION: 2.6.10
   GOLANGCI_LINT_VERSION: 2.16.0
   GOLANGCI_LINT_SHA256_X64: 9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758
   GOLANGCI_LINT_SHA256_ARM64: 528fd13315d32c624407cbd1f8e0193cbb469c3911ff5c998fbc5a40091e1066
@@ -634,6 +637,9 @@ jobs:
                           }
                       )
               if "js" in langs:
+                  # Biome lints and format-checks every JS, TS and JSON file under root, with the repository's
+                  # biome.json when it has one. It runs before the install, so node_modules does not exist yet.
+                  checks.append({"name": "biome", "cmd": ["biome", "ci", "."], "cwd": root})
                   tsconfigs = sorted(p for p in files if os.path.basename(p) == "tsconfig.json")
                   if not tsconfigs:
                       gha.annotate("notice", "js: no tsconfig.json, so no type check")
@@ -792,6 +798,15 @@ jobs:
           install_args: ${{ inputs.install-args }}
           working_directory: ${{ inputs.root }}
           cache: false
+
+      # taiki-e checks the release binary against the sha256 in its manifest. Installed whatever the
+      # toolchain, so a mise.toml without biome still gets the pinned version.
+      - name: Install biome
+        if: ${{ steps.langs.outputs.js == 'true' }}
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: biome@${{ env.BIOME_VERSION }}
+          fallback: none
 
       - name: Set up Node
         if: ${{ steps.langs.outputs.toolchain == 'builtin' && steps.langs.outputs.js == 'true' && steps.langs.outputs.has-node != 'true' }}

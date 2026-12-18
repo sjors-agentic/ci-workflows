@@ -1,0 +1,38 @@
+from ciwf import lint
+
+
+def cfg(root, languages, **over) -> dict:
+    base = {
+        "root": str(root),
+        "languages": languages,
+        "event": "push",
+        "base_sha": "",
+        "recipe": "",
+        "recipe_listed": False,
+        "ruff_version": "0.17.7",
+        "pyright_version": "1.1.414",
+    }
+    base.update(over)
+    return base
+
+
+def test_js_runs_biome_ci_once_before_the_install_and_each_tsc(tmp_path):
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web" / "package-lock.json").write_text("{}")
+    files = ["web/package.json", "web/package-lock.json", "web/tsconfig.json", "tools/tsconfig.json"]
+    checks = lint.plan_checks(cfg(tmp_path, ["js"]), files)
+    names = [c["name"] for c in checks]
+    assert names[0] == "biome" and names.count("biome") == 1
+    assert sorted(names[1:]) == ["js-install", "tsc", "tsc"]
+    assert checks[0]["cmd"] == ["biome", "ci", "."]
+    assert checks[0]["cwd"] == str(tmp_path)
+
+
+def test_js_without_tsconfig_still_runs_biome(tmp_path):
+    checks = lint.plan_checks(cfg(tmp_path, ["js"]), ["index.js", "package.json"])
+    assert [c["name"] for c in checks] == ["biome"]
+
+
+def test_a_listed_recipe_replaces_biome_and_the_other_built_ins(tmp_path):
+    checks = lint.plan_checks(cfg(tmp_path, ["js"], recipe="lint", recipe_listed=True), ["package.json"])
+    assert [c["name"] for c in checks] == ["just lint"]

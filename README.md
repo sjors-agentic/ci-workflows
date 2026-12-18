@@ -16,7 +16,7 @@ against intentionally broken fixtures first (`self-test.yml`).
 | `sarif-upload.yml` | upload a scanner's SARIF artifact to code scanning | nightly only | `contents: read, security-events: write, actions: read` | none | [doc](docs/sarif-upload.md) |
 | `codeql.yml` | CodeQL per language | schedule, dispatch | `contents: read, security-events: write, actions: read` | none | [doc](docs/codeql.md) |
 | `ci-gate.yml` | the single required check | any | none | none | [doc](docs/ci-gate.md) |
-| `lint.yml` | prek, then a just recipe or built-in checks per language | any | `contents: read` | none | [doc](docs/lint.md) |
+| `lint.yml` | prek, then a just recipe or built-in checks per language (Biome and tsc for JS and TS) | any | `contents: read` | none | [doc](docs/lint.md) |
 | `select-runner.yml` | pool runner, or a hosted or Blacksmith fallback | any | none | `app-private-key` (optional) | [doc](docs/select-runner.md) |
 | `pr-title.yml` | Conventional Commits title check | pull_request, merge_group | none | none | [doc](docs/pr-title.md) |
 | `release-please.yml` | release PR and releases | push | `contents, pull-requests: write` | `app-private-key` (with `app-client-id`) | [doc](docs/release-please.md) |

@@ -63,7 +63,7 @@ EXPECT: dict[str, dict[str, dict]] = {
         "lint-rust-clean": {"verdict": "pass"},
         "lint-python-bad": {"verdict": "fail", "failed": "ruff-check"},
         "lint-python-clean": {"verdict": "pass"},
-        "lint-ts-bad": {"verdict": "fail", "failed": "tsc"},
+        "lint-ts-bad": {"verdict": "fail", "failed": ["biome", "tsc"]},
         "lint-ts-clean": {"verdict": "pass"},
         "lint-go-bad": {"verdict": "fail", "failed": "go-vet"},
         "lint-go-clean": {"verdict": "pass"},
@@ -156,9 +156,11 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
     if group == "secrets" and int(out.get("findings") or 0) < exp["min_findings"]:
         errs.append(f"findings {out.get('findings')}, expected >= {exp['min_findings']}")
     if group == "lint" and "failed" in exp:
-        r = json.loads(out.get("results") or "{}").get(exp["failed"], {})
-        if r.get("status") != "fail":
-            errs.append(f"{exp['failed']}: status {r.get('status')!r}, expected fail")
+        results = json.loads(out.get("results") or "{}")
+        for name in [exp["failed"]] if isinstance(exp["failed"], str) else exp["failed"]:
+            r = results.get(name, {})
+            if r.get("status") != "fail":
+                errs.append(f"{name}: status {r.get('status')!r}, expected fail")
     for key, want in exp.items():
         if key in ("fire", "clean", "off", "min_findings", "failed"):
             continue

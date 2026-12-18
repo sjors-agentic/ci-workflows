@@ -69,6 +69,9 @@ def plan_checks(cfg: dict, files: list[str]) -> list[dict]:
                 }
             )
     if "js" in langs:
+        # Biome lints and format-checks every JS, TS and JSON file under root, with the repository's
+        # biome.json when it has one. It runs before the install, so node_modules does not exist yet.
+        checks.append({"name": "biome", "cmd": ["biome", "ci", "."], "cwd": root})
         tsconfigs = sorted(p for p in files if os.path.basename(p) == "tsconfig.json")
         if not tsconfigs:
             gha.annotate("notice", "js: no tsconfig.json, so no type check")
