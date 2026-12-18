@@ -1,0 +1,42 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+# The cache plan step. scripts/embed.py copies it between `# >>> snippet cache-plan` and
+# `# <<< snippet` in each workflow that caches; tests/test_cache.py runs its script.
+
+# Trusted runs save: merge_group, and push or schedule on the default branch. Every other
+# run restores only (docs/caching.md). On the pool, the image's host caches serve cargo,
+# sccache, uv, pnpm and Go, so `hosted` is false there and those GitHub caches are skipped.
+- name: Cache plan
+  id: cache
+  env:
+    CIWF_CACHE: ${{ inputs.cache }}
+    CIWF_EVENT: ${{ github.event_name }}
+    CIWF_REF: ${{ github.ref }}
+    CIWF_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    CIWF_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+    CIWF_ROOT: ${{ inputs.root }}
+  run: |
+    set -euo pipefail
+    save=false pool=false hosted=false
+    if [ "$CIWF_CACHE" = true ]; then
+      case "$CIWF_EVENT" in
+        merge_group) save=true ;;
+        push | schedule) if [ "$CIWF_REF" = "refs/heads/$CIWF_DEFAULT_BRANCH" ]; then save=true; fi ;;
+      esac
+    fi
+    if [ "$CIWF_RUNNER_ENVIRONMENT" = self-hosted ] && { [ -n "${SCCACHE_DIR:-}" ] || [ -d /pool-cache ]; }; then
+      pool=true
+      echo "UV_LINK_MODE=copy" >> "$GITHUB_ENV"
+    fi
+    if [ "$CIWF_CACHE" = true ] && [ "$pool" = false ]; then hosted=true; fi
+    root=${CIWF_ROOT#./}; root=${root%/}
+    case "$root" in "" | .) glob="" ;; *) glob="$root/" ;; esac
+    {
+      echo "enabled=$CIWF_CACHE"
+      echo "save=$save"
+      echo "pool=$pool"
+      echo "hosted=$hosted"
+      echo "glob=$glob"
+      echo "day=$(date -u +%Y%m%d)"
+    } >> "$GITHUB_OUTPUT"

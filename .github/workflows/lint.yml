@@ -53,6 +53,10 @@ on:
         description: Job timeout.
         type: number
         default: 20
+      cache:
+        description: Restore the dependency and tool caches. Only trusted runs save them (docs/caching.md). false disables every cache.
+        type: boolean
+        default: true
     outputs:
       verdict:
         description: pass, fail, error or empty.
@@ -63,6 +67,9 @@ on:
       results:
         description: 'JSON: check -> {"status": pass|fail|error, "cwd", "rc"}.'
         value: ${{ jobs.lint.outputs.results }}
+      cache:
+        description: 'JSON: {"enabled", "save", "pool", "caches": {name: hit|partial|miss|off}} (docs/caching.md).'
+        value: ${{ jobs.lint.outputs.cache }}
 
 permissions: {}
 
@@ -86,6 +93,11 @@ env:
   RUSTUP_VERSION: 1.29.4
   RUSTUP_INIT_SHA256_X64: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
   RUSTUP_INIT_SHA256_ARM64: 62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125
+  # Cargo in CI: no incremental artifacts (sccache cannot cache them), coloured logs, and
+  # retries for flaky registry downloads. CARGO_TARGET_DIR stays per repository.
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "10"
 
 jobs:
   lint:
@@ -98,25 +110,124 @@ jobs:
       verdict: ${{ steps.lint.outputs.verdict }}
       languages: ${{ steps.lint.outputs.languages }}
       results: ${{ steps.lint.outputs.results }}
+      cache: ${{ steps.cache-report.outputs.cache }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
 
-      - name: Install uv, prek and just
+      # >>> snippet cache-plan
+      # Trusted runs save: merge_group, and push or schedule on the default branch. Every other
+      # run restores only (docs/caching.md). On the pool, the image's host caches serve cargo,
+      # sccache, uv, pnpm and Go, so `hosted` is false there and those GitHub caches are skipped.
+      - name: Cache plan
+        id: cache
+        env:
+          CIWF_CACHE: ${{ inputs.cache }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_REF: ${{ github.ref }}
+          CIWF_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CIWF_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          CIWF_ROOT: ${{ inputs.root }}
+        run: |
+          set -euo pipefail
+          save=false pool=false hosted=false
+          if [ "$CIWF_CACHE" = true ]; then
+            case "$CIWF_EVENT" in
+              merge_group) save=true ;;
+              push | schedule) if [ "$CIWF_REF" = "refs/heads/$CIWF_DEFAULT_BRANCH" ]; then save=true; fi ;;
+            esac
+          fi
+          if [ "$CIWF_RUNNER_ENVIRONMENT" = self-hosted ] && { [ -n "${SCCACHE_DIR:-}" ] || [ -d /pool-cache ]; }; then
+            pool=true
+            echo "UV_LINK_MODE=copy" >> "$GITHUB_ENV"
+          fi
+          if [ "$CIWF_CACHE" = true ] && [ "$pool" = false ]; then hosted=true; fi
+          root=${CIWF_ROOT#./}; root=${root%/}
+          case "$root" in "" | .) glob="" ;; *) glob="$root/" ;; esac
+          {
+            echo "enabled=$CIWF_CACHE"
+            echo "save=$save"
+            echo "pool=$pool"
+            echo "hosted=$hosted"
+            echo "glob=$glob"
+            echo "day=$(date -u +%Y%m%d)"
+          } >> "$GITHUB_OUTPUT"
+      # <<< snippet
+
+      # setup-uv checks the uv archive against its bundled sha256 and caches uv's directory: ruff,
+      # pyright and the project's locked packages.
+      - name: Install uv
+        id: uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: ${{ steps.cache.outputs.hosted }}
+          cache-dependency-glob: ${{ steps.cache.outputs.glob }}**/uv.lock
+          cache-suffix: lint-ruff-${{ env.RUFF_VERSION }}-pyright-${{ env.PYRIGHT_VERSION }}
+          save-cache: ${{ steps.cache.outputs.save }}
+          ignore-nothing-to-cache: true
+
+      - name: Install prek and just
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: uv@${{ env.UV_VERSION }},prek@${{ env.PREK_VERSION }},just@${{ env.JUST_VERSION }}
+          tool: prek@${{ env.PREK_VERSION }},just@${{ env.JUST_VERSION }}
           fallback: none
 
       - name: Unpack ciwf scripts
         run: |
           set -euo pipefail
-          # >>> embed ciwf languages lint
+          # >>> embed ciwf cache languages lint
           CIWF_LIB="$RUNNER_TEMP/ciwf-lib"
           mkdir -p "$CIWF_LIB/ciwf"
           : > "$CIWF_LIB/ciwf/__init__.py"
+          cat > "$CIWF_LIB/ciwf/cache.py" <<'CIWF_PY'
+          """The cache report of lint.yml, security.yml and supply-chain.yml (docs/caching.md).
+
+          CIWF_PLAN holds the cache plan step's outputs as JSON. CIWF_CACHES maps each cache to
+          {"on": bool, "hit": the restore step's cache-hit output, "matched": its matched restore key}.
+          The `cache` output is {"enabled", "save", "pool", "caches": {name: hit|partial|miss|off}}:
+          hit is the exact key, partial a restore-keys match, miss nothing restored, off a skipped step.
+          """
+
+          from __future__ import annotations
+
+          import json
+
+          from ciwf import gha
+
+
+          def status(entry: dict) -> str:
+              if not entry.get("on"):
+                  return "off"
+              if entry.get("hit") == "true":
+                  return "hit"
+              return "partial" if entry.get("matched") else "miss"
+
+
+          def report(plan: dict, caches: dict[str, dict]) -> dict:
+              return {
+                  "enabled": plan.get("enabled") == "true",
+                  "save": plan.get("save") == "true",
+                  "pool": plan.get("pool") == "true",
+                  "caches": {name: status(entry) for name, entry in caches.items()},
+              }
+
+
+          def main() -> int:
+              r = report(json.loads(gha.env("CIWF_PLAN", "{}") or "{}"), json.loads(gha.env("CIWF_CACHES", "{}")))
+              gha.write_outputs({"cache": json.dumps(r, separators=(",", ":"))})
+              lines = [f"### cache: save {str(r['save']).lower()}, pool {str(r['pool']).lower()}", "", "| Cache | Result |", "|---|---|"]
+              lines += [f"| {name} | {s} |" for name, s in r["caches"].items()]
+              gha.write_summary("\n".join(lines))
+              print("\n".join(lines))
+              return 0
+
+
+          if __name__ == "__main__":
+              gha.run_main(main)
+          CIWF_PY
           cat > "$CIWF_LIB/ciwf/cargo.py" <<'CIWF_PY'
           """Cargo workspace discovery shared by supply-chain (cargo-deny) and lint (fmt, clippy)."""
 
@@ -630,9 +741,9 @@ jobs:
               d = pkg_dir
               while True:
                   for lock, cmd in (
-                      ("package-lock.json", ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"]),
-                      ("pnpm-lock.yaml", ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"]),
-                      ("yarn.lock", ["yarn", "install", "--frozen-lockfile", "--ignore-scripts"]),
+                      ("package-lock.json", ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline"]),
+                      ("pnpm-lock.yaml", ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts", "--prefer-offline"]),
+                      ("yarn.lock", ["yarn", "install", "--frozen-lockfile", "--ignore-scripts", "--prefer-offline"]),
                       ("bun.lock", ["bun", "install", "--frozen-lockfile", "--ignore-scripts"]),
                   ):
                       if os.path.isfile(os.path.join(d, lock)):
@@ -678,7 +789,9 @@ jobs:
               if "js" in langs:
                   # Biome lints and format-checks every JS, TS and JSON file under root, with the repository's
                   # biome.json when it has one. It runs before the install, so node_modules does not exist yet.
-                  checks.append({"name": "biome", "cmd": ["biome", "ci", "."], "cwd": root})
+                  # It skips git-ignored files, such as a target/ that clippy or the Rust cache wrote.
+                  vcs = ["--vcs-enabled=true", "--vcs-client-kind=git", "--vcs-use-ignore-file=true", f"--vcs-root={os.getcwd()}"]
+                  checks.append({"name": "biome", "cmd": ["biome", "ci", *vcs, "."], "cwd": root})
                   tsconfigs = sorted(p for p in files if os.path.basename(p) == "tsconfig.json")
                   if not tsconfigs:
                       gha.annotate("notice", "js: no tsconfig.json, so no type check")
@@ -836,12 +949,14 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Install tools with mise
+        id: mise
         if: ${{ steps.langs.outputs.toolchain == 'mise' }}
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           install_args: ${{ inputs.install-args }}
           working_directory: ${{ inputs.root }}
-          cache: false
+          cache: ${{ steps.cache.outputs.enabled }}
+          cache_save: ${{ steps.cache.outputs.save }}
 
       # taiki-e checks the release binary against the sha256 in its manifest. Installed whatever the
       # toolchain, so a mise.toml without biome still gets the pinned version.
@@ -904,6 +1019,79 @@ jobs:
             rustup component add rustfmt clippy
           fi
 
+      # Caches for the checks below. Keys hold the OS, the arch, the tool version and the lockfile
+      # hash; restore-keys fall back to the newest entry of the same tool. The matching save steps
+      # after Lint run on trusted runs only, under the key computed here.
+      - name: Restore prek cache
+        id: prek-cache
+        if: ${{ steps.cache.outputs.enabled == 'true' && hashFiles(format('{0}.pre-commit-config.yaml', steps.cache.outputs.glob)) != '' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/prek
+          key: ciwf-prek-${{ runner.os }}-${{ runner.arch }}-${{ env.PREK_VERSION }}-${{ hashFiles(format('{0}.pre-commit-config.yaml', steps.cache.outputs.glob)) }}
+          restore-keys: ciwf-prek-${{ runner.os }}-${{ runner.arch }}-${{ env.PREK_VERSION }}-
+
+      # The package store of whichever manager the lockfile names; the install itself runs offline-first.
+      - name: Restore JS package cache
+        id: js-cache
+        if: ${{ steps.cache.outputs.hosted == 'true' && steps.langs.outputs.js == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.npm
+            ~/.cache/yarn
+            ~/.local/share/pnpm/store
+            ~/.bun/install/cache
+          key: ciwf-js-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('{0}**/package-lock.json', steps.cache.outputs.glob), format('{0}**/pnpm-lock.yaml', steps.cache.outputs.glob), format('{0}**/yarn.lock', steps.cache.outputs.glob), format('{0}**/bun.lock', steps.cache.outputs.glob), '!**/node_modules/**') }}
+          restore-keys: ciwf-js-${{ runner.os }}-${{ runner.arch }}-
+
+      # Module and build caches (what setup-go's own cache holds), plus golangci-lint's analysis
+      # cache. setup-go always saves in its post step, so its cache stays off for the save rule.
+      - name: Restore Go cache
+        id: go-cache
+        if: ${{ steps.cache.outputs.hosted == 'true' && steps.langs.outputs.go == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: ciwf-go-lint-${{ runner.os }}-${{ runner.arch }}-${{ env.GOLANGCI_LINT_VERSION }}-${{ hashFiles(format('{0}**/go.mod', steps.cache.outputs.glob), format('{0}**/go.sum', steps.cache.outputs.glob)) }}
+          restore-keys: ciwf-go-lint-${{ runner.os }}-${{ runner.arch }}-${{ env.GOLANGCI_LINT_VERSION }}-
+
+      # target/ and the registry for the workspace at root. Skipped on the pool, whose host cache
+      # holds the registry; the target directory stays inside the repository.
+      - name: Restore Rust cache
+        id: rust-cache
+        if: ${{ steps.cache.outputs.hosted == 'true' && steps.langs.outputs.rust == 'true' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: ciwf-rust-lint
+          workspaces: ${{ inputs.root }} -> target
+          save-if: ${{ steps.cache.outputs.save }}
+
+      - name: Install sccache
+        if: ${{ steps.cache.outputs.hosted == 'true' && steps.langs.outputs.rust == 'true' }}
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
+      # Hosted: the GitHub cache backend, read-only unless the run may save. Pool: the image's
+      # sccache and its SCCACHE_DIR, which this step leaves alone.
+      - name: Configure sccache
+        if: ${{ steps.cache.outputs.enabled == 'true' && steps.langs.outputs.rust == 'true' }}
+        env:
+          HOSTED: ${{ steps.cache.outputs.hosted }}
+          SAVE: ${{ steps.cache.outputs.save }}
+        run: |
+          set -euo pipefail
+          if ! command -v sccache >/dev/null; then echo "::notice::no sccache on this runner: Rust builds run uncached"; exit 0; fi
+          {
+            echo "RUSTC_WRAPPER=sccache"
+            if [ "$HOSTED" = true ]; then
+              echo "SCCACHE_GHA_ENABLED=true"
+              if [ "$SAVE" != true ]; then echo "SCCACHE_GHA_RW_MODE=READ_ONLY"; fi
+            fi
+          } >> "$GITHUB_ENV"
+
       - name: Lint
         id: lint
         env:
@@ -914,3 +1102,47 @@ jobs:
           CIWF_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CIWF_ENFORCE: ${{ inputs.enforce }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint
+
+      - name: Save prek cache
+        if: ${{ !cancelled() && steps.cache.outputs.save == 'true' && steps.prek-cache.outcome == 'success' && steps.prek-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/prek
+          key: ${{ steps.prek-cache.outputs.cache-primary-key }}
+
+      - name: Save JS package cache
+        if: ${{ !cancelled() && steps.cache.outputs.save == 'true' && steps.js-cache.outcome == 'success' && steps.js-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.npm
+            ~/.cache/yarn
+            ~/.local/share/pnpm/store
+            ~/.bun/install/cache
+          key: ${{ steps.js-cache.outputs.cache-primary-key }}
+
+      - name: Save Go cache
+        if: ${{ !cancelled() && steps.cache.outputs.save == 'true' && steps.go-cache.outcome == 'success' && steps.go-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+      - name: Cache report
+        id: cache-report
+        if: ${{ !cancelled() }}
+        env:
+          CIWF_PLAN: ${{ toJSON(steps.cache.outputs) }}
+          CIWF_CACHES: >-
+            {
+            "uv": {"on": ${{ toJSON(steps.cache.outputs.hosted == 'true') }}, "hit": ${{ toJSON(steps.uv.outputs.cache-hit) }}, "matched": ""},
+            "mise": {"on": ${{ toJSON(steps.mise.outcome == 'success' && steps.cache.outputs.enabled == 'true') }}, "hit": ${{ toJSON(steps.mise.outputs.cache-hit) }}, "matched": ""},
+            "prek": {"on": ${{ toJSON(steps.prek-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.prek-cache.outputs.cache-hit) }}, "matched": ${{ toJSON(steps.prek-cache.outputs.cache-matched-key) }}},
+            "js": {"on": ${{ toJSON(steps.js-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.js-cache.outputs.cache-hit) }}, "matched": ${{ toJSON(steps.js-cache.outputs.cache-matched-key) }}},
+            "go": {"on": ${{ toJSON(steps.go-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.go-cache.outputs.cache-hit) }}, "matched": ${{ toJSON(steps.go-cache.outputs.cache-matched-key) }}},
+            "rust": {"on": ${{ toJSON(steps.rust-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.rust-cache.outputs.cache-hit) }}, "matched": ""}
+            }
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.cache

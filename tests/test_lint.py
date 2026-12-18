@@ -24,7 +24,8 @@ def test_js_runs_biome_ci_once_before_the_install_and_each_tsc(tmp_path):
     names = [c["name"] for c in checks]
     assert names[0] == "biome" and names.count("biome") == 1
     assert sorted(names[1:]) == ["js-install", "tsc", "tsc"]
-    assert checks[0]["cmd"] == ["biome", "ci", "."]
+    assert checks[0]["cmd"][:2] == ["biome", "ci"] and checks[0]["cmd"][-1] == "."
+    assert "--vcs-use-ignore-file=true" in checks[0]["cmd"]
     assert checks[0]["cwd"] == str(tmp_path)
 
 

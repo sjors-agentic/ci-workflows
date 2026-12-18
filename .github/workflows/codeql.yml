@@ -42,6 +42,10 @@ on:
         description: Per-language timeout.
         type: number
         default: 30
+      cache:
+        description: Sets codeql-action's dependency-caching for the build dependencies (docs/caching.md). false disables it.
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -89,6 +93,7 @@ jobs:
           build-mode: ${{ fromJSON(inputs.build-mode)[matrix.language] || 'none' }}
           queries: ${{ inputs.queries }}
           config-file: ${{ inputs.config-file }}
+          dependency-caching: ${{ inputs.cache }}
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:${{ matrix.language }}

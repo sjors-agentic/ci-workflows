@@ -77,6 +77,10 @@ on:
         description: Job timeout.
         type: number
         default: 15
+      cache:
+        description: Restore the uv cache that holds checkov. Only trusted runs save it (docs/caching.md). false disables it.
+        type: boolean
+        default: true
     outputs:
       sarif:
         description: "'true' when the run saved SARIF in the `sarif-security` artifact. A caller uploads it only then."
@@ -93,6 +97,9 @@ on:
       results:
         description: 'JSON: check -> {"status": ran|empty|skipped|error, "count", "ids", "reason", "report_only"}.'
         value: ${{ jobs.scan.outputs.results }}
+      cache:
+        description: 'JSON: {"enabled", "save", "pool", "caches": {name: hit|partial|miss|off}} (docs/caching.md).'
+        value: ${{ jobs.scan.outputs.cache }}
 
 permissions: {}
 
@@ -130,24 +137,117 @@ jobs:
       findings: ${{ steps.scan.outputs.findings }}
       languages: ${{ steps.scan.outputs.languages }}
       results: ${{ steps.scan.outputs.results }}
+      cache: ${{ steps.cache-report.outputs.cache }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # >>> snippet cache-plan
+      # Trusted runs save: merge_group, and push or schedule on the default branch. Every other
+      # run restores only (docs/caching.md). On the pool, the image's host caches serve cargo,
+      # sccache, uv, pnpm and Go, so `hosted` is false there and those GitHub caches are skipped.
+      - name: Cache plan
+        id: cache
+        env:
+          CIWF_CACHE: ${{ inputs.cache }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_REF: ${{ github.ref }}
+          CIWF_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CIWF_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          CIWF_ROOT: ${{ inputs.root }}
+        run: |
+          set -euo pipefail
+          save=false pool=false hosted=false
+          if [ "$CIWF_CACHE" = true ]; then
+            case "$CIWF_EVENT" in
+              merge_group) save=true ;;
+              push | schedule) if [ "$CIWF_REF" = "refs/heads/$CIWF_DEFAULT_BRANCH" ]; then save=true; fi ;;
+            esac
+          fi
+          if [ "$CIWF_RUNNER_ENVIRONMENT" = self-hosted ] && { [ -n "${SCCACHE_DIR:-}" ] || [ -d /pool-cache ]; }; then
+            pool=true
+            echo "UV_LINK_MODE=copy" >> "$GITHUB_ENV"
+          fi
+          if [ "$CIWF_CACHE" = true ] && [ "$pool" = false ]; then hosted=true; fi
+          root=${CIWF_ROOT#./}; root=${root%/}
+          case "$root" in "" | .) glob="" ;; *) glob="$root/" ;; esac
+          {
+            echo "enabled=$CIWF_CACHE"
+            echo "save=$save"
+            echo "pool=$pool"
+            echo "hosted=$hosted"
+            echo "glob=$glob"
+            echo "day=$(date -u +%Y%m%d)"
+          } >> "$GITHUB_OUTPUT"
+      # <<< snippet
+
+      # setup-uv checks the uv archive against its bundled sha256 and caches uv's directory, which
+      # holds checkov and its dependencies.
       - name: Install uv
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        id: uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          tool: uv@${{ env.UV_VERSION }}
-          fallback: none
+          version: ${{ env.UV_VERSION }}
+          enable-cache: ${{ steps.cache.outputs.hosted }}
+          cache-dependency-glob: ""
+          cache-suffix: security-checkov-${{ env.CHECKOV_VERSION }}
+          save-cache: ${{ steps.cache.outputs.save }}
+          ignore-nothing-to-cache: true
 
       - name: Unpack ciwf scripts
         run: |
           set -euo pipefail
-          # >>> embed ciwf languages security
+          # >>> embed ciwf cache languages security
           CIWF_LIB="$RUNNER_TEMP/ciwf-lib"
           mkdir -p "$CIWF_LIB/ciwf"
           : > "$CIWF_LIB/ciwf/__init__.py"
+          cat > "$CIWF_LIB/ciwf/cache.py" <<'CIWF_PY'
+          """The cache report of lint.yml, security.yml and supply-chain.yml (docs/caching.md).
+
+          CIWF_PLAN holds the cache plan step's outputs as JSON. CIWF_CACHES maps each cache to
+          {"on": bool, "hit": the restore step's cache-hit output, "matched": its matched restore key}.
+          The `cache` output is {"enabled", "save", "pool", "caches": {name: hit|partial|miss|off}}:
+          hit is the exact key, partial a restore-keys match, miss nothing restored, off a skipped step.
+          """
+
+          from __future__ import annotations
+
+          import json
+
+          from ciwf import gha
+
+
+          def status(entry: dict) -> str:
+              if not entry.get("on"):
+                  return "off"
+              if entry.get("hit") == "true":
+                  return "hit"
+              return "partial" if entry.get("matched") else "miss"
+
+
+          def report(plan: dict, caches: dict[str, dict]) -> dict:
+              return {
+                  "enabled": plan.get("enabled") == "true",
+                  "save": plan.get("save") == "true",
+                  "pool": plan.get("pool") == "true",
+                  "caches": {name: status(entry) for name, entry in caches.items()},
+              }
+
+
+          def main() -> int:
+              r = report(json.loads(gha.env("CIWF_PLAN", "{}") or "{}"), json.loads(gha.env("CIWF_CACHES", "{}")))
+              gha.write_outputs({"cache": json.dumps(r, separators=(",", ":"))})
+              lines = [f"### cache: save {str(r['save']).lower()}, pool {str(r['pool']).lower()}", "", "| Cache | Result |", "|---|---|"]
+              lines += [f"| {name} | {s} |" for name, s in r["caches"].items()]
+              gha.write_summary("\n".join(lines))
+              print("\n".join(lines))
+              return 0
+
+
+          if __name__ == "__main__":
+              gha.run_main(main)
+          CIWF_PY
           cat > "$CIWF_LIB/ciwf/ecosystems.py" <<'CIWF_PY'
           """The single table of file kinds that ci-workflows reads.
 
@@ -1339,3 +1439,14 @@ jobs:
           path: ${{ runner.temp }}/ciwf-sarif/
           if-no-files-found: error
           retention-days: 7
+
+      - name: Cache report
+        id: cache-report
+        if: ${{ !cancelled() }}
+        env:
+          CIWF_PLAN: ${{ toJSON(steps.cache.outputs) }}
+          CIWF_CACHES: >-
+            {
+            "uv": {"on": ${{ toJSON(steps.cache.outputs.hosted == 'true') }}, "hit": ${{ toJSON(steps.uv.outputs.cache-hit) }}, "matched": ""}
+            }
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.cache

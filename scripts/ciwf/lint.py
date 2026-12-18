@@ -21,9 +21,9 @@ def js_install(pkg_dir: str, root_abs: str) -> tuple[list[str], str] | None:
     d = pkg_dir
     while True:
         for lock, cmd in (
-            ("package-lock.json", ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"]),
-            ("pnpm-lock.yaml", ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"]),
-            ("yarn.lock", ["yarn", "install", "--frozen-lockfile", "--ignore-scripts"]),
+            ("package-lock.json", ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline"]),
+            ("pnpm-lock.yaml", ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts", "--prefer-offline"]),
+            ("yarn.lock", ["yarn", "install", "--frozen-lockfile", "--ignore-scripts", "--prefer-offline"]),
             ("bun.lock", ["bun", "install", "--frozen-lockfile", "--ignore-scripts"]),
         ):
             if os.path.isfile(os.path.join(d, lock)):
@@ -69,7 +69,9 @@ def plan_checks(cfg: dict, files: list[str], metadata: Callable[[str], dict] = c
     if "js" in langs:
         # Biome lints and format-checks every JS, TS and JSON file under root, with the repository's
         # biome.json when it has one. It runs before the install, so node_modules does not exist yet.
-        checks.append({"name": "biome", "cmd": ["biome", "ci", "."], "cwd": root})
+        # It skips git-ignored files, such as a target/ that clippy or the Rust cache wrote.
+        vcs = ["--vcs-enabled=true", "--vcs-client-kind=git", "--vcs-use-ignore-file=true", f"--vcs-root={os.getcwd()}"]
+        checks.append({"name": "biome", "cmd": ["biome", "ci", *vcs, "."], "cwd": root})
         tsconfigs = sorted(p for p in files if os.path.basename(p) == "tsconfig.json")
         if not tsconfigs:
             gha.annotate("notice", "js: no tsconfig.json, so no type check")
