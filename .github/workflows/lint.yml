@@ -1040,19 +1040,39 @@ jobs:
       # Caches for the checks below. Keys hold the OS, the arch, the tool versions and the lockfile
       # hash; restore-keys fall back to the newest entry of the same tool versions. The matching
       # save steps after Lint run on trusted runs only, under the key computed here.
-      # The node and Go toolchains on PATH. Package-manager pins (`packageManager`) live in each
-      # package.json, and Go toolchain pins in each go.mod, so the keys hash those files.
+      # The toolchain versions in the JS and Go keys. js: node, plus a digest of each lockfile's
+      # directory, package manager and the version that manager resolves there (corepack reads
+      # packageManager, mise reads that directory's config), so a manager bump starts a new entry.
       - name: Toolchain versions
         id: versions
         if: ${{ steps.cache.outputs.hosted == 'true' && (steps.langs.outputs.js == 'true' || steps.langs.outputs.go == 'true') }}
+        env:
+          GLOB: ${{ steps.cache.outputs.glob }}
+          JS: ${{ steps.langs.outputs.js }}
         run: |
           set -euo pipefail
+          export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
           v() { # tool args...: the first line of its version output, or nothing when it is absent
             command -v "$1" >/dev/null || return 0
             timeout 30 "$@" 2>/dev/null | head -n 1 | tr -cd '[:alnum:]._-' || true
           }
+          managers=""
+          if [ "$JS" = true ]; then
+            while IFS= read -r lock; do
+              case "${lock##*/}" in
+                package-lock.json) pm=npm ;;
+                pnpm-lock.yaml) pm=pnpm ;;
+                yarn.lock) pm=yarn ;;
+                bun.lock) pm=bun ;;
+                *) continue ;;
+              esac
+              dir=$(dirname "$lock")
+              managers+="$dir $pm $(cd "$dir" && v "$pm" --version)"$'\n'
+            done < <(git ls-files -- ":(glob)${GLOB}**/package-lock.json" ":(glob)${GLOB}**/pnpm-lock.yaml" ":(glob)${GLOB}**/yarn.lock" ":(glob)${GLOB}**/bun.lock" | grep -v '/node_modules/' || true)
+            printf '%s' "$managers"
+          fi
           {
-            echo "js=node$(v node --version)"
+            echo "js=node$(v node --version)-$(printf '%s' "$managers" | sha256sum | cut -c1-16)"
             echo "go=$(v go env GOVERSION)"
           } >> "$GITHUB_OUTPUT"
 

@@ -158,6 +158,32 @@ def test_keys_change_with_the_tool_versions():
     )
 
 
+def js_key(tmp_path: Path, pnpm_version: str) -> str:
+    """Run lint's Toolchain versions step in a repository whose web/ uses pnpm at pnpm_version."""
+    repo, bin_dir = tmp_path / "repo", tmp_path / "bin"
+    (repo / "web").mkdir(parents=True, exist_ok=True)
+    bin_dir.mkdir(exist_ok=True)
+    (repo / "web" / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+    (repo / "web" / "package.json").write_text("{}\n")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    fake = bin_dir / "pnpm"
+    fake.write_text(f"#!/bin/sh\necho {pnpm_version}\n")
+    fake.chmod(0o755)
+    step = next(s for s in steps(WORKFLOWS / "lint.yml") if s.get("id") == "versions")
+    out = tmp_path / "out"
+    out.unlink(missing_ok=True)
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(out), "GLOB": "", "JS": "true", "HOME": str(tmp_path)}
+    subprocess.run(["bash", "-c", step["run"]], cwd=repo, env=env, check=True, capture_output=True)
+    return dict(line.split("=", 1) for line in out.read_text().splitlines())["js"]
+
+
+def test_a_package_manager_bump_with_unchanged_manifests_changes_the_js_key(tmp_path):
+    """A mise-only pnpm bump changes nothing under root, but the store moves (store/v10 to store/v11)."""
+    assert js_key(tmp_path, "10.34.10") == js_key(tmp_path, "10.34.10")
+    assert js_key(tmp_path, "10.34.10") != js_key(tmp_path, "11.17.0")
+
+
 def test_sccache_is_pinned_to_a_release():
     sccache = next(s for s in steps(WORKFLOWS / "lint.yml") if s.get("uses", "").startswith("mozilla-actions/sccache-action@"))
     assert sccache["with"]["version"] == "${{ env.SCCACHE_VERSION }}"

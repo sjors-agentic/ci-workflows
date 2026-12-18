@@ -50,7 +50,7 @@ do not change it.
 |---|---|---|---|
 | lint | uv (ruff, pyright, `uv sync --frozen`) | setup-uv's cache | setup-uv's key, `uv.lock`, uv, ruff and pyright versions |
 | lint | prek hook environments | `~/.cache/prek` | prek version, `.pre-commit-config.yaml` |
-| lint | JS package store | `~/.npm`, `~/.cache/yarn`, `~/.local/share/pnpm/store`, `~/.bun/install/cache` | node version, `package.json` (its `packageManager` pin), `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock` |
+| lint | JS package store | `~/.npm`, `~/.cache/yarn`, `~/.local/share/pnpm/store`, `~/.bun/install/cache` | node version, the package manager and its version in each lockfile's directory, `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock` |
 | lint | Go modules, build cache, golangci-lint cache | `~/go/pkg/mod`, `~/.cache/go-build`, `~/.cache/golangci-lint` | Go and golangci-lint versions, `go.mod`, `go.sum` |
 | lint | Rust `target/` and registry | `Swatinem/rust-cache` for every Cargo workspace under `root` | rust-cache's key (rustc, each `Cargo.lock`, Cargo env) |
 | lint | Rust compiler outputs | sccache, GitHub cache backend | sccache's content hashes |
