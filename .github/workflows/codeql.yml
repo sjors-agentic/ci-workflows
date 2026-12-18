@@ -96,6 +96,8 @@ jobs:
           # The cache rule (docs/caching.md) for the two events the guard allows: none with cache
           # off, full (restore and save) on the default branch's schedule, restore on a dispatch.
           dependency-caching: ${{ !inputs.cache && 'none' || (github.event_name == 'schedule' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && 'full' || 'restore' }}
+          # The TRAP cache has no restore-only mode: it runs only where a save is allowed.
+          trap-caching: ${{ inputs.cache && github.event_name == 'schedule' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:${{ matrix.language }}

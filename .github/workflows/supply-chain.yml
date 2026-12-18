@@ -229,7 +229,7 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: ${{ steps.cache.outputs.hosted }}
           cache-dependency-glob: ${{ steps.cache.outputs.glob }}**/uv.lock
-          cache-suffix: supply-pip-audit-${{ env.PIP_AUDIT_VERSION }}
+          cache-suffix: supply-uv-${{ env.UV_VERSION }}-pip-audit-${{ env.PIP_AUDIT_VERSION }}
           save-cache: ${{ steps.cache.outputs.save }}
           ignore-nothing-to-cache: true
 

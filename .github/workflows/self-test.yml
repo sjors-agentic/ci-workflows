@@ -55,7 +55,7 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
           cache-dependency-glob: uv.lock
-          cache-suffix: self-test
+          cache-suffix: self-test-uv-${{ env.UV_VERSION }}
           save-cache: ${{ env.CIWF_SELFTEST_SAVE }}
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:

@@ -133,8 +133,38 @@ def test_codeql_dependency_caching_follows_the_plan():
         "${{ !inputs.cache && 'none' || (github.event_name == 'schedule' && "
         "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && 'full' || 'restore' }}"
     )
+    assert init["with"]["trap-caching"] == (
+        "${{ inputs.cache && github.event_name == 'schedule' && "
+        "github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}"
+    )
     guard = next(s for s in doc["jobs"]["guard"]["steps"] if s["name"] == "Check event and build modes")["run"]
     assert "schedule | workflow_dispatch) ;;" in guard
+
+
+def test_keys_change_with_the_tool_versions():
+    """A toolchain bump with an unchanged lockfile must start a new entry, or the old one hits and nothing saves."""
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for s in steps(path):
+            if s.get("uses", "").startswith("astral-sh/setup-uv@") and s.get("with", {}).get("enable-cache"):
+                assert "${{ env.UV_VERSION }}" in s["with"]["cache-suffix"], f"{path.name}: {s.get('name')}"
+    lint = {s.get("id"): s for s in steps(WORKFLOWS / "lint.yml")}
+    js = lint["js-cache"]["with"]
+    assert "steps.versions.outputs.js" in js["key"] and "steps.versions.outputs.js" in js["restore-keys"]
+    assert "**/package.json" in js["key"], "the packageManager pin lives in package.json"
+    assert "steps.versions.outputs.go" in lint["go-cache"]["with"]["key"]
+    assert (
+        "steps.go-version.outputs.go"
+        in {s.get("id"): s for s in steps(WORKFLOWS / "supply-chain.yml")}["go-cache"]["with"]["key"]
+    )
+
+
+def test_sccache_is_pinned_to_a_release():
+    sccache = next(s for s in steps(WORKFLOWS / "lint.yml") if s.get("uses", "").startswith("mozilla-actions/sccache-action@"))
+    assert sccache["with"]["version"] == "${{ env.SCCACHE_VERSION }}"
+    assert re.search(
+        r"# renovate: datasource=github-releases depName=mozilla/sccache\n  SCCACHE_VERSION: v\d+\.\d+\.\d+\n",
+        (WORKFLOWS / "lint.yml").read_text(encoding="utf-8"),
+    )
 
 
 def test_sccache_is_read_only_unless_the_run_saves():

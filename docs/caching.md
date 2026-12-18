@@ -1,7 +1,7 @@
 # Caching
 
 lint, security, supply-chain and docs-publish restore dependency and tool caches. Only trusted
-runs save them. codeql applies the same rule to CodeQL's dependency caching. Each of these
+runs save them. codeql applies the same rule to CodeQL's dependency and TRAP caches. Each of these
 workflows takes a `cache` input (boolean, default `true`). `cache: false` disables every GitHub cache
 for that call.
 
@@ -27,7 +27,8 @@ trusted-write rule. Each cache enforces the decision in its own way:
 - `Swatinem/rust-cache` gets `save-if: <save>`.
 - jdx/mise-action gets `cache_save: <save>`.
 - codeql-action gets `dependency-caching: full` on the default branch's schedule, `restore` on a
-  dispatch and `none` with `cache: false`.
+  dispatch and `none` with `cache: false`. Its TRAP cache has no restore-only mode, so
+  `trap-caching` is on only for the default branch's schedule.
 - sccache gets `SCCACHE_GHA_RW_MODE=READ_ONLY` (GitHub backend) or `SCCACHE_LOCAL_RW_MODE=READ_ONLY`
   (the pool's host directory) unless the run saves.
 
@@ -47,15 +48,15 @@ do not change it.
 
 | Workflow | Cache | Path | Key |
 |---|---|---|---|
-| lint | uv (ruff, pyright, `uv sync --frozen`) | setup-uv's cache | setup-uv's key, `uv.lock`, ruff and pyright versions |
+| lint | uv (ruff, pyright, `uv sync --frozen`) | setup-uv's cache | setup-uv's key, `uv.lock`, uv, ruff and pyright versions |
 | lint | prek hook environments | `~/.cache/prek` | prek version, `.pre-commit-config.yaml` |
-| lint | JS package store | `~/.npm`, `~/.cache/yarn`, `~/.local/share/pnpm/store`, `~/.bun/install/cache` | node, npm, pnpm, yarn and bun versions, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock` |
+| lint | JS package store | `~/.npm`, `~/.cache/yarn`, `~/.local/share/pnpm/store`, `~/.bun/install/cache` | node version, `package.json` (its `packageManager` pin), `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock` |
 | lint | Go modules, build cache, golangci-lint cache | `~/go/pkg/mod`, `~/.cache/go-build`, `~/.cache/golangci-lint` | Go and golangci-lint versions, `go.mod`, `go.sum` |
 | lint | Rust `target/` and registry | `Swatinem/rust-cache` for every Cargo workspace under `root` | rust-cache's key (rustc, each `Cargo.lock`, Cargo env) |
 | lint | Rust compiler outputs | sccache, GitHub cache backend | sccache's content hashes |
 | lint, docs-publish | mise tools | jdx/mise-action's cache | mise-action's key over its config and lock files |
-| security | uv (checkov) | setup-uv's cache | checkov version |
-| supply-chain | uv (pip-audit, `uv export`) | setup-uv's cache | pip-audit version, `uv.lock` |
+| security | uv (checkov) | setup-uv's cache | uv and checkov versions |
+| supply-chain | uv (pip-audit, `uv export`) | setup-uv's cache | uv and pip-audit versions, `uv.lock` |
 | supply-chain | Go modules and build cache (govulncheck) | `~/go/pkg/mod`, `~/.cache/go-build` | Go and govulncheck versions, `go.mod`, `go.sum` |
 | supply-chain | cargo registry (`cargo metadata`) | `~/.cargo/registry/{index,cache}`, `~/.cargo/git/db` | `Cargo.lock`, `Cargo.toml` |
 | supply-chain | cargo-deny advisory database | `~/.cargo/advisory-dbs` | cargo-deny version, UTC day |
@@ -72,7 +73,8 @@ and govulncheck tools query their services online. `trivy config` runs with its 
 
 ### Rust
 
-- On hosted runners, `mozilla-actions/sccache-action` installs sccache, and the job sets
+- On hosted runners, `mozilla-actions/sccache-action` installs the sccache release that
+  `SCCACHE_VERSION` pins, and the job sets
   `RUSTC_WRAPPER=sccache` and `SCCACHE_GHA_ENABLED=true`. rust-cache holds the registry. It also
   holds the `target/` of each workspace under `root` that `cargo metadata` finds. clippy builds
   the same workspaces.

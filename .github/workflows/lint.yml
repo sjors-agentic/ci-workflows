@@ -86,6 +86,8 @@ env:
   PYRIGHT_VERSION: 1.1.414
   # renovate: datasource=npm depName=@biomejs/biome
   BIOME_VERSION: 2.6.10
+  # renovate: datasource=github-releases depName=mozilla/sccache
+  SCCACHE_VERSION: v0.21.0
   GOLANGCI_LINT_VERSION: 2.16.0
   GOLANGCI_LINT_SHA256_X64: 9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758
   GOLANGCI_LINT_SHA256_ARM64: 528fd13315d32c624407cbd1f8e0193cbb469c3911ff5c998fbc5a40091e1066
@@ -166,7 +168,7 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: ${{ steps.cache.outputs.hosted }}
           cache-dependency-glob: ${{ steps.cache.outputs.glob }}**/uv.lock
-          cache-suffix: lint-ruff-${{ env.RUFF_VERSION }}-pyright-${{ env.PYRIGHT_VERSION }}
+          cache-suffix: lint-uv-${{ env.UV_VERSION }}-ruff-${{ env.RUFF_VERSION }}-pyright-${{ env.PYRIGHT_VERSION }}
           save-cache: ${{ steps.cache.outputs.save }}
           ignore-nothing-to-cache: true
 
@@ -1038,6 +1040,8 @@ jobs:
       # Caches for the checks below. Keys hold the OS, the arch, the tool versions and the lockfile
       # hash; restore-keys fall back to the newest entry of the same tool versions. The matching
       # save steps after Lint run on trusted runs only, under the key computed here.
+      # The node and Go toolchains on PATH. Package-manager pins (`packageManager`) live in each
+      # package.json, and Go toolchain pins in each go.mod, so the keys hash those files.
       - name: Toolchain versions
         id: versions
         if: ${{ steps.cache.outputs.hosted == 'true' && (steps.langs.outputs.js == 'true' || steps.langs.outputs.go == 'true') }}
@@ -1045,10 +1049,10 @@ jobs:
           set -euo pipefail
           v() { # tool args...: the first line of its version output, or nothing when it is absent
             command -v "$1" >/dev/null || return 0
-            COREPACK_ENABLE_DOWNLOAD_PROMPT=0 timeout 30 "$@" 2>/dev/null | head -n 1 | tr -cd '[:alnum:]._-' || true
+            timeout 30 "$@" 2>/dev/null | head -n 1 | tr -cd '[:alnum:]._-' || true
           }
           {
-            echo "js=node$(v node --version)-npm$(v npm --version)-pnpm$(v pnpm --version)-yarn$(v yarn --version)-bun$(v bun --version)"
+            echo "js=node$(v node --version)"
             echo "go=$(v go env GOVERSION)"
           } >> "$GITHUB_OUTPUT"
 
@@ -1072,7 +1076,7 @@ jobs:
             ~/.cache/yarn
             ~/.local/share/pnpm/store
             ~/.bun/install/cache
-          key: ciwf-js-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.js }}-${{ hashFiles(format('{0}**/package-lock.json', steps.cache.outputs.glob), format('{0}**/pnpm-lock.yaml', steps.cache.outputs.glob), format('{0}**/yarn.lock', steps.cache.outputs.glob), format('{0}**/bun.lock', steps.cache.outputs.glob), '!**/node_modules/**') }}
+          key: ciwf-js-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.js }}-${{ hashFiles(format('{0}**/package-lock.json', steps.cache.outputs.glob), format('{0}**/pnpm-lock.yaml', steps.cache.outputs.glob), format('{0}**/yarn.lock', steps.cache.outputs.glob), format('{0}**/bun.lock', steps.cache.outputs.glob), format('{0}**/package.json', steps.cache.outputs.glob), '!**/node_modules/**') }}
           restore-keys: ciwf-js-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.js }}-
 
       # Module and build caches (what setup-go's own cache holds), plus golangci-lint's analysis
@@ -1110,6 +1114,8 @@ jobs:
       - name: Install sccache
         if: ${{ steps.cache.outputs.hosted == 'true' && steps.langs.outputs.rust == 'true' }}
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: ${{ env.SCCACHE_VERSION }}
 
       # Hosted: the GitHub cache backend. Pool: the image's sccache and its SCCACHE_DIR, which this
       # step leaves alone. Either cache is read-only unless the run may save.

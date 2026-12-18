@@ -192,7 +192,7 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: ${{ steps.cache.outputs.hosted }}
           cache-dependency-glob: ""
-          cache-suffix: security-checkov-${{ env.CHECKOV_VERSION }}
+          cache-suffix: security-uv-${{ env.UV_VERSION }}-checkov-${{ env.CHECKOV_VERSION }}
           save-cache: ${{ steps.cache.outputs.save }}
           ignore-nothing-to-cache: true
 
