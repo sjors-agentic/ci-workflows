@@ -218,7 +218,8 @@ class Security:
             produced = os.path.join(sarif_dir, "results_sarif.sarif")
             if os.path.isfile(produced):
                 shutil.copyfile(produced, sarif)
-                drop_excluded_results(sarif, excludes, os.getcwd(), base=root)
+                # checkov writes SARIF URIs relative to the working directory, not to -d.
+                drop_excluded_results(sarif, excludes, os.getcwd())
         return result("ran", len(hits), [c for _, _, c in hits])
 
     def scorecard(self) -> dict:

@@ -177,47 +177,10 @@ jobs:
       - name: Unpack ciwf scripts
         run: |
           set -euo pipefail
-          # >>> embed ciwf supply_plan supply_run supply_verdict
+          # >>> embed ciwf supply_plan supply_verdict
           CIWF_LIB="$RUNNER_TEMP/ciwf-lib"
           mkdir -p "$CIWF_LIB/ciwf"
           : > "$CIWF_LIB/ciwf/__init__.py"
-          cat > "$CIWF_LIB/ciwf/cargo.py" <<'CIWF_PY'
-          """Cargo workspace discovery shared by supply-chain (cargo-deny) and lint (fmt, clippy)."""
-
-          from __future__ import annotations
-
-          import json
-          import os
-          import subprocess
-          from collections.abc import Callable
-
-
-          def cargo_workspaces(manifests: list[str], metadata: Callable[[str], dict], cwd: str) -> list[dict]:
-              """Cargo.toml paths -> one entry per workspace root, found with `cargo metadata --no-deps`, not by
-              directory ancestry: an independent nested project is its own workspace (review P2)."""
-              seen: dict[str, dict] = {}
-              for manifest in manifests:
-                  try:
-                      ws_root = metadata(manifest)["workspace_root"]
-                  except (KeyError, ValueError, subprocess.CalledProcessError) as exc:
-                      seen.setdefault(
-                          manifest, {"target": os.path.dirname(manifest) or ".", "error": f"cargo metadata failed for {manifest}: {exc}"}
-                      )
-                      continue
-                  rel = os.path.relpath(ws_root, cwd).replace(os.sep, "/")
-                  seen.setdefault(rel, {"target": rel, "locked": os.path.isfile(os.path.join(ws_root, "Cargo.lock"))})
-              return list(seen.values())
-
-
-          def cargo_metadata(manifest: str) -> dict:
-              out = subprocess.run(
-                  ["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", manifest],
-                  check=True,
-                  capture_output=True,
-                  text=True,
-              ).stdout
-              return json.loads(out)
-          CIWF_PY
           cat > "$CIWF_LIB/ciwf/ecosystems.py" <<'CIWF_PY'
           """The single table of file kinds that ci-workflows reads.
 
@@ -352,7 +315,7 @@ jobs:
           def supply_chain_paths() -> list[str]:
               """The `on.pull_request.paths` list for a caller of supply-chain.yml, deduplicated in table order."""
               out: list[str] = []
-              for globs in list(OSV_INPUTS.values()) + [POLICY_FILES]:
+              for globs in [*OSV_INPUTS.values(), POLICY_FILES, FULL_SCAN_TRIGGERS]:
                   for g in globs:
                       if g not in out:
                           out.append(g)
@@ -1221,200 +1184,6 @@ jobs:
           if __name__ == "__main__":
               gha.run_main(main)
           CIWF_PY
-          cat > "$CIWF_LIB/ciwf/supply_run.py" <<'CIWF_PY'
-          """supply-chain.yml auditor runner: `python -m ciwf.supply_run <auditor>`.
-
-          Runs one auditor over the targets in plan.json and records, per target, the exit code and the
-          path of its machine-readable output in $CIWF_OUT/runs/<auditor>.json. It never judges results:
-          supply_verdict does. SARIF goes to $CIWF_SARIF_DIR/<tool>-<workspace-slug>.sarif, written only by
-          a run that succeeded in this job.
-          """
-
-          from __future__ import annotations
-
-          import json
-          import os
-          import shutil
-          import sys
-
-          from ciwf import gha
-          from ciwf.cargo import cargo_metadata, cargo_workspaces
-          from ciwf.gha import CiwfError, run, slug
-          from ciwf.results import drop_excluded_results, read_zizmor_sarif
-
-          CARGO_DENY_FINDINGS_MASK = 15
-
-
-          def valid_sarif(path: str) -> bool:
-              try:
-                  with open(path, encoding="utf-8") as f:
-                      data = json.load(f)
-              except (OSError, json.JSONDecodeError):
-                  return False
-              return isinstance(data, dict) and data.get("version") == "2.1.0" and isinstance(data.get("runs"), list)
-
-
-          class Runner:
-              def __init__(self, plan: dict, out_dir: str, sarif_dir: str):
-                  self.plan, self.out, self.sarif_dir = plan, out_dir, sarif_dir
-                  os.makedirs(os.path.join(out_dir, "runs"), exist_ok=True)
-                  if plan["sarif"]:
-                      os.makedirs(sarif_dir, exist_ok=True)
-
-              def path(self, *parts: str) -> str:
-                  p = os.path.join(self.out, *parts)
-                  os.makedirs(os.path.dirname(p), exist_ok=True)
-                  return p
-
-              def sarif(self, tool: str, target: str) -> str | None:
-                  return os.path.join(self.sarif_dir, f"{tool}-{slug(target)}.sarif") if self.plan["sarif"] else None
-
-              def osv_scanner(self) -> list[dict]:
-                  root = self.plan["root"]
-                  args = ["osv-scanner", "scan", "source", "-r"]
-                  if self.plan["ignore_file"] and os.path.isfile(self.plan["ignore_file"]):
-                      args += ["--config", self.plan["ignore_file"]]
-                  if not shutil.which("go"):
-                      args += ["--no-call-analysis=go"]
-                  out = self.path("osv", "results.json")
-                  rc = run(args + ["--all-packages", "--format", "json", "--output-file", out, root])
-                  sarif = self.sarif("osv-scanner", root)
-                  if sarif and rc in (0, 1):
-                      run(args + ["--format", "sarif", "--output-file", sarif, root])
-                      # The verdict drops findings under exclude-paths; the uploaded alerts must match it.
-                      if os.path.isfile(sarif):
-                          drop_excluded_results(sarif, self.plan["excludes"], os.getcwd())
-                  return [{"target": root, "rc": rc, "out": out}]
-
-              def cargo_deny(self) -> list[dict]:
-                  records = []
-                  for n, ws in enumerate(cargo_workspaces(self.plan["auditors"]["cargo-deny"]["targets"], cargo_metadata, os.getcwd())):
-                      if "error" in ws:
-                          records.append(ws)
-                          continue
-                      target = ws["target"]
-                      cfg = next((c for c in (f"{target}/deny.toml", f"{target}/.cargo/deny.toml", "deny.toml") if os.path.isfile(c)), "")
-                      args = ["cargo", "deny", "--manifest-path", f"{target}/Cargo.toml", "--workspace", "--all-features"]
-                      if ws["locked"]:
-                          args.append("--locked")
-                      if cfg:
-                          args += ["--config", cfg]
-                      checks = [] if cfg else ["advisories"]
-                      if not cfg:
-                          gha.annotate(
-                              "notice",
-                              "no deny.toml: cargo-deny checks advisories only (licenses, bans and sources need a policy)",
-                              file=f"{target}/Cargo.toml",
-                          )
-                      out = self.path("cargo-deny", f"{n}.jsonl")
-                      rc = run(args + ["--format", "json", "check", *checks], stderr=out)
-                      records.append({"target": target, "rc": rc, "out": out, "locked": ws["locked"], "checks": checks or ["all"]})
-                      sarif = self.sarif("cargo-deny", target)
-                      # cargo-deny's exit code is a bitmask of the check classes with findings (advisories 1,
-                      # bans 2, licenses 4, sources 8), so any value up to 15 is a completed run.
-                      if sarif and 0 <= rc <= CARGO_DENY_FINDINGS_MASK:
-                          run(args + ["--format", "sarif", "check", *checks], stdout=sarif, stderr=os.devnull)
-                          if not valid_sarif(sarif):
-                              os.remove(sarif)
-                  return records
-
-              def pip_audit(self) -> list[dict]:
-                  records = []
-                  base = ["pip-audit", "--strict", "--progress-spinner", "off", "-f", "json"]
-                  for n, t in enumerate(self.plan["auditors"]["pip-audit"]["targets"]):
-                      report = self.path("pip-audit", f"{n}.json")
-                      if t["kind"] == "requirements":
-                          rc = run(base + ["-o", report, "-r", t["path"], "--no-deps", "--disable-pip"])
-                      else:
-                          lockdir = self.path("pip-audit", f"lock-{n}", "pylock.toml")
-                          if t["kind"] == "uv":
-                              export = [
-                                  "uv", "export", "--frozen", "--format", "pylock.toml", "--all-extras", "--all-groups",
-                                  "--all-packages", "--no-emit-workspace", "--project", os.path.dirname(t["path"]) or ".",
-                                  "-o", lockdir,
-                              ]  # fmt: skip
-                              if run(export) != 0:
-                                  records.append(
-                                      {"target": t["path"], "kind": t["kind"], "error": "uv export --frozen failed (is uv.lock current?)"}
-                                  )
-                                  continue
-                          else:
-                              shutil.copyfile(t["path"], lockdir)
-                          rc = run(base + ["-o", report, "--locked", os.path.dirname(lockdir)])
-                      records.append({"target": t["path"], "kind": t["kind"], "rc": rc, "out": report})
-                  return records
-
-              def govulncheck(self) -> list[dict]:
-                  records = []
-                  # The index keeps reports apart when two targets share a slug (svc/api and svc-api).
-                  for n, d in enumerate(self.plan["auditors"]["govulncheck"]["targets"]):
-                      for goos in self.plan["goos"]:
-                          out = self.path("govulncheck", f"{n}-{slug(d)}-{goos}.json")
-                          rc = run(["govulncheck", "-format", "json", "./..."], cwd=d, stdout=out, env={**os.environ, "GOOS": goos})
-                          records.append({"target": d, "goos": goos, "rc": rc, "out": out})
-                  return records
-
-              def bundler_audit(self) -> list[dict]:
-                  if not shutil.which("ruby") or not shutil.which("bundle-audit"):
-                      return [
-                          {
-                              "target": self.plan["root"],
-                              "error": "Ruby auditing needs a hosted runner or ruby on PATH; route this call to ubuntu-latest",
-                          }
-                      ]
-                  records = []
-                  for n, lock in enumerate(self.plan["auditors"]["bundler-audit"]["targets"]):
-                      out = self.path("bundler-audit", f"{n}-{slug(lock)}.json")
-                      d = os.path.dirname(lock) or "."
-                      rc = run(
-                          ["bundle-audit", "check", "--format", "json", "--gemfile-lock", os.path.basename(lock), "."], cwd=d, stdout=out
-                      )
-                      records.append({"target": lock, "rc": rc, "out": out})
-                  return records
-
-              def zizmor(self) -> list[dict]:
-                  root = self.plan["root"]
-                  args = ["zizmor", "--format", "sarif", "--min-severity", "low"]
-                  if not self.plan["zizmor_online"]:
-                      args.append("--offline")
-                  cfg = next((c for c in (f"{root}/.github/zizmor.yml", f"{root}/zizmor.yml") if os.path.isfile(c)), "")
-                  if cfg:
-                      args += ["--config", cfg]
-                  out = self.path("zizmor", "results.sarif")
-                  rc = run(args + self.plan["auditors"]["zizmor"]["targets"], stdout=out)
-                  sarif = self.sarif("zizmor", root)
-                  if sarif and rc == 0 and read_zizmor_sarif(out)[1] is None:
-                      shutil.copyfile(out, sarif)
-                  return [{"target": root, "rc": rc, "out": out}]
-
-
-          METHODS = {
-              "osv-scanner": "osv_scanner",
-              "cargo-deny": "cargo_deny",
-              "pip-audit": "pip_audit",
-              "govulncheck": "govulncheck",
-              "bundler-audit": "bundler_audit",
-              "zizmor": "zizmor",
-          }
-
-
-          def main() -> int:
-              if len(sys.argv) != 2 or sys.argv[1] not in METHODS:
-                  raise CiwfError(f"usage: supply_run <{'|'.join(METHODS)}>")
-              auditor = sys.argv[1]
-              out_dir = gha.env("CIWF_OUT")
-              with open(os.path.join(out_dir, "plan.json"), encoding="utf-8") as f:
-                  plan = json.load(f)
-              runner = Runner(plan, out_dir, gha.env("CIWF_SARIF_DIR") or os.path.join(out_dir, "sarif"))
-              records = getattr(runner, METHODS[auditor])()
-              with open(os.path.join(out_dir, "runs", f"{auditor}.json"), "w", encoding="utf-8") as f:
-                  json.dump(records, f, indent=1)
-              return 0
-
-
-          if __name__ == "__main__":
-              gha.run_main(main)
-          CIWF_PY
           cat > "$CIWF_LIB/ciwf/supply_verdict.py" <<'CIWF_PY'
           """supply-chain.yml verdict: parse every auditor's output, apply waivers and the threshold, decide.
 
@@ -1737,6 +1506,808 @@ jobs:
               if outcome in ("fail", "error"):
                   gha.annotate("error" if plan["enforce"] else "warning", f"supply-chain verdict {outcome}: {', '.join(failed)}")
                   return 1 if plan["enforce"] else 0
+              return 0
+
+
+          if __name__ == "__main__":
+              gha.run_main(main)
+          CIWF_PY
+          py=""
+          for c in python3 python; do
+            if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+          done
+          if [ -z "$py" ] && command -v uv >/dev/null; then
+            py=$(uv python find '>=3.11' 2>/dev/null || { uv python install 3.12 >/dev/null && uv python find '>=3.11'; })
+          fi
+          if [ -z "$py" ]; then echo "::error::ci-workflows needs Python 3.11+ or uv on the runner"; exit 1; fi
+          echo "CIWF_PYTHON=$py" >> "$GITHUB_ENV"
+          echo "CIWF_LIB=$CIWF_LIB" >> "$GITHUB_ENV"
+          # <<< embed
+
+      # A second block: one run block over about 64 KB hangs actionlint's shellcheck pass.
+      - name: Unpack ciwf runner scripts
+        run: |
+          set -euo pipefail
+          # >>> embed ciwf supply_run
+          CIWF_LIB="$RUNNER_TEMP/ciwf-lib"
+          mkdir -p "$CIWF_LIB/ciwf"
+          : > "$CIWF_LIB/ciwf/__init__.py"
+          cat > "$CIWF_LIB/ciwf/cargo.py" <<'CIWF_PY'
+          """Cargo workspace discovery shared by supply-chain (cargo-deny) and lint (fmt, clippy)."""
+
+          from __future__ import annotations
+
+          import json
+          import os
+          import subprocess
+          from collections.abc import Callable
+
+
+          def cargo_workspaces(manifests: list[str], metadata: Callable[[str], dict], cwd: str) -> list[dict]:
+              """Cargo.toml paths -> one entry per workspace root, found with `cargo metadata --no-deps`, not by
+              directory ancestry: an independent nested project is its own workspace (review P2)."""
+              seen: dict[str, dict] = {}
+              for manifest in manifests:
+                  try:
+                      ws_root = metadata(manifest)["workspace_root"]
+                  except (KeyError, ValueError, subprocess.CalledProcessError) as exc:
+                      seen.setdefault(
+                          manifest, {"target": os.path.dirname(manifest) or ".", "error": f"cargo metadata failed for {manifest}: {exc}"}
+                      )
+                      continue
+                  rel = os.path.relpath(ws_root, cwd).replace(os.sep, "/")
+                  seen.setdefault(rel, {"target": rel, "locked": os.path.isfile(os.path.join(ws_root, "Cargo.lock"))})
+              return list(seen.values())
+
+
+          def cargo_metadata(manifest: str) -> dict:
+              out = subprocess.run(
+                  ["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", manifest],
+                  check=True,
+                  capture_output=True,
+                  text=True,
+              ).stdout
+              return json.loads(out)
+          CIWF_PY
+          cat > "$CIWF_LIB/ciwf/ecosystems.py" <<'CIWF_PY'
+          """The single table of file kinds that ci-workflows reads.
+
+          Every pattern uses GitHub's `paths:` filter syntax (`**/` for any directory depth including
+          none, `*` for any characters except `/`, `[...]` classes), relative to the audited root. The
+          planner matches paths with `glob_match`, and `gen_paths.py` copies `SUPPLY_CHAIN_PATHS` into a
+          caller's trigger, so the trigger and the planner cannot disagree about what a lockfile is.
+          """
+
+          from __future__ import annotations
+
+          import functools
+          import re
+
+          # Language names accepted by the `languages` input (see languages.py).
+          LANGUAGES = ("rust", "python", "js", "go", "ruby", "actions", "docker", "terraform", "k8s")
+
+          # Detection: a language is present when a tracked file under the root matches one of these.
+          # k8s also matches a YAML file whose top level has both `apiVersion:` and `kind:`
+          # (languages.is_k8s_manifest).
+          DETECT = {
+              "rust": ("**/Cargo.toml",),
+              "python": (
+                  "**/pyproject.toml",
+                  "**/requirements*.txt",
+                  "**/requirements/*.txt",
+                  "**/uv.lock",
+                  "**/pylock*.toml",
+                  "**/poetry.lock",
+                  "**/Pipfile.lock",
+                  "**/*.py",
+              ),
+              "js": ("**/package.json", "**/tsconfig*.json"),
+              "go": ("**/go.mod",),
+              "ruby": ("**/Gemfile", "**/Gemfile.lock", "**/gems.locked", "**/*.gemspec"),
+              "actions": (
+                  ".github/workflows/*.yml",
+                  ".github/workflows/*.yaml",
+                  "**/action.yml",
+                  "**/action.yaml",
+              ),
+              "docker": ("**/Dockerfile*", "**/Containerfile*", "**/*.Dockerfile"),
+              "terraform": ("**/*.tf", "**/*.tofu"),
+              "k8s": ("**/Chart.yaml", "**/kustomization.yml", "**/kustomization.yaml"),
+          }
+
+          # Path segments that mark vendored or generated trees; detection and auditors skip them.
+          VENDORED_DIRS = ("vendor", "node_modules", "testdata", ".specify")
+
+          # Lockfiles and manifests osv-scanner v2.7.1 extracts
+          # (docs/supported_languages_and_lockfiles.md), grouped by ecosystem.
+          OSV_INPUTS = {
+              "cargo": ("**/Cargo.lock", "**/Cargo.toml"),
+              "pypi": (
+                  "**/uv.lock",
+                  "**/pylock.toml",
+                  "**/pylock.*.toml",
+                  "**/poetry.lock",
+                  "**/pdm.lock",
+                  "**/Pipfile.lock",
+                  "**/Pipfile",
+                  "**/requirements*.txt",
+                  "**/requirements/*.txt",
+                  "**/pyproject.toml",
+              ),
+              "npm": (
+                  "**/package-lock.json",
+                  "**/npm-shrinkwrap.json",
+                  "**/pnpm-lock.yaml",
+                  "**/yarn.lock",
+                  "**/bun.lock",
+                  "**/package.json",
+              ),
+              "go": ("**/go.mod", "**/go.sum", "**/go.work", "**/go.work.sum"),
+              "rubygems": ("**/Gemfile", "**/Gemfile.lock", "**/gems.rb", "**/gems.locked", "**/*.gemspec"),
+              "nuget": ("**/packages.lock.json", "**/packages.config", "**/*.deps.json", "**/*.csproj"),
+              "pub": ("**/pubspec.lock", "**/pubspec.yaml", "**/package_config.json"),
+              "packagist": ("**/composer.lock", "**/composer.json"),
+              "maven": ("**/pom.xml", "**/gradle/verification-metadata.xml"),
+              "gradle": (
+                  "**/gradle.lockfile",
+                  "**/buildscript-gradle.lockfile",
+                  "**/build.gradle",
+                  "**/build.gradle.kts",
+              ),
+              "swift": ("**/Package.resolved", "**/Podfile.lock"),
+              "hex": ("**/mix.lock", "**/mix.exs"),
+              "cran": ("**/renv.lock",),
+              "conan": ("**/conan.lock", "**/conanfile.txt", "**/conanfile.py"),
+              "hackage": ("**/cabal.project.freeze", "**/stack.yaml.lock"),
+          }
+
+          # Files whose change alters how the audit itself behaves.
+          POLICY_FILES = (
+              "**/deny.toml",
+              "**/.cargo/config.toml",
+              "**/osv-scanner.toml",
+              "zizmor.yml",
+              ".github/zizmor.yml",
+              ".github/workflows/**",
+              "**/action.yml",
+              "**/action.yaml",
+              "mise.toml",
+              ".mise.toml",
+          )
+
+          # What each language auditor reads, and the PR changes that select it in `mode: auto`.
+          AUDITOR_LANGUAGE = {
+              "cargo-deny": "rust",
+              "pip-audit": "python",
+              "govulncheck": "go",
+              "bundler-audit": "ruby",
+              "zizmor": "actions",
+          }
+          AUDITOR_TRIGGERS = {
+              "cargo-deny": ("**/Cargo.toml", "**/Cargo.lock", "**/deny.toml", "**/.cargo/config.toml"),
+              "pip-audit": OSV_INPUTS["pypi"],
+              "govulncheck": ("**/go.mod", "**/go.sum", "**/go.work", "**/go.work.sum"),
+              "bundler-audit": OSV_INPUTS["rubygems"],
+              "zizmor": DETECT["actions"] + ("zizmor.yml", ".github/zizmor.yml"),
+          }
+          # A PR that changes one of these runs every auditor (CI and audit policy changes).
+          FULL_SCAN_TRIGGERS = (
+              ".github/workflows/**",
+              ".github/actions/**",
+              "mise.toml",
+              ".mise.toml",
+              "**/osv-scanner.toml",
+          )
+
+
+          def supply_chain_paths() -> list[str]:
+              """The `on.pull_request.paths` list for a caller of supply-chain.yml, deduplicated in table order."""
+              out: list[str] = []
+              for globs in [*OSV_INPUTS.values(), POLICY_FILES, FULL_SCAN_TRIGGERS]:
+                  for g in globs:
+                      if g not in out:
+                          out.append(g)
+              return out
+
+
+          @functools.cache
+          def _compile(pattern: str) -> re.Pattern[str]:
+              i, out = 0, []
+              while i < len(pattern):
+                  c = pattern[i]
+                  if pattern.startswith("**/", i):
+                      out.append("(?:.*/)?")
+                      i += 3
+                  elif pattern.startswith("**", i):
+                      out.append(".*")
+                      i += 2
+                  elif c == "*":
+                      out.append("[^/]*")
+                      i += 1
+                  elif c == "[":
+                      end = pattern.index("]", i)
+                      out.append(pattern[i : end + 1])
+                      i = end + 1
+                  else:
+                      out.append(re.escape(c))
+                      i += 1
+              return re.compile("".join(out) + r"\Z")
+
+
+          def glob_match(pattern: str, path: str) -> bool:
+              """Match a `/`-separated relative path against a GitHub `paths:` glob."""
+              return _compile(pattern).match(path) is not None
+
+
+          def matches_any(patterns: tuple[str, ...] | list[str], path: str) -> bool:
+              return any(glob_match(p, path) for p in patterns)
+
+
+          def is_vendored(path: str) -> bool:
+              return any(seg in VENDORED_DIRS for seg in path.split("/")[:-1])
+          CIWF_PY
+          cat > "$CIWF_LIB/ciwf/gha.py" <<'CIWF_PY'
+          """GitHub Actions I/O shared by the ciwf scripts: annotations, step outputs, the summary, git paths and tool runs."""
+
+          from __future__ import annotations
+
+          import contextlib
+          import os
+          import re
+          import subprocess
+          import sys
+
+
+          class CiwfError(Exception):
+              """An input or environment problem the caller must fix; printed as ::error:: and exit 1."""
+
+
+          def escape(msg: str) -> str:
+              return msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+          def annotate(level: str, msg: str, file: str | None = None, line: int | None = None) -> None:
+              props = ""
+              if file:
+                  props = f" file={file}" + (f",line={line}" if line else "")
+              print(f"::{level}{props}::{escape(msg)}", flush=True)
+
+
+          def write_outputs(values: dict[str, str]) -> None:
+              """Append to $GITHUB_OUTPUT (multi-line values use a delimiter); print when unset (local runs)."""
+              path = os.environ.get("GITHUB_OUTPUT")
+              lines = []
+              for key, value in values.items():
+                  if "\n" in value:
+                      lines.append(f"{key}<<CIWF_EOF\n{value}\nCIWF_EOF")
+                  else:
+                      lines.append(f"{key}={value}")
+              if path:
+                  with open(path, "a", encoding="utf-8") as f:
+                      f.write("\n".join(lines) + "\n")
+              else:
+                  print("\n".join(lines))
+
+
+          def write_summary(markdown: str) -> None:
+              path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if path:
+                  with open(path, "a", encoding="utf-8") as f:
+                      f.write(markdown.rstrip("\n") + "\n")
+
+
+          def env(name: str, default: str = "") -> str:
+              return os.environ.get(name, default).strip()
+
+
+          def env_bool(name: str, default: bool = False) -> bool:
+              value = env(name, "true" if default else "false").lower()
+              if value not in ("true", "false"):
+                  raise CiwfError(f"{name.lower().removeprefix('ciwf_').replace('_', '-')} must be true or false, not '{value}'")
+              return value == "true"
+
+
+          def git(*args: str, cwd: str | None = None) -> str:
+              return subprocess.run(["git", *args], check=True, capture_output=True, text=True, cwd=cwd).stdout
+
+
+          def normalize_root(root: str) -> str:
+              root = os.path.normpath(root or ".").replace(os.sep, "/")
+              if os.path.isabs(root) or root == ".." or root.startswith("../"):
+                  raise CiwfError(f"root must be a directory inside the repository, not '{root}'")
+              return root
+
+
+          def to_root(path: str, root: str) -> str | None:
+              """Repository-relative path -> root-relative path, or None when it lies outside the root."""
+              if root == ".":
+                  return path
+              prefix = root + "/"
+              return path[len(prefix) :] if path.startswith(prefix) else None
+
+
+          def from_root(path: str, root: str) -> str:
+              return path if root == "." else f"{root}/{path}"
+
+
+          def tracked_files(root: str, cwd: str | None = None) -> list[str]:
+              """Repository-relative paths git tracks under root, read NUL-delimited so no name is split."""
+              out = git("ls-files", "-z", "--", root, cwd=cwd)
+              return [p for p in out.split("\0") if p]
+
+
+          def run_main(main) -> None:
+              try:
+                  code = main()
+              except CiwfError as exc:
+                  annotate("error", str(exc))
+                  sys.exit(1)
+              sys.exit(code or 0)
+
+
+          def slug(path: str) -> str:
+              return re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-") or "root"
+
+
+          def run(cmd: list[str], *, cwd: str | None = None, stdout: str | None = None, stderr: str | None = None, env=None) -> int:
+              print(f"::group::{' '.join(cmd)}" + (f" (in {cwd})" if cwd else ""), flush=True)
+              with contextlib.ExitStack() as stack:
+                  out = stack.enter_context(open(stdout, "w", encoding="utf-8")) if stdout else None
+                  err = stack.enter_context(open(stderr, "w", encoding="utf-8")) if stderr else None
+                  try:
+                      rc = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=err, env=env, check=False).returncode
+                  except FileNotFoundError:
+                      rc = 127
+              print("::endgroup::", flush=True)
+              print(f"exit {rc}", flush=True)
+              return rc
+          CIWF_PY
+          cat > "$CIWF_LIB/ciwf/languages.py" <<'CIWF_PY'
+          """The `languages` input: grammar, detection and resolution, shared by supply-chain, lint and security.
+
+          Grammar: `auto`, or a JSON array whose elements are `"auto"` (detect), `"<name>"` (force) or
+          `"!<name>"` (exclude). An array containing `auto` means detected + forced - excluded; an array
+          without it means exactly the forced names. Unknown names are an error. A name the calling
+          workflow does not use is dropped with a notice, so one list can be passed to all three.
+          """
+
+          from __future__ import annotations
+
+          import fnmatch
+          import json
+          import os
+          import re
+          from collections.abc import Callable, Iterable
+          from dataclasses import dataclass, field
+
+          from ciwf import ecosystems, gha
+          from ciwf.gha import CiwfError
+
+
+          @dataclass(frozen=True)
+          class Spec:
+              auto: bool
+              forced: frozenset[str] = frozenset()
+              excluded: frozenset[str] = frozenset()
+
+
+          @dataclass
+          class Resolution:
+              languages: list[str]  # resolved and used by the workflow, in ecosystems.LANGUAGES order
+              forced: set[str]  # forced names among `languages`
+              notices: list[str] = field(default_factory=list)
+
+              def to_json(self) -> str:
+                  return json.dumps(self.languages, separators=(",", ":"))
+
+
+          def parse(spec: str) -> Spec:
+              text = (spec or "").strip()
+              if text == "auto":
+                  return Spec(auto=True)
+              try:
+                  items = json.loads(text)
+              except json.JSONDecodeError:
+                  items = None
+              if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
+                  raise CiwfError(f"languages must be 'auto' or a JSON array of strings, for example '[\"auto\",\"!go\"]'; got '{text}'")
+              auto, forced, excluded = False, set(), set()
+              for item in items:
+                  if item == "auto":
+                      auto = True
+                      continue
+                  name = item.removeprefix("!")
+                  if name not in ecosystems.LANGUAGES:
+                      raise CiwfError(f"languages: unknown name '{name}'. Known: auto, {', '.join(ecosystems.LANGUAGES)}")
+                  (excluded if item.startswith("!") else forced).add(name)
+              both = forced & excluded
+              if both:
+                  raise CiwfError(f"languages: {', '.join(sorted(both))} both forced and excluded")
+              if excluded and not auto:
+                  raise CiwfError('languages: an exclusion ("!name") needs "auto" in the same array')
+              return Spec(auto=auto, forced=frozenset(forced), excluded=frozenset(excluded))
+
+
+          _K8S_TOP = re.compile(r"^(apiVersion|kind):", re.MULTILINE)
+
+
+          def is_k8s_manifest(text: str) -> bool:
+              return {m.group(1) for m in _K8S_TOP.finditer(text)} == {"apiVersion", "kind"}
+
+
+          def detect(paths: Iterable[str], read: Callable[[str], str] | None = None) -> dict[str, list[str]]:
+              """Root-relative tracked paths -> {language: matching paths}; vendored trees are skipped."""
+              found: dict[str, list[str]] = {}
+              for path in paths:
+                  if ecosystems.is_vendored(path):
+                      continue
+                  for lang, globs in ecosystems.DETECT.items():
+                      if ecosystems.matches_any(globs, path):
+                          found.setdefault(lang, []).append(path)
+                  if (
+                      read
+                      and path.endswith((".yml", ".yaml"))
+                      and path not in found.get("k8s", [])
+                      and not ecosystems.matches_any(ecosystems.DETECT["actions"], path)
+                  ):
+                      try:
+                          text = read(path)
+                      except OSError:
+                          continue
+                      if is_k8s_manifest(text):
+                          found.setdefault("k8s", []).append(path)
+              return found
+
+
+          def resolve(spec: Spec, detected: Iterable[str], used: Iterable[str]) -> Resolution:
+              used = set(used)
+              chosen = (set(detected) if spec.auto else set()) | set(spec.forced)
+              chosen -= set(spec.excluded)
+              notices = [
+                  f"languages: '{name}' has no effect on this workflow; ignored" for name in sorted((spec.forced | spec.excluded) - used)
+              ]
+              ordered = [lang for lang in ecosystems.LANGUAGES if lang in chosen and lang in used]
+              return Resolution(languages=ordered, forced=set(spec.forced) & used, notices=notices)
+
+
+          def list_files(root: str, excludes: list[str], cwd: str | None = None) -> list[str]:
+              """Root-relative tracked paths under root, minus vendored trees and the caller's exclude-paths."""
+              out = []
+              for path in gha.tracked_files(root, cwd=cwd):
+                  if is_excluded(path, excludes):
+                      continue
+                  rel = gha.to_root(path, root)
+                  if rel is not None and not ecosystems.is_vendored(rel):
+                      out.append(rel)
+              return out
+
+
+          def parse_excludes(text: str) -> list[str]:
+              return [line.strip() for line in (text or "").splitlines() if line.strip() and not line.strip().startswith("#")]
+
+
+          def is_excluded(path: str, excludes: list[str]) -> bool:
+              """fnmatch globs against the repository-relative path; `*` crosses `/`, `dir/**` covers a tree."""
+              return any(fnmatch.fnmatchcase(path, g) or fnmatch.fnmatchcase(path, g.rstrip("/") + "/*") for g in excludes)
+
+
+          def main() -> int:
+              """CLI for lint.yml and security.yml: resolve and write `languages` plus one boolean per name."""
+              root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
+              used = [u for u in gha.env("CIWF_USED").split(",") if u]
+              excludes = parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", ""))
+              spec = parse(gha.env("CIWF_LANGUAGES", "auto"))
+              files = list_files(root, excludes)
+
+              def read(rel: str) -> str:
+                  with open(gha.from_root(rel, root), encoding="utf-8", errors="replace") as f:
+                      return f.read(65536)
+
+              found = detect(files, read)
+              res = resolve(spec, found, used)
+              for n in res.notices:
+                  gha.annotate("notice", n)
+              empty = sorted(name for name in res.forced if not found.get(name))
+              if empty:
+                  raise CiwfError(f"languages: forced {', '.join(empty)} but no matching files under '{root}'")
+              outputs = {"languages": res.to_json()}
+              outputs.update({lang: str(lang in res.languages).lower() for lang in used})
+              gha.write_outputs(outputs)
+              gha.write_summary(f"Languages: `{res.to_json()}` (root `{root}`)")
+              print(f"languages: {res.to_json()}")
+              return 0
+
+
+          if __name__ == "__main__":
+              gha.run_main(main)
+          CIWF_PY
+          cat > "$CIWF_LIB/ciwf/results.py" <<'CIWF_PY'
+          """Result helpers shared by supply-chain and security: findings, zizmor SARIF and the verdict rule."""
+
+          from __future__ import annotations
+
+          import json
+          import os
+          import urllib.parse
+
+          from ciwf import languages
+
+          ZIZMOR_RANK = {"informational": 0, "low": 1, "medium": 2, "high": 3}
+          ZIZMOR_FLOOR = {"low": 1, "moderate": 2, "high": 3, "critical": 3}  # zizmor has no critical
+
+
+          class ParseError(Exception):
+              pass
+
+
+          def finding(ids, source, title, severity=None) -> dict:
+              ids = [i for i in dict.fromkeys(ids) if i]
+              return {"ids": ids, "source": source, "title": title, "severity": severity}
+
+
+          def load_json(path: str):
+              try:
+                  with open(path, encoding="utf-8") as f:
+                      return json.load(f)
+              except (OSError, json.JSONDecodeError) as exc:
+                  raise ParseError(f"unreadable output {os.path.basename(path)}: {exc}") from exc
+
+
+          def read_zizmor_sarif(path: str) -> tuple[list[dict], str | None]:
+              """-> (findings, error). A missing or malformed report is an error, never 0 findings (review P1-3)."""
+              try:
+                  data = load_json(path)
+                  run = data["runs"][0]
+                  if data.get("version") != "2.1.0" or run["tool"]["driver"]["name"] != "zizmor":
+                      return [], "zizmor output is not zizmor SARIF 2.1.0"
+                  out = []
+                  for r in run.get("results", []):
+                      loc = (r.get("locations") or [{}])[0].get("physicalLocation", {}).get("artifactLocation", {}).get("uri", "")
+                      sev = str(r.get("properties", {}).get("zizmor/severity", "high")).lower()
+                      msg = r.get("message", {}).get("text", "")
+                      out.append(finding([r.get("ruleId", "zizmor")], loc, msg, ZIZMOR_RANK.get(sev, 3)))
+                  return out, None
+              except ParseError as exc:
+                  return [], str(exc)
+              except (KeyError, IndexError, TypeError) as exc:
+                  return [], f"zizmor SARIF lacks {exc}"
+
+
+          def verdict(results: dict[str, dict]) -> tuple[str, list[str]]:
+              failed = [n for n, r in results.items() if r["status"] == "error" or (r["count"] and not r["report_only"])]
+              if any(r["status"] == "error" for r in results.values()):
+                  return "error", failed
+              if failed:
+                  return "fail", failed
+              if any(r["status"] == "ran" for r in results.values()):
+                  return "pass", failed
+              return "empty", failed
+
+
+          def _repo_path(uri: str, cwd: str, base: str = ".") -> str:
+              """A SARIF artifact URI -> a repository-relative path. Relative URIs are relative to `base`."""
+              path = urllib.parse.unquote(uri.removeprefix("file://"))
+              if os.path.isabs(path):
+                  return os.path.relpath(path, cwd)
+              return os.path.normpath(os.path.join(base, path.lstrip("/")))
+
+
+          def drop_excluded_results(sarif_path: str, excludes: list[str], cwd: str, base: str = ".") -> int:
+              """Remove SARIF results whose every location is under exclude-paths; return how many went."""
+              if not excludes:
+                  return 0
+              with open(sarif_path, encoding="utf-8") as f:
+                  data = json.load(f)
+              dropped = 0
+              for run_ in data.get("runs") or []:
+                  kept = []
+                  for r in run_.get("results") or []:
+                      uris = [
+                          loc.get("physicalLocation", {}).get("artifactLocation", {}).get("uri", "") for loc in r.get("locations") or []
+                      ]
+                      paths = [_repo_path(u, cwd, base) for u in uris if u]
+                      if paths and all(languages.is_excluded(p, excludes) for p in paths):
+                          dropped += 1
+                      else:
+                          kept.append(r)
+                  run_["results"] = kept
+              with open(sarif_path, "w", encoding="utf-8") as f:
+                  json.dump(data, f)
+              return dropped
+          CIWF_PY
+          cat > "$CIWF_LIB/ciwf/supply_run.py" <<'CIWF_PY'
+          """supply-chain.yml auditor runner: `python -m ciwf.supply_run <auditor>`.
+
+          Runs one auditor over the targets in plan.json and records, per target, the exit code and the
+          path of its machine-readable output in $CIWF_OUT/runs/<auditor>.json. It never judges results:
+          supply_verdict does. SARIF goes to $CIWF_SARIF_DIR/<tool>-<workspace-slug>.sarif, written only by
+          a run that succeeded in this job.
+          """
+
+          from __future__ import annotations
+
+          import hashlib
+          import json
+          import os
+          import shutil
+          import sys
+
+          from ciwf import gha
+          from ciwf.cargo import cargo_metadata, cargo_workspaces
+          from ciwf.gha import CiwfError, run, slug
+          from ciwf.results import drop_excluded_results, read_zizmor_sarif
+
+          CARGO_DENY_FINDINGS_MASK = 15
+
+
+          def valid_sarif(path: str) -> bool:
+              try:
+                  with open(path, encoding="utf-8") as f:
+                      data = json.load(f)
+              except (OSError, json.JSONDecodeError):
+                  return False
+              return isinstance(data, dict) and data.get("version") == "2.1.0" and isinstance(data.get("runs"), list)
+
+
+          class Runner:
+              def __init__(self, plan: dict, out_dir: str, sarif_dir: str):
+                  self.plan, self.out, self.sarif_dir = plan, out_dir, sarif_dir
+                  os.makedirs(os.path.join(out_dir, "runs"), exist_ok=True)
+                  if plan["sarif"]:
+                      os.makedirs(sarif_dir, exist_ok=True)
+
+              def path(self, *parts: str) -> str:
+                  p = os.path.join(self.out, *parts)
+                  os.makedirs(os.path.dirname(p), exist_ok=True)
+                  return p
+
+              def sarif(self, tool: str, target: str) -> str | None:
+                  if not self.plan["sarif"]:
+                      return None
+                  # The digest keeps targets whose slugs collide (svc/api and svc-api) in separate files.
+                  digest = hashlib.sha256(target.encode()).hexdigest()[:8]
+                  return os.path.join(self.sarif_dir, f"{tool}-{slug(target)}-{digest}.sarif")
+
+              def osv_scanner(self) -> list[dict]:
+                  root = self.plan["root"]
+                  args = ["osv-scanner", "scan", "source", "-r"]
+                  if self.plan["ignore_file"] and os.path.isfile(self.plan["ignore_file"]):
+                      args += ["--config", self.plan["ignore_file"]]
+                  if not shutil.which("go"):
+                      args += ["--no-call-analysis=go"]
+                  out = self.path("osv", "results.json")
+                  rc = run(args + ["--all-packages", "--format", "json", "--output-file", out, root])
+                  sarif = self.sarif("osv-scanner", root)
+                  if sarif and rc in (0, 1):
+                      run(args + ["--format", "sarif", "--output-file", sarif, root])
+                      # The verdict drops findings under exclude-paths; the uploaded alerts must match it.
+                      if os.path.isfile(sarif):
+                          drop_excluded_results(sarif, self.plan["excludes"], os.getcwd())
+                  return [{"target": root, "rc": rc, "out": out}]
+
+              def cargo_deny(self) -> list[dict]:
+                  records = []
+                  for n, ws in enumerate(cargo_workspaces(self.plan["auditors"]["cargo-deny"]["targets"], cargo_metadata, os.getcwd())):
+                      if "error" in ws:
+                          records.append(ws)
+                          continue
+                      target = ws["target"]
+                      cfg = next((c for c in (f"{target}/deny.toml", f"{target}/.cargo/deny.toml", "deny.toml") if os.path.isfile(c)), "")
+                      args = ["cargo", "deny", "--manifest-path", f"{target}/Cargo.toml", "--workspace", "--all-features"]
+                      if ws["locked"]:
+                          args.append("--locked")
+                      if cfg:
+                          args += ["--config", cfg]
+                      checks = [] if cfg else ["advisories"]
+                      if not cfg:
+                          gha.annotate(
+                              "notice",
+                              "no deny.toml: cargo-deny checks advisories only (licenses, bans and sources need a policy)",
+                              file=f"{target}/Cargo.toml",
+                          )
+                      out = self.path("cargo-deny", f"{n}.jsonl")
+                      rc = run(args + ["--format", "json", "check", *checks], stderr=out)
+                      records.append({"target": target, "rc": rc, "out": out, "locked": ws["locked"], "checks": checks or ["all"]})
+                      sarif = self.sarif("cargo-deny", target)
+                      # cargo-deny's exit code is a bitmask of the check classes with findings (advisories 1,
+                      # bans 2, licenses 4, sources 8), so any value up to 15 is a completed run.
+                      if sarif and 0 <= rc <= CARGO_DENY_FINDINGS_MASK:
+                          run(args + ["--format", "sarif", "check", *checks], stdout=sarif, stderr=os.devnull)
+                          if not valid_sarif(sarif):
+                              os.remove(sarif)
+                  return records
+
+              def pip_audit(self) -> list[dict]:
+                  records = []
+                  base = ["pip-audit", "--strict", "--progress-spinner", "off", "-f", "json"]
+                  for n, t in enumerate(self.plan["auditors"]["pip-audit"]["targets"]):
+                      report = self.path("pip-audit", f"{n}.json")
+                      if t["kind"] == "requirements":
+                          rc = run(base + ["-o", report, "-r", t["path"], "--no-deps", "--disable-pip"])
+                      else:
+                          lockdir = self.path("pip-audit", f"lock-{n}", "pylock.toml")
+                          if t["kind"] == "uv":
+                              export = [
+                                  "uv", "export", "--frozen", "--format", "pylock.toml", "--all-extras", "--all-groups",
+                                  "--all-packages", "--no-emit-workspace", "--project", os.path.dirname(t["path"]) or ".",
+                                  "-o", lockdir,
+                              ]  # fmt: skip
+                              if run(export) != 0:
+                                  records.append(
+                                      {"target": t["path"], "kind": t["kind"], "error": "uv export --frozen failed (is uv.lock current?)"}
+                                  )
+                                  continue
+                          else:
+                              shutil.copyfile(t["path"], lockdir)
+                          rc = run(base + ["-o", report, "--locked", os.path.dirname(lockdir)])
+                      records.append({"target": t["path"], "kind": t["kind"], "rc": rc, "out": report})
+                  return records
+
+              def govulncheck(self) -> list[dict]:
+                  records = []
+                  # The index keeps reports apart when two targets share a slug (svc/api and svc-api).
+                  for n, d in enumerate(self.plan["auditors"]["govulncheck"]["targets"]):
+                      for goos in self.plan["goos"]:
+                          out = self.path("govulncheck", f"{n}-{slug(d)}-{goos}.json")
+                          rc = run(["govulncheck", "-format", "json", "./..."], cwd=d, stdout=out, env={**os.environ, "GOOS": goos})
+                          records.append({"target": d, "goos": goos, "rc": rc, "out": out})
+                  return records
+
+              def bundler_audit(self) -> list[dict]:
+                  if not shutil.which("ruby") or not shutil.which("bundle-audit"):
+                      return [
+                          {
+                              "target": self.plan["root"],
+                              "error": "Ruby auditing needs a hosted runner or ruby on PATH; route this call to ubuntu-latest",
+                          }
+                      ]
+                  records = []
+                  for n, lock in enumerate(self.plan["auditors"]["bundler-audit"]["targets"]):
+                      out = self.path("bundler-audit", f"{n}-{slug(lock)}.json")
+                      d = os.path.dirname(lock) or "."
+                      rc = run(
+                          ["bundle-audit", "check", "--format", "json", "--gemfile-lock", os.path.basename(lock), "."], cwd=d, stdout=out
+                      )
+                      records.append({"target": lock, "rc": rc, "out": out})
+                  return records
+
+              def zizmor(self) -> list[dict]:
+                  root = self.plan["root"]
+                  args = ["zizmor", "--format", "sarif", "--min-severity", "low"]
+                  if not self.plan["zizmor_online"]:
+                      args.append("--offline")
+                  cfg = next((c for c in (f"{root}/.github/zizmor.yml", f"{root}/zizmor.yml") if os.path.isfile(c)), "")
+                  if cfg:
+                      args += ["--config", cfg]
+                  out = self.path("zizmor", "results.sarif")
+                  rc = run(args + self.plan["auditors"]["zizmor"]["targets"], stdout=out)
+                  sarif = self.sarif("zizmor", root)
+                  if sarif and rc == 0 and read_zizmor_sarif(out)[1] is None:
+                      shutil.copyfile(out, sarif)
+                  return [{"target": root, "rc": rc, "out": out}]
+
+
+          METHODS = {
+              "osv-scanner": "osv_scanner",
+              "cargo-deny": "cargo_deny",
+              "pip-audit": "pip_audit",
+              "govulncheck": "govulncheck",
+              "bundler-audit": "bundler_audit",
+              "zizmor": "zizmor",
+          }
+
+
+          def main() -> int:
+              if len(sys.argv) != 2 or sys.argv[1] not in METHODS:
+                  raise CiwfError(f"usage: supply_run <{'|'.join(METHODS)}>")
+              auditor = sys.argv[1]
+              out_dir = gha.env("CIWF_OUT")
+              with open(os.path.join(out_dir, "plan.json"), encoding="utf-8") as f:
+                  plan = json.load(f)
+              runner = Runner(plan, out_dir, gha.env("CIWF_SARIF_DIR") or os.path.join(out_dir, "sarif"))
+              records = getattr(runner, METHODS[auditor])()
+              with open(os.path.join(out_dir, "runs", f"{auditor}.json"), "w", encoding="utf-8") as f:
+                  json.dump(records, f, indent=1)
               return 0
 
 

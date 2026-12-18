@@ -58,3 +58,16 @@ def test_glob_match_follows_github_semantics(pattern, path, expected):
 )
 def test_vendored_trees_are_recognised_by_segment(path, expected):
     assert ecosystems.is_vendored(path) is expected
+
+
+@pytest.mark.parametrize("path", [".github/actions/build/entrypoint.sh", ".github/workflows/ci.yml", "mise.toml"])
+def test_the_published_path_table_covers_every_full_scan_trigger(path):
+    assert ecosystems.matches_any(ecosystems.FULL_SCAN_TRIGGERS, path)
+    assert ecosystems.matches_any(ecosystems.supply_chain_paths(), path)
+
+
+def test_selftest_assert_knows_every_supply_chain_auditor():
+    import selftest_assert
+    from ciwf import supply_plan
+
+    assert selftest_assert.SUPPLY_AUDITORS == supply_plan.AUDITORS

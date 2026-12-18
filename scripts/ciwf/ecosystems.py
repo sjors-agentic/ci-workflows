@@ -131,7 +131,7 @@ FULL_SCAN_TRIGGERS = (
 def supply_chain_paths() -> list[str]:
     """The `on.pull_request.paths` list for a caller of supply-chain.yml, deduplicated in table order."""
     out: list[str] = []
-    for globs in list(OSV_INPUTS.values()) + [POLICY_FILES]:
+    for globs in [*OSV_INPUTS.values(), POLICY_FILES, FULL_SCAN_TRIGGERS]:
         for g in globs:
             if g not in out:
                 out.append(g)

@@ -65,3 +65,4 @@ paths:
   - "**/action.yaml"
   - "mise.toml"
   - ".mise.toml"
+  - ".github/actions/**"

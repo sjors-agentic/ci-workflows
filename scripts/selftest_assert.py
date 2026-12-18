@@ -20,6 +20,10 @@ ID = {
 }
 
 
+# Every auditor supply-chain reports, in its results output (ciwf.supply_plan.AUDITORS).
+SUPPLY_AUDITORS = ("osv-scanner", "dependency-review", "cargo-deny", "pip-audit", "govulncheck", "bundler-audit", "zizmor")
+
+
 def supply(verdict: str, languages: list[str], **auditors) -> dict:
     """auditors: name -> ("ran", id or 0) | ("skipped",) | ("error",) | ("ran", "targets=2")."""
     return {"verdict": verdict, "languages": languages, "auditors": auditors}
@@ -145,15 +149,20 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
         if mode == "no-op":
             if verdict != "skipped":
                 errs.append(f"no-op run has verdict {verdict!r}, expected 'skipped'")
+            if sorted(results) != sorted(SUPPLY_AUDITORS):
+                errs.append(f"no-op results cover {sorted(results)}, expected every auditor")
             ran = [n for n, r in results.items() if r.get("status") != "skipped"]
             if ran:
                 errs.append(f"no-op run did not skip {ran}")
         elif mode in ("diff", "full"):
-            # The fixture is the clean Rust twin: an audit must run osv-scanner and pass.
+            # The fixture is the clean Rust twin. Any audit runs osv-scanner and passes; a full
+            # scan (the group changed a workflow) also runs cargo-deny on its lockfile.
             if verdict != "pass":
                 errs.append(f"{mode} run on the clean fixture has verdict {verdict!r}, expected 'pass'")
-            if results.get("osv-scanner", {}).get("status") != "ran":
-                errs.append(f"osv-scanner status {results.get('osv-scanner', {}).get('status')!r}, expected 'ran'")
+            must_run = ["osv-scanner"] + (["cargo-deny"] if mode == "full" else [])
+            for name in must_run:
+                if results.get(name, {}).get("status") != "ran":
+                    errs.append(f"{name} status {results.get(name, {}).get('status')!r}, expected 'ran'")
         else:
             errs.append(f"mode {mode!r}, expected diff, full or no-op")
         return errs

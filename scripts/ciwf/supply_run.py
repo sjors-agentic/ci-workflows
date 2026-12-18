@@ -8,6 +8,7 @@ a run that succeeded in this job.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -43,7 +44,11 @@ class Runner:
         return p
 
     def sarif(self, tool: str, target: str) -> str | None:
-        return os.path.join(self.sarif_dir, f"{tool}-{slug(target)}.sarif") if self.plan["sarif"] else None
+        if not self.plan["sarif"]:
+            return None
+        # The digest keeps targets whose slugs collide (svc/api and svc-api) in separate files.
+        digest = hashlib.sha256(target.encode()).hexdigest()[:8]
+        return os.path.join(self.sarif_dir, f"{tool}-{slug(target)}-{digest}.sarif")
 
     def osv_scanner(self) -> list[dict]:
         root = self.plan["root"]
