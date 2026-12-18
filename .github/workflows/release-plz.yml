@@ -1,0 +1,146 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# release-plz.yml: release PR and crates.io publication with release-plz (docs/release-plz.md).
+# Moved from nightwatch-astro/.github .github/workflows/rust-release.yml, with SHA pins, timeouts,
+# an explicit App secret and a dry run.
+#
+# crates.io trusted publishing matches the CALLER's workflow file (workflow_ref), not this one:
+# keep the caller's file name (release.yml) that the crate's trusted-publisher entry names.
+# The release job declares id-token: write, so the caller grants it:
+#   release:
+#     uses: srobroek/ci-workflows/.github/workflows/release-plz.yml@<sha> # vX.Y.Z
+#     permissions: {contents: write, pull-requests: write, id-token: write}
+#     with: {app-client-id: ...}
+#     secrets: {app-private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}}
+name: release-plz
+
+on:
+  workflow_call:
+    inputs:
+      app-client-id:
+        description: Client ID of the release App. Its token opens the PR (so CI runs on it) and creates the releases.
+        type: string
+        required: true
+      environment:
+        description: Environment of the publish job; crates.io's trusted-publisher entry may name it.
+        type: string
+        default: release
+      dry-run:
+        description: Validate the inputs and the repository layout; mint no token and publish nothing.
+        type: boolean
+        default: false
+      timeout-minutes:
+        description: Per-job timeout.
+        type: number
+        default: 30
+    secrets:
+      app-private-key:
+        description: Private key of the release App.
+        required: false
+    outputs:
+      releases_created:
+        description: "'true' when release-plz published at least one crate."
+        value: ${{ jobs.release.outputs.releases_created }}
+      releases:
+        description: JSON array of the releases release-plz created.
+        value: ${{ jobs.release.outputs.releases }}
+      pr:
+        description: JSON of the release PR, when one was opened or updated.
+        value: ${{ jobs.release-pr.outputs.pr }}
+
+permissions: {}
+
+jobs:
+  validate:
+    if: ${{ inputs.dry-run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate
+        env:
+          CLIENT_ID: ${{ inputs.app-client-id }}
+        run: |
+          set -euo pipefail
+          [ -n "$CLIENT_ID" ] || { echo "::error::app-client-id is empty"; exit 1; }
+          if [ -f Cargo.toml ]; then echo "Cargo.toml found"; else echo "::notice::no Cargo.toml at the root; release-plz needs one in a real caller"; fi
+          echo "release-plz inputs are valid; no token minted, nothing published"
+
+  release:
+    name: publish and release
+    if: ${{ !inputs.dry-run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write # crates.io trusted publishing
+    outputs:
+      releases_created: ${{ steps.release.outputs.releases_created }}
+      releases: ${{ steps.release.outputs.releases }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the stable toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Mint the App token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          permission-contents: write
+          permission-pull-requests: read
+      - name: Authenticate with crates.io
+        id: crates
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: release-plz release
+        id: release
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ steps.token.outputs.token }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates.outputs.token }}
+
+  release-pr:
+    name: release PR
+    if: ${{ !inputs.dry-run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    concurrency:
+      group: release-plz-${{ github.ref }}
+      cancel-in-progress: false
+    outputs:
+      pr: ${{ steps.pr.outputs.pr }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the stable toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Mint the App token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: release-plz release-pr
+        id: pr
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ steps.token.outputs.token }}

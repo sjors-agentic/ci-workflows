@@ -1,0 +1,77 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# pages-deploy.yml: deploy a Pages artifact the caller already uploaded, in this repository
+# (docs/pages-deploy.md).
+#
+# The caller builds and runs actions/upload-pages-artifact, then calls this with `needs:` on that
+# job. The deploy job holds the `concurrency-group` lock with cancel-in-progress: false, so a
+# deployment is never cancelled halfway. A caller that must check eligibility inside the lock
+# (benchhand-next release-docs.yml) keeps its own workflow.
+name: pages-deploy
+
+on:
+  workflow_call:
+    inputs:
+      artifact-name:
+        description: Name of the Pages artifact the caller uploaded.
+        type: string
+        default: github-pages
+      environment:
+        description: Deployment environment.
+        type: string
+        default: github-pages
+      concurrency-group:
+        description: Concurrency group of the deploy job.
+        type: string
+        default: pages
+      dry-run:
+        description: Report what would deploy; deploy nothing.
+        type: boolean
+        default: false
+      timeout-minutes:
+        description: Job timeout.
+        type: number
+        default: 10
+    outputs:
+      page-url:
+        description: URL of the deployed site.
+        value: ${{ jobs.deploy.outputs.page-url }}
+
+permissions: {}
+
+jobs:
+  dry-run:
+    if: ${{ inputs.dry-run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Report
+        env:
+          ARTIFACT: ${{ inputs.artifact-name }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          GROUP: ${{ inputs.concurrency-group }}
+        run: echo "would deploy artifact '$ARTIFACT' to environment '$ENVIRONMENT' in concurrency group '$GROUP'"
+
+  deploy:
+    if: ${{ !inputs.dry-run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      pages: write # deploy
+      id-token: write # Pages verifies the deployment's OIDC token
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ steps.deploy.outputs.page_url }}
+    concurrency:
+      group: ${{ inputs.concurrency-group }}
+      cancel-in-progress: false
+    outputs:
+      page-url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: ${{ inputs.artifact-name }}

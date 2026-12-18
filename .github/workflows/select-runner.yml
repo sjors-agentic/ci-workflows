@@ -1,0 +1,306 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# select-runner.yml: choose the runner for the caller's heavy jobs (docs/select-runner.md).
+#
+# The pool is used when it has `min-idle` idle runners. Otherwise the job falls back: a public
+# repository gets `fallback`, and a private repository alternates by run number between
+# ubuntu-latest (even) and Blacksmith (odd; 4 vCPU when `heavy`). The output is never empty.
+#
+# Unlike ci-standard workflows/ci.yml:273, merge_group is not forced to the fallback (owner).
+# Fork pull requests, pull_request_target and Dependabot runs always get the fallback
+# (`untrusted: fallback`). Caller use:
+#   runs-on: ${{ fromJSON(needs.select-runner.outputs.runs-on) }}
+name: select-runner
+
+on:
+  workflow_call:
+    inputs:
+      labels:
+        description: "Pool: pool-x86 or pool-x86-large, expanded to self-hosted, linux, x64, <label>."
+        type: string
+        default: pool-x86
+      min-idle:
+        description: Idle pool runners required before the pool is chosen.
+        type: number
+        default: 1
+      heavy:
+        description: In a private repository, the Blacksmith fallback uses 4 vCPU instead of 2.
+        type: boolean
+        default: false
+      fallback:
+        description: Fallback label for a public repository.
+        type: string
+        default: ubuntu-latest
+      app-client-id:
+        description: Client ID of the GitHub App that may read the pool's runners.
+        type: string
+        default: Iv23liL0O77mmlrJuQgw
+    secrets:
+      app-private-key:
+        description: Private key of that App (the standard's RUNNER_SELECT_APP_KEY). Without it the fallback is used.
+        required: false
+    outputs:
+      runs-on:
+        description: JSON runs-on value, for fromJSON() in the caller's runs-on.
+        value: ${{ jobs.select.outputs.runs-on }}
+      self-hosted:
+        description: "'true' when the pool was chosen."
+        value: ${{ jobs.select.outputs.self-hosted }}
+      reason:
+        description: Why this runner was chosen.
+        value: ${{ jobs.select.outputs.reason }}
+
+permissions: {}
+
+jobs:
+  select:
+    name: select
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      runs-on: ${{ steps.out.outputs.runs-on }}
+      self-hosted: ${{ steps.out.outputs.self-hosted }}
+      reason: ${{ steps.out.outputs.reason }}
+    steps:
+      - name: Unpack ciwf scripts
+        run: |
+          set -euo pipefail
+          # >>> embed ciwf runner
+          CIWF_LIB="$RUNNER_TEMP/ciwf-lib"
+          mkdir -p "$CIWF_LIB/ciwf"
+          : > "$CIWF_LIB/ciwf/__init__.py"
+          cat > "$CIWF_LIB/ciwf/gha.py" <<'CIWF_PY'
+          """GitHub Actions I/O shared by the ciwf scripts: annotations, step outputs, the summary, git paths and tool runs."""
+
+          from __future__ import annotations
+
+          import contextlib
+          import os
+          import re
+          import subprocess
+          import sys
+
+
+          class CiwfError(Exception):
+              """An input or environment problem the caller must fix; printed as ::error:: and exit 1."""
+
+
+          def escape(msg: str) -> str:
+              return msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+          def annotate(level: str, msg: str, file: str | None = None, line: int | None = None) -> None:
+              props = ""
+              if file:
+                  props = f" file={file}" + (f",line={line}" if line else "")
+              print(f"::{level}{props}::{escape(msg)}", flush=True)
+
+
+          def write_outputs(values: dict[str, str]) -> None:
+              """Append to $GITHUB_OUTPUT (multi-line values use a delimiter); print when unset (local runs)."""
+              path = os.environ.get("GITHUB_OUTPUT")
+              lines = []
+              for key, value in values.items():
+                  if "\n" in value:
+                      lines.append(f"{key}<<CIWF_EOF\n{value}\nCIWF_EOF")
+                  else:
+                      lines.append(f"{key}={value}")
+              if path:
+                  with open(path, "a", encoding="utf-8") as f:
+                      f.write("\n".join(lines) + "\n")
+              else:
+                  print("\n".join(lines))
+
+
+          def write_summary(markdown: str) -> None:
+              path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if path:
+                  with open(path, "a", encoding="utf-8") as f:
+                      f.write(markdown.rstrip("\n") + "\n")
+
+
+          def env(name: str, default: str = "") -> str:
+              return os.environ.get(name, default).strip()
+
+
+          def env_bool(name: str, default: bool = False) -> bool:
+              value = env(name, "true" if default else "false").lower()
+              if value not in ("true", "false"):
+                  raise CiwfError(f"{name.lower().removeprefix('ciwf_').replace('_', '-')} must be true or false, not '{value}'")
+              return value == "true"
+
+
+          def git(*args: str, cwd: str | None = None) -> str:
+              return subprocess.run(["git", *args], check=True, capture_output=True, text=True, cwd=cwd).stdout
+
+
+          def normalize_root(root: str) -> str:
+              root = os.path.normpath(root or ".").replace(os.sep, "/")
+              if os.path.isabs(root) or root == ".." or root.startswith("../"):
+                  raise CiwfError(f"root must be a directory inside the repository, not '{root}'")
+              return root
+
+
+          def to_root(path: str, root: str) -> str | None:
+              """Repository-relative path -> root-relative path, or None when it lies outside the root."""
+              if root == ".":
+                  return path
+              prefix = root + "/"
+              return path[len(prefix) :] if path.startswith(prefix) else None
+
+
+          def from_root(path: str, root: str) -> str:
+              return path if root == "." else f"{root}/{path}"
+
+
+          def tracked_files(root: str, cwd: str | None = None) -> list[str]:
+              """Repository-relative paths git tracks under root, read NUL-delimited so no name is split."""
+              out = git("ls-files", "-z", "--", root, cwd=cwd)
+              return [p for p in out.split("\0") if p]
+
+
+          def run_main(main) -> None:
+              try:
+                  code = main()
+              except CiwfError as exc:
+                  annotate("error", str(exc))
+                  sys.exit(1)
+              sys.exit(code or 0)
+
+
+          def slug(path: str) -> str:
+              return re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-") or "root"
+
+
+          def run(cmd: list[str], *, cwd: str | None = None, stdout: str | None = None, stderr: str | None = None, env=None) -> int:
+              print(f"::group::{' '.join(cmd)}" + (f" (in {cwd})" if cwd else ""), flush=True)
+              with contextlib.ExitStack() as stack:
+                  out = stack.enter_context(open(stdout, "w", encoding="utf-8")) if stdout else None
+                  err = stack.enter_context(open(stderr, "w", encoding="utf-8")) if stderr else None
+                  try:
+                      rc = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=err, env=env, check=False).returncode
+                  except FileNotFoundError:
+                      rc = 127
+              print("::endgroup::", flush=True)
+              print(f"exit {rc}", flush=True)
+              return rc
+          CIWF_PY
+          cat > "$CIWF_LIB/ciwf/runner.py" <<'CIWF_PY'
+          """select-runner.yml fallback: the label a job gets when the pool selector cannot answer.
+
+          Public repositories get the caller's `fallback`. Private repositories alternate between GitHub's
+          hosted runner and Blacksmith by run number, so hosted minutes and Blacksmith minutes are spent
+          about evenly.
+          """
+
+          from __future__ import annotations
+
+          import json
+
+          from ciwf import gha
+          from ciwf.gha import CiwfError
+
+          POOL_LABELS = ("pool-x86", "pool-x86-large")
+          BLACKSMITH = {False: "blacksmith-2vcpu-ubuntu-2404", True: "blacksmith-4vcpu-ubuntu-2404"}
+
+
+          def fallback_label(*, private: bool, run_number: int, heavy: bool, fallback: str) -> str:
+              if not private:
+                  return fallback
+              return "ubuntu-latest" if run_number % 2 == 0 else BLACKSMITH[heavy]
+
+
+          def pool_labels(label: str) -> str:
+              if label not in POOL_LABELS:
+                  raise CiwfError(f"labels must be one of {', '.join(POOL_LABELS)}, not '{label}'")
+              return f"self-hosted, linux, x64, {label}"
+
+
+          def main() -> int:
+              try:
+                  run_number = int(gha.env("CIWF_RUN_NUMBER", "0"))
+              except ValueError as exc:
+                  raise CiwfError("run number is not an integer") from exc
+              label = fallback_label(
+                  private=gha.env("CIWF_PRIVATE") == "true",
+                  run_number=run_number,
+                  heavy=gha.env_bool("CIWF_HEAVY"),
+                  fallback=gha.env("CIWF_FALLBACK", "ubuntu-latest") or "ubuntu-latest",
+              )
+              gha.write_outputs(
+                  {"labels": pool_labels(gha.env("CIWF_LABELS", "pool-x86")), "fallback": label, "fallback-json": json.dumps(label)}
+              )
+              print(f"fallback: {label}")
+              return 0
+
+
+          if __name__ == "__main__":
+              gha.run_main(main)
+          CIWF_PY
+          py=""
+          for c in python3 python; do
+            if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+          done
+          if [ -z "$py" ] && command -v uv >/dev/null; then
+            py=$(uv python find '>=3.11' 2>/dev/null || { uv python install 3.12 >/dev/null && uv python find '>=3.11'; })
+          fi
+          if [ -z "$py" ]; then echo "::error::ci-workflows needs Python 3.11+ or uv on the runner"; exit 1; fi
+          echo "CIWF_PYTHON=$py" >> "$GITHUB_ENV"
+          echo "CIWF_LIB=$CIWF_LIB" >> "$GITHUB_ENV"
+          # <<< embed
+
+      - name: Compute the fallback
+        id: fallback
+        env:
+          CIWF_PRIVATE: ${{ github.event.repository.private }}
+          CIWF_RUN_NUMBER: ${{ github.run_number }}
+          CIWF_HEAVY: ${{ inputs.heavy }}
+          CIWF_FALLBACK: ${{ inputs.fallback }}
+          CIWF_LABELS: ${{ inputs.labels }}
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -m ciwf.runner
+
+      - name: Check for the App key
+        id: key
+        env:
+          KEY: ${{ secrets.app-private-key }}
+        run: |
+          if [ -n "$KEY" ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Select a runner
+        id: select
+        if: ${{ steps.key.outputs.present == 'true' }}
+        continue-on-error: true
+        uses: meabed/select-runner@3ca913ac6067da12e02b01cf4b522178f258bf29 # v3.0.0
+        with:
+          labels: ${{ steps.fallback.outputs.labels }}
+          min-idle: ${{ inputs.min-idle }}
+          fallback: ${{ steps.fallback.outputs.fallback }}
+          untrusted: fallback
+          force: auto
+          app-client-id: ${{ inputs.app-client-id }}
+          app-private-key: ${{ secrets.app-private-key }}
+
+      - name: Output
+        id: out
+        env:
+          SELECTED: ${{ steps.select.outputs.runs-on }}
+          SELECTED_SELF_HOSTED: ${{ steps.select.outputs.self-hosted }}
+          SELECTED_REASON: ${{ steps.select.outputs.reason }}
+          OUTCOME: ${{ steps.select.outcome }}
+          FALLBACK_JSON: ${{ steps.fallback.outputs.fallback-json }}
+        run: |
+          set -euo pipefail
+          if [ "$OUTCOME" = success ] && [ -n "$SELECTED" ]; then
+            runs_on="$SELECTED"; self_hosted="${SELECTED_SELF_HOSTED:-false}"; reason="$SELECTED_REASON"
+          else
+            runs_on="$FALLBACK_JSON"; self_hosted=false
+            case "$OUTCOME" in
+              skipped) reason="no app-private-key secret: fallback" ;;
+              *) reason="select-runner $OUTCOME: fallback" ;;
+            esac
+          fi
+          { echo "runs-on=$runs_on"; echo "self-hosted=$self_hosted"; echo "reason=${reason//$'\n'/ }"; } >> "$GITHUB_OUTPUT"
+          echo "runs-on: $runs_on ($reason)"

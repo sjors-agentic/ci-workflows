@@ -1,0 +1,237 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# docs-publish.yml: build a docs site and push it to another repository's branch
+# (docs/docs-publish.md). It covers platevault (platevault/platevault.github.io, gh-pages) and
+# prompting-press (main, whose own deploy.yml then deploys Pages).
+#
+#   build    when `build-recipe` is set: checkout, mise when mise.toml exists, `just <recipe>`,
+#            upload `output-dir` as the docs-site artifact. A caller that builds itself passes
+#            `artifact-name` instead and the job is skipped.
+#   publish  only from `publish-from`, on `publish-ref`, never on pull_request. Clones the target
+#            branch, replaces everything except .git and `preserve`, adds .nojekyll, commits and
+#            pushes. No change means "No documentation changes" and success.
+#
+# The deploy key is checked against GitHub's published github.com ed25519 host key, pinned
+# below (https://api.github.com/meta), never ssh-keyscan.
+name: docs-publish
+
+on:
+  workflow_call:
+    inputs:
+      build-recipe:
+        description: just recipe that builds the site. Empty means the caller uploaded `artifact-name` itself.
+        type: string
+        default: ""
+      root:
+        description: Directory the recipe runs in, relative to the repository root.
+        type: string
+        default: .
+      output-dir:
+        description: Built site directory, relative to `root`.
+        type: string
+        default: dist
+      artifact-name:
+        description: Artifact holding the built site, when the caller builds it. Empty means the build job's docs-site.
+        type: string
+        default: ""
+      target-repo:
+        description: owner/repo to push the site to.
+        type: string
+        required: true
+      target-branch:
+        description: Branch of target-repo that holds the site.
+        type: string
+        default: gh-pages
+      publish-from:
+        description: owner/repo allowed to publish (forks never publish).
+        type: string
+        required: true
+      publish-ref:
+        description: Branch whose pushes publish.
+        type: string
+        default: main
+      preserve:
+        description: Space-separated top-level entries of the target to keep, besides .git.
+        type: string
+        default: .github
+      environment:
+        description: Environment of the publish job, whose required reviewers approve a publish. Empty means none.
+        type: string
+        default: ""
+      auth:
+        description: "deploy-key: push over SSH with the deploy-key secret. app: mint an App token for target-repo."
+        type: string
+        default: deploy-key
+      app-client-id:
+        description: Client ID of the App installed on target-repo (auth app).
+        type: string
+        default: ""
+      commit-user-name:
+        description: Commit author name.
+        type: string
+        default: github-actions[bot]
+      commit-user-email:
+        description: Commit author email.
+        type: string
+        default: 41898282+github-actions[bot]@users.noreply.github.com
+      runs-on:
+        description: Runner label of the build job.
+        type: string
+        default: ubuntu-latest
+      timeout-minutes:
+        description: Build job timeout. The publish job has 10 minutes.
+        type: number
+        default: 15
+    secrets:
+      deploy-key:
+        description: SSH private key of a write deploy key on target-repo (auth deploy-key).
+        required: false
+      app-private-key:
+        description: Private key of the App (auth app).
+        required: false
+    outputs:
+      published:
+        description: "'true' when a commit was pushed."
+        value: ${{ jobs.publish.outputs.published }}
+
+permissions: {}
+
+env:
+  JUST_VERSION: 1.59.0
+  GITHUB_ED25519: github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+
+jobs:
+  build:
+    if: ${{ inputs.build-recipe != '' }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    outputs:
+      mise: ${{ steps.mise.outputs.present }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Detect mise
+        id: mise
+        env:
+          ROOT: ${{ inputs.root }}
+        run: |
+          if [ -f "$ROOT/mise.toml" ] || [ -f "$ROOT/.mise.toml" ]; then echo "present=true"; else echo "present=false"; fi >> "$GITHUB_OUTPUT"
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        if: ${{ steps.mise.outputs.present == 'true' }}
+        with:
+          working_directory: ${{ inputs.root }}
+          cache: false
+      - name: Install just
+        if: ${{ steps.mise.outputs.present != 'true' }}
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: just@${{ env.JUST_VERSION }}
+          fallback: none
+      - name: Build
+        working-directory: ${{ inputs.root }}
+        env:
+          RECIPE: ${{ inputs.build-recipe }}
+        run: just "$RECIPE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-site
+          path: ${{ inputs.root }}/${{ inputs.output-dir }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: >-
+      ${{ !cancelled() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.artifact-name != ''))
+      && github.repository == inputs.publish-from && github.event_name != 'pull_request'
+      && github.ref == format('refs/heads/{0}', inputs.publish-ref) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ${{ inputs.environment }}
+    permissions: {}
+    concurrency:
+      group: docs-publish
+      cancel-in-progress: false
+    outputs:
+      published: ${{ steps.push.outputs.published }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact-name || 'docs-site' }}
+          path: ${{ runner.temp }}/site
+      - name: Split target-repo
+        id: target
+        env:
+          TARGET: ${{ inputs.target-repo }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            */*) ;;
+            *) echo "::error::target-repo must be owner/repo, not '$TARGET'"; exit 1 ;;
+          esac
+          { echo "owner=${TARGET%%/*}"; echo "name=${TARGET#*/}"; } >> "$GITHUB_OUTPUT"
+      - name: Mint the App token
+        id: token
+        if: ${{ inputs.auth == 'app' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          owner: ${{ steps.target.outputs.owner }}
+          repositories: ${{ steps.target.outputs.name }}
+          permission-contents: write
+      - name: Push
+        id: push
+        env:
+          AUTH: ${{ inputs.auth }}
+          DEPLOY_KEY: ${{ secrets.deploy-key }}
+          APP_TOKEN: ${{ steps.token.outputs.token }}
+          TARGET: ${{ inputs.target-repo }}
+          BRANCH: ${{ inputs.target-branch }}
+          PRESERVE: ${{ inputs.preserve }}
+          USER_NAME: ${{ inputs.commit-user-name }}
+          USER_EMAIL: ${{ inputs.commit-user-email }}
+          SOURCE: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          site="$RUNNER_TEMP/site"; work="$RUNNER_TEMP/target"
+          case "$AUTH" in
+            deploy-key)
+              [ -n "$DEPLOY_KEY" ] || { echo "::error::auth deploy-key needs the deploy-key secret"; exit 1; }
+              ssh_dir="$RUNNER_TEMP/ciwf-ssh"; mkdir -p "$ssh_dir"; chmod 700 "$ssh_dir"
+              ( umask 077; printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key" )
+              echo "$GITHUB_ED25519" > "$ssh_dir/known_hosts"
+              export GIT_SSH_COMMAND="ssh -i $ssh_dir/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$ssh_dir/known_hosts -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519"
+              url="git@github.com:$TARGET.git" ;;
+            app)
+              [ -n "$APP_TOKEN" ] || { echo "::error::auth app minted no token"; exit 1; }
+              url="https://x-access-token:$APP_TOKEN@github.com/$TARGET.git" ;;
+            *) echo "::error::auth must be deploy-key or app, not '$AUTH'"; exit 1 ;;
+          esac
+          git clone --quiet --depth 1 --branch "$BRANCH" "$url" "$work" || { echo "::error::cannot clone $TARGET at $BRANCH"; exit 1; }
+          cd "$work"
+          read -r -a keep <<<"$PRESERVE"
+          find . -mindepth 1 -maxdepth 1 -print0 | while IFS= read -r -d '' entry; do
+            name="${entry#./}"
+            [ "$name" = .git ] && continue
+            for k in "${keep[@]}"; do [ "$name" = "$k" ] && continue 2; done
+            rm -rf -- "$entry"
+          done
+          cp -a "$site"/. .
+          touch .nojekyll
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No documentation changes"
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git -c user.name="$USER_NAME" -c user.email="$USER_EMAIL" commit --quiet -m "Publish docs from $SOURCE@$SHA"
+          git push --quiet origin "HEAD:$BRANCH"
+          echo "published=true" >> "$GITHUB_OUTPUT"
+          echo "published $SOURCE@$SHA to $TARGET:$BRANCH"
