@@ -1,0 +1,123 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# ci-gate.yml: the single required check, as a called job (docs/ci-gate.md).
+#
+# plan-adapter booleans (default): passes only when the planner job succeeded with a JSON object
+# of booleans, every job the plan selected succeeded, every job it did not select was skipped, and
+# the plan keys equal the gated jobs. matrix: plan values may also be arrays, where a non-empty
+# array means "selected" (agentic-packages' changed-package matrix). none: every gated job must
+# succeed. A draft PR fails with "Mark the PR ready for review". Logic: ci-standard C4.
+#
+# The required status context is "ci-gate / verdict" (caller job / called job). On a private
+# repository under GitHub Free there are no rulesets, so the gate is a signal only.
+name: ci-gate
+
+on:
+  workflow_call:
+    inputs:
+      needs:
+        description: toJSON(needs) of the calling job.
+        type: string
+        required: true
+      plan:
+        description: The planner's JSON plan (one boolean, or one matrix list, per gated job). Empty means no plan.
+        type: string
+        default: ""
+      planner:
+        description: Job id of the planner inside `needs`; it must succeed and is not itself in the plan. Ignored with plan-adapter none.
+        type: string
+        default: changes
+      plan-adapter:
+        description: "booleans: a plan of booleans. matrix: booleans or lists (non-empty means selected). none: no plan; every gated job must succeed."
+        type: string
+        default: booleans
+      advisory:
+        description: Space-separated job ids in `needs` the gate reports but never fails on.
+        type: string
+        default: ""
+      dry-run:
+        description: Self-test only. Report the verdict in the `verdict` output and always exit 0.
+        type: boolean
+        default: false
+      runs-on:
+        description: Runner label. Keep it hosted; the gate must never wait on a pool.
+        type: string
+        default: ubuntu-latest
+      timeout-minutes:
+        description: Job timeout.
+        type: number
+        default: 5
+    outputs:
+      verdict:
+        description: pass or fail.
+        value: ${{ jobs.verdict.outputs.verdict }}
+
+permissions: {}
+
+jobs:
+  verdict:
+    name: verdict
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions: {}
+    outputs:
+      verdict: ${{ steps.gate.outputs.verdict }}
+    steps:
+      - id: gate
+        env:
+          DRAFT: ${{ github.event.pull_request.draft == true }}
+          NEEDS: ${{ inputs.needs }}
+          PLAN: ${{ inputs.plan }}
+          PLANNER: ${{ inputs.planner }}
+          ADAPTER: ${{ inputs.plan-adapter }}
+          ADVISORY: ${{ inputs.advisory }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          set -euo pipefail
+          finish() { # verdict
+            echo "verdict=$1" >> "$GITHUB_OUTPUT"
+            echo "### ci-gate: $1" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$1" = fail ] && [ "$DRY_RUN" != true ]; then exit 1; fi
+            exit 0
+          }
+          if [ "$DRAFT" = true ] && [ "$DRY_RUN" != true ]; then
+            echo "::error::draft PR: CI did not run. Mark the PR ready for review."
+            finish fail
+          fi
+          case "$ADAPTER" in
+            booleans | matrix | none) ;;
+            *) echo "::error::plan-adapter must be booleans, matrix or none, not '$ADAPTER'"; finish fail ;;
+          esac
+          echo "$NEEDS" | jq -c 'map_values(.result)'
+          bad=$(jq -r --arg plan "${PLAN:-}" --arg planner "$PLANNER" --arg adapter "$ADAPTER" --arg advisory "$ADVISORY" '
+            ($advisory | split(" ") | map(select(. != ""))) as $adv
+            | if $adapter == "none" then
+                (to_entries[] | select(.key as $k | $adv | index($k) | not) | select(.value.result != "success")
+                  | "\(.key): result \(.value.result)")
+              else
+                (try ($plan | fromjson) catch null) as $raw
+                | (if $adapter == "matrix" and ($raw | type) == "object"
+                   then $raw | map_values(if type == "array" then length > 0 else . end) else $raw end) as $p
+                | ([keys[] | select(. != $planner and (. as $k | $adv | index($k) | not))] | sort) as $jobs
+                | if (has($planner) | not) then "\($planner): not in needs"
+                  elif .[$planner].result != "success" then "\($planner): \(.[$planner].result)"
+                  elif ($p | type) != "object" then "\($planner): no plan"
+                  elif ($p | keys | sort) != $jobs then
+                    "plan keys \($p | keys | sort | join(",")) differ from the gated jobs \($jobs | join(","))"
+                  else
+                    ($p | to_entries[] | select(.value | type != "boolean")
+                      | "\(.key): plan value \(.value | tojson) is not a boolean"),
+                    (to_entries[] | select(.key as $k | $jobs | index($k)) | .key as $j | .value.result as $r
+                      | if $p[$j] == true then (if $r == "success" then empty else "\($j): selected, result \($r)" end)
+                        else (if $r == "skipped" then empty else "\($j): not selected, result \($r)" end)
+                        end)
+                  end
+              end' <<<"$NEEDS")
+          if [ -n "$bad" ]; then
+            while IFS= read -r line; do echo "::error::$line"; done <<<"$bad"
+            finish fail
+          fi
+          echo "all gated jobs match the plan"
+          finish pass

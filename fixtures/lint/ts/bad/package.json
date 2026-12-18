@@ -1,0 +1,8 @@
+{
+  "name": "ciwf-lint-ts-bad",
+  "version": "0.0.0",
+  "private": true,
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

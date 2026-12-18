@@ -1,0 +1,13 @@
+[project]
+name = "ciwf-cache"
+version = "0.0.0"
+requires-python = ">=3.11"
+# One locked package, so pip-audit and `uv sync` have something to fetch.
+dependencies = ["jinja2==3.1.6"]
+
+[tool.uv]
+package = false
+exclude-newer = "2026-12-15T00:00:00Z"
+
+[tool.pyright]
+include = ["app.py"]

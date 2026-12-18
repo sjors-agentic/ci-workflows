@@ -1,0 +1,12 @@
+[package]
+name = "ciwf-cache"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+# One dependency tree with a proc macro, so a cold build has real work for sccache and rust-cache.
+[dependencies]
+serde = { version = "=1.0.228", features = ["derive"] }
+
+[workspace]

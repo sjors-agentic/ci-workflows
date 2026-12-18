@@ -1,0 +1,2 @@
+# Closest config wins, so the repository's fixture exclusion does not apply here.
+line-length = 100

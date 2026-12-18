@@ -1,2 +1,227 @@
 # ci-workflows
-Shared, SHA-pinnable GitHub Actions reusable workflows: supply-chain audit, secrets scan, lint, runner selection, release.
+
+Reusable GitHub Actions workflows for srobroek's repositories. They cover dependency and
+security audits, secret scanning, lint, runner selection, the CI gate, releases and docs
+publishing. Callers pin each workflow by commit SHA. Each workflow keeps its logic in
+`scripts/ciwf`, tested with pytest and embedded into the workflow file. Every release runs
+against intentionally broken fixtures first (`self-test.yml`).
+
+## Catalog
+
+| Workflow | Purpose | Events | Caller grants | Secrets | Doc |
+|---|---|---|---|---|---|
+| `supply-chain.yml` | osv-scanner plus cargo-deny, pip-audit, govulncheck, bundler-audit, zizmor and dependency-review | pull_request, merge_group (diff-filtered), schedule, dispatch | `contents: read` | none | [doc](docs/supply-chain.md) |
+| `security.yml` | actionlint, SHA-pin check, Trivy, Checkov, Scorecard (nightly, public repositories) | any | `contents: read, actions: read` | none | [doc](docs/security.md) |
+| `secrets-scan.yml` | gitleaks over the PR range or the full history | any | `contents: read` | none | [doc](docs/secrets-scan.md) |
+| `sarif-upload.yml` | upload a scanner's SARIF artifact to code scanning | nightly only | `contents: read, security-events: write, actions: read` | none | [doc](docs/sarif-upload.md) |
+| `codeql.yml` | CodeQL per language | schedule, dispatch | `contents: read, security-events: write, actions: read` | none | [doc](docs/codeql.md) |
+| `ci-gate.yml` | the single required check | any | none | none | [doc](docs/ci-gate.md) |
+| `lint.yml` | prek, then a just recipe or built-in checks per language (Biome and tsc for JS and TS) | any | `contents: read` | none | [doc](docs/lint.md) |
+| `select-runner.yml` | pool runner, or a hosted or Blacksmith fallback | any | none | `app-private-key` (optional) | [doc](docs/select-runner.md) |
+| `pr-title.yml` | Conventional Commits title check | pull_request, merge_group | none | none | [doc](docs/pr-title.md) |
+| `release-please.yml` | release PR and releases | push | `contents, pull-requests: write` | `app-private-key` (with `app-client-id`) | [doc](docs/release-please.md) |
+| `pages-deploy.yml` | deploy a Pages artifact in the same repository | push | `pages: write, id-token: write` | none | [doc](docs/pages-deploy.md) |
+| `docs-publish.yml` | build a site and push it to another repository | push, pull_request (build only) | `contents: read` | `deploy-key` or `app-private-key` | [doc](docs/docs-publish.md) |
+
+Never pass `secrets: inherit`. Name each secret.
+
+lint, security, supply-chain, docs-publish and codeql cache their dependencies and tools. Every
+run restores; only `merge_group` runs and default-branch `push` or `schedule` runs save. Pass
+`cache: false` to turn a call's caches off. See [docs/caching.md](docs/caching.md).
+
+## Quick start
+
+```yaml
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+name: ci
+on:
+  pull_request:
+  merge_group:
+permissions: {}
+jobs:
+  supply-chain:
+    uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@<40-hex> # vX.Y.Z
+    permissions:
+      contents: read
+    with:
+      languages: auto # or '["auto", "!go"]', or '["rust"]'
+```
+
+`languages` is `auto` or a JSON array. In the array, `"auto"` detects languages, `"name"` forces
+one, and `"!name"` excludes one. Excluding needs `"auto"` in the same array. A forced language
+with no files is an error. A workflow ignores a name it does not use, with a notice.
+supply-chain, lint and security take `languages`. secrets-scan takes no such input. It does not
+need one, because gitleaks reads every file.
+
+## A full consumer
+
+`ci.yml` routes its jobs through two selectors, one per job class. `select-light` feeds the
+light jobs (`pool-x86`, 2 CPU / 4 GB). The `select-heavy` job feeds the heavy ones (`pool-x86-large`,
+4 CPU / 6 GB). The `min-idle` input is the number of jobs in the class. Routing is best-effort. A busy or
+unreachable pool sends the job to the fallback. Jobs that need Docker, secrets or write grants
+stay on hosted runners. The required `ci-gate` never needs a selector.
+
+```yaml
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+name: ci
+on:
+  pull_request:
+  merge_group:
+permissions: {}
+# A new push cancels the PR's older run. Merge-queue runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {contents: read}
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - id: plan # your classifier; one boolean per gated job
+        run: echo 'plan={"lint":true,"test":true,"supply-chain":true}' >> "$GITHUB_OUTPUT"
+
+  select-light:
+    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@<40-hex> # vX.Y.Z
+    permissions: {}
+    with:
+      class: light
+      min-idle: 1 # lint
+      blacksmith: ${{ vars.BLACKSMITH_ENABLED || 'false' }}
+    secrets:
+      app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
+
+  select-heavy:
+    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@<40-hex> # vX.Y.Z
+    permissions: {}
+    with:
+      class: heavy
+      min-idle: 1 # test
+      blacksmith: ${{ vars.BLACKSMITH_ENABLED || 'false' }}
+    secrets:
+      app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
+
+  lint:
+    needs: [changes, select-light]
+    if: ${{ !cancelled() && fromJSON(needs.changes.outputs.plan).lint }}
+    uses: srobroek/ci-workflows/.github/workflows/lint.yml@<40-hex> # vX.Y.Z
+    permissions: {contents: read}
+    with:
+      runs-on: ${{ needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
+
+  test:
+    needs: [changes, select-heavy]
+    if: ${{ !cancelled() && fromJSON(needs.changes.outputs.plan).test }}
+    runs-on: ${{ fromJSON(needs.select-heavy.outputs.runs-on || '"ubuntu-latest"') }}
+    timeout-minutes: 30
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - run: just test
+
+  # Runs on every PR and in the merge queue; it diffs the change itself and audits only the
+  # ecosystems whose lockfiles, manifests or workflows changed.
+  supply-chain:
+    needs: changes
+    if: ${{ fromJSON(needs.changes.outputs.plan).supply-chain }}
+    uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@<40-hex> # vX.Y.Z
+    permissions: {contents: read}
+
+  ci-gate:
+    if: ${{ always() }}
+    needs: [changes, lint, test, supply-chain]
+    uses: srobroek/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
+    permissions: {}
+    with:
+      needs: ${{ toJSON(needs) }}
+      plan: ${{ needs.changes.outputs.plan }}
+```
+
+`nightly.yml` runs on the default branch, so it also saves the caches that pull requests restore
+(a merge group's caches are invisible to them):
+
+```yaml
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+name: nightly
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+permissions: {}
+jobs:
+  lint:
+    uses: srobroek/ci-workflows/.github/workflows/lint.yml@<40-hex> # vX.Y.Z
+    permissions: {contents: read}
+  supply-chain:
+    uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@<40-hex> # vX.Y.Z
+    permissions: {contents: read}
+  security:
+    uses: srobroek/ci-workflows/.github/workflows/security.yml@<40-hex> # vX.Y.Z
+    permissions: {contents: read, actions: read}
+  secrets-scan:
+    uses: srobroek/ci-workflows/.github/workflows/secrets-scan.yml@<40-hex> # vX.Y.Z
+    permissions: {contents: read}
+  sarif-supply-chain:
+    needs: supply-chain
+    if: ${{ !cancelled() && needs.supply-chain.outputs.sarif == 'true' }}
+    uses: srobroek/ci-workflows/.github/workflows/sarif-upload.yml@<40-hex> # vX.Y.Z
+    permissions: {contents: read, security-events: write, actions: read}
+    with:
+      artifact-name: sarif-supply-chain
+      category-prefix: supply-chain
+  sarif-security:
+    needs: security
+    if: ${{ !cancelled() && needs.security.outputs.sarif == 'true' }}
+    uses: srobroek/ci-workflows/.github/workflows/sarif-upload.yml@<40-hex> # vX.Y.Z
+    permissions: {contents: read, security-events: write, actions: read}
+    with:
+      artifact-name: sarif-security
+      category-prefix: security
+  sarif-secrets-scan:
+    needs: secrets-scan
+    if: ${{ !cancelled() && needs.secrets-scan.outputs.sarif == 'true' }}
+    uses: srobroek/ci-workflows/.github/workflows/sarif-upload.yml@<40-hex> # vX.Y.Z
+    permissions: {contents: read, security-events: write, actions: read}
+    with:
+      artifact-name: sarif-secrets-scan
+      category-prefix: secrets-scan
+  codeql:
+    uses: srobroek/ci-workflows/.github/workflows/codeql.yml@<40-hex> # vX.Y.Z
+    permissions: {contents: read, security-events: write, actions: read}
+    with:
+      languages: '["actions", "rust"]'
+```
+
+Only the `sarif-*` and `codeql` jobs grant `security-events: write`. Each upload runs only when its scan saved SARIF. CodeQL and Scorecard run here
+and nowhere else: no ruleset requires them.
+
+## Renovate presets
+
+- `"github>srobroek/ci-workflows//renovate/default"` sets weekly grouped updates, automerge for
+  minor and patch dev dependencies at 1.0 or later, and dashboard approval for majors. It also
+  includes the preset below.
+- `"github>srobroek/ci-workflows//renovate/ci-workflows"` bumps the ci-workflows pins at any
+  time after one day, and automerges minor, patch and digest updates.
+
+Append `#vX.Y.Z` to a preset to pin it.
+
+## Versioning
+
+Releases are `vX.Y.Z` tags. `v1` follows the latest `v1.Y.Z`. The rules for breaking changes,
+new checks and deprecations are in [docs/README.md](docs/README.md). This repository releases
+through the release App, so its release PRs run self-test like any other PR.
+
+## Private repositories on GitHub Free
+
+GitHub Free has no rulesets or required checks for private repositories. There, `ci-gate` is a
+signal you read, not a merge block. CodeQL and code scanning uploads also need GitHub Code
+Security on a private repository.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

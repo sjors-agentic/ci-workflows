@@ -1,0 +1,66 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# release.yml: release this repository with release-please, then move the v<major> tag.
+#
+# Both jobs use the release GitHub App installed on srobroek (repository variables
+# RELEASE_APP_CLIENT_ID and RELEASE_APP_BOT_LOGIN, secret RELEASE_APP_PRIVATE_KEY), so the release
+# PR triggers self-test like any other PR, and the v<major> move is made by the App.
+name: release
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    uses: ./.github/workflows/release-please.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: write
+      pull-requests: write
+    with:
+      app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+      bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+    secrets:
+      app-private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+  move-major:
+    needs: release
+    if: ${{ needs.release.outputs.release_created == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      # Tokens cannot cross jobs, so this job mints its own.
+      - name: Mint the App token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Point v<major> at the release
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          TAG: ${{ needs.release.outputs.tag_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          case "$TAG" in v[0-9]*.*.*) ;; *) echo "::error::unexpected tag '$TAG'"; exit 1 ;; esac
+          major="${TAG%%.*}"
+          sha=$(gh api "repos/$REPO/git/ref/tags/$TAG" --jq '.object.sha')
+          type=$(gh api "repos/$REPO/git/ref/tags/$TAG" --jq '.object.type')
+          if [ "$type" = tag ]; then sha=$(gh api "repos/$REPO/git/tags/$sha" --jq '.object.sha'); fi
+          if gh api "repos/$REPO/git/ref/tags/$major" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$REPO/git/refs/tags/$major" -f sha="$sha" -F force=true >/dev/null
+          else
+            gh api -X POST "repos/$REPO/git/refs" -f ref="refs/tags/$major" -f sha="$sha" >/dev/null
+          fi
+          echo "$major -> $TAG ($sha)"

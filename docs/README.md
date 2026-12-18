@@ -1,0 +1,49 @@
+# Versioning and change policy
+
+## Versions
+
+- release-please creates the `vX.Y.Z` tags in this repository (release type `simple`).
+  `release.yml` then moves `v<major>` to the new release.
+- Pin `srobroek/ci-workflows/.github/workflows/<file>.yml@<40-hex> # vX.Y.Z`. Renovate
+  updates the SHA and the comment. `@v1` is for trying the workflows out, and zizmor flags it.
+
+## What counts as breaking
+
+A major release is required when:
+
+- an input is removed or renamed, or its type changes;
+- a default changes so that a caller that passed before can fail. Examples: a new auditor on by
+  default, a lower default `severity`, or a new failing check in `ci-gate`;
+- an output changes shape;
+- the permissions a caller must grant change;
+- the required context name (`ci-gate / verdict`) changes.
+
+## New strictness
+
+A new auditor ships off by default in a minor release, behind an input that opts in. It turns on
+by default in the next major release. A tool version bump (osv-scanner, cargo-deny, zizmor) is a
+minor or patch release. Its changelog lists the new rules that may fire. zizmor adds audits
+in minor releases, so treat a zizmor bump as a minor release.
+
+## Deprecation
+
+A removal is announced for one minor release with a `::warning::`, then happens in the next
+major. Only the latest major gets fixes. The previous major gets security fixes for 90 days.
+
+## Inside this repository
+
+- Renovate bumps the action pins and the `env` tool versions marked `# renovate:`.
+- gitleaks, actionlint, trivy, scorecard and golangci-lint carry hand-copied sha256 values.
+  Renovate skips them. Bump them by hand with the values from the release's checksums file.
+- A tool that taiki-e/install-action installs needs the taiki-e pin bumped first when the new
+  version does not appear in its manifest.
+- `self-test` gates every change.
+
+## Self-test
+
+`self-test.yml` calls every workflow against `fixtures/` and checks the outputs with
+`scripts/selftest_assert.py`. Its Scorecard case runs only on the weekly schedule and on a
+manual dispatch. Its cache cases call lint and supply-chain twice on `fixtures/cache`
+([caching.md](caching.md#self-test)). This repository's CodeQL and Scorecard scans run every night in `nightly.yml`.
+release-please runs as the release App. Its release PR therefore triggers
+self-test like any other PR.

@@ -1,0 +1,7 @@
+# cargo-deny resolves the lockless fixture and writes a lock beside it.
+fixtures/supply/mixed-rust/sibling/Cargo.lock
+__pycache__/
+.pytest_cache/
+.venv/
+fixtures/docs/out/
+target/

@@ -1,0 +1,103 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# codeql.yml: CodeQL advanced setup, one matrix leg per language (docs/codeql.md).
+#
+# Owner decision 4: CodeQL runs nightly (schedule) and on workflow_dispatch only; any other event
+# fails at once. Callers keep the cron (stagger it per repository) and grant the permissions:
+#   codeql:
+#     uses: srobroek/ci-workflows/.github/workflows/codeql.yml@<sha> # vX.Y.Z
+#     permissions: {contents: read, security-events: write, actions: read}
+#     with:
+#       languages: '["actions", "rust"]'
+# This file declares security-events: write itself: CodeQL is useless without it, so a caller that
+# forgets the grant fails at startup with GitHub's own message. Turn GitHub's default setup off.
+name: codeql
+
+on:
+  workflow_call:
+    inputs:
+      languages:
+        description: "JSON array of CodeQL languages: actions, c-cpp, csharp, go, java-kotlin, javascript-typescript, python, ruby, rust, swift."
+        type: string
+        required: true
+      build-mode:
+        description: "JSON object language -> build mode (none or autobuild). Missing languages use none; go defaults to autobuild. manual is refused: keep such a language in a local workflow."
+        type: string
+        default: '{"go": "autobuild"}'
+      queries:
+        description: Query suite (default, security-extended or security-and-quality). Empty means default.
+        type: string
+        default: ""
+      config-file:
+        description: CodeQL config file in the caller's repository, for example to set paths-ignore. Empty means none.
+        type: string
+        default: ""
+      runs-on:
+        description: "Runner label. Keep it hosted: CodeQL needs 4+ GB and preinstalled build tools."
+        type: string
+        default: ubuntu-latest
+      timeout-minutes:
+        description: Per-language timeout.
+        type: number
+        default: 30
+      cache:
+        description: Sets codeql-action's dependency-caching for the build dependencies. Only trusted runs save (docs/caching.md). false disables it.
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check event and build modes
+        env:
+          EVENT: ${{ github.event_name }}
+          BUILD_MODE: ${{ inputs.build-mode }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            schedule | workflow_dispatch) ;;
+            *) echo "::error::codeql runs on schedule and workflow_dispatch only, not $EVENT; move the call to a nightly workflow"; exit 1 ;;
+          esac
+          if jq -e 'to_entries | map(select(.value == "manual")) | length > 0' <<<"$BUILD_MODE" >/dev/null; then
+            echo "::error::build-mode manual needs build steps between init and analyze; keep that language in a local CodeQL workflow"
+            exit 1
+          fi
+
+  analyze:
+    name: analyze (${{ matrix.language }})
+    needs: guard
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read # checkout
+      security-events: write # upload the analysis
+      actions: read # code scanning upload in private repositories
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJSON(inputs.languages) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ fromJSON(inputs.build-mode)[matrix.language] || 'none' }}
+          queries: ${{ inputs.queries }}
+          config-file: ${{ inputs.config-file }}
+          # The cache rule (docs/caching.md) for the two events the guard allows: none with cache
+          # off, full (restore and save) on the default branch's schedule, restore on a dispatch.
+          dependency-caching: ${{ !inputs.cache && 'none' || (github.event_name == 'schedule' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && 'full' || 'restore' }}
+          # The TRAP cache has no restore-only mode: it runs only where a save is allowed.
+          trap-caching: ${{ inputs.cache && github.event_name == 'schedule' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}
