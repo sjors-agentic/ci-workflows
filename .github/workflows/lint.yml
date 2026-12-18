@@ -83,6 +83,9 @@ env:
   GOLANGCI_LINT_SHA256_X64: 9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758
   GOLANGCI_LINT_SHA256_ARM64: 528fd13315d32c624407cbd1f8e0193cbb469c3911ff5c998fbc5a40091e1066
   UV_NO_PROGRESS: "1"
+  RUSTUP_VERSION: 1.29.4
+  RUSTUP_INIT_SHA256_X64: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+  RUSTUP_INIT_SHA256_ARM64: 62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125
 
 jobs:
   lint:
@@ -139,6 +142,7 @@ jobs:
               "python": (
                   "**/pyproject.toml",
                   "**/requirements*.txt",
+                  "**/requirements/*.txt",
                   "**/uv.lock",
                   "**/pylock*.toml",
                   "**/poetry.lock",
@@ -663,7 +667,8 @@ jobs:
                       pyright = ["uv", "run", "--with", f"pyright[nodejs]=={cfg['pyright_version']}", "pyright"]
                       checks.append({"name": "pyright", "cmd": pyright, "cwd": root})
               if "go" in langs:
-                  for d in top_level(files, "go.mod"):
+                  # `./...` stops at module boundaries, so every module root is linted on its own.
+                  for d in sorted({os.path.dirname(p) or "." for p in files if os.path.basename(p) == "go.mod"}):
                       checks.append({"name": "go-vet", "cmd": ["go", "vet", "./..."], "cwd": at(d)})
                       checks.append({"name": "golangci-lint", "cmd": ["golangci-lint", "run", "./..."], "cwd": at(d)})
               return checks
@@ -779,13 +784,16 @@ jobs:
           ROOT: ${{ inputs.root }}
         run: |
           set -euo pipefail
-          PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -m ciwf.languages
+          PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.languages
           case "$TOOLCHAIN" in
             auto) if [ -f "$ROOT/mise.toml" ] || [ -f "$ROOT/.mise.toml" ]; then t=mise; else t=builtin; fi ;;
             mise | builtin) t="$TOOLCHAIN" ;;
             *) echo "::error::toolchain must be auto, mise or builtin, not '$TOOLCHAIN'"; exit 1 ;;
           esac
+          # setup-go reads the Go version from the shallowest go.mod under root.
+          gomod=$(git -C "$ROOT" ls-files -- 'go.mod' '*/go.mod' | grep -Ev '(^|/)(vendor|testdata|node_modules)/' | awk '{ print length($0) "\t" $0 }' | sort -n | head -n 1 | cut -f 2- || true)
           {
+            echo "go-mod=${gomod:+$ROOT/$gomod}"
             echo "toolchain=$t"
             command -v node >/dev/null && echo "has-node=true" || echo "has-node=false"
             command -v cargo >/dev/null && echo "has-cargo=true" || echo "has-cargo=false"
@@ -816,10 +824,10 @@ jobs:
           package-manager-cache: false
 
       - name: Set up Go
-        if: ${{ steps.langs.outputs.toolchain == 'builtin' && steps.langs.outputs.go == 'true' }}
+        if: ${{ steps.langs.outputs.toolchain == 'builtin' && steps.langs.outputs.go == 'true' && steps.langs.outputs.go-mod != '' }}
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: ${{ inputs.root }}/go.mod
+          go-version-file: ${{ steps.langs.outputs.go-mod }}
           cache: false
 
       - name: Install golangci-lint
@@ -845,14 +853,14 @@ jobs:
           set -euo pipefail
           if [ "$HAS_CARGO" != true ]; then
             case "$(uname -m)" in
-              x86_64) triple=x86_64-unknown-linux-gnu ;;
-              aarch64 | arm64) triple=aarch64-unknown-linux-gnu ;;
+              x86_64) triple=x86_64-unknown-linux-gnu; sum="$RUSTUP_INIT_SHA256_X64" ;;
+              aarch64 | arm64) triple=aarch64-unknown-linux-gnu; sum="$RUSTUP_INIT_SHA256_ARM64" ;;
               *) echo "::error::no rustup-init for $(uname -m)"; exit 1 ;;
             esac
             dir="$RUNNER_TEMP/rustup-init"; mkdir -p "$dir"; cd "$dir"
-            base="https://static.rust-lang.org/rustup/dist/$triple"
-            curl --proto '=https' --tlsv1.2 -fsSLo rustup-init "$base/rustup-init"
-            curl --proto '=https' --tlsv1.2 -fsSL "$base/rustup-init.sha256" | awk '{print $1"  rustup-init"}' | sha256sum -c -
+            # A versioned installer checked against a digest pinned in this file, not the moving dist/ copy.
+            curl --proto '=https' --tlsv1.2 -fsSLo rustup-init "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$triple/rustup-init"
+            echo "$sum  rustup-init" | sha256sum -c -
             chmod +x rustup-init
             ./rustup-init -y --no-modify-path --profile minimal --default-toolchain stable -c rustfmt -c clippy
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
@@ -869,4 +877,4 @@ jobs:
           CIWF_EVENT: ${{ github.event_name }}
           CIWF_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CIWF_ENFORCE: ${{ inputs.enforce }}
-        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -m ciwf.lint
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint

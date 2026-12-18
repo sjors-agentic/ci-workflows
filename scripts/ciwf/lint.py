@@ -95,7 +95,8 @@ def plan_checks(cfg: dict, files: list[str]) -> list[dict]:
             pyright = ["uv", "run", "--with", f"pyright[nodejs]=={cfg['pyright_version']}", "pyright"]
             checks.append({"name": "pyright", "cmd": pyright, "cwd": root})
     if "go" in langs:
-        for d in top_level(files, "go.mod"):
+        # `./...` stops at module boundaries, so every module root is linted on its own.
+        for d in sorted({os.path.dirname(p) or "." for p in files if os.path.basename(p) == "go.mod"}):
             checks.append({"name": "go-vet", "cmd": ["go", "vet", "./..."], "cwd": at(d)})
             checks.append({"name": "golangci-lint", "cmd": ["golangci-lint", "run", "./..."], "cwd": at(d)})
     return checks

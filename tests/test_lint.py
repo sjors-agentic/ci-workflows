@@ -36,3 +36,10 @@ def test_js_without_tsconfig_still_runs_biome(tmp_path):
 def test_a_listed_recipe_replaces_biome_and_the_other_built_ins(tmp_path):
     checks = lint.plan_checks(cfg(tmp_path, ["js"], recipe="lint", recipe_listed=True), ["package.json"])
     assert [c["name"] for c in checks] == ["just lint"]
+
+
+def test_go_lints_every_module_including_nested_ones(tmp_path):
+    files = ["go.mod", "main.go", "tools/go.mod", "tools/gen.go", "api/v2/go.mod"]
+    checks = lint.plan_checks(cfg(tmp_path, ["go"]), files)
+    vet_dirs = [c["cwd"] for c in checks if c["name"] == "go-vet"]
+    assert vet_dirs == [str(tmp_path), f"{tmp_path}/api/v2", f"{tmp_path}/tools"]
