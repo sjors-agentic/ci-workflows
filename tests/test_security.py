@@ -156,3 +156,40 @@ def test_checkov_drops_findings_under_exclude_paths(scanner, monkeypatch):
     monkeypatch.setattr(security, "run", fake_run)
     r = scanner(excludes=["fixtures/**"]).checkov()
     assert (r["status"], r["count"]) == ("ran", 1)
+
+
+def test_checkov_sarif_under_a_subdirectory_root_drops_excluded_results(scanner, monkeypatch, tmp_path):
+    # checkov reports JSON paths relative to -d, and SARIF URIs relative to the working directory.
+    report = {
+        "check_type": "terraform",
+        "results": {
+            "failed_checks": [
+                {"check_id": "CKV_AWS_24", "file_path": "/fixtures/main.tf", "file_line_range": [1, 9]},
+                {"check_id": "CKV_AWS_24", "file_path": "/main.tf", "file_line_range": [3, 9]},
+            ]
+        },
+    }
+    sarif_results = [
+        {"ruleId": "CKV_AWS_24", "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}]}
+        for uri in ("infra/fixtures/main.tf", "infra/main.tf")
+    ]
+
+    def fake_run(cmd, **kw):
+        if "sarif" in cmd:
+            out_dir = cmd[cmd.index("--output-file-path") + 1]
+            (tmp_path / out_dir).mkdir(parents=True, exist_ok=True)
+            sarif = {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "Checkov"}}, "results": sarif_results}]}
+            (tmp_path / out_dir / "results_sarif.sarif").write_text(json.dumps(sarif))
+            return 1
+        with open(kw["stdout"], "w") as f:
+            json.dump(report, f)
+        return 1
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(security, "run", fake_run)
+    (tmp_path / "sarif").mkdir()
+    r = scanner(root="infra", sarif=True, excludes=["infra/fixtures/**"]).checkov()
+    assert (r["status"], r["count"]) == ("ran", 1)
+    uploaded = json.loads((tmp_path / "sarif" / "checkov-infra.sarif").read_text())
+    uris = [res["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for res in uploaded["runs"][0]["results"]]
+    assert uris == ["infra/main.tf"]
