@@ -51,7 +51,7 @@ def parse(spec: str) -> Spec:
         if item == "auto":
             auto = True
             continue
-        name = item[1:] if item.startswith("!") else item
+        name = item.removeprefix("!")
         if name not in ecosystems.LANGUAGES:
             raise CiwfError(f"languages: unknown name '{name}'. Known: auto, {', '.join(ecosystems.LANGUAGES)}")
         (excluded if item.startswith("!") else forced).add(name)

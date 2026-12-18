@@ -8,36 +8,16 @@ a run that succeeded in this job.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 from collections.abc import Callable
 
 from ciwf import gha
-from ciwf.gha import CiwfError
-from ciwf.supply_verdict import read_zizmor_sarif
-
-
-def slug(path: str) -> str:
-    return re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-") or "root"
-
-
-def run(cmd: list[str], *, cwd: str | None = None, stdout: str | None = None, stderr: str | None = None, env=None) -> int:
-    print(f"::group::{' '.join(cmd)}" + (f" (in {cwd})" if cwd else ""), flush=True)
-    with contextlib.ExitStack() as stack:
-        out = stack.enter_context(open(stdout, "w", encoding="utf-8")) if stdout else None
-        err = stack.enter_context(open(stderr, "w", encoding="utf-8")) if stderr else None
-        try:
-            rc = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=err, env=env).returncode
-        except FileNotFoundError:
-            rc = 127
-    print("::endgroup::", flush=True)
-    print(f"exit {rc}", flush=True)
-    return rc
+from ciwf.gha import CiwfError, run, slug
+from ciwf.results import read_zizmor_sarif
 
 
 def cargo_workspaces(manifests: list[str], metadata: Callable[[str], dict], cwd: str) -> list[dict]:

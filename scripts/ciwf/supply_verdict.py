@@ -12,34 +12,16 @@ import json
 import os
 
 from ciwf import gha, languages
+from ciwf.results import ZIZMOR_FLOOR, ParseError, finding, load_json, read_zizmor_sarif, verdict
 from ciwf.supply_plan import AUDITORS, waiver_applies
 
 CVSS_FLOOR = {"low": 0.1, "moderate": 4.0, "high": 7.0, "critical": 9.0}
 UNSCORED_CVSS = 4.0  # an osv group without a CVSS score ranks as moderate
-ZIZMOR_RANK = {"informational": 0, "low": 1, "medium": 2, "high": 3}
-ZIZMOR_FLOOR = {"low": 1, "moderate": 2, "high": 3, "critical": 3}  # zizmor has no critical
-
-
-class ParseError(Exception):
-    pass
-
-
-def finding(ids, source, title, severity=None) -> dict:
-    ids = [i for i in dict.fromkeys(ids) if i]
-    return {"ids": ids, "source": source, "title": title, "severity": severity}
-
-
-def _load_json(path: str):
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ParseError(f"unreadable output {os.path.basename(path)}: {exc}") from exc
 
 
 def parse_osv(path: str, cwd: str) -> tuple[int, list[dict]]:
     """osv-scanner --all-packages JSON -> (packages extracted, findings). Uncalled groups are dropped."""
-    data = _load_json(path)
+    data = load_json(path)
     packages, out = 0, []
     for res in data.get("results") or []:
         src = os.path.relpath(res.get("source", {}).get("path", ""), cwd).replace(os.sep, "/")
@@ -82,7 +64,7 @@ def parse_cargo_deny(path: str, source: str) -> list[dict]:
 
 def parse_pip_audit(path: str, source: str) -> tuple[list[dict], list[str]]:
     """-> (findings, unassessed packages). A skip_reason is unassessed, never clean (review P2)."""
-    data = _load_json(path)
+    data = load_json(path)
     out, unassessed = [], []
     for dep in data.get("dependencies", []):
         if dep.get("skip_reason"):
@@ -119,7 +101,7 @@ def parse_govulncheck(path: str, source: str) -> list[dict]:
 
 
 def parse_bundler_audit(path: str, source: str) -> list[dict]:
-    data = _load_json(path)
+    data = load_json(path)
     out = []
     for r in data.get("results", []):
         if r.get("type") == "unpatched_gem":
@@ -131,26 +113,6 @@ def parse_bundler_audit(path: str, source: str) -> list[dict]:
         else:
             raise ParseError(f"unknown bundler-audit result type {r.get('type')!r}")
     return out
-
-
-def read_zizmor_sarif(path: str) -> tuple[list[dict], str | None]:
-    """-> (findings, error). A missing or malformed report is an error, never 0 findings (review P1-3)."""
-    try:
-        data = _load_json(path)
-        run = data["runs"][0]
-        if data.get("version") != "2.1.0" or run["tool"]["driver"]["name"] != "zizmor":
-            return [], "zizmor output is not zizmor SARIF 2.1.0"
-        out = []
-        for r in run.get("results", []):
-            loc = (r.get("locations") or [{}])[0].get("physicalLocation", {}).get("artifactLocation", {}).get("uri", "")
-            sev = str(r.get("properties", {}).get("zizmor/severity", "high")).lower()
-            msg = r.get("message", {}).get("text", "")
-            out.append(finding([r.get("ruleId", "zizmor")], loc, msg, ZIZMOR_RANK.get(sev, 3)))
-        return out, None
-    except ParseError as exc:
-        return [], str(exc)
-    except (KeyError, IndexError, TypeError) as exc:
-        return [], f"zizmor SARIF lacks {exc}"
 
 
 def evaluate(plan: dict, records: dict[str, list[dict] | None], cwd: str, dep_review: dict) -> dict[str, dict]:
@@ -266,23 +228,14 @@ def _count(result: dict, name: str, plan: dict, found: list[dict]) -> None:
     result.update(count=count, ids=sorted(ids), waived=waived)
 
 
-def verdict(results: dict[str, dict]) -> tuple[str, list[str]]:
-    failed = [n for n, r in results.items() if r["status"] == "error" or (r["count"] and not r["report_only"])]
-    if any(r["status"] == "error" for r in results.values()):
-        return "error", failed
-    if failed:
-        return "fail", failed
-    if any(r["status"] == "ran" for r in results.values()):
-        return "pass", failed
-    return "empty", failed
-
-
 def summary(plan: dict, results: dict[str, dict], outcome: str, sarif_files: list[str]) -> str:
     lines = [
         f"### supply-chain: {outcome}",
         "",
-        f"Mode: {'full' if plan['full'] else 'diff'} ({plan['why']}). Root: `{plan['root']}`. "
-        f"Languages: `{json.dumps(plan['languages'])}`. Fails at: {plan['severity']}.",
+        (
+            f"Mode: {'full' if plan['full'] else 'diff'} ({plan['why']}). Root: `{plan['root']}`. "
+            f"Languages: `{json.dumps(plan['languages'])}`. Fails at: {plan['severity']}."
+        ),
         "",
         "| Auditor | Status | Findings | Waived | Note |",
         "|---|---|---|---|---|",

@@ -1,0 +1,1083 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# security.yml: general-purpose security checks in one job (docs/security.md).
+#
+#   actionlint (with shellcheck) and zizmor   when `actions` is resolved
+#   pin check (scripts/ciwf/pins.py)           when `actions` or `docker` is resolved
+#   trivy config (embedded checks, no pull)    when `docker`, `terraform` or `k8s` is resolved
+#   OpenSSF Scorecard CLI (report-only)        public repository on schedule or workflow_dispatch
+#
+# Trivy: GHSA-69fq-xp46-6x23 (2026-03-21) records the compromised trivy 0.69.4 and the retagged
+# aquasecurity/trivy-action (<0.35.0) and setup-trivy (<0.2.6) tags. This file uses neither
+# action. It pins trivy 0.77.0 (published 2026-12-01, after that incident and after the fixes
+# for GHSA-mcj4-mphf-j9ff and GHSA-8rc5-4fr6-64pw) by version and sha256. The checksums file was
+# verified against its sigstore bundle at pin time; docs/security.md has the command.
+name: security
+
+on:
+  workflow_call:
+    inputs:
+      languages:
+        description: 'auto, or a JSON array of names to force ("docker"), exclude ("!k8s") or detect ("auto"). Names: actions, docker, terraform, k8s; others are ignored with a notice.'
+        type: string
+        default: auto
+      root:
+        description: Directory to check, relative to the repository root.
+        type: string
+        default: .
+      exclude-paths:
+        description: Newline-separated fnmatch globs (repository-relative) that no check reads.
+        type: string
+        default: ""
+      zizmor-online:
+        description: Run zizmor's online audits with the GITHUB_TOKEN. Costs REST calls; use it weekly.
+        type: boolean
+        default: false
+      scorecard:
+        description: "auto: public repositories on schedule or workflow_dispatch. always: every call. off: never. Always report-only."
+        type: string
+        default: auto
+      trivy:
+        description: Run trivy config on Dockerfiles, Terraform and Kubernetes manifests.
+        type: boolean
+        default: true
+      enforce:
+        description: false reports the verdict but never fails the job.
+        type: boolean
+        default: true
+      severity:
+        description: "Lowest severity that fails zizmor and trivy: low, moderate, high or critical. actionlint and the pin check fail on any finding."
+        type: string
+        default: high
+      sarif:
+        description: Off pull_request, save SARIF per tool in the `sarif-security` artifact for sarif-upload.yml.
+        type: boolean
+        default: true
+      runs-on:
+        description: Runner label, or JSON (a select-runner output).
+        type: string
+        default: ubuntu-latest
+      timeout-minutes:
+        description: Job timeout.
+        type: number
+        default: 15
+    outputs:
+      verdict:
+        description: pass, fail, error or empty.
+        value: ${{ jobs.scan.outputs.verdict }}
+      findings:
+        description: Findings that count toward the verdict, summed over the checks.
+        value: ${{ jobs.scan.outputs.findings }}
+      languages:
+        description: The resolved languages, as a JSON array.
+        value: ${{ jobs.scan.outputs.languages }}
+      results:
+        description: 'JSON: check -> {"status": ran|empty|skipped|error, "count", "ids", "reason", "report_only"}.'
+        value: ${{ jobs.scan.outputs.results }}
+
+permissions: {}
+
+env:
+  UV_VERSION: 0.13.16
+  ZIZMOR_VERSION: 1.33.1
+  SHELLCHECK_VERSION: 0.11.0
+  ACTIONLINT_VERSION: 1.7.12
+  ACTIONLINT_SHA256_X64: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+  ACTIONLINT_SHA256_ARM64: 325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
+  TRIVY_VERSION: 0.77.0
+  TRIVY_SHA256_X64: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+  TRIVY_SHA256_ARM64: fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
+  SCORECARD_VERSION: 5.7.0
+  SCORECARD_SHA256_X64: 3b08ec0a8681806c3e744ec9210742a502c7d66f06f25523b70f7128738235d3
+  SCORECARD_SHA256_ARM64: 4e1e472e629689aff5877ddf160e3df0d0bc9a94694342d91b17a5f3f83581e2
+
+jobs:
+  scan:
+    name: scan
+    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+      actions: read # scorecard reads workflow runs
+    outputs:
+      verdict: ${{ steps.scan.outputs.verdict }}
+      findings: ${{ steps.scan.outputs.findings }}
+      languages: ${{ steps.scan.outputs.languages }}
+      results: ${{ steps.scan.outputs.results }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: uv@${{ env.UV_VERSION }}
+          fallback: none
+
+      - name: Unpack ciwf scripts
+        run: |
+          set -euo pipefail
+          # >>> embed ciwf languages security
+          CIWF_LIB="$RUNNER_TEMP/ciwf-lib"
+          mkdir -p "$CIWF_LIB/ciwf"
+          : > "$CIWF_LIB/ciwf/__init__.py"
+          cat > "$CIWF_LIB/ciwf/ecosystems.py" <<'CIWF_PY'
+          """The single table of file kinds that ci-workflows reads.
+
+          Every pattern uses GitHub's `paths:` filter syntax (`**/` for any directory depth including
+          none, `*` for any characters except `/`, `[...]` classes), relative to the audited root. The
+          planner matches paths with `glob_match`, and `gen_paths.py` copies `SUPPLY_CHAIN_PATHS` into a
+          caller's trigger, so the trigger and the planner cannot disagree about what a lockfile is.
+          """
+
+          from __future__ import annotations
+
+          import functools
+          import re
+
+          # Language names accepted by the `languages` input (see languages.py).
+          LANGUAGES = ("rust", "python", "js", "go", "ruby", "actions", "docker", "terraform", "k8s")
+
+          # Detection: a language is present when a tracked file under the root matches one of these.
+          # k8s also matches a YAML file whose top level has both `apiVersion:` and `kind:`
+          # (languages.is_k8s_manifest).
+          DETECT = {
+              "rust": ("**/Cargo.toml",),
+              "python": (
+                  "**/pyproject.toml",
+                  "**/requirements*.txt",
+                  "**/uv.lock",
+                  "**/pylock*.toml",
+                  "**/poetry.lock",
+                  "**/Pipfile.lock",
+                  "**/*.py",
+              ),
+              "js": ("**/package.json", "**/tsconfig*.json"),
+              "go": ("**/go.mod",),
+              "ruby": ("**/Gemfile", "**/Gemfile.lock", "**/gems.locked", "**/*.gemspec"),
+              "actions": (
+                  ".github/workflows/*.yml",
+                  ".github/workflows/*.yaml",
+                  "**/action.yml",
+                  "**/action.yaml",
+              ),
+              "docker": ("**/Dockerfile*", "**/Containerfile*", "**/*.Dockerfile"),
+              "terraform": ("**/*.tf", "**/*.tofu"),
+              "k8s": ("**/Chart.yaml", "**/kustomization.yml", "**/kustomization.yaml"),
+          }
+
+          # Path segments that mark vendored or generated trees; detection and auditors skip them.
+          VENDORED_DIRS = ("vendor", "node_modules", "testdata", ".specify")
+
+          # Lockfiles and manifests osv-scanner v2.7.1 extracts
+          # (docs/supported_languages_and_lockfiles.md), grouped by ecosystem.
+          OSV_INPUTS = {
+              "cargo": ("**/Cargo.lock", "**/Cargo.toml"),
+              "pypi": (
+                  "**/uv.lock",
+                  "**/pylock.toml",
+                  "**/pylock.*.toml",
+                  "**/poetry.lock",
+                  "**/pdm.lock",
+                  "**/Pipfile.lock",
+                  "**/Pipfile",
+                  "**/requirements*.txt",
+                  "**/requirements/*.txt",
+                  "**/pyproject.toml",
+              ),
+              "npm": (
+                  "**/package-lock.json",
+                  "**/npm-shrinkwrap.json",
+                  "**/pnpm-lock.yaml",
+                  "**/yarn.lock",
+                  "**/bun.lock",
+                  "**/package.json",
+              ),
+              "go": ("**/go.mod", "**/go.sum", "**/go.work", "**/go.work.sum"),
+              "rubygems": ("**/Gemfile", "**/Gemfile.lock", "**/gems.rb", "**/gems.locked", "**/*.gemspec"),
+              "nuget": ("**/packages.lock.json", "**/packages.config", "**/*.deps.json", "**/*.csproj"),
+              "pub": ("**/pubspec.lock", "**/pubspec.yaml", "**/package_config.json"),
+              "packagist": ("**/composer.lock", "**/composer.json"),
+              "maven": ("**/pom.xml", "**/gradle/verification-metadata.xml"),
+              "gradle": (
+                  "**/gradle.lockfile",
+                  "**/buildscript-gradle.lockfile",
+                  "**/build.gradle",
+                  "**/build.gradle.kts",
+              ),
+              "swift": ("**/Package.resolved", "**/Podfile.lock"),
+              "hex": ("**/mix.lock", "**/mix.exs"),
+              "cran": ("**/renv.lock",),
+              "conan": ("**/conan.lock", "**/conanfile.txt", "**/conanfile.py"),
+              "hackage": ("**/cabal.project.freeze", "**/stack.yaml.lock"),
+          }
+
+          # Files whose change alters how the audit itself behaves.
+          POLICY_FILES = (
+              "**/deny.toml",
+              "**/.cargo/config.toml",
+              "**/osv-scanner.toml",
+              "zizmor.yml",
+              ".github/zizmor.yml",
+              ".github/workflows/**",
+              "**/action.yml",
+              "**/action.yaml",
+              "mise.toml",
+              ".mise.toml",
+          )
+
+          # What each language auditor reads, and the PR changes that select it in `mode: auto`.
+          AUDITOR_LANGUAGE = {
+              "cargo-deny": "rust",
+              "pip-audit": "python",
+              "govulncheck": "go",
+              "bundler-audit": "ruby",
+              "zizmor": "actions",
+          }
+          AUDITOR_TRIGGERS = {
+              "cargo-deny": ("**/Cargo.toml", "**/Cargo.lock", "**/deny.toml", "**/.cargo/config.toml"),
+              "pip-audit": OSV_INPUTS["pypi"],
+              "govulncheck": ("**/go.mod", "**/go.sum", "**/go.work", "**/go.work.sum"),
+              "bundler-audit": OSV_INPUTS["rubygems"],
+              "zizmor": DETECT["actions"] + ("zizmor.yml", ".github/zizmor.yml"),
+          }
+          # A PR that changes one of these runs every auditor (CI and audit policy changes).
+          FULL_SCAN_TRIGGERS = (
+              ".github/workflows/**",
+              ".github/actions/**",
+              "mise.toml",
+              ".mise.toml",
+              "**/osv-scanner.toml",
+          )
+
+
+          def supply_chain_paths() -> list[str]:
+              """The `on.pull_request.paths` list for a caller of supply-chain.yml, deduplicated in table order."""
+              out: list[str] = []
+              for globs in list(OSV_INPUTS.values()) + [POLICY_FILES]:
+                  for g in globs:
+                      if g not in out:
+                          out.append(g)
+              return out
+
+
+          @functools.cache
+          def _compile(pattern: str) -> re.Pattern[str]:
+              i, out = 0, []
+              while i < len(pattern):
+                  c = pattern[i]
+                  if pattern.startswith("**/", i):
+                      out.append("(?:.*/)?")
+                      i += 3
+                  elif pattern.startswith("**", i):
+                      out.append(".*")
+                      i += 2
+                  elif c == "*":
+                      out.append("[^/]*")
+                      i += 1
+                  elif c == "[":
+                      end = pattern.index("]", i)
+                      out.append(pattern[i : end + 1])
+                      i = end + 1
+                  else:
+                      out.append(re.escape(c))
+                      i += 1
+              return re.compile("".join(out) + r"\Z")
+
+
+          def glob_match(pattern: str, path: str) -> bool:
+              """Match a `/`-separated relative path against a GitHub `paths:` glob."""
+              return _compile(pattern).match(path) is not None
+
+
+          def matches_any(patterns: tuple[str, ...] | list[str], path: str) -> bool:
+              return any(glob_match(p, path) for p in patterns)
+
+
+          def is_vendored(path: str) -> bool:
+              return any(seg in VENDORED_DIRS for seg in path.split("/")[:-1])
+          CIWF_PY
+          cat > "$CIWF_LIB/ciwf/gha.py" <<'CIWF_PY'
+          """GitHub Actions I/O shared by the ciwf scripts: annotations, step outputs, the summary, git paths and tool runs."""
+
+          from __future__ import annotations
+
+          import contextlib
+          import os
+          import re
+          import subprocess
+          import sys
+
+
+          class CiwfError(Exception):
+              """An input or environment problem the caller must fix; printed as ::error:: and exit 1."""
+
+
+          def escape(msg: str) -> str:
+              return msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+          def annotate(level: str, msg: str, file: str | None = None, line: int | None = None) -> None:
+              props = ""
+              if file:
+                  props = f" file={file}" + (f",line={line}" if line else "")
+              print(f"::{level}{props}::{escape(msg)}", flush=True)
+
+
+          def write_outputs(values: dict[str, str]) -> None:
+              """Append to $GITHUB_OUTPUT (multi-line values use a delimiter); print when unset (local runs)."""
+              path = os.environ.get("GITHUB_OUTPUT")
+              lines = []
+              for key, value in values.items():
+                  if "\n" in value:
+                      lines.append(f"{key}<<CIWF_EOF\n{value}\nCIWF_EOF")
+                  else:
+                      lines.append(f"{key}={value}")
+              if path:
+                  with open(path, "a", encoding="utf-8") as f:
+                      f.write("\n".join(lines) + "\n")
+              else:
+                  print("\n".join(lines))
+
+
+          def write_summary(markdown: str) -> None:
+              path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if path:
+                  with open(path, "a", encoding="utf-8") as f:
+                      f.write(markdown.rstrip("\n") + "\n")
+
+
+          def env(name: str, default: str = "") -> str:
+              return os.environ.get(name, default).strip()
+
+
+          def env_bool(name: str, default: bool = False) -> bool:
+              value = env(name, "true" if default else "false").lower()
+              if value not in ("true", "false"):
+                  raise CiwfError(f"{name.lower().removeprefix('ciwf_').replace('_', '-')} must be true or false, not '{value}'")
+              return value == "true"
+
+
+          def git(*args: str, cwd: str | None = None) -> str:
+              return subprocess.run(["git", *args], check=True, capture_output=True, text=True, cwd=cwd).stdout
+
+
+          def normalize_root(root: str) -> str:
+              root = os.path.normpath(root or ".").replace(os.sep, "/")
+              if os.path.isabs(root) or root == ".." or root.startswith("../"):
+                  raise CiwfError(f"root must be a directory inside the repository, not '{root}'")
+              return root
+
+
+          def to_root(path: str, root: str) -> str | None:
+              """Repository-relative path -> root-relative path, or None when it lies outside the root."""
+              if root == ".":
+                  return path
+              prefix = root + "/"
+              return path[len(prefix) :] if path.startswith(prefix) else None
+
+
+          def from_root(path: str, root: str) -> str:
+              return path if root == "." else f"{root}/{path}"
+
+
+          def tracked_files(root: str, cwd: str | None = None) -> list[str]:
+              """Repository-relative paths git tracks under root, read NUL-delimited so no name is split."""
+              out = git("ls-files", "-z", "--", root, cwd=cwd)
+              return [p for p in out.split("\0") if p]
+
+
+          def run_main(main) -> None:
+              try:
+                  code = main()
+              except CiwfError as exc:
+                  annotate("error", str(exc))
+                  sys.exit(1)
+              sys.exit(code or 0)
+
+
+          def slug(path: str) -> str:
+              return re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-") or "root"
+
+
+          def run(cmd: list[str], *, cwd: str | None = None, stdout: str | None = None, stderr: str | None = None, env=None) -> int:
+              print(f"::group::{' '.join(cmd)}" + (f" (in {cwd})" if cwd else ""), flush=True)
+              with contextlib.ExitStack() as stack:
+                  out = stack.enter_context(open(stdout, "w", encoding="utf-8")) if stdout else None
+                  err = stack.enter_context(open(stderr, "w", encoding="utf-8")) if stderr else None
+                  try:
+                      rc = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=err, env=env, check=False).returncode
+                  except FileNotFoundError:
+                      rc = 127
+              print("::endgroup::", flush=True)
+              print(f"exit {rc}", flush=True)
+              return rc
+          CIWF_PY
+          cat > "$CIWF_LIB/ciwf/languages.py" <<'CIWF_PY'
+          """The `languages` input: grammar, detection and resolution, shared by supply-chain, lint and security.
+
+          Grammar: `auto`, or a JSON array whose elements are `"auto"` (detect), `"<name>"` (force) or
+          `"!<name>"` (exclude). An array containing `auto` means detected + forced - excluded; an array
+          without it means exactly the forced names. Unknown names are an error. A name the calling
+          workflow does not use is dropped with a notice, so one list can be passed to all three.
+          """
+
+          from __future__ import annotations
+
+          import fnmatch
+          import json
+          import os
+          import re
+          from collections.abc import Callable, Iterable
+          from dataclasses import dataclass, field
+
+          from ciwf import ecosystems, gha
+          from ciwf.gha import CiwfError
+
+
+          @dataclass(frozen=True)
+          class Spec:
+              auto: bool
+              forced: frozenset[str] = frozenset()
+              excluded: frozenset[str] = frozenset()
+
+
+          @dataclass
+          class Resolution:
+              languages: list[str]  # resolved and used by the workflow, in ecosystems.LANGUAGES order
+              forced: set[str]  # forced names among `languages`
+              notices: list[str] = field(default_factory=list)
+
+              def to_json(self) -> str:
+                  return json.dumps(self.languages, separators=(",", ":"))
+
+
+          def parse(spec: str) -> Spec:
+              text = (spec or "").strip()
+              if text == "auto":
+                  return Spec(auto=True)
+              try:
+                  items = json.loads(text)
+              except json.JSONDecodeError:
+                  items = None
+              if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
+                  raise CiwfError(f"languages must be 'auto' or a JSON array of strings, for example '[\"auto\",\"!go\"]'; got '{text}'")
+              auto, forced, excluded = False, set(), set()
+              for item in items:
+                  if item == "auto":
+                      auto = True
+                      continue
+                  name = item.removeprefix("!")
+                  if name not in ecosystems.LANGUAGES:
+                      raise CiwfError(f"languages: unknown name '{name}'. Known: auto, {', '.join(ecosystems.LANGUAGES)}")
+                  (excluded if item.startswith("!") else forced).add(name)
+              both = forced & excluded
+              if both:
+                  raise CiwfError(f"languages: {', '.join(sorted(both))} both forced and excluded")
+              if excluded and not auto:
+                  raise CiwfError('languages: an exclusion ("!name") needs "auto" in the same array')
+              return Spec(auto=auto, forced=frozenset(forced), excluded=frozenset(excluded))
+
+
+          _K8S_TOP = re.compile(r"^(apiVersion|kind):", re.MULTILINE)
+
+
+          def is_k8s_manifest(text: str) -> bool:
+              return {m.group(1) for m in _K8S_TOP.finditer(text)} == {"apiVersion", "kind"}
+
+
+          def detect(paths: Iterable[str], read: Callable[[str], str] | None = None) -> dict[str, list[str]]:
+              """Root-relative tracked paths -> {language: matching paths}; vendored trees are skipped."""
+              found: dict[str, list[str]] = {}
+              for path in paths:
+                  if ecosystems.is_vendored(path):
+                      continue
+                  for lang, globs in ecosystems.DETECT.items():
+                      if ecosystems.matches_any(globs, path):
+                          found.setdefault(lang, []).append(path)
+                  if (
+                      read
+                      and path.endswith((".yml", ".yaml"))
+                      and path not in found.get("k8s", [])
+                      and not ecosystems.matches_any(ecosystems.DETECT["actions"], path)
+                  ):
+                      try:
+                          text = read(path)
+                      except OSError:
+                          continue
+                      if is_k8s_manifest(text):
+                          found.setdefault("k8s", []).append(path)
+              return found
+
+
+          def resolve(spec: Spec, detected: Iterable[str], used: Iterable[str]) -> Resolution:
+              used = set(used)
+              chosen = (set(detected) if spec.auto else set()) | set(spec.forced)
+              chosen -= set(spec.excluded)
+              notices = [
+                  f"languages: '{name}' has no effect on this workflow; ignored"
+                  for name in sorted((spec.forced | spec.excluded) - used)
+              ]
+              ordered = [lang for lang in ecosystems.LANGUAGES if lang in chosen and lang in used]
+              return Resolution(languages=ordered, forced=set(spec.forced) & used, notices=notices)
+
+
+          def list_files(root: str, excludes: list[str], cwd: str | None = None) -> list[str]:
+              """Root-relative tracked paths under root, minus vendored trees and the caller's exclude-paths."""
+              out = []
+              for path in gha.tracked_files(root, cwd=cwd):
+                  if is_excluded(path, excludes):
+                      continue
+                  rel = gha.to_root(path, root)
+                  if rel is not None and not ecosystems.is_vendored(rel):
+                      out.append(rel)
+              return out
+
+
+          def parse_excludes(text: str) -> list[str]:
+              return [line.strip() for line in (text or "").splitlines() if line.strip() and not line.strip().startswith("#")]
+
+
+          def is_excluded(path: str, excludes: list[str]) -> bool:
+              """fnmatch globs against the repository-relative path; `*` crosses `/`, `dir/**` covers a tree."""
+              return any(fnmatch.fnmatchcase(path, g) or fnmatch.fnmatchcase(path, g.rstrip("/") + "/*") for g in excludes)
+
+
+          def main() -> int:
+              """CLI for lint.yml and security.yml: resolve and write `languages` plus one boolean per name."""
+              root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
+              used = [u for u in gha.env("CIWF_USED").split(",") if u]
+              excludes = parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", ""))
+              spec = parse(gha.env("CIWF_LANGUAGES", "auto"))
+              files = list_files(root, excludes)
+
+              def read(rel: str) -> str:
+                  with open(gha.from_root(rel, root), encoding="utf-8", errors="replace") as f:
+                      return f.read(65536)
+
+              found = detect(files, read)
+              res = resolve(spec, found, used)
+              for n in res.notices:
+                  gha.annotate("notice", n)
+              empty = sorted(name for name in res.forced if not found.get(name))
+              if empty:
+                  raise CiwfError(f"languages: forced {', '.join(empty)} but no matching files under '{root}'")
+              outputs = {"languages": res.to_json()}
+              outputs.update({lang: str(lang in res.languages).lower() for lang in used})
+              gha.write_outputs(outputs)
+              gha.write_summary(f"Languages: `{res.to_json()}` (root `{root}`)")
+              print(f"languages: {res.to_json()}")
+              return 0
+
+
+          if __name__ == "__main__":
+              gha.run_main(main)
+          CIWF_PY
+          cat > "$CIWF_LIB/ciwf/pins.py" <<'CIWF_PY'
+          """Pin check for security.yml: action and reusable-workflow refs, and container base images.
+
+          A `uses:` must be a local path (`./...`), `docker://...@sha256:<64 hex>` or `owner/repo[/path]@<40 hex>`.
+          A Dockerfile `FROM` must end in `@sha256:<64 hex>` once `scratch` and earlier stage names are set
+          aside. Simple ARG defaults are substituted; an image that still holds a variable is `unverified`,
+          never counted as pinned (review P2).
+          """
+
+          from __future__ import annotations
+
+          import json
+          import os
+          import re
+          from dataclasses import asdict, dataclass
+
+          from ciwf import ecosystems, gha, languages
+
+          _USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<ref>[^\s#]+)")
+          _SHA = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+          _DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
+          _ARG = re.compile(r"^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)(?:=(\S*))?", re.IGNORECASE)
+          _FROM = re.compile(r"^\s*FROM\s+(.*)$", re.IGNORECASE)
+          EXPRESSION = "$" + "{{"  # split so embed.py can inline this file into a run block
+          _VAR = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?::?-([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))")
+
+
+          @dataclass
+          class Issue:
+              file: str
+              line: int
+              ref: str
+              status: str  # unpinned | unverified
+              message: str
+
+
+          def check_uses(path: str, text: str) -> list[Issue]:
+              issues = []
+              for no, line in enumerate(text.splitlines(), 1):
+                  m = _USES.match(line)
+                  if not m:
+                      continue
+                  ref = m.group("ref").strip("'\"")
+                  if ref.startswith("./") or EXPRESSION in ref:
+                      continue
+                  if ref.startswith("docker://"):
+                      if not _DIGEST.search(ref):
+                          issues.append(Issue(path, no, ref, "unpinned", f"{ref} is not pinned by digest (docker://image@sha256:...)"))
+                  elif not _SHA.match(ref):
+                      issues.append(Issue(path, no, ref, "unpinned", f"{ref} is not pinned to a full 40-character commit SHA"))
+              return issues
+
+
+          def _substitute(image: str, args: dict[str, str | None]) -> str | None:
+              unresolved = False
+
+              def repl(m: re.Match) -> str:
+                  nonlocal unresolved
+                  name = m.group(1) or m.group(3)
+                  value = args.get(name)
+                  if value is None:
+                      value = m.group(2)
+                  if value is None:
+                      unresolved = True
+                      return m.group(0)
+                  return value
+
+              out = _VAR.sub(repl, image)
+              return None if unresolved else out
+
+
+          def check_dockerfile(path: str, text: str) -> list[Issue]:
+              issues, stages, args = [], set(), {}
+              seen_from = False
+              for no, line in enumerate(text.replace("\\\n", " ").splitlines(), 1):
+                  arg = _ARG.match(line)
+                  if arg and not seen_from:
+                      args[arg.group(1)] = arg.group(2)
+                      continue
+                  m = _FROM.match(line)
+                  if not m:
+                      continue
+                  seen_from = True
+                  words = [w for w in m.group(1).split() if not w.startswith("--")]
+                  if not words:
+                      continue
+                  raw = words[0]
+                  alias = words[2].lower() if len(words) >= 3 and words[1].lower() == "as" else None
+                  image = _substitute(raw, args)
+                  if image is None:
+                      issues.append(Issue(path, no, raw, "unverified", f"base image '{raw}' uses a build argument with no default; pin the default by digest"))
+                  elif image.lower() == "scratch" or image.lower() in stages:
+                      pass
+                  elif not _DIGEST.search(image):
+                      issues.append(Issue(path, no, image, "unpinned", f"base image '{image}' is not pinned by digest (image@sha256:...)"))
+                  if alias:
+                      stages.add(alias)  # added after the check: a stage cannot be its own base
+              return issues
+
+
+          def scan(root: str, excludes: list[str], use_actions: bool = True, use_docker: bool = True) -> list[Issue]:
+              files = languages.list_files(root, excludes)
+              issues: list[Issue] = []
+              for rel in files:
+                  path = gha.from_root(rel, root)
+                  is_workflow = ecosystems.matches_any(ecosystems.DETECT["actions"], rel)
+                  is_docker = ecosystems.matches_any(ecosystems.DETECT["docker"], rel)
+                  if not ((use_actions and is_workflow) or (use_docker and is_docker)):
+                      continue
+                  with open(path, encoding="utf-8", errors="replace") as f:
+                      text = f.read()
+                  issues += check_uses(path, text) if is_workflow else check_dockerfile(path, text)
+              return issues
+
+
+          def main() -> int:
+              root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
+              excludes = languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", ""))
+              langs = json.loads(gha.env("CIWF_LANGUAGES_RESOLVED", '["actions","docker"]'))
+              issues = scan(root, excludes, "actions" in langs, "docker" in langs)
+              for i in issues:
+                  gha.annotate("error", i.message, file=i.file, line=i.line)
+              report = gha.env("CIWF_REPORT")
+              if report:
+                  with open(report, "w", encoding="utf-8") as f:
+                      json.dump([asdict(i) for i in issues], f, indent=1)
+              print(f"pin check: {len(issues)} issue(s)")
+              return 1 if issues and not report else 0
+
+
+          if __name__ == "__main__":
+              gha.run_main(main)
+          CIWF_PY
+          cat > "$CIWF_LIB/ciwf/results.py" <<'CIWF_PY'
+          """Result helpers shared by supply-chain and security: findings, zizmor SARIF and the verdict rule."""
+
+          from __future__ import annotations
+
+          import json
+          import os
+
+          ZIZMOR_RANK = {"informational": 0, "low": 1, "medium": 2, "high": 3}
+          ZIZMOR_FLOOR = {"low": 1, "moderate": 2, "high": 3, "critical": 3}  # zizmor has no critical
+
+
+          class ParseError(Exception):
+              pass
+
+
+          def finding(ids, source, title, severity=None) -> dict:
+              ids = [i for i in dict.fromkeys(ids) if i]
+              return {"ids": ids, "source": source, "title": title, "severity": severity}
+
+
+          def load_json(path: str):
+              try:
+                  with open(path, encoding="utf-8") as f:
+                      return json.load(f)
+              except (OSError, json.JSONDecodeError) as exc:
+                  raise ParseError(f"unreadable output {os.path.basename(path)}: {exc}") from exc
+
+
+          def read_zizmor_sarif(path: str) -> tuple[list[dict], str | None]:
+              """-> (findings, error). A missing or malformed report is an error, never 0 findings (review P1-3)."""
+              try:
+                  data = load_json(path)
+                  run = data["runs"][0]
+                  if data.get("version") != "2.1.0" or run["tool"]["driver"]["name"] != "zizmor":
+                      return [], "zizmor output is not zizmor SARIF 2.1.0"
+                  out = []
+                  for r in run.get("results", []):
+                      loc = (r.get("locations") or [{}])[0].get("physicalLocation", {}).get("artifactLocation", {}).get("uri", "")
+                      sev = str(r.get("properties", {}).get("zizmor/severity", "high")).lower()
+                      msg = r.get("message", {}).get("text", "")
+                      out.append(finding([r.get("ruleId", "zizmor")], loc, msg, ZIZMOR_RANK.get(sev, 3)))
+                  return out, None
+              except ParseError as exc:
+                  return [], str(exc)
+              except (KeyError, IndexError, TypeError) as exc:
+                  return [], f"zizmor SARIF lacks {exc}"
+
+
+          def verdict(results: dict[str, dict]) -> tuple[str, list[str]]:
+              failed = [n for n, r in results.items() if r["status"] == "error" or (r["count"] and not r["report_only"])]
+              if any(r["status"] == "error" for r in results.values()):
+                  return "error", failed
+              if failed:
+                  return "fail", failed
+              if any(r["status"] == "ran" for r in results.values()):
+                  return "pass", failed
+              return "empty", failed
+          CIWF_PY
+          cat > "$CIWF_LIB/ciwf/security.py" <<'CIWF_PY'
+          """security.yml: actionlint, zizmor, the pin check, trivy config and OpenSSF Scorecard in one job.
+
+          Each check reports ran | empty | skipped | error with a count, like supply-chain. Scorecard is a
+          score, not a pass/fail test, so it is always report-only: it shows in the summary and never
+          fails the verdict.
+          """
+
+          from __future__ import annotations
+
+          import json
+          import os
+          import shutil
+
+          from ciwf import ecosystems, gha, languages, pins
+          from ciwf.gha import CiwfError, run, slug
+          from ciwf.results import ZIZMOR_FLOOR, read_zizmor_sarif, verdict
+
+          CHECKS = ("actionlint", "zizmor", "pins", "trivy", "scorecard")
+          USED_LANGUAGES = ("actions", "docker", "terraform", "k8s")
+          TRIVY_SCANNERS = {"docker": ["dockerfile"], "terraform": ["terraform"], "k8s": ["kubernetes", "helm"]}
+          TRIVY_SEVERITIES = {
+              "low": "LOW,MEDIUM,HIGH,CRITICAL",
+              "moderate": "MEDIUM,HIGH,CRITICAL",
+              "high": "HIGH,CRITICAL",
+              "critical": "CRITICAL",
+          }
+          SCORECARD_LOW = 5  # checks scoring below this are listed
+
+
+          def result(status="skipped", count=0, ids=(), reason="", report_only=False) -> dict:
+              return {"status": status, "count": count, "ids": sorted(set(ids)), "reason": reason, "report_only": report_only}
+
+
+          def parse_actionlint(path: str) -> list[dict]:
+              with open(path, encoding="utf-8") as f:
+                  text = f.read().strip()
+              return json.loads(text) if text else []
+
+
+          def parse_trivy(path: str) -> list[tuple[str, str]]:
+              with open(path, encoding="utf-8") as f:
+                  data = json.load(f)
+              return [
+                  (r.get("Target", ""), m.get("ID", ""))
+                  for r in data.get("Results") or []
+                  for m in r.get("Misconfigurations") or []
+                  if m.get("Status") == "FAIL"
+              ]
+
+
+          def parse_scorecard(path: str) -> tuple[float, list[str]]:
+              with open(path, encoding="utf-8") as f:
+                  data = json.load(f)
+              low = [c["name"] for c in data.get("checks", []) if 0 <= c.get("score", -1) < SCORECARD_LOW]
+              return float(data.get("score", -1)), low
+
+
+          class Security:
+              def __init__(self, cfg: dict, out: str):
+                  self.cfg, self.out = cfg, out
+                  os.makedirs(out, exist_ok=True)
+                  if cfg["sarif"]:
+                      os.makedirs(cfg["sarif_dir"], exist_ok=True)
+                  files = languages.list_files(cfg["root"], cfg["excludes"])
+                  self.workflows = [gha.from_root(f, cfg["root"]) for f in files if ecosystems.matches_any(ecosystems.DETECT["actions"], f)]
+
+              def sarif(self, tool: str) -> str | None:
+                  return os.path.join(self.cfg["sarif_dir"], f"{tool}-{slug(self.cfg['root'])}.sarif") if self.cfg["sarif"] else None
+
+              def actionlint(self) -> dict:
+                  if "actions" not in self.cfg["languages"]:
+                      return result(reason="actions not selected")
+                  if not self.workflows:
+                      return result("empty", reason="no workflow or action files")
+                  out = os.path.join(self.out, "actionlint.json")
+                  rc = run(["actionlint", "-format", "{{json .}}", *self.workflows], stdout=out)
+                  if rc not in (0, 1):
+                      return result("error", reason=f"actionlint exited {rc}")
+                  try:
+                      errors = parse_actionlint(out)
+                  except (OSError, json.JSONDecodeError) as exc:
+                      return result("error", reason=f"unreadable actionlint output: {exc}")
+                  for e in errors:
+                      gha.annotate("error", f"actionlint [{e.get('kind')}]: {e.get('message')}", file=e.get("filepath"), line=e.get("line"))
+                  sarif = self.sarif("actionlint")
+                  if sarif:
+                      run(["actionlint", "-format", "{{sarif .}}", *self.workflows], stdout=sarif)
+                  return result("ran", len(errors), [e.get("kind", "actionlint") for e in errors])
+
+              def zizmor(self) -> dict:
+                  if "actions" not in self.cfg["languages"]:
+                      return result(reason="actions not selected")
+                  if not self.workflows:
+                      return result("empty", reason="no workflow or action files")
+                  root = self.cfg["root"]
+                  args = ["zizmor", "--format", "sarif", "--min-severity", "low"] + ([] if self.cfg["zizmor_online"] else ["--offline"])
+                  cfg = next((c for c in (f"{root}/.github/zizmor.yml", f"{root}/zizmor.yml") if os.path.isfile(c)), "")
+                  out = os.path.join(self.out, "zizmor.sarif")
+                  rc = run(args + (["--config", cfg] if cfg else []) + self.workflows, stdout=out)
+                  if rc != 0:
+                      return result("error", reason=f"zizmor exited {rc}")
+                  found, err = read_zizmor_sarif(out)
+                  if err:
+                      return result("error", reason=err)
+                  hits = [f for f in found if f["severity"] >= ZIZMOR_FLOOR[self.cfg["severity"]]]
+                  for f in hits:
+                      gha.annotate("error", f"zizmor {f['ids'][0]}: {f['title']}", file=f["source"] or None)
+                  sarif = self.sarif("zizmor")
+                  if sarif:
+                      shutil.copyfile(out, sarif)
+                  return result("ran", len(hits), [f["ids"][0] for f in hits])
+
+              def pins(self) -> dict:
+                  langs = self.cfg["languages"]
+                  if "actions" not in langs and "docker" not in langs:
+                      return result(reason="actions and docker not selected")
+                  issues = pins.scan(self.cfg["root"], self.cfg["excludes"], "actions" in langs, "docker" in langs)
+                  for i in issues:
+                      gha.annotate("error", i.message, file=i.file, line=i.line)
+                  return result("ran", len(issues), [i.status for i in issues])
+
+              def trivy(self) -> dict:
+                  scanners = [s for lang in ("docker", "terraform", "k8s") if lang in self.cfg["languages"] for s in TRIVY_SCANNERS[lang]]
+                  if not self.cfg["trivy"]:
+                      return result(reason="trivy: false")
+                  if not scanners:
+                      return result(reason="docker, terraform and k8s not selected")
+                  base = ["trivy", "config", "--quiet", "--skip-check-update", "--misconfig-scanners", ",".join(scanners),
+                          "--severity", TRIVY_SEVERITIES[self.cfg["severity"]]]  # fmt: skip
+                  for g in self.cfg["excludes"]:
+                      base += ["--skip-files", g]
+                  out = os.path.join(self.out, "trivy.json")
+                  rc = run(base + ["--exit-code", "1", "--format", "json", "--output", out, self.cfg["root"]])
+                  if rc not in (0, 1):
+                      return result("error", reason=f"trivy exited {rc}")
+                  try:
+                      hits = parse_trivy(out)
+                  except (OSError, json.JSONDecodeError) as exc:
+                      return result("error", reason=f"unreadable trivy output: {exc}")
+                  for target, check in hits:
+                      gha.annotate("error", f"trivy {check}", file=gha.from_root(target, self.cfg["root"]))
+                  sarif = self.sarif("trivy")
+                  if sarif:
+                      run(base + ["--format", "sarif", "--output", sarif, self.cfg["root"]])
+                  return result("ran", len(hits), [c for _, c in hits])
+
+              def scorecard(self) -> dict:
+                  mode, event = self.cfg["scorecard"], self.cfg["event"]
+                  if mode == "off":
+                      return result(reason="scorecard: off", report_only=True)
+                  if mode == "auto" and not (self.cfg["public"] and event in ("schedule", "workflow_dispatch")):
+                      return result(reason="auto: public repositories on schedule or workflow_dispatch only", report_only=True)
+                  out = os.path.join(self.out, "scorecard.json")
+                  rc = run(["scorecard", f"--repo=github.com/{self.cfg['repository']}", "--format=json", "--show-details"], stdout=out)
+                  if rc != 0:
+                      return result("error", reason=f"scorecard exited {rc}", report_only=True)
+                  try:
+                      score, low = parse_scorecard(out)
+                  except (OSError, json.JSONDecodeError, KeyError) as exc:
+                      return result("error", reason=f"unreadable scorecard output: {exc}", report_only=True)
+                  return result("ran", len(low), low, f"aggregate score {score}; checks below {SCORECARD_LOW} listed", report_only=True)
+
+
+          def config_from_env() -> dict:
+              severity = gha.env("CIWF_SEVERITY", "high")
+              if severity not in TRIVY_SEVERITIES:
+                  raise CiwfError(f"severity must be one of {', '.join(TRIVY_SEVERITIES)}, not '{severity}'")
+              scorecard = gha.env("CIWF_SCORECARD", "auto")
+              if scorecard not in ("auto", "always", "off"):
+                  raise CiwfError(f"scorecard must be auto, always or off, not '{scorecard}'")
+              event = gha.env("CIWF_EVENT")
+              return {
+                  "root": gha.normalize_root(gha.env("CIWF_ROOT", ".")),
+                  "languages": json.loads(gha.env("CIWF_LANGUAGES_RESOLVED", "[]")),
+                  "excludes": languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")),
+                  "severity": severity,
+                  "scorecard": scorecard,
+                  "trivy": gha.env_bool("CIWF_TRIVY", True),
+                  "zizmor_online": gha.env_bool("CIWF_ZIZMOR_ONLINE"),
+                  "enforce": gha.env_bool("CIWF_ENFORCE", True),
+                  "sarif": gha.env_bool("CIWF_SARIF", True) and event not in ("pull_request", "pull_request_target"),
+                  "sarif_dir": gha.env("CIWF_SARIF_DIR") or os.path.join(gha.env("RUNNER_TEMP", "/tmp"), "ciwf-sarif"),
+                  "event": event,
+                  "public": gha.env("CIWF_REPO_PRIVATE") != "true",
+                  "repository": gha.env("GITHUB_REPOSITORY"),
+              }
+
+
+          def main() -> int:
+              cfg = config_from_env()
+              sec = Security(cfg, os.path.join(gha.env("RUNNER_TEMP", "/tmp"), "ciwf-security"))
+              results = {name: getattr(sec, name)() for name in CHECKS}
+              outcome, failed = verdict(results)
+              sarif_files = sorted(os.listdir(cfg["sarif_dir"])) if cfg["sarif"] and os.path.isdir(cfg["sarif_dir"]) else []
+              gha.write_outputs(
+                  {
+                      "verdict": outcome,
+                      "findings": str(sum(r["count"] for r in results.values() if not r["report_only"])),
+                      "failed": ",".join(failed),
+                      "languages": json.dumps(cfg["languages"], separators=(",", ":")),
+                      "results": json.dumps(results, separators=(",", ":")),
+                      "sarif": str(bool(sarif_files)).lower(),
+                  }
+              )
+              lines = [f"### security: {outcome}", "", f"Root: `{cfg['root']}`. Languages: `{json.dumps(cfg['languages'])}`.", "",
+                       "| Check | Status | Findings | Note |", "|---|---|---|---|"]  # fmt: skip
+              for n, r in results.items():
+                  lines.append(f"| {n} | {r['status']} | {r['count'] if r['status'] == 'ran' else ''} | {r['reason']}{' (report-only)' if r['report_only'] else ''} |")
+              lines.append("")
+              lines.append(f"SARIF: {len(sarif_files)} file(s) in the `sarif-security` artifact." if sarif_files else "SARIF: none written.")
+              gha.write_summary("\n".join(lines))
+              print("\n".join(lines))
+              if outcome in ("fail", "error"):
+                  gha.annotate("error" if cfg["enforce"] else "warning", f"security verdict {outcome}: {', '.join(failed)}")
+                  return 1 if cfg["enforce"] else 0
+              return 0
+
+
+          if __name__ == "__main__":
+              gha.run_main(main)
+          CIWF_PY
+          py=""
+          for c in python3 python; do
+            if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+          done
+          if [ -z "$py" ] && command -v uv >/dev/null; then
+            py=$(uv python find '>=3.11' 2>/dev/null || { uv python install 3.12 >/dev/null && uv python find '>=3.11'; })
+          fi
+          if [ -z "$py" ]; then echo "::error::ci-workflows needs Python 3.11+ or uv on the runner"; exit 1; fi
+          echo "CIWF_PYTHON=$py" >> "$GITHUB_ENV"
+          echo "CIWF_LIB=$CIWF_LIB" >> "$GITHUB_ENV"
+          # <<< embed
+
+      - name: Resolve languages
+        id: langs
+        env:
+          CIWF_LANGUAGES: ${{ inputs.languages }}
+          CIWF_ROOT: ${{ inputs.root }}
+          CIWF_EXCLUDE_PATHS: ${{ inputs.exclude-paths }}
+          CIWF_USED: actions,docker,terraform,k8s
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -m ciwf.languages
+
+      - name: Install zizmor and shellcheck
+        if: ${{ steps.langs.outputs.actions == 'true' }}
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: zizmor@${{ env.ZIZMOR_VERSION }},shellcheck@${{ env.SHELLCHECK_VERSION }}
+          fallback: none
+
+      # Release downloads checked against the sha256 in each release's checksums file.
+      - name: Install actionlint, trivy and scorecard
+        env:
+          ACTIONS: ${{ steps.langs.outputs.actions }}
+          IAC: ${{ inputs.trivy && (steps.langs.outputs.docker == 'true' || steps.langs.outputs.terraform == 'true' || steps.langs.outputs.k8s == 'true') }}
+          SCORECARD: ${{ inputs.scorecard == 'always' || (inputs.scorecard == 'auto' && !github.event.repository.private && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) }}
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/ciwf-bin"; mkdir -p "$bin"; cd "$RUNNER_TEMP"
+          case "$(uname -m)" in
+            x86_64) a=x64 ;;
+            aarch64 | arm64) a=arm64 ;;
+            *) echo "::error::no pinned builds for $(uname -m)"; exit 1 ;;
+          esac
+          fetch() { # url sha256 file
+            curl --proto '=https' --tlsv1.2 -fsSLo "$3" "$1"
+            echo "$2  $3" | sha256sum -c -
+          }
+          if [ "$ACTIONS" = true ]; then
+            if [ $a = x64 ]; then f=actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz; s=$ACTIONLINT_SHA256_X64; else f=actionlint_${ACTIONLINT_VERSION}_linux_arm64.tar.gz; s=$ACTIONLINT_SHA256_ARM64; fi
+            fetch "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$f" "$s" "$f"
+            tar -xzf "$f" -C "$bin" actionlint
+          fi
+          if [ "$IAC" = true ]; then
+            if [ $a = x64 ]; then f=trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz; s=$TRIVY_SHA256_X64; else f=trivy_${TRIVY_VERSION}_Linux-ARM64.tar.gz; s=$TRIVY_SHA256_ARM64; fi
+            fetch "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/$f" "$s" "$f"
+            tar -xzf "$f" -C "$bin" trivy
+          fi
+          if [ "$SCORECARD" = true ]; then
+            if [ $a = x64 ]; then f=scorecard_${SCORECARD_VERSION}_linux_amd64.tar.gz; s=$SCORECARD_SHA256_X64; else f=scorecard_${SCORECARD_VERSION}_linux_arm64.tar.gz; s=$SCORECARD_SHA256_ARM64; fi
+            fetch "https://github.com/ossf/scorecard/releases/download/v${SCORECARD_VERSION}/$f" "$s" "$f"
+            tar -xzf "$f" -C "$bin" scorecard
+          fi
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Scan
+        id: scan
+        env:
+          CIWF_ROOT: ${{ inputs.root }}
+          CIWF_EXCLUDE_PATHS: ${{ inputs.exclude-paths }}
+          CIWF_LANGUAGES_RESOLVED: ${{ steps.langs.outputs.languages }}
+          CIWF_SEVERITY: ${{ inputs.severity }}
+          CIWF_SCORECARD: ${{ inputs.scorecard }}
+          CIWF_TRIVY: ${{ inputs.trivy }}
+          CIWF_ZIZMOR_ONLINE: ${{ inputs.zizmor-online }}
+          CIWF_ENFORCE: ${{ inputs.enforce }}
+          CIWF_SARIF: ${{ inputs.sarif }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_REPO_PRIVATE: ${{ github.event.repository.private }}
+          GH_TOKEN: ${{ inputs.zizmor-online && github.token || '' }}
+          GITHUB_AUTH_TOKEN: ${{ github.token }} # scorecard; rate-limited per repository, not per user
+        run: |
+          export CIWF_SARIF_DIR="$RUNNER_TEMP/ciwf-sarif"
+          PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -m ciwf.security
+
+      - name: Save SARIF
+        if: ${{ !cancelled() && steps.scan.outputs.sarif == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sarif-security
+          path: ${{ runner.temp }}/ciwf-sarif/
+          if-no-files-found: error
+          retention-days: 7

@@ -48,7 +48,7 @@ def parse_name_status(out: str) -> list[str]:
 
 def pr_changes(cwd: str | None = None) -> list[str] | None:
     """Files the PR changes, from the test merge commit's parents; None when HEAD^2 is missing."""
-    probe = subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD^2"], capture_output=True, cwd=cwd)
+    probe = subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD^2"], capture_output=True, cwd=cwd, check=False)
     if probe.returncode != 0:
         return None
     return parse_name_status(gha.git("diff", "-z", "--name-status", "-M", "HEAD^1", "HEAD", cwd=cwd))

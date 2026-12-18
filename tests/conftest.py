@@ -1,3 +1,5 @@
+"""Shared pytest fixtures; `scripts/` is on the path through pyproject's pytest and pyright config."""
+
 import subprocess
 from pathlib import Path
 

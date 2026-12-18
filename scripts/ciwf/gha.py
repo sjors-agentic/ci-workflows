@@ -1,8 +1,10 @@
-"""GitHub Actions I/O shared by the ciwf scripts: annotations, step outputs, the summary and git paths."""
+"""GitHub Actions I/O shared by the ciwf scripts: annotations, step outputs, the summary, git paths and tool runs."""
 
 from __future__ import annotations
 
+import contextlib
 import os
+import re
 import subprocess
 import sys
 
@@ -92,3 +94,21 @@ def run_main(main) -> None:
         annotate("error", str(exc))
         sys.exit(1)
     sys.exit(code or 0)
+
+
+def slug(path: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-") or "root"
+
+
+def run(cmd: list[str], *, cwd: str | None = None, stdout: str | None = None, stderr: str | None = None, env=None) -> int:
+    print(f"::group::{' '.join(cmd)}" + (f" (in {cwd})" if cwd else ""), flush=True)
+    with contextlib.ExitStack() as stack:
+        out = stack.enter_context(open(stdout, "w", encoding="utf-8")) if stdout else None
+        err = stack.enter_context(open(stderr, "w", encoding="utf-8")) if stderr else None
+        try:
+            rc = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=err, env=env, check=False).returncode
+        except FileNotFoundError:
+            rc = 127
+    print("::endgroup::", flush=True)
+    print(f"exit {rc}", flush=True)
+    return rc

@@ -1,3 +1,5 @@
+"""ciwf.ecosystems: the caller `paths:` list, GitHub glob semantics and vendored-tree detection."""
+
 import pytest
 from ciwf import ecosystems
 

@@ -20,6 +20,7 @@ _SHA = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 _DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 _ARG = re.compile(r"^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)(?:=(\S*))?", re.IGNORECASE)
 _FROM = re.compile(r"^\s*FROM\s+(.*)$", re.IGNORECASE)
+EXPRESSION = "$" + "{{"  # split so embed.py can inline this file into a run block
 _VAR = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?::?-([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))")
 
 
@@ -39,7 +40,7 @@ def check_uses(path: str, text: str) -> list[Issue]:
         if not m:
             continue
         ref = m.group("ref").strip("'\"")
-        if ref.startswith("./") or "${{" in ref:
+        if ref.startswith("./") or EXPRESSION in ref:
             continue
         if ref.startswith("docker://"):
             if not _DIGEST.search(ref):
