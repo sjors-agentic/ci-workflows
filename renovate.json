@@ -1,34 +1,84 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "Onboarding config for the Mend Renovate app.",
+    "Not final: ci-workflows v1 is not tagged yet, so this repo has no shared preset to extend. When v1 is tagged, this file switches to the shared preset, github>srobroek/ci-workflows//renovate/default.",
+    "Do not edit it for the v1 work in PR 1 (renovate/default.json, renovate/ci-workflows.json on feat/ci-workflows-v1)."
+  ],
   "extends": [
-    "local>srobroek/ci-workflows//renovate/default"
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "timezone": "Asia/Dubai",
+  "schedule": [
+    "before 6am on Monday"
   ],
   "ignorePaths": [
-    "fixtures/**"
+    "fixtures/**",
+    "**/node_modules/**",
+    "**/vendor/**"
   ],
-  "customManagers": [
-    {
-      "description": "Tool versions in workflow env blocks: `# renovate: datasource=... depName=...` above `X_VERSION: v`.",
-      "customType": "regex",
-      "managerFilePatterns": [
-        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
-      ],
-      "matchStrings": [
-        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)(?: extractVersion=(?<extractVersion>\\S+))?\\n\\s+[A-Z_]+_VERSION: \"?(?<currentValue>[^\"\\s]+)\"?"
-      ]
-    }
+  "dependencyDashboard": {
+    "enabled": true
+  },
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 2,
+  "automergeType": "pr",
+  "platformAutomerge": false,
+  "internalChecksFilter": "strict",
+  "minimumReleaseAge": "3 days",
+  "rangeStrategy": "update-lockfile",
+  "labels": [
+    "dependencies"
   ],
+  "vulnerabilityAlerts": {
+    "labels": [
+      "security"
+    ],
+    "minimumReleaseAge": null
+  },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": [
+      "before 6am on the first day of the month"
+    ],
+    "automerge": true,
+    "minimumReleaseAge": null
+  },
   "packageRules": [
     {
-      "description": "Binaries pinned by a hand-copied sha256: bump them by hand with the new checksums.",
-      "matchPackageNames": [
-        "gitleaks/gitleaks",
-        "rhysd/actionlint",
-        "aquasecurity/trivy",
-        "ossf/scorecard",
-        "golangci/golangci-lint"
+      "description": "GitHub Actions minor, patch, digest and pin updates in one PR",
+      "matchManagers": [
+        "github-actions"
       ],
-      "enabled": false
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest",
+        "pin",
+        "pinDigest"
+      ],
+      "groupName": "github actions"
+    },
+    {
+      "description": "Automerge digest and pin updates once CI passes",
+      "matchUpdateTypes": [
+        "digest",
+        "pin",
+        "pinDigest"
+      ],
+      "automerge": true
+    },
+    {
+      "description": "Major updates wait for approval on the Dependency Dashboard, then open their own PR and carry a label",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "labels": [
+        "dependencies",
+        "major"
+      ],
+      "dependencyDashboardApproval": true
     }
   ]
 }
