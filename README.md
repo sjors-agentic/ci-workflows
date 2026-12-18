@@ -20,10 +20,8 @@ against intentionally broken fixtures first (`self-test.yml`).
 | `select-runner.yml` | pool runner, or a hosted or Blacksmith fallback | any | none | `app-private-key` (optional) | [doc](docs/select-runner.md) |
 | `pr-title.yml` | Conventional Commits title check | pull_request, merge_group | none | none | [doc](docs/pr-title.md) |
 | `release-please.yml` | release PR and releases | push | none (`app`) or `contents, pull-requests: write` | `app-private-key` (`app`) | [doc](docs/release-please.md) |
-| `release-plz.yml` | Rust release PR and crates.io publish | push | `contents: read, id-token: write` | `app-private-key` | [doc](docs/release-plz.md) |
 | `pages-deploy.yml` | deploy a Pages artifact in the same repository | push | `pages: write, id-token: write` | none | [doc](docs/pages-deploy.md) |
 | `docs-publish.yml` | build a site and push it to another repository | push, pull_request (build only) | `contents: read` | `deploy-key` or `app-private-key` | [doc](docs/docs-publish.md) |
-| `openwiki.yml` | regenerate OpenWiki pages and open a PR | caller's choice | `contents, pull-requests: write` (+ `id-token: write` for Bedrock) | `llm-api-key`, `langsmith-api-key`, `app-private-key` | [doc](docs/openwiki.md) |
 
 Never pass `secrets: inherit`. Name each secret.
 

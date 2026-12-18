@@ -73,7 +73,7 @@ EXPECT: dict[str, dict[str, dict]] = {
     "runner": {"runner": {"runs-on": '"ubuntu-latest"', "self-hosted": "false"}},
     "pr-title": {"pr-title-accepted": {"verdict": "pass"}, "pr-title-rejected": {"verdict": "fail"}},
     "docs": {"docs": {"published": ""}},
-    "smoke": {"smoke-release-please": {}, "smoke-release-plz": {}, "smoke-pages-deploy": {}, "smoke-openwiki": {}},
+    "smoke": {"smoke-release-please": {}, "smoke-pages-deploy": {}},
 }
 
 

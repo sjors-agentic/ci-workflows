@@ -396,26 +396,10 @@ jobs:
       app-client-id: Iv-self-test
       dry-run: true
 
-  smoke-release-plz:
-    uses: ./.github/workflows/release-plz.yml # zizmor: ignore[self-repository]
-    permissions: {contents: read, id-token: write}
-    with:
-      app-client-id: Iv-self-test
-      environment: ''
-      dry-run: true
-
   smoke-pages-deploy:
     uses: ./.github/workflows/pages-deploy.yml # zizmor: ignore[self-repository]
     permissions: {pages: write, id-token: write}
     with:
-      dry-run: true
-
-  smoke-openwiki:
-    uses: ./.github/workflows/openwiki.yml # zizmor: ignore[self-repository]
-    permissions: {contents: write, pull-requests: write}
-    with:
-      provider: openai
-      model-id: self-test
       dry-run: true
 
   codeql:
@@ -571,7 +555,7 @@ jobs:
         run: python3 scripts/selftest_assert.py docs
 
   assert-smoke:
-    needs: [smoke-release-please, smoke-release-plz, smoke-pages-deploy, smoke-openwiki]
+    needs: [smoke-release-please, smoke-pages-deploy]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
