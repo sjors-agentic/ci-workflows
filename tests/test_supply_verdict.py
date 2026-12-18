@@ -219,6 +219,25 @@ def test_dependency_review_reads_advisories_nested_under_each_change(tmp_path):
     assert (r["status"], r["count"], r["ids"]) == ("ran", 2, ["GHSA-aaaa", "GHSA-bbbb"])
 
 
+def test_dependency_review_skips_excluded_manifests_and_scoped_waivers(tmp_path):
+    def change(manifest, *ghsas):
+        return {"manifest": manifest, "vulnerabilities": [{"advisory_ghsa_id": g} for g in ghsas]}
+
+    dr = {
+        "outcome": "failure",
+        "vulns": json.dumps(
+            [
+                change("fixtures/ts/package-lock.json", "GHSA-fix"),
+                change("contracts/package-lock.json", "GHSA-waived", "GHSA-kept"),
+                change("app/package-lock.json", "GHSA-waived"),
+            ]
+        ),
+    }
+    plan = base_plan(excludes=["fixtures/**"], waivers=[{"id": "GHSA-waived", "scope": "contracts"}])
+    r = sv.evaluate(selected(plan, "dependency-review"), {}, str(tmp_path), dr)["dependency-review"]
+    assert (r["count"], r["ids"], r["waived"]) == (2, ["GHSA-kept", "GHSA-waived"], 1)
+
+
 def res(status="ran", count=0, report_only=False):
     return {"status": status, "count": count, "report_only": report_only}
 
@@ -280,7 +299,7 @@ def test_enforce_false_reports_without_failing(tmp_path, monkeypatch):
 
 
 def test_osv_sarif_drops_results_under_exclude_paths(tmp_path):
-    from ciwf import supply_run
+    from ciwf import results
 
     def result(uri):
         return {"ruleId": "X", "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}]}
@@ -302,6 +321,6 @@ def test_osv_sarif_drops_results_under_exclude_paths(tmp_path):
             }
         )
     )
-    assert supply_run.drop_excluded_results(str(sarif), ["fixtures/**"], str(tmp_path)) == 2
+    assert results.drop_excluded_results(str(sarif), ["fixtures/**"], str(tmp_path)) == 2
     [kept] = json.loads(sarif.read_text())["runs"][0]["results"]
     assert kept["locations"][0]["physicalLocation"]["artifactLocation"]["uri"].endswith("/app/package-lock.json")

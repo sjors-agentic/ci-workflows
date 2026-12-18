@@ -1,7 +1,7 @@
 import pytest
 from ciwf import pins, pr_title, runner
+from ciwf.cargo import cargo_workspaces
 from ciwf.gha import CiwfError
-from ciwf.supply_run import cargo_workspaces
 
 SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1"
 DIGEST = "sha256:" + "a" * 64
@@ -49,8 +49,11 @@ def test_uses_pins_check_composite_action_steps():
   steps:
     - uses: actions/checkout@v4
     - uses: actions/setup-go@{SHA}
+    - {{name: cache, uses: actions/cache@v4, with: {{path: x}}}}
+    - {{"uses": "actions/setup-node@{SHA}"}}
 """
-    assert [i.line for i in pins.check_uses("action.yml", action)] == [4]
+    issues = pins.check_uses("action.yml", action)
+    assert [(i.line, i.ref) for i in issues] == [(4, "actions/checkout@v4"), (6, "actions/cache@v4")]
 
 
 @pytest.mark.parametrize(

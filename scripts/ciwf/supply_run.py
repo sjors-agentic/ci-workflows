@@ -11,69 +11,23 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import subprocess
 import sys
-from collections.abc import Callable
 
-from ciwf import gha, languages
+from ciwf import gha
+from ciwf.cargo import cargo_metadata, cargo_workspaces
 from ciwf.gha import CiwfError, run, slug
-from ciwf.results import read_zizmor_sarif
+from ciwf.results import drop_excluded_results, read_zizmor_sarif
+
+CARGO_DENY_FINDINGS_MASK = 15
 
 
-def cargo_workspaces(manifests: list[str], metadata: Callable[[str], dict], cwd: str) -> list[dict]:
-    """Cargo.toml paths -> one entry per workspace root, found with `cargo metadata --no-deps`, not by
-    directory ancestry: an independent nested project is its own workspace (review P2)."""
-    seen: dict[str, dict] = {}
-    for manifest in manifests:
-        try:
-            ws_root = metadata(manifest)["workspace_root"]
-        except (KeyError, ValueError, subprocess.CalledProcessError) as exc:
-            seen.setdefault(
-                manifest, {"target": os.path.dirname(manifest) or ".", "error": f"cargo metadata failed for {manifest}: {exc}"}
-            )
-            continue
-        rel = os.path.relpath(ws_root, cwd).replace(os.sep, "/")
-        seen.setdefault(rel, {"target": rel, "locked": os.path.isfile(os.path.join(ws_root, "Cargo.lock"))})
-    return list(seen.values())
-
-
-def cargo_metadata(manifest: str) -> dict:
-    out = subprocess.run(
-        ["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", manifest],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    return json.loads(out)
-
-
-def _repo_path(uri: str, cwd: str) -> str:
-    path = uri.removeprefix("file://")
-    return os.path.relpath(path, cwd) if os.path.isabs(path) else os.path.normpath(path)
-
-
-def drop_excluded_results(sarif_path: str, excludes: list[str], cwd: str) -> int:
-    """Remove SARIF results whose every location is under exclude-paths; return how many went."""
-    if not excludes:
-        return 0
-    with open(sarif_path, encoding="utf-8") as f:
-        data = json.load(f)
-    dropped = 0
-    for run_ in data.get("runs") or []:
-        kept = []
-        for r in run_.get("results") or []:
-            uris = [
-                loc.get("physicalLocation", {}).get("artifactLocation", {}).get("uri", "") for loc in r.get("locations") or []
-            ]
-            paths = [_repo_path(u, cwd) for u in uris if u]
-            if paths and all(languages.is_excluded(p, excludes) for p in paths):
-                dropped += 1
-            else:
-                kept.append(r)
-        run_["results"] = kept
-    with open(sarif_path, "w", encoding="utf-8") as f:
-        json.dump(data, f)
-    return dropped
+def valid_sarif(path: str) -> bool:
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return False
+    return isinstance(data, dict) and data.get("version") == "2.1.0" and isinstance(data.get("runs"), list)
 
 
 class Runner:
@@ -132,8 +86,12 @@ class Runner:
             rc = run(args + ["--format", "json", "check", *checks], stderr=out)
             records.append({"target": target, "rc": rc, "out": out, "locked": ws["locked"], "checks": checks or ["all"]})
             sarif = self.sarif("cargo-deny", target)
-            if sarif and rc in (0, 1):
+            # cargo-deny's exit code is a bitmask of the check classes with findings (advisories 1,
+            # bans 2, licenses 4, sources 8), so any value up to 15 is a completed run.
+            if sarif and 0 <= rc <= CARGO_DENY_FINDINGS_MASK:
                 run(args + ["--format", "sarif", "check", *checks], stdout=sarif, stderr=os.devnull)
+                if not valid_sarif(sarif):
+                    os.remove(sarif)
         return records
 
     def pip_audit(self) -> list[dict]:
@@ -164,9 +122,10 @@ class Runner:
 
     def govulncheck(self) -> list[dict]:
         records = []
-        for d in self.plan["auditors"]["govulncheck"]["targets"]:
+        # The index keeps reports apart when two targets share a slug (svc/api and svc-api).
+        for n, d in enumerate(self.plan["auditors"]["govulncheck"]["targets"]):
             for goos in self.plan["goos"]:
-                out = self.path("govulncheck", f"{slug(d)}-{goos}.json")
+                out = self.path("govulncheck", f"{n}-{slug(d)}-{goos}.json")
                 rc = run(["govulncheck", "-format", "json", "./..."], cwd=d, stdout=out, env={**os.environ, "GOOS": goos})
                 records.append({"target": d, "goos": goos, "rc": rc, "out": out})
         return records
@@ -180,8 +139,8 @@ class Runner:
                 }
             ]
         records = []
-        for lock in self.plan["auditors"]["bundler-audit"]["targets"]:
-            out = self.path("bundler-audit", f"{slug(lock)}.json")
+        for n, lock in enumerate(self.plan["auditors"]["bundler-audit"]["targets"]):
+            out = self.path("bundler-audit", f"{n}-{slug(lock)}.json")
             d = os.path.dirname(lock) or "."
             rc = run(
                 ["bundle-audit", "check", "--format", "json", "--gemfile-lock", os.path.basename(lock), "."], cwd=d, stdout=out

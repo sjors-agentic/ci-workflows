@@ -126,7 +126,7 @@ def evaluate(plan: dict, records: dict[str, list[dict] | None], cwd: str, dep_re
         if not sel["run"]:
             continue
         if name == "dependency-review":
-            _dependency_review(result, dep_review)
+            _dependency_review(result, dep_review, plan)
             continue
         recs = records.get(name)
         if recs is None:
@@ -144,22 +144,34 @@ def evaluate(plan: dict, records: dict[str, list[dict] | None], cwd: str, dep_re
     return results
 
 
-def _dependency_review(result: dict, dr: dict) -> None:
+def _dependency_review(result: dict, dr: dict, plan: dict) -> None:
     try:
         vulns = json.loads(dr.get("vulns") or "[]")
     except json.JSONDecodeError:
         vulns = []
     changes = vulns if isinstance(vulns, list) else []
     # `vulnerable-changes` lists changed packages, each with its advisories under `vulnerabilities`.
+    # A change in an excluded manifest, or an advisory a subtree waiver covers, does not count.
     advisories: list[dict] = []
+    waived = 0
     for c in changes:
         if not isinstance(c, dict):
             continue
+        manifest = str(c.get("manifest") or "")
+        if manifest and languages.is_excluded(manifest, plan["excludes"]):
+            continue
         nested = c.get("vulnerabilities")
-        advisories += [a for a in (nested if isinstance(nested, list) else [c]) if isinstance(a, dict)]
+        for a in nested if isinstance(nested, list) else [c]:
+            if not isinstance(a, dict):
+                continue
+            ghsa = a.get("advisory_ghsa_id", "")
+            if any(w["id"] == ghsa and waiver_applies(w, manifest) for w in plan["waivers"]):
+                waived += 1
+                continue
+            advisories.append(a)
     ids = sorted({a.get("advisory_ghsa_id", "") for a in advisories} - {""})
     if dr.get("outcome") == "success" or changes:
-        result.update(status="ran", count=len(advisories), ids=ids)
+        result.update(status="ran", count=len(advisories), ids=ids, waived=waived)
     else:
         result.update(
             status="error",
