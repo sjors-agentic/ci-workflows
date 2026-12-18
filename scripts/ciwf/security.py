@@ -21,7 +21,7 @@ import shutil
 
 from ciwf import ecosystems, gha, languages, pins
 from ciwf.gha import CiwfError, run, slug
-from ciwf.results import verdict
+from ciwf.results import drop_excluded_results, verdict
 
 CHECKS = ("actionlint", "pins", "trivy", "checkov", "scorecard")
 USED_LANGUAGES = ("actions", "docker", "terraform", "k8s")
@@ -195,8 +195,8 @@ class Security:
         # --skip-download: no Prisma Cloud calls; findings carry no severity, so any failed check counts.
         base = ["checkov", "-d", self.cfg["root"], "--framework", ",".join(frameworks), "--quiet", "--compact",
                 "--skip-download"]  # fmt: skip
-        for g in self.cfg["excludes"]:
-            base += ["--skip-path", g]
+        # checkov's --skip-path takes regexes, not the repository-relative globs of exclude-paths, so
+        # excluded files are dropped from the findings and the SARIF afterwards instead.
         out = os.path.join(self.out, "checkov.json")
         rc = run(base + ["-o", "json"], stdout=out)
         if rc not in (0, 1):
@@ -207,6 +207,8 @@ class Security:
             return result("error", reason=f"unreadable checkov output: {exc}")
         if rc == 1 and not hits:
             return result("error", reason="checkov exited 1 but reported no failed checks")
+        root, excludes = self.cfg["root"], self.cfg["excludes"]
+        hits = [h for h in hits if not languages.is_excluded(gha.from_root(h[0], root), excludes)]
         for file, line, check in hits:
             gha.annotate("error", f"checkov {check}", file=gha.from_root(file, self.cfg["root"]), line=line or None)
         sarif = self.sarif("checkov")
@@ -216,6 +218,7 @@ class Security:
             produced = os.path.join(sarif_dir, "results_sarif.sarif")
             if os.path.isfile(produced):
                 shutil.copyfile(produced, sarif)
+                drop_excluded_results(sarif, excludes, os.getcwd(), base=root)
         return result("ran", len(hits), [c for _, _, c in hits])
 
     def scorecard(self) -> dict:

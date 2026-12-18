@@ -135,3 +135,24 @@ def test_parse_trivy_keeps_only_failures(tmp_path):
         )
     )
     assert security.parse_trivy(str(p)) == [("Dockerfile", "DS-0002")]
+
+
+def test_checkov_drops_findings_under_exclude_paths(scanner, monkeypatch):
+    report = {
+        "check_type": "terraform",
+        "results": {
+            "failed_checks": [
+                {"check_id": "CKV_AWS_24", "file_path": "/fixtures/open/main.tf", "file_line_range": [1, 9]},
+                {"check_id": "CKV_AWS_24", "file_path": "/infra/main.tf", "file_line_range": [3, 9]},
+            ]
+        },
+    }
+
+    def fake_run(cmd, **kw):
+        with open(kw["stdout"], "w") as f:
+            json.dump(report, f)
+        return 1
+
+    monkeypatch.setattr(security, "run", fake_run)
+    r = scanner(excludes=["fixtures/**"]).checkov()
+    assert (r["status"], r["count"]) == ("ran", 1)

@@ -17,6 +17,8 @@ from ciwf import ecosystems, gha, languages
 
 # A `uses` key, bare or quoted, as a mapping key or the first key of a sequence item.
 _USES = re.compile(r"""^\s*(?:-\s+)?(?P<q>["']?)uses(?P=q)\s*:\s*(?P<ref>[^\s#]+)""")
+# A `uses` key inside a flow mapping: `- {uses: actions/checkout@v4, with: {...}}`.
+_FLOW_USES = re.compile(r"""[{,]\s*(?P<q>["']?)uses(?P=q)\s*:\s*(?P<ref>[^\s,}#]+)""")
 # A key (or sequence item) whose value starts a block scalar: `run: |`, `- >-`, `script: |2`.
 _BLOCK = re.compile(r"""^(?P<indent>\s*)(?:-\s+)*(?:(?:["'][^"']*["']|[^\s#'"][^:#]*?)\s*:\s*)?[|>][-+0-9]*\s*(?:#.*)?$""")
 _SHA = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
@@ -59,18 +61,24 @@ def _outside_block_scalars(text: str):
 def check_uses(path: str, text: str) -> list[Issue]:
     issues = []
     for no, line in _outside_block_scalars(text):
-        m = _USES.match(line)
-        if not m:
-            continue
-        ref = m.group("ref").strip("'\"")
-        if ref.startswith("./") or EXPRESSION in ref:
-            continue
-        if ref.startswith("docker://"):
-            if not _DIGEST.search(ref):
-                issues.append(Issue(path, no, ref, "unpinned", f"{ref} is not pinned by digest (docker://image@sha256:...)"))
-        elif not _SHA.match(ref):
-            issues.append(Issue(path, no, ref, "unpinned", f"{ref} is not pinned to a full 40-character commit SHA"))
+        block = _USES.match(line)
+        for m in [block] if block else _FLOW_USES.finditer(line):
+            issue = _check_ref(path, no, m.group("ref").strip("'\""))
+            if issue:
+                issues.append(issue)
     return issues
+
+
+def _check_ref(path: str, no: int, ref: str) -> Issue | None:
+    if ref.startswith("./") or EXPRESSION in ref:
+        return None
+    if ref.startswith("docker://"):
+        if _DIGEST.search(ref):
+            return None
+        return Issue(path, no, ref, "unpinned", f"{ref} is not pinned by digest (docker://image@sha256:...)")
+    if _SHA.match(ref):
+        return None
+    return Issue(path, no, ref, "unpinned", f"{ref} is not pinned to a full 40-character commit SHA")
 
 
 def _substitute(image: str, args: dict[str, str | None]) -> str | None:
