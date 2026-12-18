@@ -287,4 +287,4 @@ jobs:
           CIWF_ALLOW_BREAKING: ${{ inputs.allow-breaking }}
           CIWF_MAX_LENGTH: ${{ inputs.max-length }}
           CIWF_ENFORCE: ${{ inputs.enforce }}
-        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -m ciwf.pr_title
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.pr_title

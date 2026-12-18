@@ -24,6 +24,35 @@ def test_uses_pins(line, flagged):
     assert bool(pins.check_uses("w.yml", line)) is flagged
 
 
+def test_uses_pins_read_quoted_keys_and_skip_shell_text():
+    workflow = f"""jobs:
+  a:
+    steps:
+      - "uses": actions/checkout@v4
+      - name: script
+        run: |
+          echo "uses: actions/checkout@v4"
+          uses: not/an-action@main
+
+      - uses: actions/setup-node@{SHA}
+      - run: >-
+          uses: still/shell@v1
+      - 'uses': actions/cache@v4
+"""
+    issues = pins.check_uses("w.yml", workflow)
+    assert [(i.line, i.ref) for i in issues] == [(4, "actions/checkout@v4"), (13, "actions/cache@v4")]
+
+
+def test_uses_pins_check_composite_action_steps():
+    action = f"""runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-go@{SHA}
+"""
+    assert [i.line for i in pins.check_uses("action.yml", action)] == [4]
+
+
 @pytest.mark.parametrize(
     ("dockerfile", "statuses"),
     [

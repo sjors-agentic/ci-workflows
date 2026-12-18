@@ -9,7 +9,7 @@ files it reads, and each has its own input switch:
 | SHA-pin check | `actions` or `docker` resolves | `pins` | any unpinned or unverified reference |
 | `trivy config` 0.77.0, embedded checks | `docker` or `k8s` resolves | `trivy` | a misconfiguration at or above `severity` |
 | checkov 3.4.14 | `terraform` resolves | `checkov` | any failed check |
-| OpenSSF Scorecard CLI 5.7.0 | a public repository on `schedule` or `workflow_dispatch` | `scorecard` (`auto`, `always`, `off`) | never: report-only |
+| OpenSSF Scorecard CLI 5.7.0 | a public repository on `schedule` or `workflow_dispatch` | `scorecard` | never: report-only |
 
 - **Pin check:** every `uses:` must name a full commit SHA (or `docker://...@sha256:`). Every
   Dockerfile `FROM` must end in `@sha256:`, after stage names and `scratch` are set aside. A base
@@ -82,9 +82,9 @@ the `sarif-security` artifact for [sarif-upload.yml](sarif-upload.md).
 | `languages` | string | `auto` | auto, or a JSON array to force ("docker"), exclude ("!k8s") or detect ("auto"). Names: actions, docker, terraform, k8s. Others are ignored with a notice. |
 | `root` | string | `.` | Directory to check, relative to the repository root. |
 | `exclude-paths` | string | `""` | Newline-separated fnmatch globs (repository-relative) that no check reads. |
-| `actionlint` | boolean | `true` | Run actionlint on workflow and action files. |
+| `actionlint` | boolean | `true` | Run actionlint on workflow files. The pin check covers action.yml files. |
 | `pins` | boolean | `true` | Run the SHA-pin check on `uses:` and `FROM` references. |
-| `scorecard` | string | `auto` | auto: public repositories on schedule or workflow_dispatch. always: every call. off: never. Always report-only. |
+| `scorecard` | boolean | `true` | Run the OpenSSF Scorecard CLI, report-only. It runs only for a public repository on schedule or workflow_dispatch. |
 | `trivy` | boolean | `true` | Run trivy config on Dockerfiles, Kubernetes manifests and Helm charts. |
 | `checkov` | boolean | `true` | Run checkov on Terraform. |
 | `enforce` | boolean | `true` | false reports the verdict but never fails the job. |

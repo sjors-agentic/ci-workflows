@@ -10,7 +10,7 @@ def cfg(tmp_path, **over) -> dict:
         "languages": ["actions", "docker", "terraform", "k8s"],
         "excludes": [],
         "severity": "high",
-        "scorecard": "off",
+        "scorecard": False,
         "actionlint": True,
         "pins": True,
         "trivy": True,
@@ -47,17 +47,10 @@ def scanner(tmp_path, monkeypatch):
         ("trivy", {"languages": ["actions", "terraform"]}, "docker and k8s not selected"),
         ("checkov", {"checkov": False}, "checkov: false"),
         ("checkov", {"languages": ["actions", "docker", "k8s"]}, "terraform not selected"),
-        ("scorecard", {"scorecard": "off"}, "scorecard: off"),
-        (
-            "scorecard",
-            {"scorecard": "auto", "event": "schedule", "public": False},
-            "auto: public repositories on schedule or workflow_dispatch only",
-        ),
-        (
-            "scorecard",
-            {"scorecard": "auto", "event": "pull_request"},
-            "auto: public repositories on schedule or workflow_dispatch only",
-        ),
+        ("scorecard", {"scorecard": False, "event": "schedule"}, "scorecard: false"),
+        ("scorecard", {"scorecard": True, "event": "schedule", "public": False}, "scorecard runs on public repositories only"),
+        ("scorecard", {"scorecard": True, "event": "pull_request"}, "scorecard runs on schedule and workflow_dispatch only"),
+        ("scorecard", {"scorecard": True, "event": "push"}, "scorecard runs on schedule and workflow_dispatch only"),
     ],
 )
 def test_each_check_is_gated_by_its_switch_and_its_files(scanner, check, over, reason):
@@ -67,6 +60,47 @@ def test_each_check_is_gated_by_its_switch_and_its_files(scanner, check, over, r
 
 def test_actionlint_with_no_workflows_is_empty(scanner):
     assert scanner().actionlint()["status"] == "empty"
+
+
+def test_actionlint_reads_workflows_but_not_action_metadata(tmp_path, monkeypatch):
+    files = [".github/workflows/ci.yml", "actions/setup/action.yml", "action.yaml", "sub/.github/workflows/x.yaml"]
+    monkeypatch.setattr(languages, "list_files", lambda root, excludes: files)
+    sec = security.Security(cfg(tmp_path), str(tmp_path / "out"))
+    assert sec.workflows == [".github/workflows/ci.yml", "sub/.github/workflows/x.yaml"]
+
+
+def test_actionlint_sarif_is_valid_sarif_with_one_result_per_error():
+    errors = [{"kind": "expression", "message": "bad", "filepath": "w.yml", "line": 3, "column": 7}]
+    sarif = security.actionlint_sarif(errors)
+    assert sarif["version"] == "2.1.0"
+    [run] = sarif["runs"]
+    assert run["tool"]["driver"]["name"] == "actionlint"
+    [res] = run["results"]
+    assert res["ruleId"] == "expression"
+    assert res["locations"][0]["physicalLocation"]["region"] == {"startLine": 3, "startColumn": 7}
+    assert security.actionlint_sarif([])["runs"][0]["results"] == []
+
+
+def test_checkov_failure_exit_without_a_report_is_an_error(scanner, monkeypatch):
+    monkeypatch.setattr(security, "run", lambda cmd, **kw: (open(kw["stdout"], "w").close(), 1)[1])
+    r = scanner().checkov()
+    assert (r["status"], r["reason"]) == ("error", "checkov exited 1 but reported no failed checks")
+
+
+def test_scorecard_token_reaches_only_the_scorecard_process(scanner, monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["env"] = kw.get("env")
+        with open(kw["stdout"], "w") as f:
+            json.dump({"score": 7.5, "checks": [{"name": "Pinned-Dependencies", "score": 3}]}, f)
+        return 0
+
+    monkeypatch.setattr(security, "run", fake_run)
+    sec = scanner(scorecard=True, event="schedule", scorecard_token="tok")
+    r = sec.scorecard()
+    assert (r["status"], r["ids"], r["report_only"]) == ("ran", ["Pinned-Dependencies"], True)
+    assert seen["env"]["GITHUB_AUTH_TOKEN"] == "tok"
 
 
 @pytest.mark.parametrize("wrap", [lambda r: r, lambda r: [r, {"check_type": "kubernetes", "results": {"failed_checks": []}}]])

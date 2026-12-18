@@ -15,7 +15,10 @@ from dataclasses import asdict, dataclass
 
 from ciwf import ecosystems, gha, languages
 
-_USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<ref>[^\s#]+)")
+# A `uses` key, bare or quoted, as a mapping key or the first key of a sequence item.
+_USES = re.compile(r"""^\s*(?:-\s+)?(?P<q>["']?)uses(?P=q)\s*:\s*(?P<ref>[^\s#]+)""")
+# A key (or sequence item) whose value starts a block scalar: `run: |`, `- >-`, `script: |2`.
+_BLOCK = re.compile(r"""^(?P<indent>\s*)(?:-\s+)*(?:(?:["'][^"']*["']|[^\s#'"][^:#]*?)\s*:\s*)?[|>][-+0-9]*\s*(?:#.*)?$""")
 _SHA = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 _DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 _ARG = re.compile(r"^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)(?:=(\S*))?", re.IGNORECASE)
@@ -33,9 +36,29 @@ class Issue:
     message: str
 
 
+def _outside_block_scalars(text: str):
+    """Yield (line number, line) for lines outside YAML block scalars (`run: |` bodies).
+
+    The standard library has no YAML parser, so this tracks indentation: a block scalar's body is
+    every following line indented deeper than the line that opened it (blank lines included).
+    """
+    block_indent = None
+    for no, line in enumerate(text.splitlines(), 1):
+        indent = len(line) - len(line.lstrip())
+        if block_indent is not None:
+            if not line.strip() or indent > block_indent:
+                continue
+            block_indent = None
+        m = _BLOCK.match(line)
+        if m:
+            block_indent = len(m.group("indent"))
+            continue
+        yield no, line
+
+
 def check_uses(path: str, text: str) -> list[Issue]:
     issues = []
-    for no, line in enumerate(text.splitlines(), 1):
+    for no, line in _outside_block_scalars(text):
         m = _USES.match(line)
         if not m:
             continue

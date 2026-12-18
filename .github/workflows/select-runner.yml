@@ -281,7 +281,7 @@ jobs:
           CIWF_BLACKSMITH: ${{ inputs.blacksmith }}
           CIWF_OWNER_TYPE: ${{ github.event.repository.owner.type }}
           CIWF_RUN_NUMBER: ${{ github.run_number }}
-        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -m ciwf.runner
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.runner
 
       - name: Check for the App key
         id: key

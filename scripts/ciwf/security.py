@@ -3,7 +3,7 @@
 Each check runs only when the files it reads were detected (through `languages`) and its input
 switch is on. It reports ran | empty | skipped | error with a count, like supply-chain.
 
-- actionlint: workflow and action files (`actions`);
+- actionlint: workflow files under .github/workflows (`actions`);
 - pins: `uses:` and `FROM` references (`actions`, `docker`);
 - trivy config: Dockerfiles and Kubernetes manifests and Helm charts (`docker`, `k8s`);
 - checkov: Terraform (`terraform`);
@@ -27,6 +27,7 @@ CHECKS = ("actionlint", "pins", "trivy", "checkov", "scorecard")
 USED_LANGUAGES = ("actions", "docker", "terraform", "k8s")
 TRIVY_SCANNERS = {"docker": ["dockerfile"], "k8s": ["kubernetes", "helm"]}
 CHECKOV_FRAMEWORKS = {"terraform": "terraform"}
+WORKFLOW_FILES = ("**/.github/workflows/*.yml", "**/.github/workflows/*.yaml")
 TRIVY_SEVERITIES = {
     "low": "LOW,MEDIUM,HIGH,CRITICAL",
     "moderate": "MEDIUM,HIGH,CRITICAL",
@@ -34,6 +35,7 @@ TRIVY_SEVERITIES = {
     "critical": "CRITICAL",
 }
 SCORECARD_LOW = 5  # checks scoring below this are listed
+SCORECARD_EVENTS = ("schedule", "workflow_dispatch")
 
 
 def result(status="skipped", count=0, ids=(), reason="", report_only=False) -> dict:
@@ -44,6 +46,36 @@ def parse_actionlint(path: str) -> list[dict]:
     with open(path, encoding="utf-8") as f:
         text = f.read().strip()
     return json.loads(text) if text else []
+
+
+def actionlint_sarif(errors: list[dict]) -> dict:
+    """SARIF 2.1.0 from actionlint's JSON output (actionlint has no SARIF formatter)."""
+    results = [
+        {
+            "ruleId": e.get("kind") or "actionlint",
+            "level": "error",
+            "message": {"text": e.get("message", "")},
+            "locations": [
+                {
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": e.get("filepath", "")},
+                        "region": {
+                            "startLine": max(int(e.get("line") or 1), 1),
+                            "startColumn": max(int(e.get("column") or 1), 1),
+                        },
+                    }
+                }
+            ],
+        }
+        for e in errors
+    ]
+    rules = [{"id": r} for r in sorted({res["ruleId"] for res in results})]
+    driver = {"name": "actionlint", "informationUri": "https://github.com/rhysd/actionlint", "rules": rules}
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{"tool": {"driver": driver}, "results": results}],
+    }
 
 
 def parse_trivy(path: str) -> list[tuple[str, str]]:
@@ -89,7 +121,8 @@ class Security:
         if cfg["sarif"]:
             os.makedirs(cfg["sarif_dir"], exist_ok=True)
         files = languages.list_files(cfg["root"], cfg["excludes"])
-        self.workflows = [gha.from_root(f, cfg["root"]) for f in files if ecosystems.matches_any(ecosystems.DETECT["actions"], f)]
+        # actionlint reads workflow files only; action metadata (action.yml) is checked by the pin scan.
+        self.workflows = [gha.from_root(f, cfg["root"]) for f in files if ecosystems.matches_any(WORKFLOW_FILES, f)]
 
     def sarif(self, tool: str) -> str | None:
         return os.path.join(self.cfg["sarif_dir"], f"{tool}-{slug(self.cfg['root'])}.sarif") if self.cfg["sarif"] else None
@@ -100,7 +133,7 @@ class Security:
         if "actions" not in self.cfg["languages"]:
             return result(reason="actions not selected")
         if not self.workflows:
-            return result("empty", reason="no workflow or action files")
+            return result("empty", reason="no workflow files")
         out = os.path.join(self.out, "actionlint.json")
         rc = run(["actionlint", "-format", "{{json .}}", *self.workflows], stdout=out)
         if rc not in (0, 1):
@@ -113,7 +146,8 @@ class Security:
             gha.annotate("error", f"actionlint [{e.get('kind')}]: {e.get('message')}", file=e.get("filepath"), line=e.get("line"))
         sarif = self.sarif("actionlint")
         if sarif:
-            run(["actionlint", "-format", "{{sarif .}}", *self.workflows], stdout=sarif)
+            with open(sarif, "w", encoding="utf-8") as f:
+                json.dump(actionlint_sarif(errors), f)
         return result("ran", len(errors), [e.get("kind", "actionlint") for e in errors])
 
     def pins(self) -> dict:
@@ -171,6 +205,8 @@ class Security:
             hits = parse_checkov(out)
         except (OSError, ValueError, TypeError) as exc:
             return result("error", reason=f"unreadable checkov output: {exc}")
+        if rc == 1 and not hits:
+            return result("error", reason="checkov exited 1 but reported no failed checks")
         for file, line, check in hits:
             gha.annotate("error", f"checkov {check}", file=gha.from_root(file, self.cfg["root"]), line=line or None)
         sarif = self.sarif("checkov")
@@ -183,13 +219,20 @@ class Security:
         return result("ran", len(hits), [c for _, _, c in hits])
 
     def scorecard(self) -> dict:
-        mode, event = self.cfg["scorecard"], self.cfg["event"]
-        if mode == "off":
-            return result(reason="scorecard: off", report_only=True)
-        if mode == "auto" and not (self.cfg["public"] and event in ("schedule", "workflow_dispatch")):
-            return result(reason="auto: public repositories on schedule or workflow_dispatch only", report_only=True)
+        if not self.cfg["scorecard"]:
+            return result(reason="scorecard: false", report_only=True)
+        if not self.cfg["public"]:
+            return result(reason="scorecard runs on public repositories only", report_only=True)
+        if self.cfg["event"] not in SCORECARD_EVENTS:
+            return result(reason="scorecard runs on schedule and workflow_dispatch only", report_only=True)
+        token = self.cfg.get("scorecard_token", "")
+        if not token:
+            return result("error", reason="no token for scorecard", report_only=True)
         out = os.path.join(self.out, "scorecard.json")
-        rc = run(["scorecard", f"--repo=github.com/{self.cfg['repository']}", "--format=json", "--show-details"], stdout=out)
+        # Only this process gets the token; the other checks read repository files without it.
+        env = {**os.environ, "GITHUB_AUTH_TOKEN": token}
+        cmd = ["scorecard", f"--repo=github.com/{self.cfg['repository']}", "--format=json", "--show-details"]
+        rc = run(cmd, stdout=out, env=env)
         if rc != 0:
             return result("error", reason=f"scorecard exited {rc}", report_only=True)
         try:
@@ -203,16 +246,13 @@ def config_from_env() -> dict:
     severity = gha.env("CIWF_SEVERITY", "high")
     if severity not in TRIVY_SEVERITIES:
         raise CiwfError(f"severity must be one of {', '.join(TRIVY_SEVERITIES)}, not '{severity}'")
-    scorecard = gha.env("CIWF_SCORECARD", "auto")
-    if scorecard not in ("auto", "always", "off"):
-        raise CiwfError(f"scorecard must be auto, always or off, not '{scorecard}'")
     event = gha.env("CIWF_EVENT")
     return {
         "root": gha.normalize_root(gha.env("CIWF_ROOT", ".")),
         "languages": json.loads(gha.env("CIWF_LANGUAGES_RESOLVED", "[]")),
         "excludes": languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")),
         "severity": severity,
-        "scorecard": scorecard,
+        "scorecard": gha.env_bool("CIWF_SCORECARD", True),
         "actionlint": gha.env_bool("CIWF_ACTIONLINT", True),
         "pins": gha.env_bool("CIWF_PINS", True),
         "trivy": gha.env_bool("CIWF_TRIVY", True),
@@ -228,6 +268,8 @@ def config_from_env() -> dict:
 
 def main() -> int:
     cfg = config_from_env()
+    # Take the token out of the environment, so actionlint, trivy and checkov never inherit it.
+    cfg["scorecard_token"] = os.environ.pop("CIWF_SCORECARD_TOKEN", "")
     sec = Security(cfg, os.path.join(gha.env("RUNNER_TEMP", "/tmp"), "ciwf-security"))
     results = {name: getattr(sec, name)() for name in CHECKS}
     outcome, failed = verdict(results)
