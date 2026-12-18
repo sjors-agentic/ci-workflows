@@ -7,9 +7,11 @@ survives through `preserve: .github`.
 
 - `build` runs `just <build-recipe>` in `root` (through mise when `mise.toml` exists) and
   uploads `output-dir`. A caller with its own build passes `artifact-name` instead.
-- `publish` runs only in `publish-from`, on `publish-ref`, and never on `pull_request`. It
-  replaces everything in the target except `.git` and `preserve`, then adds `.nojekyll`. When
-  nothing changed it reports "No documentation changes" and succeeds.
+- `publish` runs only in `publish-from`, on `publish-ref`, and only on `push` or
+  `workflow_dispatch`. It replaces everything in the target except `.git` and `preserve`, then
+  adds `.nojekyll`. A site artifact that contains `.git` or a `preserve` entry fails the job
+  before anything is copied. When nothing changed it reports "No documentation changes" and
+  succeeds.
 - With a non-empty `environment`, that environment's required reviewers approve each publish.
 
 With `auth: deploy-key`, the workflow writes the key to a `0600` file and uses it with

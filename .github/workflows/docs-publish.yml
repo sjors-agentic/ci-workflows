@@ -9,8 +9,9 @@
 #   build    when `build-recipe` is set: checkout, mise when mise.toml exists, `just <recipe>`,
 #            upload `output-dir` as the docs-site artifact. A caller that builds itself passes
 #            `artifact-name` instead and the job is skipped.
-#   publish  only from `publish-from`, on `publish-ref`, never on pull_request. Clones the target
-#            branch, replaces everything except .git and `preserve`, adds .nojekyll, commits and
+#   publish  only from `publish-from`, on `publish-ref`, on push or workflow_dispatch. Clones the
+#            target branch, refuses a site that holds .git or a `preserve` entry, replaces
+#            everything except .git and `preserve`, adds .nojekyll, commits and
 #            pushes. No change means "No documentation changes" and success.
 #
 # The deploy key is checked against GitHub's published github.com ed25519 host key, pinned
@@ -149,7 +150,7 @@ jobs:
     needs: build
     if: >-
       ${{ !cancelled() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.artifact-name != ''))
-      && github.repository == inputs.publish-from && github.event_name != 'pull_request'
+      && github.repository == inputs.publish-from && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
       && github.ref == format('refs/heads/{0}', inputs.publish-ref) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -223,6 +224,13 @@ jobs:
             [ "$name" = .git ] && continue
             for k in "${keep[@]}"; do [ "$name" = "$k" ] && continue 2; done
             rm -rf -- "$entry"
+          done
+          # The site must not replace the clone's .git or any entry the caller asked to keep.
+          for reserved in .git "${keep[@]}"; do
+            if [ -e "$site/$reserved" ] || [ -L "$site/$reserved" ]; then
+              echo "::error::the site artifact contains '$reserved', which publish keeps from $TARGET; remove it from the build output"
+              exit 1
+            fi
           done
           cp -a "$site"/. .
           touch .nojekyll
