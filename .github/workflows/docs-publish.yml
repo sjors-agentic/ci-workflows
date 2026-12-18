@@ -99,6 +99,7 @@ on:
 permissions: {}
 
 env:
+  # renovate: datasource=crate depName=just
   JUST_VERSION: 1.59.0
   GITHUB_ED25519: github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
 

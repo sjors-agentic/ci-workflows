@@ -49,8 +49,17 @@ def test_invalid_specs_are_errors(spec, message):
 
 def test_detection_by_file_name_and_extension():
     found = languages.detect(
-        ["Cargo.toml", "app/x.py", "web/tsconfig.build.json", "cmd/go.mod", "Gemfile", ".github/workflows/ci.yml",
-         "Dockerfile.dev", "infra/main.tf", "chart/Chart.yaml"]
+        [
+            "Cargo.toml",
+            "app/x.py",
+            "web/tsconfig.build.json",
+            "cmd/go.mod",
+            "Gemfile",
+            ".github/workflows/ci.yml",
+            "Dockerfile.dev",
+            "infra/main.tf",
+            "chart/Chart.yaml",
+        ]
     )
     assert set(found) == {"rust", "python", "js", "go", "ruby", "actions", "docker", "terraform", "k8s"}
 

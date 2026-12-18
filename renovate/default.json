@@ -1,0 +1,67 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "srobroek default: weekly grouped updates, dev-dependency automerge, ci-workflows fast lane.",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    "github>srobroek/ci-workflows//renovate/ci-workflows"
+  ],
+  "timezone": "Asia/Dubai",
+  "schedule": ["before 6am on Monday"],
+  "minimumReleaseAge": "3 days",
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 2,
+  "rangeStrategy": "update-lockfile",
+  "internalChecksFilter": "strict",
+  "automergeType": "pr",
+  "platformAutomerge": false,
+  "ignorePaths": ["**/node_modules/**", "**/vendor/**", "**/.venv/**", "**/third_party/**", ".specify/**"],
+  "vulnerabilityAlerts": {
+    "labels": ["security"],
+    "minimumReleaseAge": null
+  },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 6am on the first day of the month"],
+    "automerge": true,
+    "minimumReleaseAge": null
+  },
+  "packageRules": [
+    {
+      "description": "One PR per manager for minor and patch updates.",
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "{{manager}} minor and patch"
+    },
+    {
+      "description": "GitHub Actions minor, patch, digest and pin updates in one PR.",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "groupName": "github actions"
+    },
+    {
+      "description": "Automerge minor and patch dev dependencies at 1.0 or later.",
+      "matchDepTypes": ["devDependencies", "dev-dependencies", "build-dependencies", "dependency-groups", "dev"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchCurrentVersion": "!/^0/",
+      "automerge": true
+    },
+    {
+      "description": "Automerge digest and pin updates.",
+      "matchUpdateTypes": ["digest", "pin", "pinDigest"],
+      "automerge": true
+    },
+    {
+      "description": "Majors wait for dashboard approval.",
+      "matchUpdateTypes": ["major"],
+      "labels": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "A 0.x minor can break: treat it as a major.",
+      "matchCurrentVersion": "/^0\\./",
+      "matchUpdateTypes": ["minor"],
+      "labels": ["major"],
+      "dependencyDashboardApproval": true
+    }
+  ]
+}

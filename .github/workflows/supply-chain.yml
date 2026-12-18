@@ -109,12 +109,19 @@ on:
 permissions: {}
 
 env:
+  # renovate: datasource=github-releases depName=google/osv-scanner extractVersion=^v(?<version>.+)$
   OSV_SCANNER_VERSION: 2.7.1
+  # renovate: datasource=crate depName=cargo-deny
   CARGO_DENY_VERSION: 0.22.3
+  # renovate: datasource=pypi depName=zizmor
   ZIZMOR_VERSION: 1.33.1
+  # renovate: datasource=pypi depName=uv
   UV_VERSION: 0.13.16
+  # renovate: datasource=pypi depName=pip-audit
   PIP_AUDIT_VERSION: 2.10.1
+  # renovate: datasource=go depName=golang.org/x/vuln
   GOVULNCHECK_VERSION: v1.11.0
+  # renovate: datasource=rubygems depName=bundler-audit
   BUNDLER_AUDIT_VERSION: 0.9.3
   # pip-audit's own dependencies resolve as of this date; bump it with PIP_AUDIT_VERSION.
   UV_EXCLUDE_NEWER: "2026-12-01T00:00:00Z"
@@ -554,8 +561,7 @@ jobs:
               chosen = (set(detected) if spec.auto else set()) | set(spec.forced)
               chosen -= set(spec.excluded)
               notices = [
-                  f"languages: '{name}' has no effect on this workflow; ignored"
-                  for name in sorted((spec.forced | spec.excluded) - used)
+                  f"languages: '{name}' has no effect on this workflow; ignored" for name in sorted((spec.forced | spec.excluded) - used)
               ]
               ordered = [lang for lang in ecosystems.LANGUAGES if lang in chosen and lang in used]
               return Resolution(languages=ordered, forced=set(spec.forced) & used, notices=notices)
@@ -915,6 +921,7 @@ jobs:
                   if changed is None:
                       why = "no test merge commit (HEAD^2) to diff against"
                   else:
+
                       def full_trigger(p: str) -> bool:
                           r = gha.to_root(p, root)
                           return (
@@ -1025,7 +1032,9 @@ jobs:
                       "tools": ",".join(tools),
                       "go": str(a["govulncheck"]["run"] or (a["osv-scanner"]["run"] and plan["go_call_analysis"])).lower(),
                       "languages": json.dumps(plan["languages"], separators=(",", ":")),
-                      "allow-ghsas": ",".join(sorted({w["id"] for w in plan["waivers"] if w["scope"] == "" and w["id"].startswith("GHSA-")})),
+                      "allow-ghsas": ",".join(
+                          sorted({w["id"] for w in plan["waivers"] if w["scope"] == "" and w["id"].startswith("GHSA-")})
+                      ),
                       "fail-on-severity": plan["severity"],
                   }
               )
@@ -1108,7 +1117,9 @@ jobs:
                   try:
                       ws_root = metadata(manifest)["workspace_root"]
                   except (KeyError, ValueError, subprocess.CalledProcessError) as exc:
-                      seen.setdefault(manifest, {"target": os.path.dirname(manifest) or ".", "error": f"cargo metadata failed for {manifest}: {exc}"})
+                      seen.setdefault(
+                          manifest, {"target": os.path.dirname(manifest) or ".", "error": f"cargo metadata failed for {manifest}: {exc}"}
+                      )
                       continue
                   rel = os.path.relpath(ws_root, cwd).replace(os.sep, "/")
                   seen.setdefault(rel, {"target": rel, "locked": os.path.isfile(os.path.join(ws_root, "Cargo.lock"))})
@@ -1169,7 +1180,11 @@ jobs:
                           args += ["--config", cfg]
                       checks = [] if cfg else ["advisories"]
                       if not cfg:
-                          gha.annotate("notice", "no deny.toml: cargo-deny checks advisories only (licenses, bans and sources need a policy)", file=f"{target}/Cargo.toml")
+                          gha.annotate(
+                              "notice",
+                              "no deny.toml: cargo-deny checks advisories only (licenses, bans and sources need a policy)",
+                              file=f"{target}/Cargo.toml",
+                          )
                       out = self.path("cargo-deny", f"{n}.jsonl")
                       rc = run(args + ["--format", "json", "check", *checks], stderr=out)
                       records.append({"target": target, "rc": rc, "out": out, "locked": ws["locked"], "checks": checks or ["all"]})
@@ -1194,7 +1209,9 @@ jobs:
                                   "-o", lockdir,
                               ]  # fmt: skip
                               if run(export) != 0:
-                                  records.append({"target": t["path"], "kind": t["kind"], "error": "uv export --frozen failed (is uv.lock current?)"})
+                                  records.append(
+                                      {"target": t["path"], "kind": t["kind"], "error": "uv export --frozen failed (is uv.lock current?)"}
+                                  )
                                   continue
                           else:
                               shutil.copyfile(t["path"], lockdir)
@@ -1213,12 +1230,19 @@ jobs:
 
               def bundler_audit(self) -> list[dict]:
                   if not shutil.which("ruby") or not shutil.which("bundle-audit"):
-                      return [{"target": self.plan["root"], "error": "Ruby auditing needs a hosted runner or ruby on PATH; route this call to ubuntu-latest"}]
+                      return [
+                          {
+                              "target": self.plan["root"],
+                              "error": "Ruby auditing needs a hosted runner or ruby on PATH; route this call to ubuntu-latest",
+                          }
+                      ]
                   records = []
                   for lock in self.plan["auditors"]["bundler-audit"]["targets"]:
                       out = self.path("bundler-audit", f"{slug(lock)}.json")
                       d = os.path.dirname(lock) or "."
-                      rc = run(["bundle-audit", "check", "--format", "json", "--gemfile-lock", os.path.basename(lock), "."], cwd=d, stdout=out)
+                      rc = run(
+                          ["bundle-audit", "check", "--format", "json", "--gemfile-lock", os.path.basename(lock), "."], cwd=d, stdout=out
+                      )
                       records.append({"target": lock, "rc": rc, "out": out})
                   return records
 
@@ -1422,7 +1446,10 @@ jobs:
               if dr.get("outcome") == "success" or vulns:
                   result.update(status="ran", count=len(vulns), ids=ids)
               else:
-                  result.update(status="error", reason=f"dependency-review outcome {dr.get('outcome') or 'unknown'} with no vulnerable changes reported")
+                  result.update(
+                      status="error",
+                      reason=f"dependency-review outcome {dr.get('outcome') or 'unknown'} with no vulnerable changes reported",
+                  )
 
 
           def _auditor(name: str, plan: dict, recs: list[dict], cwd: str) -> tuple[str, str, list[dict]]:
@@ -1513,7 +1540,9 @@ jobs:
                   lines.append(f"| {n} | {r['status']} | {r['count'] if r['status'] == 'ran' else ''} | {r['waived'] or ''} | {note} |")
               lines.append("")
               if sarif_files:
-                  lines.append(f"SARIF: {len(sarif_files)} file(s) saved in the `sarif-supply-chain` artifact; not uploaded by this workflow (see sarif-upload.yml).")
+                  lines.append(
+                      f"SARIF: {len(sarif_files)} file(s) saved in the `sarif-supply-chain` artifact; not uploaded by this workflow (see sarif-upload.yml)."
+                  )
               else:
                   lines.append("SARIF: none written (pull_request event, `sarif: false`, or no successful run).")
               if not plan["enforce"]:

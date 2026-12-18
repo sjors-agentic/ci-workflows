@@ -1,0 +1,611 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# self-test.yml: calls every workflow in this repository against the fixtures and asserts the
+# outputs exactly (docs/README.md#self-test). `self-test` is the required check.
+#
+# Case jobs call a workflow with `enforce: false` (or `dry-run`), so a case that finds what it
+# should still succeeds; the assert-* jobs then compare its outputs with
+# scripts/selftest_assert.py. CodeQL and Scorecard run only on schedule and workflow_dispatch:
+# a maintainer runs `gh workflow run self-test.yml --ref <branch>` on a release PR before
+# merging it, because a PR opened with GITHUB_TOKEN does not trigger this workflow.
+name: self-test
+
+on:
+  pull_request:
+  merge_group:
+  schedule:
+    - cron: "17 5 * * 2"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: self-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # renovate: datasource=pypi depName=uv
+  UV_VERSION: 0.13.16
+  # renovate: datasource=pypi depName=zizmor
+  ZIZMOR_VERSION: 1.33.1
+  # renovate: datasource=github-releases depName=koalaman/shellcheck extractVersion=^v(?<version>.+)$
+  SHELLCHECK_VERSION: 0.11.0
+  ACTIONLINT_VERSION: 1.7.12
+  ACTIONLINT_SHA256_X64: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+  # renovate: datasource=npm depName=renovate
+  RENOVATE_VERSION: 45.35.2
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: uv@${{ env.UV_VERSION }},zizmor@${{ env.ZIZMOR_VERSION }},shellcheck@${{ env.SHELLCHECK_VERSION }}
+          fallback: none
+      - name: Install actionlint
+        run: |
+          set -euo pipefail
+          f="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"; cd "$RUNNER_TEMP"
+          curl --proto '=https' --tlsv1.2 -fsSLo "$f" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$f"
+          echo "$ACTIONLINT_SHA256_X64  $f" | sha256sum -c -
+          tar -xzf "$f" actionlint && echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: actionlint
+        run: actionlint .github/workflows/*.yml
+      - name: zizmor
+        run: zizmor --offline --min-severity low .github/workflows/
+      - name: pytest
+        run: uv run --frozen pytest
+      - name: Generated files are current
+        run: |
+          set -euo pipefail
+          python3 scripts/embed.py --check
+          python3 scripts/gen_paths.py --check
+          uv run --frozen scripts/gen_docs.py --check
+      - name: Pin check on this repository
+        env:
+          CIWF_ROOT: .
+          CIWF_EXCLUDE_PATHS: fixtures/**
+          CIWF_LANGUAGES_RESOLVED: '["actions","docker"]'
+        run: PYTHONPATH=scripts python3 -m ciwf.pins
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: renovate-config-validator
+        run: npx --yes --package "renovate@$RENOVATE_VERSION" -- renovate-config-validator --strict renovate.json renovate/default.json renovate/ci-workflows.json
+
+  supply-rust-vulnerable:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/rust/vulnerable
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-rust-clean:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/rust/clean
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-python-vulnerable:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/python/vulnerable
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-python-clean:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/python/clean
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-ts-vulnerable:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/ts/vulnerable
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-ts-clean:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/ts/clean
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-go-vulnerable:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/go/vulnerable
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-go-clean:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/go/clean
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-ruby-vulnerable:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/ruby/vulnerable
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-waiver-expired:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/waiver-expired
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-waiver-scoped:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/waiver-scoped
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-mixed-rust:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/mixed-rust
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-forced-empty:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/rust/vulnerable
+      languages: '["go"]'
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-exclude:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/rust/vulnerable
+      languages: '["auto", "!rust"]'
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-dep-review:
+    if: ${{ github.event_name == 'pull_request' }}
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/ts/clean
+      mode: full
+      enforce: false
+      sarif: false
+      report-only: all
+
+  security-vulnerable:
+    uses: ./.github/workflows/security.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read, actions: read}
+    with:
+      root: fixtures/security/vulnerable
+      enforce: false
+      scorecard: off
+      sarif: false
+
+  security-clean:
+    uses: ./.github/workflows/security.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read, actions: read}
+    with:
+      root: fixtures/security/clean
+      enforce: false
+      scorecard: off
+      sarif: false
+
+  secrets:
+    uses: ./.github/workflows/secrets-scan.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      mode: history
+      config: fixtures/secrets/gitleaks.toml
+      enforce: false
+      sarif: false
+
+  lint-rust-bad:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/rust/bad
+      enforce: false
+      toolchain: builtin
+
+  lint-rust-clean:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/rust/clean
+      enforce: false
+      toolchain: builtin
+
+  lint-python-bad:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/python/bad
+      enforce: false
+      toolchain: builtin
+
+  lint-python-clean:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/python/clean
+      enforce: false
+      toolchain: builtin
+
+  lint-ts-bad:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/ts/bad
+      enforce: false
+      toolchain: builtin
+
+  lint-ts-clean:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/ts/clean
+      enforce: false
+      toolchain: builtin
+
+  lint-go-bad:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/go/bad
+      enforce: false
+      toolchain: builtin
+
+  lint-go-clean:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/go/clean
+      enforce: false
+      toolchain: builtin
+
+  gate-pass:
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: '{"changes":{"result":"success"},"lint":{"result":"success"},"rust":{"result":"skipped"}}'
+      plan: '{"lint":true,"rust":false}'
+      dry-run: true
+
+  gate-unexpected-skip:
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: '{"changes":{"result":"success"},"lint":{"result":"skipped"},"rust":{"result":"skipped"}}'
+      plan: '{"lint":true,"rust":false}'
+      dry-run: true
+
+  gate-extra-key:
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: '{"changes":{"result":"success"},"lint":{"result":"success"}}'
+      plan: '{"lint":true,"rust":false}'
+      dry-run: true
+
+  gate-no-plan:
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: '{"changes":{"result":"failure"},"lint":{"result":"skipped"}}'
+      plan: ''
+      dry-run: true
+
+  runner:
+    uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
+    permissions: {}
+
+  pr-title-accepted:
+    uses: ./.github/workflows/pr-title.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      title: "feat(ci): add the shared workflows"
+      enforce: false
+
+  pr-title-rejected:
+    uses: ./.github/workflows/pr-title.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      title: "Add the shared workflows"
+      enforce: false
+
+  docs:
+    uses: ./.github/workflows/docs-publish.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      build-recipe: build
+      root: fixtures/docs
+      output-dir: out
+      target-repo: srobroek/ci-workflows
+      publish-from: srobroek/ci-workflows
+      publish-ref: self-test-never-publishes
+
+  smoke-release-please:
+    uses: ./.github/workflows/release-please.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      token-mode: app
+      app-client-id: Iv-self-test
+      dry-run: true
+
+  smoke-release-plz:
+    uses: ./.github/workflows/release-plz.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read, id-token: write}
+    with:
+      app-client-id: Iv-self-test
+      environment: ''
+      dry-run: true
+
+  smoke-pages-deploy:
+    uses: ./.github/workflows/pages-deploy.yml # zizmor: ignore[self-repository]
+    permissions: {pages: write, id-token: write}
+    with:
+      dry-run: true
+
+  smoke-openwiki:
+    uses: ./.github/workflows/openwiki.yml # zizmor: ignore[self-repository]
+    permissions: {contents: write, pull-requests: write}
+    with:
+      provider: openai
+      model-id: self-test
+      dry-run: true
+
+  codeql:
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    uses: ./.github/workflows/codeql.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read, security-events: write, actions: read}
+    with:
+      languages: '["actions", "python"]'
+      config-file: ./.github/codeql/codeql-config.yml
+
+  assert-supply:
+    needs: [supply-rust-vulnerable, supply-rust-clean, supply-python-vulnerable, supply-python-clean, supply-ts-vulnerable, supply-ts-clean, supply-go-vulnerable, supply-go-clean, supply-ruby-vulnerable, supply-waiver-expired, supply-waiver-scoped, supply-mixed-rust, supply-forced-empty, supply-exclude]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py supply
+
+  assert-dep-review:
+    needs: [supply-dep-review]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py dep-review
+
+  assert-security:
+    needs: [security-vulnerable, security-clean]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py security
+
+  assert-secrets:
+    needs: [secrets]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py secrets
+
+  assert-lint:
+    needs: [lint-rust-bad, lint-rust-clean, lint-python-bad, lint-python-clean, lint-ts-bad, lint-ts-clean, lint-go-bad, lint-go-clean]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py lint
+
+  assert-gate:
+    needs: [gate-pass, gate-unexpected-skip, gate-extra-key, gate-no-plan]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py gate
+
+  assert-runner:
+    needs: [runner]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py runner
+
+  assert-pr-title:
+    needs: [pr-title-accepted, pr-title-rejected]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py pr-title
+
+  assert-docs:
+    needs: [docs]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py docs
+
+  assert-smoke:
+    needs: [smoke-release-please, smoke-release-plz, smoke-pages-deploy, smoke-openwiki]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py smoke
+
+  self-test:
+    needs: [lint, codeql, assert-supply, assert-dep-review, assert-security, assert-secrets, assert-lint, assert-gate, assert-runner, assert-pr-title, assert-docs, assert-smoke]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # codeql runs on schedule and dispatch; assert-dep-review on pull_request. Otherwise skipped is a failure.
+          bad=$(jq -r --arg event "$EVENT" '
+            to_entries[]
+            | select(.value.result != "success")
+            | select(.value.result != "skipped"
+                or (.key == "codeql" and ($event == "schedule" or $event == "workflow_dispatch"))
+                or (.key == "assert-dep-review" and $event == "pull_request")
+                or (.key != "codeql" and .key != "assert-dep-review"))
+            | "\(.key): \(.value.result)"' <<<"$NEEDS")
+          if [ -n "$bad" ]; then while IFS= read -r l; do echo "::error::$l"; done <<<"$bad"; exit 1; fi
+          echo "every self-test job passed"

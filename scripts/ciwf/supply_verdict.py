@@ -154,7 +154,10 @@ def _dependency_review(result: dict, dr: dict) -> None:
     if dr.get("outcome") == "success" or vulns:
         result.update(status="ran", count=len(vulns), ids=ids)
     else:
-        result.update(status="error", reason=f"dependency-review outcome {dr.get('outcome') or 'unknown'} with no vulnerable changes reported")
+        result.update(
+            status="error",
+            reason=f"dependency-review outcome {dr.get('outcome') or 'unknown'} with no vulnerable changes reported",
+        )
 
 
 def _auditor(name: str, plan: dict, recs: list[dict], cwd: str) -> tuple[str, str, list[dict]]:
@@ -245,7 +248,9 @@ def summary(plan: dict, results: dict[str, dict], outcome: str, sarif_files: lis
         lines.append(f"| {n} | {r['status']} | {r['count'] if r['status'] == 'ran' else ''} | {r['waived'] or ''} | {note} |")
     lines.append("")
     if sarif_files:
-        lines.append(f"SARIF: {len(sarif_files)} file(s) saved in the `sarif-supply-chain` artifact; not uploaded by this workflow (see sarif-upload.yml).")
+        lines.append(
+            f"SARIF: {len(sarif_files)} file(s) saved in the `sarif-supply-chain` artifact; not uploaded by this workflow (see sarif-upload.yml)."
+        )
     else:
         lines.append("SARIF: none written (pull_request event, `sarif: false`, or no successful run).")
     if not plan["enforce"]:

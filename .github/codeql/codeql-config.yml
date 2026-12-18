@@ -1,0 +1,4 @@
+# CodeQL config for this repository: the fixtures are deliberately vulnerable.
+name: ci-workflows
+paths-ignore:
+  - fixtures/**

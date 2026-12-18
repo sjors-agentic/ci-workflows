@@ -99,8 +99,7 @@ def resolve(spec: Spec, detected: Iterable[str], used: Iterable[str]) -> Resolut
     chosen = (set(detected) if spec.auto else set()) | set(spec.forced)
     chosen -= set(spec.excluded)
     notices = [
-        f"languages: '{name}' has no effect on this workflow; ignored"
-        for name in sorted((spec.forced | spec.excluded) - used)
+        f"languages: '{name}' has no effect on this workflow; ignored" for name in sorted((spec.forced | spec.excluded) - used)
     ]
     ordered = [lang for lang in ecosystems.LANGUAGES if lang in chosen and lang in used]
     return Resolution(languages=ordered, forced=set(spec.forced) & used, notices=notices)

@@ -53,6 +53,8 @@ def test_glob_match_follows_github_semantics(pattern, path, expected):
     assert ecosystems.glob_match(pattern, path) is expected
 
 
-@pytest.mark.parametrize(("path", "expected"), [("vendor/x/go.mod", True), ("a/node_modules/p/package.json", True), ("vendor.go", False)])
+@pytest.mark.parametrize(
+    ("path", "expected"), [("vendor/x/go.mod", True), ("a/node_modules/p/package.json", True), ("vendor.go", False)]
+)
 def test_vendored_trees_are_recognised_by_segment(path, expected):
     assert ecosystems.is_vendored(path) is expected

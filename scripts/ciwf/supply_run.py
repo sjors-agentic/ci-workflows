@@ -28,7 +28,9 @@ def cargo_workspaces(manifests: list[str], metadata: Callable[[str], dict], cwd:
         try:
             ws_root = metadata(manifest)["workspace_root"]
         except (KeyError, ValueError, subprocess.CalledProcessError) as exc:
-            seen.setdefault(manifest, {"target": os.path.dirname(manifest) or ".", "error": f"cargo metadata failed for {manifest}: {exc}"})
+            seen.setdefault(
+                manifest, {"target": os.path.dirname(manifest) or ".", "error": f"cargo metadata failed for {manifest}: {exc}"}
+            )
             continue
         rel = os.path.relpath(ws_root, cwd).replace(os.sep, "/")
         seen.setdefault(rel, {"target": rel, "locked": os.path.isfile(os.path.join(ws_root, "Cargo.lock"))})
@@ -89,7 +91,11 @@ class Runner:
                 args += ["--config", cfg]
             checks = [] if cfg else ["advisories"]
             if not cfg:
-                gha.annotate("notice", "no deny.toml: cargo-deny checks advisories only (licenses, bans and sources need a policy)", file=f"{target}/Cargo.toml")
+                gha.annotate(
+                    "notice",
+                    "no deny.toml: cargo-deny checks advisories only (licenses, bans and sources need a policy)",
+                    file=f"{target}/Cargo.toml",
+                )
             out = self.path("cargo-deny", f"{n}.jsonl")
             rc = run(args + ["--format", "json", "check", *checks], stderr=out)
             records.append({"target": target, "rc": rc, "out": out, "locked": ws["locked"], "checks": checks or ["all"]})
@@ -114,7 +120,9 @@ class Runner:
                         "-o", lockdir,
                     ]  # fmt: skip
                     if run(export) != 0:
-                        records.append({"target": t["path"], "kind": t["kind"], "error": "uv export --frozen failed (is uv.lock current?)"})
+                        records.append(
+                            {"target": t["path"], "kind": t["kind"], "error": "uv export --frozen failed (is uv.lock current?)"}
+                        )
                         continue
                 else:
                     shutil.copyfile(t["path"], lockdir)
@@ -133,12 +141,19 @@ class Runner:
 
     def bundler_audit(self) -> list[dict]:
         if not shutil.which("ruby") or not shutil.which("bundle-audit"):
-            return [{"target": self.plan["root"], "error": "Ruby auditing needs a hosted runner or ruby on PATH; route this call to ubuntu-latest"}]
+            return [
+                {
+                    "target": self.plan["root"],
+                    "error": "Ruby auditing needs a hosted runner or ruby on PATH; route this call to ubuntu-latest",
+                }
+            ]
         records = []
         for lock in self.plan["auditors"]["bundler-audit"]["targets"]:
             out = self.path("bundler-audit", f"{slug(lock)}.json")
             d = os.path.dirname(lock) or "."
-            rc = run(["bundle-audit", "check", "--format", "json", "--gemfile-lock", os.path.basename(lock), "."], cwd=d, stdout=out)
+            rc = run(
+                ["bundle-audit", "check", "--format", "json", "--gemfile-lock", os.path.basename(lock), "."], cwd=d, stdout=out
+            )
             records.append({"target": lock, "rc": rc, "out": out})
         return records
 

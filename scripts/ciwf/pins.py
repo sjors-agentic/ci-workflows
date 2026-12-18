@@ -87,7 +87,15 @@ def check_dockerfile(path: str, text: str) -> list[Issue]:
         alias = words[2].lower() if len(words) >= 3 and words[1].lower() == "as" else None
         image = _substitute(raw, args)
         if image is None:
-            issues.append(Issue(path, no, raw, "unverified", f"base image '{raw}' uses a build argument with no default; pin the default by digest"))
+            issues.append(
+                Issue(
+                    path,
+                    no,
+                    raw,
+                    "unverified",
+                    f"base image '{raw}' uses a build argument with no default; pin the default by digest",
+                )
+            )
         elif image.lower() == "scratch" or image.lower() in stages:
             pass
         elif not _DIGEST.search(image):
