@@ -43,3 +43,18 @@ def test_go_lints_every_module_including_nested_ones(tmp_path):
     checks = lint.plan_checks(cfg(tmp_path, ["go"]), files)
     vet_dirs = [c["cwd"] for c in checks if c["name"] == "go-vet"]
     assert vet_dirs == [str(tmp_path), f"{tmp_path}/api/v2", f"{tmp_path}/tools"]
+
+
+def test_rust_lints_each_cargo_workspace_root(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    roots = {"Cargo.toml": ".", "crates/a/Cargo.toml": ".", "tools/gen/Cargo.toml": "tools/gen"}
+    files = [*roots, "src/lib.rs"]
+    checks = lint.plan_checks(
+        cfg(".", ["rust"]), files, metadata=lambda m: {"workspace_root": str(tmp_path / roots[m.removeprefix("./")])}
+    )
+    assert [(c["name"], c["cwd"]) for c in checks] == [
+        ("cargo-fmt", "."),
+        ("clippy", "."),
+        ("cargo-fmt", "tools/gen"),
+        ("clippy", "tools/gen"),
+    ]

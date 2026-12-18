@@ -9,19 +9,11 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from collections.abc import Callable
 
 from ciwf import gha, languages
+from ciwf.cargo import cargo_metadata, cargo_workspaces
 from ciwf.gha import CiwfError, run
-
-
-def top_level(paths: list[str], name: str) -> list[str]:
-    """Directories holding `name` that are not inside another such directory."""
-    dirs = sorted({os.path.dirname(p) or "." for p in paths if os.path.basename(p) == name}, key=len)
-    out: list[str] = []
-    for d in dirs:
-        if not any(o == "." or d.startswith(o + "/") for o in out):
-            out.append(d)
-    return out
 
 
 def js_install(pkg_dir: str, root_abs: str) -> tuple[list[str], str] | None:
@@ -41,7 +33,7 @@ def js_install(pkg_dir: str, root_abs: str) -> tuple[list[str], str] | None:
         d = os.path.dirname(d) or "."
 
 
-def plan_checks(cfg: dict, files: list[str]) -> list[dict]:
+def plan_checks(cfg: dict, files: list[str], metadata: Callable[[str], dict] = cargo_metadata) -> list[dict]:
     """-> [{name, cmd, cwd}] in run order. Paths in `files` are root-relative."""
     root = cfg["root"]
     at = lambda d: gha.from_root(d, root) if d != "." else root
@@ -59,13 +51,19 @@ def plan_checks(cfg: dict, files: list[str]) -> list[dict]:
         return checks
     langs = cfg["languages"]
     if "rust" in langs:
-        for d in top_level(files, "Cargo.toml"):
-            checks.append({"name": "cargo-fmt", "cmd": ["cargo", "fmt", "--all", "--check"], "cwd": at(d)})
+        # Workspace roots from `cargo metadata`, not directory ancestry: a nested project with its
+        # own [workspace] is linted on its own.
+        manifests = sorted(at(p) for p in files if os.path.basename(p) == "Cargo.toml")
+        for ws in cargo_workspaces(manifests, metadata, os.getcwd()):
+            d = ws["target"]
+            if "error" in ws:
+                gha.annotate("warning", ws["error"])
+            checks.append({"name": "cargo-fmt", "cmd": ["cargo", "fmt", "--all", "--check"], "cwd": d})
             checks.append(
                 {
                     "name": "clippy",
                     "cmd": ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"],
-                    "cwd": at(d),
+                    "cwd": d,
                 }
             )
     if "js" in langs:
