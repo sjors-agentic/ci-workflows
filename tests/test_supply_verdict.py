@@ -226,6 +226,20 @@ def test_verdict(results, expected):
     assert sv.verdict(results) == expected
 
 
+def test_merge_group_no_op_is_skipped_and_succeeds(tmp_path, monkeypatch):
+    why = "merge_group: nothing to audit"
+    plan = base_plan(languages=["rust"], root=".", full=False, noop=True, why=why, sarif=False)
+    write(tmp_path, "plan.json", plan)
+    gh_out, summary = tmp_path / "gh_out", tmp_path / "summary"
+    monkeypatch.setenv("CIWF_OUT", str(tmp_path))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.chdir(tmp_path)
+    assert sv.main() == 0
+    assert "verdict=skipped" in gh_out.read_text()
+    assert why in summary.read_text()
+
+
 def test_main_writes_outputs_before_failing(tmp_path, monkeypatch):
     plan = selected(base_plan(languages=["actions"], root=".", full=True, why="t", sarif=False), "zizmor")
     (tmp_path / "runs").mkdir()

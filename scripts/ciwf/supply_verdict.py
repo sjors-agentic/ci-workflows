@@ -231,7 +231,16 @@ def _count(result: dict, name: str, plan: dict, found: list[dict]) -> None:
     result.update(count=count, ids=sorted(ids), waived=waived)
 
 
+def plan_verdict(plan: dict, results: dict[str, dict]) -> tuple[str, list[str]]:
+    """The verdict, or `skipped` for a merge group that changed no audited file (a no-op success)."""
+    if plan.get("noop"):
+        return "skipped", []
+    return verdict(results)
+
+
 def summary(plan: dict, results: dict[str, dict], outcome: str, sarif_files: list[str]) -> str:
+    if plan.get("noop"):
+        return f"### supply-chain: {outcome}\n\n{plan['why']}."
     lines = [
         f"### supply-chain: {outcome}",
         "",
@@ -270,7 +279,7 @@ def main() -> int:
                 records[name] = json.load(f)
     dep = {"outcome": gha.env("CIWF_DR_OUTCOME"), "vulns": os.environ.get("CIWF_DR_VULNS", "")}
     results = evaluate(plan, records, os.getcwd(), dep)
-    outcome, failed = verdict(results)
+    outcome, failed = plan_verdict(plan, results)
     sarif_dir = gha.env("CIWF_SARIF_DIR")
     sarif_files = sorted(os.listdir(sarif_dir)) if plan["sarif"] and sarif_dir and os.path.isdir(sarif_dir) else []
     gha.write_outputs(
@@ -281,6 +290,8 @@ def main() -> int:
             "languages": json.dumps(plan["languages"], separators=(",", ":")),
             "results": json.dumps(results, separators=(",", ":")),
             "sarif": str(bool(sarif_files)).lower(),
+            "mode": "no-op" if plan.get("noop") else "full" if plan["full"] else "diff",
+            "mode-reason": plan["why"],
         }
     )
     text = summary(plan, results, outcome, sarif_files)

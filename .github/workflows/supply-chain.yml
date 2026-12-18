@@ -11,8 +11,11 @@
 #   Verdict:  the last step sets the outputs, then fails the job on a finding at or above
 #             `severity` (unless report-only) or on any auditor error. `enforce: false` reports only.
 #
-# Triggers (owner decision 1): call it on pull_request with the `paths:` from
-# docs/supply-chain-paths.yml, and nightly in full. merge_group is refused.
+# Triggers: call it on pull_request, merge_group and nightly. On pull_request an auditor runs when
+# the PR changed its files. On merge_group the planner diffs merge_group.base_sha..head_sha against
+# the ecosystem path table: it audits the ecosystems whose lockfiles, manifests or policy files
+# changed (every ecosystem when a workflow changed) and otherwise finishes as a no-op success with
+# verdict `skipped`. A schedule or workflow_dispatch run is a full scan.
 #
 # The planner, runner and verdict are scripts/ciwf/*.py, tested with pytest and embedded below by
 # scripts/embed.py: a called workflow cannot read files from its own repository.
@@ -26,11 +29,11 @@ on:
         type: string
         default: auto
       mode:
-        description: "auto: on pull_request an auditor runs when the PR changed its files or its language is forced; full otherwise. full: every resolved auditor."
+        description: "auto: on pull_request and merge_group an auditor runs when the change touched its files or its language is forced (a merge group that touched no audited file is a no-op); full otherwise. full: every resolved auditor."
         type: string
         default: auto
       full-scan-reason:
-        description: Non-empty forces full mode on a PR, for example when your CI classifier saw a .github/actions or mise.toml change.
+        description: Non-empty forces full mode on a PR or merge group, for example when your CI classifier saw a .github/actions or mise.toml change.
         type: string
         default: ""
       dependency-review:
@@ -91,7 +94,7 @@ on:
         default: 20
     outputs:
       verdict:
-        description: pass, fail, error or empty (nothing to audit).
+        description: pass, fail, error, empty (nothing to audit) or skipped (a merge group that changed no audited file).
         value: ${{ jobs.audit.outputs.verdict }}
       findings:
         description: Findings at or above the threshold, summed over every auditor (report-only included).
@@ -102,6 +105,12 @@ on:
       languages:
         description: The resolved languages, as a JSON array.
         value: ${{ jobs.audit.outputs.languages }}
+      mode:
+        description: "How the run was planned: full, diff (pull_request or merge_group) or no-op (a merge group that changed no audited file)."
+        value: ${{ jobs.audit.outputs.mode }}
+      mode-reason:
+        description: Why the run was planned that way.
+        value: ${{ jobs.audit.outputs.mode-reason }}
       results:
         description: 'JSON: auditor -> {"status": ran|empty|skipped|error, "count", "ids", "waived", "report_only", "reason", "targets"}.'
         value: ${{ jobs.audit.outputs.results }}
@@ -140,19 +149,17 @@ jobs:
       failed: ${{ steps.verdict.outputs.failed }}
       languages: ${{ steps.verdict.outputs.languages }}
       results: ${{ steps.verdict.outputs.results }}
+      mode: ${{ steps.verdict.outputs.mode }}
+      mode-reason: ${{ steps.verdict.outputs.mode-reason }}
     steps:
-      - name: Refuse merge_group
-        if: ${{ github.event_name == 'merge_group' }}
-        run: |
-          echo "::error::supply-chain does not run in merge_group; remove the trigger (owner decision 1)"
-          exit 1
-
       # On pull_request the ref is the test merge commit; depth 2 brings both parents, so the
-      # planner diffs HEAD^1..HEAD without the 3,000-file API cap.
+      # planner diffs HEAD^1..HEAD without the 3,000-file API cap. On merge_group the planner diffs
+      # merge_group.base_sha..HEAD: a blob-less full-history clone holds every tree it needs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && '2' || github.event_name == 'merge_group' && '0' || '1' }}
+          filter: ${{ github.event_name == 'merge_group' && 'blob:none' || '' }}
 
       - name: Install uv
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
@@ -701,7 +708,7 @@ jobs:
           # Languages supply-chain uses: one auditor each, except js (osv-scanner only, design §2.4).
           USED_LANGUAGES = ("rust", "python", "js", "go", "ruby", "actions")
           SEVERITIES = ("low", "moderate", "high", "critical")
-          MERGE_GROUP_ERROR = "supply-chain does not run in merge_group; remove the trigger (owner decision 1)"
+          MERGE_GROUP_NOOP = "merge_group: no lockfile, manifest, policy file or workflow changed between base and head; nothing to audit"
 
           _PIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[^\]]*\])?\s*===?\s*[^\s;,*]+\s*(;.*)?$")
           _INCLUDE = re.compile(r"^(-r|--requirement|-c|--constraint)(\s+|=)(\S+)$")
@@ -732,6 +739,22 @@ jobs:
               if probe.returncode != 0:
                   return None
               return parse_name_status(gha.git("diff", "-z", "--name-status", "-M", "HEAD^1", "HEAD", cwd=cwd))
+
+
+          def merge_group_changes(base: str, cwd: str | None = None) -> list[str] | None:
+              """Files changed between the merge group's base and HEAD; None when the base commit is missing.
+
+              The checkout is a blob-less partial clone, so renames are not detected: a rename lists both
+              paths as a delete and an add, which names the same files for the trigger table.
+              """
+              if not base:
+                  return None
+              probe = subprocess.run(
+                  ["git", "rev-parse", "--verify", "-q", f"{base}^{{commit}}"], capture_output=True, cwd=cwd, check=False
+              )
+              if probe.returncode != 0:
+                  return None
+              return parse_name_status(gha.git("diff", "-z", "--name-status", "--no-renames", base, "HEAD", cwd=cwd))
 
 
           # --- waivers -----------------------------------------------------------------------------------
@@ -876,9 +899,11 @@ jobs:
               read: Callable[[str], str],
               now: datetime.datetime,
           ) -> dict:
-              """Pure planning step. `tracked` is repository-relative; `changed` is None off-PR or without HEAD^2."""
-              if event == "merge_group":
-                  raise CiwfError(MERGE_GROUP_ERROR)
+              """Pure planning step. `tracked` is repository-relative.
+
+              `changed` lists the files a pull_request or merge_group changes; None off those events or when
+              the diff base is missing, which means a full scan.
+              """
               root = gha.normalize_root(inputs.get("root", "."))
               mode = inputs.get("mode", "auto")
               if mode not in ("auto", "full"):
@@ -911,15 +936,19 @@ jobs:
                   gha.annotate("notice", n)
 
               # Full or diff mode.
-              full, why, hits = True, f"{event} event", set()
+              full, why, hits, noop = True, f"{event} event", set(), False
               ignore_file = inputs.get("ignore-file", "").strip()
               if mode == "full":
                   why = "mode: full"
               elif inputs.get("full-scan-reason", "").strip():
                   why = f"full-scan-reason: {inputs['full-scan-reason'].strip()}"
-              elif event == "pull_request":
+              elif event in ("pull_request", "merge_group"):
                   if changed is None:
-                      why = "no test merge commit (HEAD^2) to diff against"
+                      why = (
+                          "no test merge commit (HEAD^2) to diff against"
+                          if event == "pull_request"
+                          else "merge_group base commit not found"
+                      )
                   else:
 
                       def full_trigger(p: str) -> bool:
@@ -930,16 +959,22 @@ jobs:
                               or (r is not None and ecosystems.matches_any(ecosystems.FULL_SCAN_TRIGGERS, r))
                           )
 
+                      who = "the PR" if event == "pull_request" else "the merge group"
                       trigger = next((p for p in changed if full_trigger(p)), None)
                       if trigger:
-                          why = f"the PR changes {trigger}"
+                          why = f"{who} changes {trigger}"
                       else:
-                          full, why = False, f"PR diff ({len(changed)} files)"
+                          full, why = False, f"{'PR' if event == 'pull_request' else 'merge_group'} diff ({len(changed)} files)"
+                          osv_hit = False
                           for p in changed:
                               r = gha.to_root(p, root)
                               if r is None or languages.is_excluded(p, excludes):
                                   continue
                               hits |= {a for a, globs in ecosystems.AUDITOR_TRIGGERS.items() if ecosystems.matches_any(globs, r)}
+                              osv_hit = osv_hit or ecosystems.matches_any(ecosystems.supply_chain_paths(), r)
+                          # A merge group that changes no audited file finishes as a no-op. A PR always runs
+                          # the osv-scanner base layer.
+                          noop = event == "merge_group" and not hits and not osv_hit
 
               auditors: dict[str, dict] = {}
               notices: list[str] = []
@@ -947,7 +982,11 @@ jobs:
               def put(name, run, reason, targets=(), status=None):
                   auditors[name] = {"run": run, "status": status, "reason": reason, "targets": list(targets)}
 
-              put("osv-scanner", True, "base layer: every ecosystem under the root", [root])
+              if noop:
+                  why = MERGE_GROUP_NOOP
+                  put("osv-scanner", False, MERGE_GROUP_NOOP, [root], status="skipped")
+              else:
+                  put("osv-scanner", True, "base layer: every ecosystem under the root", [root])
               if event != "pull_request":
                   put("dependency-review", False, "not a pull_request", status="skipped")
               elif dep_review == "off":
@@ -973,7 +1012,9 @@ jobs:
                   else:
                       targets = under_root(ecosystems.DETECT["actions"])
                   forced = lang in res.forced
-                  if not targets:
+                  if noop:
+                      put(name, False, MERGE_GROUP_NOOP, targets, status="skipped")
+                  elif not targets:
                       if forced:
                           put(name, False, f"{lang} is forced but {name} found no inputs under '{root}'", status="error")
                       else:
@@ -983,10 +1024,16 @@ jobs:
                   elif forced:
                       put(name, True, f"{lang} forced by languages", targets)
                   elif name in hits:
-                      put(name, True, "the PR changes its files", targets)
+                      put(name, True, f"the {'PR' if event == 'pull_request' else 'merge group'} changes its files", targets)
                   else:
-                      put(name, False, "the PR does not change its files", targets, status="skipped")
-              if "js" in res.forced and not detected.get("js"):
+                      put(
+                          name,
+                          False,
+                          f"the {'PR' if event == 'pull_request' else 'merge group'} does not change its files",
+                          targets,
+                          status="skipped",
+                      )
+              if "js" in res.forced and not detected.get("js") and not noop:
                   put("osv-scanner", True, f"js is forced but no package.json or tsconfig under '{root}'", [root])
                   auditors["osv-scanner"]["forced_error"] = True
 
@@ -1006,6 +1053,7 @@ jobs:
                   "root": root,
                   "event": event,
                   "full": full,
+                  "noop": noop,
                   "why": why,
                   "severity": severity,
                   "enforce": inputs.get("enforce", "true") == "true",
@@ -1050,7 +1098,12 @@ jobs:
               inputs = {k: (v if k == "exclude-paths" else v.strip()) for k, v in inputs.items() if v.strip()}
               event = gha.env("CIWF_EVENT")
               root = gha.normalize_root(inputs.get("root", "."))
-              changed = pr_changes() if event == "pull_request" and inputs.get("mode", "auto") == "auto" else None
+              changed = None
+              if inputs.get("mode", "auto") == "auto":
+                  if event == "pull_request":
+                      changed = pr_changes()
+                  elif event == "merge_group":
+                      changed = merge_group_changes(gha.env("CIWF_MERGE_GROUP_BASE"))
 
               def read(path: str) -> str:
                   with open(path, encoding="utf-8", errors="replace") as f:
@@ -1077,7 +1130,9 @@ jobs:
               gha.write_outputs(step_outputs(plan, versions))
               for n in plan["notices"]:
                   gha.annotate("notice", n)
-              print(f"mode: {'full' if plan['full'] else 'diff'} ({plan['why']}); root: {plan['root']}; languages: {plan['languages']}")
+              print(
+                  f"mode: {'no-op' if plan['noop'] else 'full' if plan['full'] else 'diff'} ({plan['why']}); root: {plan['root']}; languages: {plan['languages']}"
+              )
               for name, a in plan["auditors"].items():
                   print(f"  {name:18} {'run ' if a['run'] else (a['status'] or 'skip'):8} {a['reason']}")
               return 0
@@ -1523,7 +1578,16 @@ jobs:
               result.update(count=count, ids=sorted(ids), waived=waived)
 
 
+          def plan_verdict(plan: dict, results: dict[str, dict]) -> tuple[str, list[str]]:
+              """The verdict, or `skipped` for a merge group that changed no audited file (a no-op success)."""
+              if plan.get("noop"):
+                  return "skipped", []
+              return verdict(results)
+
+
           def summary(plan: dict, results: dict[str, dict], outcome: str, sarif_files: list[str]) -> str:
+              if plan.get("noop"):
+                  return f"### supply-chain: {outcome}\n\n{plan['why']}."
               lines = [
                   f"### supply-chain: {outcome}",
                   "",
@@ -1562,7 +1626,7 @@ jobs:
                           records[name] = json.load(f)
               dep = {"outcome": gha.env("CIWF_DR_OUTCOME"), "vulns": os.environ.get("CIWF_DR_VULNS", "")}
               results = evaluate(plan, records, os.getcwd(), dep)
-              outcome, failed = verdict(results)
+              outcome, failed = plan_verdict(plan, results)
               sarif_dir = gha.env("CIWF_SARIF_DIR")
               sarif_files = sorted(os.listdir(sarif_dir)) if plan["sarif"] and sarif_dir and os.path.isdir(sarif_dir) else []
               gha.write_outputs(
@@ -1573,6 +1637,8 @@ jobs:
                       "languages": json.dumps(plan["languages"], separators=(",", ":")),
                       "results": json.dumps(results, separators=(",", ":")),
                       "sarif": str(bool(sarif_files)).lower(),
+                      "mode": "no-op" if plan.get("noop") else "full" if plan["full"] else "diff",
+                      "mode-reason": plan["why"],
                   }
               )
               text = summary(plan, results, outcome, sarif_files)
@@ -1603,6 +1669,7 @@ jobs:
         id: plan
         env:
           CIWF_EVENT: ${{ github.event_name }}
+          CIWF_MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
           CIWF_REPO_PRIVATE: ${{ github.event.repository.private }}
           CIWF_LANGUAGES: ${{ inputs.languages }}
           CIWF_MODE: ${{ inputs.mode }}

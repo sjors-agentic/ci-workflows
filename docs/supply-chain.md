@@ -15,11 +15,17 @@ in every ecosystem. On top of it run the ecosystem auditors that `languages` sel
 
 ## Calling it
 
-Call it on `pull_request` with the `paths:` list in
-[supply-chain-paths.yml](supply-chain-paths.yml), and nightly with `mode: full`. A
-`merge_group` trigger is refused (owner decision 1).
+Call it from the CI workflow that runs on `pull_request` and `merge_group`, and nightly with
+`mode: full`. Don't put `paths:` on that trigger: the job runs on every change and decides
+inside the planner what to audit, so a required gate never waits on a skipped check.
 
 ```yaml
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+on:
+  pull_request:
+  merge_group:
+permissions:
+  contents: read
 jobs:
   supply-chain:
     uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@<sha> # vX.Y.Z
@@ -27,16 +33,25 @@ jobs:
       contents: read
 ```
 
-On a PR, an auditor runs only when the PR changed its files or its language is forced. A change
-to `.github/workflows/`, `.github/actions/`, `mise.toml`, a policy file (`deny.toml`,
-`osv-scanner.toml`) or `ignore-file` runs every auditor.
+- **pull_request:** osv-scanner always runs. An ecosystem auditor runs only when the PR changed
+  its files or its language is forced.
+- **merge_group:** the planner diffs `merge_group.base_sha..head_sha` against the ecosystem path
+  table ([supply-chain-paths.yml](supply-chain-paths.yml)). When a lockfile, manifest or policy
+  file changed, it audits the ecosystems whose files changed. When nothing in the table changed,
+  the job finishes as a no-op success: verdict `skipped`, with one summary line. The checkout is
+  a blob-less full-history clone, so the diff sees the base commit without the API's file cap.
+- **schedule, workflow_dispatch:** a full scan.
+
+On either diff event, a change to `.github/workflows/`, `.github/actions/`, `mise.toml`, a
+policy file (`osv-scanner.toml`) or `ignore-file` runs every auditor. A repository with a
+`changes` planner can map the same path list to its `deps` key instead.
 
 ## Verdict
 
 The `Verdict` step sets the outputs, then fails the job when the verdict is `fail` or `error`.
 `error` means an auditor could not produce a trusted result: it crashed, its output did not
 parse, or a forced language had no inputs. An error fails the job even for a report-only
-auditor. `empty` means nothing had inputs. With `enforce: false` the job always succeeds and
+auditor. `empty` means nothing had inputs. `skipped` means a merge group changed no audited file. With `enforce: false` the job always succeeds and
 the caller reads `verdict`.
 
 ## Waivers
@@ -62,8 +77,8 @@ workflow with [sarif-upload.yml](sarif-upload.md), the only file that needs
 | Input | Type | Default | Description |
 |---|---|---|---|
 | `languages` | string | `auto` | auto, or a JSON array of names to force ("rust"), exclude ("!go") or detect ("auto"). Names: rust, python, js, go, ruby, actions; others are ignored with a notice. |
-| `mode` | string | `auto` | auto: on pull_request an auditor runs when the PR changed its files or its language is forced; full otherwise. full: every resolved auditor. |
-| `full-scan-reason` | string | `""` | Non-empty forces full mode on a PR, for example when your CI classifier saw a .github/actions or mise.toml change. |
+| `mode` | string | `auto` | auto: on pull_request and merge_group an auditor runs when the change touched its files or its language is forced (a merge group that touched no audited file is a no-op); full otherwise. full: every resolved auditor. |
+| `full-scan-reason` | string | `""` | Non-empty forces full mode on a PR or merge group, for example when your CI classifier saw a .github/actions or mise.toml change. |
 | `dependency-review` | string | `auto` | auto: run actions/dependency-review-action on pull_request when the repository is public or code-security is true. off: never. It compares the whole PR, not only root. |
 | `code-security` | boolean | `false` | Set true for a private repository with GitHub Code Security (dependency graph). Public repositories have it. |
 | `report-only` | string | `""` | Auditor names (space or comma separated) or `all` whose findings are reported but never fail. Errors still fail. |
@@ -83,10 +98,12 @@ workflow with [sarif-upload.yml](sarif-upload.md), the only file that needs
 
 | Output | Description |
 |---|---|
-| `verdict` | pass, fail, error or empty (nothing to audit). |
+| `verdict` | pass, fail, error, empty (nothing to audit) or skipped (a merge group that changed no audited file). |
 | `findings` | Findings at or above the threshold, summed over every auditor (report-only included). |
 | `failed` | Comma-separated auditors that failed the verdict. |
 | `languages` | The resolved languages, as a JSON array. |
+| `mode` | How the run was planned: full, diff (pull_request or merge_group) or no-op (a merge group that changed no audited file). |
+| `mode-reason` | Why the run was planned that way. |
 | `results` | JSON: auditor -> {"status": ran\|empty\|skipped\|error, "count", "ids", "waived", "report_only", "reason", "targets"}. |
 
 #### Secrets

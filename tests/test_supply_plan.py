@@ -1,4 +1,5 @@
 import datetime
+import subprocess
 
 import pytest
 from ciwf import supply_plan
@@ -24,9 +25,57 @@ def status(p, name):
     return "run" if a["run"] else a["status"]
 
 
-def test_merge_group_is_refused_with_the_owner_decision():
-    with pytest.raises(CiwfError, match="does not run in merge_group"):
-        plan({}, event="merge_group")
+MG_FILES = {"Cargo.toml": "", "Cargo.lock": "", "go.mod": "", "src/x.rs": "", "README.md": ""}
+
+
+def test_merge_group_without_audited_changes_is_a_no_op():
+    p = plan(MG_FILES, event="merge_group", changed=["src/x.rs", "README.md"], languages='["auto","go"]')
+    assert p["noop"] and not p["full"]
+    assert p["why"] == supply_plan.MERGE_GROUP_NOOP
+    assert {status(p, n) for n in supply_plan.AUDITORS} == {"skipped"}
+
+
+@pytest.mark.parametrize(
+    ("changed", "running"),
+    [
+        (["Cargo.lock"], {"osv-scanner", "cargo-deny"}),
+        (["go.mod"], {"osv-scanner", "govulncheck"}),
+        ([".github/workflows/ci.yml"], {"osv-scanner", "cargo-deny", "govulncheck", "zizmor"}),
+    ],
+)
+def test_merge_group_audits_the_ecosystems_whose_files_changed(changed, running):
+    p = plan(MG_FILES | dict.fromkeys(changed, ""), event="merge_group", changed=changed)
+    assert not p["noop"]
+    assert {n for n in supply_plan.AUDITORS if status(p, n) == "run"} == running
+    assert status(p, "dependency-review") == "skipped"
+
+
+def test_merge_group_without_its_base_commit_scans_in_full():
+    p = plan(MG_FILES, event="merge_group", changed=None)
+    assert p["full"] and not p["noop"]
+    assert p["why"] == "merge_group base commit not found"
+
+
+def test_merge_group_diff_reads_the_base_commit(tmp_path):
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (tmp_path / "README.md").write_text("a\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, check=True, capture_output=True, text=True)
+    (tmp_path / "uv.lock").write_text("x\n")
+    git("mv", "README.md", "docs.md")
+    git("add", ".")
+    git("commit", "-qm", "head")
+    changed = supply_plan.merge_group_changes(base.stdout.strip(), cwd=str(tmp_path))
+    assert changed is not None
+    assert sorted(changed) == ["README.md", "docs.md", "uv.lock"]
+    assert supply_plan.merge_group_changes("0" * 40, cwd=str(tmp_path)) is None
+    assert supply_plan.merge_group_changes("", cwd=str(tmp_path)) is None
 
 
 @pytest.mark.parametrize(

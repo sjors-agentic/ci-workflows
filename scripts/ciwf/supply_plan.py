@@ -21,7 +21,7 @@ AUDITORS = ("osv-scanner", "dependency-review", "cargo-deny", "pip-audit", "govu
 # Languages supply-chain uses: one auditor each, except js (osv-scanner only, design §2.4).
 USED_LANGUAGES = ("rust", "python", "js", "go", "ruby", "actions")
 SEVERITIES = ("low", "moderate", "high", "critical")
-MERGE_GROUP_ERROR = "supply-chain does not run in merge_group; remove the trigger (owner decision 1)"
+MERGE_GROUP_NOOP = "merge_group: no lockfile, manifest, policy file or workflow changed between base and head; nothing to audit"
 
 _PIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[^\]]*\])?\s*===?\s*[^\s;,*]+\s*(;.*)?$")
 _INCLUDE = re.compile(r"^(-r|--requirement|-c|--constraint)(\s+|=)(\S+)$")
@@ -52,6 +52,22 @@ def pr_changes(cwd: str | None = None) -> list[str] | None:
     if probe.returncode != 0:
         return None
     return parse_name_status(gha.git("diff", "-z", "--name-status", "-M", "HEAD^1", "HEAD", cwd=cwd))
+
+
+def merge_group_changes(base: str, cwd: str | None = None) -> list[str] | None:
+    """Files changed between the merge group's base and HEAD; None when the base commit is missing.
+
+    The checkout is a blob-less partial clone, so renames are not detected: a rename lists both
+    paths as a delete and an add, which names the same files for the trigger table.
+    """
+    if not base:
+        return None
+    probe = subprocess.run(
+        ["git", "rev-parse", "--verify", "-q", f"{base}^{{commit}}"], capture_output=True, cwd=cwd, check=False
+    )
+    if probe.returncode != 0:
+        return None
+    return parse_name_status(gha.git("diff", "-z", "--name-status", "--no-renames", base, "HEAD", cwd=cwd))
 
 
 # --- waivers -----------------------------------------------------------------------------------
@@ -196,9 +212,11 @@ def build_plan(
     read: Callable[[str], str],
     now: datetime.datetime,
 ) -> dict:
-    """Pure planning step. `tracked` is repository-relative; `changed` is None off-PR or without HEAD^2."""
-    if event == "merge_group":
-        raise CiwfError(MERGE_GROUP_ERROR)
+    """Pure planning step. `tracked` is repository-relative.
+
+    `changed` lists the files a pull_request or merge_group changes; None off those events or when
+    the diff base is missing, which means a full scan.
+    """
     root = gha.normalize_root(inputs.get("root", "."))
     mode = inputs.get("mode", "auto")
     if mode not in ("auto", "full"):
@@ -231,15 +249,19 @@ def build_plan(
         gha.annotate("notice", n)
 
     # Full or diff mode.
-    full, why, hits = True, f"{event} event", set()
+    full, why, hits, noop = True, f"{event} event", set(), False
     ignore_file = inputs.get("ignore-file", "").strip()
     if mode == "full":
         why = "mode: full"
     elif inputs.get("full-scan-reason", "").strip():
         why = f"full-scan-reason: {inputs['full-scan-reason'].strip()}"
-    elif event == "pull_request":
+    elif event in ("pull_request", "merge_group"):
         if changed is None:
-            why = "no test merge commit (HEAD^2) to diff against"
+            why = (
+                "no test merge commit (HEAD^2) to diff against"
+                if event == "pull_request"
+                else "merge_group base commit not found"
+            )
         else:
 
             def full_trigger(p: str) -> bool:
@@ -250,16 +272,22 @@ def build_plan(
                     or (r is not None and ecosystems.matches_any(ecosystems.FULL_SCAN_TRIGGERS, r))
                 )
 
+            who = "the PR" if event == "pull_request" else "the merge group"
             trigger = next((p for p in changed if full_trigger(p)), None)
             if trigger:
-                why = f"the PR changes {trigger}"
+                why = f"{who} changes {trigger}"
             else:
-                full, why = False, f"PR diff ({len(changed)} files)"
+                full, why = False, f"{'PR' if event == 'pull_request' else 'merge_group'} diff ({len(changed)} files)"
+                osv_hit = False
                 for p in changed:
                     r = gha.to_root(p, root)
                     if r is None or languages.is_excluded(p, excludes):
                         continue
                     hits |= {a for a, globs in ecosystems.AUDITOR_TRIGGERS.items() if ecosystems.matches_any(globs, r)}
+                    osv_hit = osv_hit or ecosystems.matches_any(ecosystems.supply_chain_paths(), r)
+                # A merge group that changes no audited file finishes as a no-op. A PR always runs
+                # the osv-scanner base layer.
+                noop = event == "merge_group" and not hits and not osv_hit
 
     auditors: dict[str, dict] = {}
     notices: list[str] = []
@@ -267,7 +295,11 @@ def build_plan(
     def put(name, run, reason, targets=(), status=None):
         auditors[name] = {"run": run, "status": status, "reason": reason, "targets": list(targets)}
 
-    put("osv-scanner", True, "base layer: every ecosystem under the root", [root])
+    if noop:
+        why = MERGE_GROUP_NOOP
+        put("osv-scanner", False, MERGE_GROUP_NOOP, [root], status="skipped")
+    else:
+        put("osv-scanner", True, "base layer: every ecosystem under the root", [root])
     if event != "pull_request":
         put("dependency-review", False, "not a pull_request", status="skipped")
     elif dep_review == "off":
@@ -293,7 +325,9 @@ def build_plan(
         else:
             targets = under_root(ecosystems.DETECT["actions"])
         forced = lang in res.forced
-        if not targets:
+        if noop:
+            put(name, False, MERGE_GROUP_NOOP, targets, status="skipped")
+        elif not targets:
             if forced:
                 put(name, False, f"{lang} is forced but {name} found no inputs under '{root}'", status="error")
             else:
@@ -303,10 +337,16 @@ def build_plan(
         elif forced:
             put(name, True, f"{lang} forced by languages", targets)
         elif name in hits:
-            put(name, True, "the PR changes its files", targets)
+            put(name, True, f"the {'PR' if event == 'pull_request' else 'merge group'} changes its files", targets)
         else:
-            put(name, False, "the PR does not change its files", targets, status="skipped")
-    if "js" in res.forced and not detected.get("js"):
+            put(
+                name,
+                False,
+                f"the {'PR' if event == 'pull_request' else 'merge group'} does not change its files",
+                targets,
+                status="skipped",
+            )
+    if "js" in res.forced and not detected.get("js") and not noop:
         put("osv-scanner", True, f"js is forced but no package.json or tsconfig under '{root}'", [root])
         auditors["osv-scanner"]["forced_error"] = True
 
@@ -326,6 +366,7 @@ def build_plan(
         "root": root,
         "event": event,
         "full": full,
+        "noop": noop,
         "why": why,
         "severity": severity,
         "enforce": inputs.get("enforce", "true") == "true",
@@ -370,7 +411,12 @@ def main() -> int:
     inputs = {k: (v if k == "exclude-paths" else v.strip()) for k, v in inputs.items() if v.strip()}
     event = gha.env("CIWF_EVENT")
     root = gha.normalize_root(inputs.get("root", "."))
-    changed = pr_changes() if event == "pull_request" and inputs.get("mode", "auto") == "auto" else None
+    changed = None
+    if inputs.get("mode", "auto") == "auto":
+        if event == "pull_request":
+            changed = pr_changes()
+        elif event == "merge_group":
+            changed = merge_group_changes(gha.env("CIWF_MERGE_GROUP_BASE"))
 
     def read(path: str) -> str:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -397,7 +443,9 @@ def main() -> int:
     gha.write_outputs(step_outputs(plan, versions))
     for n in plan["notices"]:
         gha.annotate("notice", n)
-    print(f"mode: {'full' if plan['full'] else 'diff'} ({plan['why']}); root: {plan['root']}; languages: {plan['languages']}")
+    print(
+        f"mode: {'no-op' if plan['noop'] else 'full' if plan['full'] else 'diff'} ({plan['why']}); root: {plan['root']}; languages: {plan['languages']}"
+    )
     for name, a in plan["auditors"].items():
         print(f"  {name:18} {'run ' if a['run'] else (a['status'] or 'skip'):8} {a['reason']}")
     return 0

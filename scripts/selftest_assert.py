@@ -49,6 +49,7 @@ EXPECT: dict[str, dict[str, dict]] = {
         "supply-exclude": supply("fail", [], **{"osv-scanner": ("ran", ID["rust"]), "cargo-deny": ("skipped",)}),
     },
     "dep-review": {"supply-dep-review": {"dependency_review_ran": True}},
+    "merge-group": {"supply-merge-group-live": {"merge_group_planned": True}},
     "security": {
         "security-vulnerable": {"verdict": "fail", "fire": ["actionlint", "zizmor", "pins", "trivy"]},
         "security-clean": {"verdict": "pass", "clean": ["actionlint", "zizmor", "pins", "trivy"]},
@@ -112,6 +113,16 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
     if group == "dep-review":
         r = json.loads(out.get("results") or "{}").get("dependency-review", {})
         return [] if r.get("status") == "ran" else [f"dependency-review status {r.get('status')!r} ({r.get('reason', '')})"]
+    if group == "merge-group":
+        # The live merge queue run: the base commit was found, and nothing errored.
+        errs = []
+        if out.get("mode-reason") == "merge_group base commit not found":
+            errs.append("merge_group.base_sha was not in the checkout")
+        if out.get("mode") not in ("diff", "no-op", "full") or out.get("verdict") == "error":
+            errs.append(f"mode {out.get('mode')!r} verdict {out.get('verdict')!r}")
+        if out.get("mode") == "no-op" and out.get("verdict") != "skipped":
+            errs.append(f"no-op run has verdict {out.get('verdict')!r}, expected 'skipped'")
+        return errs
     errs = []
     if group == "security":
         results = json.loads(out.get("results") or "{}")

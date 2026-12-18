@@ -225,6 +225,31 @@ jobs:
       dependency-review: off
       sarif: false
 
+  # merge_group planning against real git history: a README-only head is a no-op (verdict
+  # skipped), a Cargo.lock head audits rust. Runs on every event.
+  supply-merge-group:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/selftest_merge_group.py
+
+  # In this repository's own merge queue: the workflow finds merge_group.base_sha and plans a diff
+  # or a no-op (a full scan only when the group changes a workflow).
+  supply-merge-group-live:
+    if: ${{ github.event_name == 'merge_group' }}
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/rust/clean
+      enforce: false
+      dependency-review: off
+      sarif: false
+
   supply-dep-review:
     if: ${{ github.event_name == 'pull_request' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
@@ -447,6 +472,22 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 scripts/selftest_assert.py supply
 
+  assert-merge-group:
+    needs: [supply-merge-group-live]
+    if: ${{ !cancelled() && github.event_name == 'merge_group' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py merge-group
+
   assert-dep-review:
     needs: [supply-dep-review]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
@@ -594,7 +635,7 @@ jobs:
         run: python3 scripts/selftest_assert.py smoke
 
   self-test:
-    needs: [lint, codeql, assert-supply, assert-dep-review, assert-security, assert-secrets, assert-lint, assert-gate, assert-runner, assert-pr-title, assert-docs, assert-smoke]
+    needs: [lint, codeql, supply-merge-group, assert-merge-group, assert-supply, assert-dep-review, assert-security, assert-secrets, assert-lint, assert-gate, assert-runner, assert-pr-title, assert-docs, assert-smoke]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -605,14 +646,16 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          # codeql runs on schedule and dispatch; assert-dep-review on pull_request. Otherwise skipped is a failure.
+          # codeql runs on schedule and dispatch; assert-dep-review on pull_request; assert-merge-group
+          # on merge_group. Otherwise skipped is a failure.
           bad=$(jq -r --arg event "$EVENT" '
             to_entries[]
             | select(.value.result != "success")
             | select(.value.result != "skipped"
                 or (.key == "codeql" and ($event == "schedule" or $event == "workflow_dispatch"))
                 or (.key == "assert-dep-review" and $event == "pull_request")
-                or (.key != "codeql" and .key != "assert-dep-review"))
+                or (.key == "assert-merge-group" and $event == "merge_group")
+                or (.key != "codeql" and .key != "assert-dep-review" and .key != "assert-merge-group"))
             | "\(.key): \(.value.result)"' <<<"$NEEDS")
           if [ -n "$bad" ]; then while IFS= read -r l; do echo "::error::$l"; done <<<"$bad"; exit 1; fi
           echo "every self-test job passed"
