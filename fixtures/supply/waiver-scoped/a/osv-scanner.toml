@@ -1,0 +1,4 @@
+# Applies to a/ only; b/ has the same lockfile and must still fail (self-test waiver-scoped).
+[[IgnoredVulns]]
+id = "GHSA-35jh-r3h4-6jhm"
+reason = "ci-workflows fixture: scoped waiver"

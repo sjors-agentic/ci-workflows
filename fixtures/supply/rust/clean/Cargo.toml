@@ -1,0 +1,12 @@
+[package]
+name = "ciwf-fixture-rust-clean"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+smallvec = "=1.15.1"
+
+# Stand-alone: no parent workspace.
+[workspace]

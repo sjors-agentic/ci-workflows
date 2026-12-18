@@ -1,0 +1,5 @@
+# Expired on purpose: the finding must apply again (self-test waiver-expired).
+[[IgnoredVulns]]
+id = "GHSA-35jh-r3h4-6jhm"
+effectiveUntil = 2020-01-01
+reason = "ci-workflows fixture: expired waiver"
