@@ -20,6 +20,10 @@ toolchain, from a release binary checked against a sha256.
 
 This is the job to route to the pool with [select-runner.yml](select-runner.md).
 
+uv, prek, the JS package store, Go, Rust (rust-cache and sccache) and mise are cached, and saved on
+trusted runs only ([caching.md](caching.md)). Biome skips git-ignored files, so a `target/` that
+rust-cache restores under `root` is not linted.
+
 ## Interface
 
 <!-- interface:begin -->
@@ -37,6 +41,7 @@ This is the job to route to the pool with [select-runner.yml](select-runner.md).
 | `enforce` | boolean | `true` | false reports the verdict but never fails the job. |
 | `runs-on` | string | `ubuntu-latest` | Runner label, or JSON (a select-runner output). This is the job the pool selector routes. |
 | `timeout-minutes` | number | `20` | Job timeout. |
+| `cache` | boolean | `true` | Restore the dependency and tool caches. Only trusted runs save them (docs/caching.md). false disables every cache. |
 
 #### Outputs
 
@@ -45,6 +50,7 @@ This is the job to route to the pool with [select-runner.yml](select-runner.md).
 | `verdict` | pass, fail, error or empty. |
 | `languages` | The resolved languages, as a JSON array. |
 | `results` | JSON: check -> {"status": pass\|fail\|error, "cwd", "rc"}. |
+| `cache` | JSON: {"enabled", "save", "pool", "caches": {name: hit\|partial\|miss\|off}} (docs/caching.md). |
 
 #### Secrets
 

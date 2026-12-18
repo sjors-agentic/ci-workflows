@@ -18,6 +18,8 @@ With `auth: deploy-key`, the workflow writes the key to a `0600` file and uses i
 `IdentitiesOnly=yes`. The workflow checks it against GitHub's published `github.com` ed25519 host key, pinned in the workflow.
 With `auth: app`, the token is minted for the target repository only.
 
+The build job's mise cache is saved on trusted runs only ([caching.md](caching.md)).
+
 ## Interface
 
 <!-- interface:begin -->
@@ -43,6 +45,7 @@ With `auth: app`, the token is minted for the target repository only.
 | `commit-user-email` | string | `41898282+github-actions[bot]@users.noreply.github.com` | Commit author email. |
 | `runs-on` | string | `ubuntu-latest` | Runner label of the build job. |
 | `timeout-minutes` | number | `15` | Build job timeout. The publish job has 10 minutes. |
+| `cache` | boolean | `true` | Restore the build job's mise cache. Only trusted runs save it (docs/caching.md). false disables it. |
 
 #### Outputs
 

@@ -70,6 +70,8 @@ that date can't enter the run. Bump both together.
 The verdict and outputs work as in [supply-chain.yml](supply-chain.md). SARIF goes into
 the `sarif-security` artifact for [sarif-upload.yml](sarif-upload.md).
 
+Checkov's uv cache is saved on trusted runs only ([caching.md](caching.md)).
+
 ## Interface
 
 <!-- interface:begin -->
@@ -92,6 +94,7 @@ the `sarif-security` artifact for [sarif-upload.yml](sarif-upload.md).
 | `sarif` | boolean | `true` | Off pull_request, save SARIF per tool in the `sarif-security` artifact for sarif-upload.yml. |
 | `runs-on` | string | `ubuntu-latest` | Runner label, or JSON (a select-runner output). |
 | `timeout-minutes` | number | `15` | Job timeout. |
+| `cache` | boolean | `true` | Restore the uv cache that holds checkov. Only trusted runs save it (docs/caching.md). false disables it. |
 
 #### Outputs
 
@@ -102,6 +105,7 @@ the `sarif-security` artifact for [sarif-upload.yml](sarif-upload.md).
 | `findings` | Findings that count toward the verdict, summed over the checks. |
 | `languages` | The resolved languages, as a JSON array. |
 | `results` | JSON: check -> {"status": ran\|empty\|skipped\|error, "count", "ids", "reason", "report_only"}. |
+| `cache` | JSON: {"enabled", "save", "pool", "caches": {name: hit\|partial\|miss\|off}} (docs/caching.md). |
 
 #### Secrets
 

@@ -25,6 +25,10 @@ against intentionally broken fixtures first (`self-test.yml`).
 
 Never pass `secrets: inherit`. Name each secret.
 
+lint, security, supply-chain, docs-publish and codeql cache their dependencies and tools. Every
+run restores; only `merge_group` runs and default-branch `push` or `schedule` runs save. Pass
+`cache: false` to turn a call's caches off. See [docs/caching.md](docs/caching.md).
+
 ## Quick start
 
 ```yaml
@@ -64,6 +68,10 @@ on:
   pull_request:
   merge_group:
 permissions: {}
+# A new push cancels the PR's older run. Merge-queue runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   changes:
     runs-on: ubuntu-latest
@@ -134,7 +142,8 @@ jobs:
       plan: ${{ needs.changes.outputs.plan }}
 ```
 
-`nightly.yml`:
+`nightly.yml` runs on the default branch, so it also saves the caches that pull requests restore
+(a merge group's caches are invisible to them):
 
 ```yaml
 # Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
@@ -145,6 +154,9 @@ on:
   workflow_dispatch:
 permissions: {}
 jobs:
+  lint:
+    uses: srobroek/ci-workflows/.github/workflows/lint.yml@<40-hex> # vX.Y.Z
+    permissions: {contents: read}
   supply-chain:
     uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}

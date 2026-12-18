@@ -1,0 +1,149 @@
+# Caching
+
+lint, security, supply-chain and docs-publish restore dependency and tool caches. Only trusted
+runs save them. codeql passes the same switch to CodeQL's dependency caching. Each of these
+workflows takes a `cache` input (boolean, default `true`). `cache: false` disables every GitHub cache
+for that call.
+
+## Who saves
+
+The `Cache plan` step (`scripts/snippets/cache-plan.yml`, copied into each workflow by
+`scripts/embed.py`) decides once per job:
+
+| Event | Ref | Restores | Saves |
+|---|---|---|---|
+| `merge_group` | the queue branch | yes | yes |
+| `push`, `schedule` | the default branch | yes | yes |
+| `push` | any other branch | yes | no |
+| `pull_request`, `workflow_dispatch` and every other event | any | yes | no |
+
+Restoring only on pull requests avoids cache churn and cache poisoning, and it matches the pool's
+trusted-write rule. Each cache enforces the decision in its own way:
+
+- `actions/cache/restore` runs first, and `actions/cache/save` runs after the checks only when the
+  plan's `save` is `true`. No workflow uses the combined `actions/cache`, which saves on every
+  event. `tests/test_cache.py` fails on a save step without the gate.
+- setup-uv gets `save-cache: <save>`.
+- `Swatinem/rust-cache` gets `save-if: <save>`.
+- jdx/mise-action gets `cache_save: <save>`.
+- sccache's GitHub cache backend gets `SCCACHE_GHA_RW_MODE=READ_ONLY` unless the run saves.
+
+GitHub scopes a cache to the ref that saved it. A pull request reads its own ref's caches and the
+default branch's caches. It cannot read caches saved on `gh-readonly-queue/*`, so a merge group's
+save helps only later jobs and reruns of that group. The default branch's caches come from a run on
+`push` or `schedule` there. With a merge queue and no `push` CI, the nightly workflow on the
+default branch saves the caches that pull requests restore. In that nightly workflow, call each
+caching workflow once. The `nightly.yml` example in the README calls lint, supply-chain and security.
+
+## What is cached
+
+Keys hold the OS, the arch, the tool version and the lockfile hash under `root`. Each
+`restore-keys` falls back to the newest entry with the same prefix. The save step reuses the key
+computed at restore time, so files written during the job (`node_modules/**/package-lock.json`)
+do not change it.
+
+| Workflow | Cache | Path | Key |
+|---|---|---|---|
+| lint | uv (ruff, pyright, `uv sync --frozen`) | setup-uv's cache | setup-uv's key, `uv.lock`, ruff and pyright versions |
+| lint | prek hook environments | `~/.cache/prek` | prek version, `.pre-commit-config.yaml` |
+| lint | JS package store | `~/.npm`, `~/.cache/yarn`, `~/.local/share/pnpm/store`, `~/.bun/install/cache` | `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock` |
+| lint | Go modules, build cache, golangci-lint cache | `~/go/pkg/mod`, `~/.cache/go-build`, `~/.cache/golangci-lint` | golangci-lint version, `go.mod`, `go.sum` |
+| lint | Rust `target/` and registry | `Swatinem/rust-cache` for the workspace at `root` | rust-cache's key (rustc, `Cargo.lock`, Cargo env) |
+| lint | Rust compiler outputs | sccache, GitHub cache backend | sccache's content hashes |
+| lint, docs-publish | mise tools | jdx/mise-action's cache | mise-action's key over its config and lock files |
+| security | uv (checkov) | setup-uv's cache | checkov version |
+| supply-chain | uv (pip-audit, `uv export`) | setup-uv's cache | pip-audit version, `uv.lock` |
+| supply-chain | Go modules and build cache (govulncheck) | `~/go/pkg/mod`, `~/.cache/go-build` | govulncheck version, `go.mod`, `go.sum` |
+| supply-chain | cargo registry (`cargo metadata`) | `~/.cargo/registry/{index,cache}`, `~/.cargo/git/db` | `Cargo.lock`, `Cargo.toml` |
+| supply-chain | cargo-deny advisory database | `~/.cargo/advisory-dbs` | cargo-deny version, UTC day |
+| supply-chain | ruby-advisory-db | `~/.local/share/ruby-advisory-db` | UTC day |
+| codeql | build dependencies of the languages codeql-action supports | codeql-action's `dependency-caching` | codeql-action's key |
+
+The advisory databases use a daily key. The first trusted run of a UTC day saves a new entry.
+Each run fetches the day's changes on top of the restored copy. The osv-scanner, pip-audit
+and govulncheck tools query their services online. `trivy config` runs with its embedded checks
+(`--skip-check-update`). Neither has a local database to cache.
+
+### Rust
+
+- On hosted runners, `mozilla-actions/sccache-action` installs sccache, and the job sets
+  `RUSTC_WRAPPER=sccache` and `SCCACHE_GHA_ENABLED=true`. rust-cache holds `target/` and the
+  registry next to it.
+- On the pool, the image sets `SCCACHE_DIR` to a per-org, per-class host cache. The job sets
+  `RUSTC_WRAPPER=sccache` and never changes `SCCACHE_DIR`. rust-cache is skipped, because the
+  host cache holds the registry.
+- Every job sets `CARGO_INCREMENTAL=0` (sccache cannot cache incremental builds),
+  `CARGO_TERM_COLOR=always` and `CARGO_NET_RETRY=10`.
+- `CARGO_TARGET_DIR` and `build.target-dir` are never set. `target/` stays inside the repository.
+- lint runs Biome with git's ignore files (`--vcs-use-ignore-file=true`), so a restored or built
+  `target/` under `root` is not linted.
+
+### JS and TS
+
+The package install runs offline-first: `npm ci --prefer-offline`, `pnpm install --frozen-lockfile
+--prefer-offline`, `yarn install --frozen-lockfile --prefer-offline` and
+`bun install --frozen-lockfile`. The JS store is cached; `node_modules` is not. Biome keeps no
+cache, and `tsc --noEmit` writes no build info unless the repository's `tsconfig.json` turns on
+`incremental`, so neither is cached.
+
+### Go
+
+The Go cache uses `actions/cache/restore` and `actions/cache/save`, not setup-go's `cache: true`.
+The setup-go action saves its cache in its post step on every event, and no input stops that. Its own
+cache would therefore save on pull requests.
+
+## Pool runners
+
+The `Cache plan` step treats a runner as a pool runner when `runner.environment` is
+`self-hosted` and `SCCACHE_DIR` is set or `/pool-cache` exists. The pool image points sccache, uv,
+pnpm and Go at persistent per-org, per-class host caches. On the pool:
+
+- the uv, JS, Go, cargo and Rust GitHub caches are skipped (`hosted` is `false`);
+- `UV_LINK_MODE=copy` is exported, because the host cache sits on another filesystem;
+- prek, mise and ruby-advisory-db still use GitHub caches, because the image does not cover them.
+
+`cache: false` disables the GitHub caches. It cannot disable the image's host caches.
+
+## The `cache` output
+
+lint, security and supply-chain have a `cache` output:
+
+```json
+{"enabled": true, "save": false, "pool": false, "caches": {"uv": "miss", "rust": "hit"}}
+```
+
+Each cache is `hit` (the exact key), `partial` (a `restore-keys` match), `miss` (nothing
+restored) or `off` (skipped: cache off, the language absent, or the pool). The same table is in
+the job summary. rust-cache and setup-uv report no partial match, so they show `hit` or `miss`.
+
+## Size and eviction
+
+GitHub keeps 10 GB of caches per repository. Above that, it evicts the least recently used
+entries. It also deletes entries that no run read for 7 days. Only trusted runs save, so the
+default branch and the merge queue hold one set of entries per lockfile state. The keys hold no
+commit SHA or timestamp. An unchanged lockfile therefore saves nothing new. The advisory
+databases add one small entry per day. sccache's GitHub backend stores one entry per compiled
+crate. A large Rust workspace therefore fills the quota fastest.
+
+To see and delete caches:
+
+```sh
+gh cache list -R <owner>/<repo> --sort size_in_bytes --limit 50
+gh cache delete -R <owner>/<repo> <key-or-id>
+```
+
+Delete stale merge-queue entries first (`gh cache list --ref refs/heads/gh-readonly-queue/main/...`):
+nothing outside their group reads them.
+
+## Self-test
+
+`tests/test_cache.py` runs the `Cache plan` script for each event, ref and runner type, and
+checks that every save in every workflow is gated on `save`. In `self-test.yml`:
+
+- `cache-off` calls lint on `fixtures/cache` with `cache: false`, and every cache must be `off`;
+- `cache-lint-cold`, then `cache-lint-warm`, call lint on `fixtures/cache` (Rust with serde,
+  TypeScript, Go and Python with pyright);
+- `cache-supply-cold`, then `cache-supply-warm`, call supply-chain on the same fixture;
+- `assert-cache` checks each `cache` output. On `merge_group` and `schedule`, the warm call must
+  hit every cache (a daily database may be `partial`). On `pull_request`, no call may save, and
+  the job lists the caches on `refs/pull/<n>/merge` and fails on any created during the run.

@@ -67,6 +67,9 @@ Off `pull_request`, each auditor writes `<tool>-<workspace>.sarif` into the
 workflow with [sarif-upload.yml](sarif-upload.md), the only file that needs
 `security-events: write`.
 
+uv, Go, the cargo registry and the cargo-deny and ruby advisory databases are cached, and saved
+on trusted runs only ([caching.md](caching.md)).
+
 ## Interface
 
 <!-- interface:begin -->
@@ -93,6 +96,7 @@ workflow with [sarif-upload.yml](sarif-upload.md), the only file that needs
 | `sarif` | boolean | `true` | Off pull_request, write SARIF per tool and workspace into the `sarif-supply-chain` artifact. Upload it with sarif-upload.yml. |
 | `runs-on` | string | `ubuntu-latest` | Runner label, or JSON (a select-runner output). Ruby needs a runner with Ruby (hosted has it). |
 | `timeout-minutes` | number | `20` | Job timeout. |
+| `cache` | boolean | `true` | Restore the auditors' caches. Only trusted runs save them (docs/caching.md). false disables every cache. |
 
 #### Outputs
 
@@ -106,6 +110,7 @@ workflow with [sarif-upload.yml](sarif-upload.md), the only file that needs
 | `mode` | The plan the run follows: full, diff (pull_request or merge_group) or no-op (a merge group that changed no audited file). |
 | `mode-reason` | The reason for the plan in mode. |
 | `results` | JSON: auditor -> {"status": ran\|empty\|skipped\|error, "count", "ids", "waived", "report_only", "reason", "targets"}. |
+| `cache` | JSON: {"enabled", "save", "pool", "caches": {name: hit\|partial\|miss\|off}} (docs/caching.md). |
 
 #### Secrets
 

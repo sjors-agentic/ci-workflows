@@ -43,6 +43,7 @@ major. Only the latest major gets fixes. The previous major gets security fixes 
 
 `self-test.yml` calls every workflow against `fixtures/` and checks the outputs with
 `scripts/selftest_assert.py`. Its Scorecard case runs only on the weekly schedule and on a
-manual dispatch. This repository's CodeQL and Scorecard scans run every night in `nightly.yml`.
+manual dispatch. Its cache cases call lint and supply-chain twice on `fixtures/cache`
+([caching.md](caching.md#self-test)). This repository's CodeQL and Scorecard scans run every night in `nightly.yml`.
 release-please runs as the release App. Its release PR therefore triggers
 self-test like any other PR.
