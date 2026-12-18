@@ -59,7 +59,7 @@ jobs:
           set -euo pipefail
           case "$EVENT" in
             schedule | workflow_dispatch) ;;
-            *) echo "::error::codeql runs on schedule and workflow_dispatch only, not $EVENT (owner decision 4); move the call to a nightly workflow"; exit 1 ;;
+            *) echo "::error::codeql runs on schedule and workflow_dispatch only, not $EVENT; move the call to a nightly workflow"; exit 1 ;;
           esac
           if jq -e 'to_entries | map(select(.value == "manual")) | length > 0' <<<"$BUILD_MODE" >/dev/null; then
             echo "::error::build-mode manual needs build steps between init and analyze; keep that language in a local CodeQL workflow"

@@ -28,6 +28,12 @@ Never pass `secrets: inherit`. Name each secret.
 ## Quick start
 
 ```yaml
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+name: ci
+on:
+  pull_request:
+  merge_group:
+permissions: {}
 jobs:
   supply-chain:
     uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@<40-hex> # vX.Y.Z
@@ -40,12 +46,19 @@ jobs:
 `languages` is `auto` or a JSON array. In the array, `"auto"` detects languages, `"name"` forces
 one, and `"!name"` excludes one. Excluding needs `"auto"` in the same array. A forced language
 with no files is an error. A name that a workflow does not use is ignored with a notice.
+supply-chain, lint and security take `languages`. secrets-scan has none: gitleaks reads every
+file.
 
 ## A full consumer
 
-`ci.yml`:
+`ci.yml` routes its jobs through two selectors, one per job class. `select-light` feeds the
+light jobs (`pool-x86`, 2 CPU / 4 GB) and `select-heavy` the heavy ones (`pool-x86-large`,
+4 CPU / 6 GB). `min-idle` is the number of jobs in the class. Routing is best-effort: a busy or
+unreachable pool sends the job to the fallback. Jobs that need Docker, secrets or write grants
+stay on hosted runners, and the required `ci-gate` never needs a selector.
 
 ```yaml
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
 name: ci
 on:
   pull_request:
@@ -54,6 +67,7 @@ permissions: {}
 jobs:
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions: {contents: read}
     outputs:
       plan: ${{ steps.plan.outputs.plan }}
@@ -61,31 +75,58 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - id: plan # your classifier; one boolean per gated job
-        run: echo 'plan={"lint":true,"supply-chain":true}' >> "$GITHUB_OUTPUT"
+        run: echo 'plan={"lint":true,"test":true,"supply-chain":true}' >> "$GITHUB_OUTPUT"
 
-  select-runner:
+  select-light:
     uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@<40-hex> # vX.Y.Z
     permissions: {}
+    with:
+      class: light
+      min-idle: 1 # lint
+      blacksmith: ${{ vars.BLACKSMITH_ENABLED || 'false' }}
+    secrets:
+      app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
+
+  select-heavy:
+    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@<40-hex> # vX.Y.Z
+    permissions: {}
+    with:
+      class: heavy
+      min-idle: 1 # test
+      blacksmith: ${{ vars.BLACKSMITH_ENABLED || 'false' }}
     secrets:
       app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
 
   lint:
-    needs: [changes, select-runner]
-    if: ${{ fromJSON(needs.changes.outputs.plan).lint }}
+    needs: [changes, select-light]
+    if: ${{ !cancelled() && fromJSON(needs.changes.outputs.plan).lint }}
     uses: srobroek/ci-workflows/.github/workflows/lint.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
     with:
-      runs-on: ${{ needs.select-runner.outputs.runs-on }}
+      runs-on: ${{ needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
 
+  test:
+    needs: [changes, select-heavy]
+    if: ${{ !cancelled() && fromJSON(needs.changes.outputs.plan).test }}
+    runs-on: ${{ fromJSON(needs.select-heavy.outputs.runs-on || '"ubuntu-latest"') }}
+    timeout-minutes: 30
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - run: just test
+
+  # Runs on every PR and in the merge queue; it diffs the change itself and audits only the
+  # ecosystems whose lockfiles, manifests or workflows changed.
   supply-chain:
     needs: changes
-    if: ${{ github.event_name == 'pull_request' && fromJSON(needs.changes.outputs.plan).supply-chain }}
+    if: ${{ fromJSON(needs.changes.outputs.plan).supply-chain }}
     uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
 
   ci-gate:
     if: ${{ always() }}
-    needs: [changes, lint, supply-chain]
+    needs: [changes, lint, test, supply-chain]
     uses: srobroek/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
     permissions: {}
     with:
@@ -93,13 +134,10 @@ jobs:
       plan: ${{ needs.changes.outputs.plan }}
 ```
 
-supply-chain does not run in the merge queue (`merge_group`). Set the classifier's
-`supply-chain` key from the paths in [docs/supply-chain-paths.yml](docs/supply-chain-paths.yml),
-and make it false on `merge_group`.
-
 `nightly.yml`:
 
 ```yaml
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
 name: nightly
 on:
   schedule:
@@ -135,7 +173,8 @@ jobs:
       languages: '["actions", "rust"]'
 ```
 
-Only the `sarif` and `codeql` jobs grant `security-events: write`.
+Only the `sarif` and `codeql` jobs grant `security-events: write`. CodeQL and Scorecard run here
+and nowhere else: no ruleset requires them.
 
 ## Renovate presets
 

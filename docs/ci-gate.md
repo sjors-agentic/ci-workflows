@@ -3,6 +3,8 @@
 The single required check. The caller's gate job calls it with `if: always()`:
 
 ```yaml
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+jobs:
   ci-gate:
     if: ${{ always() }}
     needs: [changes, lint, test]

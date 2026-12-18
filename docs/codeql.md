@@ -1,9 +1,13 @@
 # codeql.yml
 
 CodeQL advanced setup, one matrix leg per language. It runs on `schedule` and
-`workflow_dispatch` only (owner decision 4). Other events fail with that message. The caller
+`workflow_dispatch` only: any other event fails with a message that names the fix. The caller
 keeps the cron, staggered per repository, and grants
 `contents: read, security-events: write, actions: read`. Turn GitHub's default setup off first.
+
+No ruleset requires CodeQL. A nightly run can't gate a pull request, so its results land in
+code scanning and its failures show on the nightly run. Don't add a code-scanning merge
+protection rule that waits for it.
 
 `build-mode` is `none` for every language except `go` (`autobuild`). `manual` is refused,
 because it needs build steps between `init` and `analyze`. Keep such a language in a local

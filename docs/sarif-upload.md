@@ -8,6 +8,8 @@ job's permissions against the caller's grant even when `if:` skips the job. So o
 nightly wrapper calls this file, and only that job grants the write:
 
 ```yaml
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+jobs:
   sarif:
     needs: [supply-chain]
     if: ${{ !cancelled() }}
