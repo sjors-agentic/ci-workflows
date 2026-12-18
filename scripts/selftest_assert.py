@@ -90,6 +90,18 @@ EXPECT: dict[str, dict[str, dict]] = {
     },
     "pr-title": {"pr-title-accepted": {"verdict": "pass"}, "pr-title-rejected": {"verdict": "fail"}},
     "docs": {"docs": {"published": ""}},
+    # cache-*-cold and cache-*-warm run the same call twice; warm needs cold. Only merge_group and
+    # schedule save here (self-test has no push), so a hit is required on those events only.
+    "cache": {
+        "cache-off": {"verdict": "pass", "cache": {"enabled": False, "on": []}},
+        "cache-lint-cold": {"verdict": "pass", "cache": {"enabled": True, "on": ["uv", "js", "go", "rust"]}},
+        "cache-lint-warm": {"verdict": "pass", "cache": {"enabled": True, "on": ["uv", "js", "go", "rust"], "warm": True}},
+        "cache-supply-cold": {"verdict": "pass", "cache": {"enabled": True, "on": ["uv", "go", "cargo", "cargo-deny-db"]}},
+        "cache-supply-warm": {
+            "verdict": "pass",
+            "cache": {"enabled": True, "on": ["uv", "go", "cargo", "cargo-deny-db"], "warm": True},
+        },
+    },
     "smoke": {
         "release-please-github-token": {"committer-name": "", "committer-email": ""},
         "release-please-app": {
@@ -154,7 +166,43 @@ def check_merge_group(out: dict) -> list[str]:
     return errs
 
 
+# Keyed on the UTC day: a warm run just after midnight restores yesterday's entry.
+DAILY = ("cargo-deny-db", "ruby-advisory-db")
+
+
+def check_cache(out: dict, exp: dict, event: str) -> list[str]:
+    """exp: enabled, the caches that must be on, and warm (a second run that must hit)."""
+    try:
+        c = json.loads(out.get("cache") or "")
+    except json.JSONDecodeError:
+        return [f"cache output {out.get('cache')!r} is not JSON"]
+    trusted = event in ("merge_group", "schedule")
+    errs = []
+    if c.get("enabled") is not exp["enabled"]:
+        errs.append(f"cache enabled {c.get('enabled')!r}, expected {exp['enabled']}")
+    if c.get("save") is not (trusted and exp["enabled"]):
+        errs.append(f"cache save {c.get('save')!r} on {event}, expected {trusted and exp['enabled']}")
+    caches = c.get("caches", {})
+    for name, status in caches.items():
+        want = {"hit", "partial"} if name in DAILY else {"hit"}
+        if name not in exp["on"]:
+            if exp["enabled"] is False and status != "off":
+                errs.append(f"cache {name}: {status}, expected off")
+        elif status == "off":
+            errs.append(f"cache {name}: off, expected a restore")
+        elif exp.get("warm") and trusted and status not in want:
+            errs.append(f"cache {name}: {status} on the second {event} run, expected {' or '.join(sorted(want))}")
+    errs += [f"cache {name}: missing from the report" for name in exp["on"] if name not in caches]
+    return errs
+
+
 def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
+    if group == "cache":
+        print(f"{job}: cache {out.get('cache')}")
+        errs = check_cache(out, exp["cache"], os.environ.get("EVENT", ""))
+        return errs + (
+            [] if out.get("verdict") == exp["verdict"] else [f"verdict {out.get('verdict')!r}, expected {exp['verdict']!r}"]
+        )
     if group == "supply":
         return check_supply(out, exp)
     if group == "dep-review":

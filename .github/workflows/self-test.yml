@@ -36,6 +36,9 @@ env:
   ACTIONLINT_SHA256_X64: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
   # renovate: datasource=npm depName=renovate
   RENOVATE_VERSION: 45.35.2
+  # The cache rule for this file's own steps (docs/caching.md): self-test has no push trigger,
+  # so merge_group and the weekly schedule save, and pull_request restores only.
+  CIWF_SELFTEST_SAVE: ${{ github.event_name == 'merge_group' || github.event_name == 'schedule' }}
 
 jobs:
   lint:
@@ -47,9 +50,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          cache-suffix: self-test
+          save-cache: ${{ env.CIWF_SELFTEST_SAVE }}
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: uv@${{ env.UV_VERSION }},zizmor@${{ env.ZIZMOR_VERSION }},shellcheck@${{ env.SHELLCHECK_VERSION }}
+          tool: zizmor@${{ env.ZIZMOR_VERSION }},shellcheck@${{ env.SHELLCHECK_VERSION }}
           fallback: none
       - name: Install actionlint
         run: |
@@ -80,8 +90,21 @@ jobs:
         with:
           node-version: "24"
           package-manager-cache: false
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: ciwf-npm-renovate-${{ runner.os }}-${{ runner.arch }}-${{ env.RENOVATE_VERSION }}
+          restore-keys: ciwf-npm-renovate-${{ runner.os }}-${{ runner.arch }}-
       - name: renovate-config-validator
-        run: npx --yes --package "renovate@$RENOVATE_VERSION" -- renovate-config-validator --strict renovate.json renovate/default.json renovate/ci-workflows.json
+        run: npx --yes --prefer-offline --package "renovate@$RENOVATE_VERSION" -- renovate-config-validator --strict renovate.json renovate/default.json renovate/ci-workflows.json
+      - name: Save npm cache
+        if: ${{ !cancelled() && env.CIWF_SELFTEST_SAVE == 'true' && steps.npm-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
 
   supply-rust-vulnerable:
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
@@ -388,6 +411,56 @@ jobs:
       enforce: false
       toolchain: builtin
 
+  # Caching (docs/caching.md): the same call twice, the second after the first. On merge_group and
+  # schedule the first saves and the second must hit; on pull_request neither saves, which
+  # assert-cache also checks against the cache list. cache-off is the uncached baseline.
+  cache-off:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/cache
+      enforce: false
+      toolchain: builtin
+      cache: false
+
+  cache-lint-cold:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/cache
+      enforce: false
+      toolchain: builtin
+
+  cache-lint-warm:
+    needs: cache-lint-cold
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/cache
+      enforce: false
+      toolchain: builtin
+
+  cache-supply-cold:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/cache
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  cache-supply-warm:
+    needs: cache-supply-cold
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/cache
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
   gate-pass:
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
@@ -685,8 +758,42 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 scripts/selftest_assert.py smoke
 
+  # Needs every job that restores a cache, so the cache list below is final.
+  assert-cache:
+    needs: [lint, cache-off, cache-lint-cold, cache-lint-warm, cache-supply-cold, cache-supply-warm, assert-supply, assert-security, assert-lint, assert-docs]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # list this pull request's caches
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+        run: python3 scripts/selftest_assert.py cache
+      - name: A pull_request run saves no cache
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          started=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT" --jq .run_started_at)
+          gh api --paginate "repos/$REPO/actions/caches?ref=refs/pull/$PR/merge&per_page=100" --jq '.actions_caches[]' > caches.jsonl
+          saved=$(jq -r --arg started "$started" 'select(.created_at >= $started) | "\(.key) (\(.created_at))"' caches.jsonl)
+          echo "caches on refs/pull/$PR/merge: $(wc -l < caches.jsonl); created by this run attempt: $(grep -c . <<<"$saved" || true)"
+          if [ -n "$saved" ]; then while IFS= read -r l; do echo "::error::a pull_request run saved $l"; done <<<"$saved"; exit 1; fi
+
   self-test:
-    needs: [lint, assert-scorecard, supply-merge-group, assert-merge-group, assert-supply, assert-dep-review, assert-security, assert-secrets, assert-lint, assert-gate, assert-runner, assert-pr-title, assert-docs, assert-smoke]
+    needs: [lint, assert-cache, assert-scorecard, supply-merge-group, assert-merge-group, assert-supply, assert-dep-review, assert-security, assert-secrets, assert-lint, assert-gate, assert-runner, assert-pr-title, assert-docs, assert-smoke]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
