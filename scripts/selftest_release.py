@@ -110,6 +110,49 @@ def cmd_setup() -> int:
     return 0
 
 
+DENIED = "Resource not accessible by integration"
+
+
+def write_allowed(a: Api, method: str, path: str, body: dict) -> bool:
+    """True when the write succeeds, False on GitHub's explicit permission denial. Anything else
+    (a rate limit, a 5xx, a transport error) is indeterminate and fails the probe."""
+    try:
+        a.send(method, path, body)
+        return True
+    except ApiError as exc:
+        if exc.status == 403 and DENIED in str(exc) and "rate limit" not in str(exc).lower():
+            return False
+        raise CiwfError(f"the grant probe is indeterminate ({exc}); rerun the job") from None
+
+
+def cmd_probe() -> int:
+    """Try the two writes certification needs on the disposable fixture base commit, with an App
+    token that carries every permission the installation has."""
+    a = api()
+    sha = gha.env("CIWF_BASE_SHA")
+    checks = write_allowed(
+        a,
+        "POST",
+        "/repos/{repo}/check-runs",
+        {"name": "ciwf-selftest/probe", "head_sha": sha, "status": "completed", "conclusion": "neutral"},
+    )
+    statuses = write_allowed(
+        a,
+        "POST",
+        f"/repos/{{repo}}/statuses/{sha}",
+        {"state": "success", "context": "ciwf-selftest/probe", "description": "grant probe"},
+    )
+    certify = checks and statuses
+    gha.write_outputs({"certify": "true" if certify else "false"})
+    if not certify:
+        gha.annotate(
+            "warning",
+            f"the release App lacks {'checks' if not checks else ''}{' and ' if not checks and not statuses else ''}{'statuses' if not statuses else ''} write; "
+            "certification is not exercised (design §17, owner action)",
+        )
+    return 0
+
+
 def cmd_wait() -> int:
     a = api()
     tag = gha.env("CIWF_TAG")
@@ -286,6 +329,7 @@ def finish(problems: list[str]) -> int:
 
 COMMANDS = {
     "setup": cmd_setup,
+    "probe": cmd_probe,
     "wait": cmd_wait,
     "assert-before": cmd_assert_before,
     "assert-rc": cmd_assert_rc,

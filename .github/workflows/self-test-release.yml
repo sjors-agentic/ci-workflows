@@ -98,42 +98,28 @@ jobs:
     needs: fixture
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
     outputs:
-      certify: ${{ steps.app1.outcome == 'success' || steps.app2.outcome == 'success' }}
+      certify: ${{ steps.probe.outputs.certify }}
     steps:
-      # A control mint that must work: a failure here is indeterminate and fails the job.
-      - name: Mint a contents token (control)
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      - *checkout
+      - *uv
+      # No permission inputs: the token carries every permission the installation has. The probe
+      # writes a neutral check run and a status on the disposable base commit. Only GitHub's
+      # explicit denial selects the no-grant branch; any other error fails the job.
+      - name: Release App token (all granted permissions)
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0 # zizmor: ignore[github-app] (the probe reads the installation grant set; the token writes one neutral check run and one status on the disposable base commit)
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-contents: read
-      - name: Mint a checks and statuses token
-        id: app1
-        continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-checks: write
-          permission-statuses: write
-      - name: Wait before the retry
-        if: ${{ steps.app1.outcome != 'success' }}
-        run: sleep 15
-      - name: Mint a checks and statuses token (retry)
-        id: app2
-        if: ${{ steps.app1.outcome != 'success' }}
-        continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-checks: write
-          permission-statuses: write
-      - name: Report
-        if: ${{ steps.app1.outcome != 'success' && steps.app2.outcome != 'success' }}
-        run: echo "::warning::the release App mints contents tokens but not checks write or statuses write; certification is not exercised (design §17, owner action)"
+      - name: Probe the checks and statuses grants
+        id: probe
+        env:
+          CIWF_TOKEN: ${{ steps.app.outputs.token }}
+          CIWF_BASE_SHA: ${{ needs.fixture.outputs.base-sha }}
+        run: uv run --no-project --quiet --python ">=3.11" --with pyyaml==6.0.3 python -P scripts/selftest_release.py probe
 
   before:
     name: release e2e / gate before any RC

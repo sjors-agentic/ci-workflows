@@ -491,7 +491,16 @@ jobs:
       artifacts: ${{ steps.sums.outputs.artifacts }}
       name: ${{ steps.sums.outputs.name }}
     steps:
+      # One leg: download it by name into its own directory. Several: by pattern, one
+      # directory each; the step below keeps only this matrix's targets.
+      - name: Download the leg
+        if: ${{ needs.matrix.outputs.legs == '1' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.matrix.outputs.artifact-name }}${{ fromJSON(needs.matrix.outputs.matrix).include[0].target }}
+          path: legs/${{ needs.matrix.outputs.artifact-name }}${{ fromJSON(needs.matrix.outputs.matrix).include[0].target }}
       - name: Download every leg
+        if: ${{ needs.matrix.outputs.legs != '1' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: ${{ needs.matrix.outputs.artifact-name }}*
@@ -502,29 +511,26 @@ jobs:
         env:
           CIWF_COMPONENT: ${{ inputs.component }}
           CIWF_LEGS: ${{ needs.matrix.outputs.legs }}
+          CIWF_MATRIX: ${{ needs.matrix.outputs.matrix }}
+          CIWF_PREFIX: ${{ needs.matrix.outputs.artifact-name }}
         run: |
           set -euo pipefail
           mkdir -p out
           : > out/SHA256SUMS
-          # Each leg's own BUILD-SHA256SUMS must still hold after the transfer. download-artifact
-          # unpacks a single matching artifact straight into legs/, and several into legs/<name>/.
-          if [ "$CIWF_LEGS" = 1 ]; then
-            dirs=(legs)
-          else
-            mapfile -t dirs < <(find legs -mindepth 1 -maxdepth 1 -type d | sort)
-            loose=$(find legs -mindepth 1 -maxdepth 1 -type f)
-            if [ -n "$loose" ]; then echo "::error::files outside a leg directory: $loose"; exit 1; fi
-          fi
-          if [ "${#dirs[@]}" != "$CIWF_LEGS" ]; then echo "::error::downloaded ${#dirs[@]} legs, the matrix has $CIWF_LEGS; re-run the build"; exit 1; fi
+          # Each leg of this matrix must be present, and its own BUILD-SHA256SUMS must still hold
+          # after the transfer. Artifacts of another build.yml call in the run are ignored.
+          mapfile -t dirs < <(jq -r --arg p "legs/$CIWF_PREFIX" '.include[] | $p + .target' <<<"$CIWF_MATRIX" | sort -u)
+          if [ "${#dirs[@]}" != "$CIWF_LEGS" ]; then echo "::error::the matrix lists ${#dirs[@]} distinct targets for $CIWF_LEGS legs"; exit 1; fi
           for leg in "${dirs[@]}"; do
+            [ -d "$leg" ] || { echo "::error::$leg was not downloaded; re-run the build"; exit 1; }
             [ -f "$leg/BUILD-SHA256SUMS" ] || { echo "::error::$leg has no BUILD-SHA256SUMS; check its build job"; exit 1; }
             (cd "$leg" && sha256sum --check --quiet BUILD-SHA256SUMS) || { echo "::error::$leg changed between the build and the download; re-run the build"; exit 1; }
           done
-          dups=$(find legs -type f ! -name BUILD-SHA256SUMS -printf '%f\n' | sort | uniq -d)
+          dups=$(find "${dirs[@]}" -type f ! -name BUILD-SHA256SUMS -printf '%f\n' | sort | uniq -d)
           if [ -n "$dups" ]; then echo "::error::two legs produced the same file name ($dups); give each target a distinct archive name"; exit 1; fi
           while IFS= read -r f; do
             (cd "$(dirname "$f")" && sha256sum -- "$(basename "$f")") >> out/SHA256SUMS
-          done < <(find legs -type f ! -name BUILD-SHA256SUMS | sort)
+          done < <(find "${dirs[@]}" -type f ! -name BUILD-SHA256SUMS | sort)
           LC_ALL=C sort -k2 -o out/SHA256SUMS out/SHA256SUMS
           if [ ! -s out/SHA256SUMS ]; then echo "::error::no artifact in any leg; check the build jobs"; exit 1; fi
           cat out/SHA256SUMS
