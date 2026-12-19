@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.1](https://github.com/srobroek/ci-workflows/compare/v1.5.0...v1.5.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **supply-chain:** skip unversioned local packages in the pip-audit input ([71bae70](https://github.com/srobroek/ci-workflows/commit/71bae70e78650064beb913e0d2b62c5ac5b50c05))
+
 ## [1.5.0](https://github.com/srobroek/ci-workflows/compare/v1.4.0...v1.5.0) (2026-12-19)
 
 
