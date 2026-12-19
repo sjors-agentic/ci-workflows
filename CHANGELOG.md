@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.2.0](https://github.com/srobroek/ci-workflows/compare/v1.1.0...v1.2.0) (2026-12-19)
+
+
+### Features
+
+* **contracts:** contracts check for TypeSpec, JSON Schema, OpenAPI, protobuf, JSON-RPC and CEL ([6f5067c](https://github.com/srobroek/ci-workflows/commit/6f5067cd6cb0b3ec08007589eff7315b6429d961))
+* **release:** signing, registry publishers and Homebrew (v2 blocks C, PR 2) ([b61cd4f](https://github.com/srobroek/ci-workflows/commit/b61cd4f7b0f85ab1f36c189d2b6ecb5afa4ecbc2))
+* v2 release core (release-candidate, rc-gate, build, attest, provenance) ([a955013](https://github.com/srobroek/ci-workflows/commit/a95501319f13ff0cc2dd394758618e825e79360b))
+* v2 test, e2e and plan blocks ([6afbcd8](https://github.com/srobroek/ci-workflows/commit/6afbcd826df3928e0ad863dba433094fb654f3ef))
+
 ## [1.1.0](https://github.com/srobroek/ci-workflows/compare/v1.0.1...v1.1.0) (2026-12-19)
 
 
