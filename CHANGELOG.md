@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/srobroek/ci-workflows/compare/v1.4.0...v1.5.0) (2026-12-19)
+
+
+### Features
+
+* **select-runner:** POOL_OFF kill switch ([ce2edbb](https://github.com/srobroek/ci-workflows/commit/ce2edbba4ccf6b72b0a0d21f0bf1661f25aefc92))
+
 ## [1.4.0](https://github.com/srobroek/ci-workflows/compare/v1.3.0...v1.4.0) (2026-12-19)
 
 
