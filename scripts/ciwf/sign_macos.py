@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import os
 import re
@@ -33,7 +34,7 @@ from ciwf.sign import make_dirs
 
 MODES = ("developer-id", "self-signed")
 STATE_NAME = "ciwf-sign-macos"
-IDENTITY_LINE = re.compile(r'^\s*\d+\)\s+([0-9A-F]{40})\s+"(.+)"\s*$')
+IDENTITY_LINE = re.compile(r'^\s*\d+\)\s+([0-9A-F]{40})\s+"(.+)"(?:\s+\([A-Z_]+\))?\s*$')
 TEAM_ID = re.compile(r"^[A-Z0-9]{10}$")
 DEVELOPER_ID = "Developer ID Application:"
 COMMAND_TIMEOUT = 300
@@ -105,7 +106,7 @@ def resolve_notarize(notarize: str, mode: str) -> bool:
 
 
 def parse_identities(output: str) -> list[tuple[str, str]]:
-    """(sha1, name) of each line of `security find-identity -v -p codesigning`."""
+    """(sha1, name) of each identity line of `security find-identity -p codesigning` (with or without -v)."""
     return [(m.group(1), m.group(2)) for line in output.splitlines() if (m := IDENTITY_LINE.match(line))]
 
 
@@ -161,27 +162,6 @@ def write_private(path: str, data: bytes) -> None:
         os.umask(old)
 
 
-TRUST_RIGHT = "com.apple.trust-settings.admin"
-
-
-def with_trust_admin(cmd: list[str], run=sh, check: bool = True) -> subprocess.CompletedProcess[str]:
-    """Run a `security add-trusted-cert -d` or `remove-trusted-cert -d` command without the dialog.
-
-    Changing admin trust settings asks for a password in a GUI dialog, which waits forever on a
-    hosted runner. The right is set to `allow` for this one command, then restored from the copy
-    read before (Apple developer forums thread 671582). Signing jobs run only on GitHub-hosted,
-    throwaway runners (design §7)."""
-    saved = run(["security", "authorizationdb", "read", TRUST_RIGHT], check=False)
-    run(["sudo", "security", "authorizationdb", "write", TRUST_RIGHT, "allow"])
-    try:
-        return run(cmd, check=check)
-    finally:
-        if saved.returncode == 0 and saved.stdout.strip():
-            run(["sudo", "security", "authorizationdb", "write", TRUST_RIGHT], stdin=saved.stdout, check=False)
-        else:
-            run(["sudo", "security", "authorizationdb", "remove", TRUST_RIGHT], check=False)
-
-
 def import_identity(mode: str, environ: dict[str, str], team_id: str, state: str, run=sh) -> tuple[str, str]:
     """Import the p12 into a temporary keychain and return (keychain, identity). Exactly one identity must result."""
     p12_b64, p12_password = secrets_for(mode, environ)
@@ -220,22 +200,22 @@ def import_identity(mode: str, environ: dict[str, str], team_id: str, state: str
     ]
     run(["security", "list-keychains", "-d", "user", "-s", keychain, *existing])
     if mode == "self-signed":
-        # codesign rejects an untrusted self-signed identity; trust it for code signing on this throwaway runner.
         pem = run(["security", "find-certificate", "-a", "-p", keychain]).stdout
         if pem.count("BEGIN CERTIFICATE") != 1:
             raise CiwfError("the self-signed p12 must hold exactly one certificate")
-        cert = os.path.join(state, "cert.pem")
-        write_private(cert, pem.encode())
-        with_trust_admin(
-            ["sudo", "security", "add-trusted-cert", "-d", "-r", "trustRoot", "-p", "codeSign", "-k", keychain, cert], run=run
-        )
-    found = parse_identities(run(["security", "find-identity", "-v", "-p", "codesigning", keychain]).stdout)
+    # A self-signed identity is not trusted on the runner, and changing trust settings needs a GUI
+    # password prompt there. So it is listed without -v (valid only) and selected by its SHA-1.
+    # The host's trust settings are never changed. cmd_sign then proves the signature's leaf
+    # certificate is this one.
+    listing = ["security", "find-identity", *([] if mode == "self-signed" else ["-v"]), "-p", "codesigning", keychain]
+    found = list(dict.fromkeys(parse_identities(run(listing).stdout)))
     if len(found) != 1:
         raise CiwfError(
             f"expected exactly one valid code signing identity in the {mode} p12, found {len(found)}: "
             f"{', '.join(n for _, n in found) or 'none'}. Check the secret holds the certificate with its private key"
         )
-    identity = found[0][1]
+    sha1, identity = found[0]
+    write_private(os.path.join(state, "identity-sha1"), sha1.encode())
     if mode == "developer-id":
         if not identity.startswith(DEVELOPER_ID):
             raise CiwfError(
@@ -290,6 +270,31 @@ def cmd_import() -> int:
     return 0
 
 
+def read_identity_sha1(state: str) -> str:
+    """The SHA-1 of the imported identity's certificate, recorded by import; empty when absent."""
+    try:
+        with open(os.path.join(state, "identity-sha1"), encoding="utf-8") as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        return ""
+
+
+def verify_leaf(path: str, sha1: str, run=sh) -> None:
+    """The signature's leaf certificate must be the imported one, not only share its name."""
+    with tempfile.TemporaryDirectory() as d:
+        prefix = os.path.join(d, "cert")
+        run(["codesign", "-d", f"--extract-certificates={prefix}", path])
+        try:
+            with open(prefix + "0", "rb") as f:
+                leaf = (
+                    hashlib.sha1(f.read(), usedforsecurity=False).hexdigest().upper()
+                )  # the hash `security` names identities by
+        except FileNotFoundError:
+            raise CiwfError(f"{path} carries no certificate; it is not signed by the imported identity") from None
+    if leaf != sha1.upper():
+        raise CiwfError(f"{path} is signed by certificate {leaf}, not the imported {sha1}")
+
+
 def cmd_sign() -> int:
     mode = require_mode(gha.env("CIWF_MODE"))
     identity, keychain, team_id = gha.env("CIWF_IDENTITY"), gha.env("CIWF_KEYCHAIN"), gha.env("CIWF_TEAM_ID")
@@ -299,9 +304,12 @@ def cmd_sign() -> int:
     if entitlements and not os.path.isfile(entitlements):
         raise CiwfError(f"entitlements {entitlements} is not a file")
     paths = resolve_paths(gha.env("CIWF_DIR", "dist"), gha.env("CIWF_PATHS"))
+    sha1 = read_identity_sha1(state_dir())
     for path in paths:
-        sh(codesign_command(mode, identity, keychain, path, entitlements))
+        sh(codesign_command(mode, sha1 or identity, keychain, path, entitlements))
         verify_signed(mode, identity, team_id, path)
+        if sha1:
+            verify_leaf(path, sha1)
     gha.write_summary("\n".join(["### sign-macos", "", f"Signed by `{identity}` ({mode}):", *[f"- `{p}`" for p in paths]]))
     return 0
 
@@ -356,12 +364,6 @@ def cmd_notarize() -> int:
 def cmd_cleanup() -> int:
     state = state_dir()
     keychain_file = os.path.join(state, "keychain")
-    cert = os.path.join(state, "cert.pem")
-    if os.path.isfile(cert):
-        try:
-            with_trust_admin(["sudo", "security", "remove-trusted-cert", "-d", cert], check=False)
-        except CiwfError as exc:
-            gha.annotate("warning", f"could not remove the code-signing trust of the throwaway identity: {exc}")
     if os.path.isfile(keychain_file):
         try:
             with open(keychain_file, encoding="utf-8") as f:

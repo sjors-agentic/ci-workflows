@@ -45,9 +45,9 @@ For the self-signed identity, set `mode: self-signed` and pass `self-signed-p12`
    leaves `dir` as it is and sets `signed: false`.
 3. `import` decodes the p12 into a temporary keychain with a random password. It adds the
    keychain to the search list.
-   - For a self-signed identity, it trusts the certificate for code signing on the runner. macOS
-     asks for a password before it changes admin trust settings. The action therefore allows
-     `com.apple.trust-settings.admin` for that one command, then restores it.
+   - A self-signed identity is not trusted on the runner, and the action never changes trust
+     settings: macOS asks for a password in a dialog first. It lists the identity without `-v`
+     and signs with its SHA-1.
    - Every command has a 5-minute limit, so a prompt fails the step and does not hang the job.
    - **Positive identity check:** the job fails on an empty secret. It also fails when the
      import yields no identity or more than one. PlateVault's import script accepted absent
@@ -57,17 +57,18 @@ For the self-signed identity, set `mode: self-signed` and pass `self-signed-p12`
    (`--timestamp=none` for a self-signed identity). A `.app` gets `--deep`, and a `.dmg` gets
    neither `--options` nor entitlements. List inner items before the `.dmg` that holds them. Then
    it runs `codesign --verify --deep --strict`, refuses an ad-hoc signature, and requires the
-   first `Authority` to be the imported identity. Developer ID signatures must also satisfy
-   Apple's Developer ID requirement for `team-id`.
+   first `Authority` to be the imported identity. The signature's leaf certificate must have the
+   imported identity's SHA-1. Developer ID signatures must also
+   satisfy Apple's Developer ID requirement for `team-id`.
 5. `notarise` runs when `notarize` resolves to true: `auto` means mode `developer-id`. It submits
    each path with `xcrun notarytool submit --wait`, fails unless Apple accepts it, and staples
    `.app` and `.dmg` files. A bare binary is notarised but cannot be stapled.
-6. `delete the keychain` removes the keychain, the trust entry and the state directory, also
-   when an earlier step failed.
+6. `delete the keychain` removes the keychain and the state directory, also when an earlier step
+   failed.
 7. `upload` stores `dir` as `upload-artifact` for 3 days, without `BUILD-SHA256SUMS`.
 
-Use a hosted macOS runner. On a self-hosted Mac, the trust entry and search list changes would
-touch a machine that outlives the job.
+Use a hosted macOS runner. On a self-hosted Mac, the search list change would touch a machine
+that outlives the job.
 
 Not exercised: Developer ID signing and notarisation (no Apple account). The self-test signs a
 binary with a throwaway self-signed identity, and checks that an empty p12 fails.

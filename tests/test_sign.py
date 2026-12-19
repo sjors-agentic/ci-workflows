@@ -437,14 +437,47 @@ class Security:
 P12_ENV = {"CIWF_SELF_SIGNED_P12": "aGVsbG8=", "CIWF_SELF_SIGNED_P12_PASSWORD": "pw"}
 
 
-def test_import_returns_the_single_identity_and_trusts_a_self_signed_one(tmp_path):
-    run = Security('  1) 0123456789ABCDEF0123456789ABCDEF01234567 "Self-Signed Demo"\n')
+SHA = "0123456789ABCDEF0123456789ABCDEF01234567"
+UNTRUSTED = (
+    "Policy: Code Signing\n  Matching identities\n"
+    f'  1) {SHA} "Self-Signed Demo" (CSSMERR_TP_NOT_TRUSTED)\n     1 identities found\n\n'
+    "  Valid identities only\n     0 valid identities found\n"
+)
+
+
+def test_import_selects_an_untrusted_self_signed_identity_by_hash_and_never_changes_trust(tmp_path):
+    run = Security(UNTRUSTED)
     keychain, identity = sign_macos.import_identity("self-signed", P12_ENV, "", str(tmp_path), run=run)
     assert identity == "Self-Signed Demo"
     assert keychain == str(tmp_path / "ciwf-sign.keychain-db")
-    assert any(c[:3] == ["sudo", "security", "add-trusted-cert"] for c in run.calls)
+    assert (tmp_path / "identity-sha1").read_text() == SHA
     assert not (tmp_path / "identity.p12").exists()
     assert (tmp_path / "keychain").read_text() == keychain
+    assert not any("trusted-cert" in " ".join(c) or "authorizationdb" in c for c in run.calls)
+    listing = next(c for c in run.calls if c[:2] == ["security", "find-identity"])
+    assert "-v" not in listing
+
+
+def test_developer_id_lists_valid_identities_only(tmp_path):
+    run = Security(f'  1) {SHA} "Developer ID Application: Demo (ABCDE12345)"\n')
+    env = {"CIWF_CERTIFICATE": "aGVsbG8=", "CIWF_CERTIFICATE_PASSWORD": "pw"}
+    sign_macos.import_identity("developer-id", env, "ABCDE12345", str(tmp_path), run=run)
+    listing = next(c for c in run.calls if c[:2] == ["security", "find-identity"])
+    assert "-v" in listing
+
+
+def test_the_leaf_certificate_must_be_the_imported_one(tmp_path):
+    der = b"leaf-der-bytes"
+    good = hashlib.sha1(der, usedforsecurity=False).hexdigest().upper()
+
+    def extract(cmd, **kw):
+        prefix = next(a for a in cmd if a.startswith("--extract-certificates=")).split("=", 1)[1]
+        Path(prefix + "0").write_bytes(der)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    sign_macos.verify_leaf("demo", good, run=extract)
+    with pytest.raises(CiwfError, match="not the imported"):
+        sign_macos.verify_leaf("demo", "F" * 40, run=extract)
 
 
 def test_import_fails_when_no_identity_results(tmp_path):
@@ -540,29 +573,6 @@ def test_notarisation_staples_an_app_and_refuses_a_rejected_submission(tmp_path)
 
     with pytest.raises(CiwfError, match="did not accept dist/A.dmg: status Invalid"):
         sign_macos.notarize_one("dist/A.dmg", "me@example.com", "pw", "ABCDE12345", str(tmp_path), run=rejected)
-
-
-def test_trust_changes_run_with_the_right_allowed_and_then_restored():
-    calls: list[tuple[list[str], str | None]] = []
-
-    def fake(cmd, *, show=True, check=True, stdin=None):
-        calls.append((cmd, stdin))
-        if cmd[:3] == ["security", "authorizationdb", "read"]:
-            return SimpleNamespace(returncode=0, stdout="<plist>saved</plist>\n", stderr="")
-        if "add-trusted-cert" in cmd:
-            raise CiwfError("boom")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    with pytest.raises(CiwfError, match="boom"):
-        sign_macos.with_trust_admin(["sudo", "security", "add-trusted-cert", "-d", "c.pem"], run=fake)
-    assert [c[0][:5] for c in calls] == [
-        ["security", "authorizationdb", "read", sign_macos.TRUST_RIGHT],
-        ["sudo", "security", "authorizationdb", "write", sign_macos.TRUST_RIGHT],
-        ["sudo", "security", "add-trusted-cert", "-d", "c.pem"],
-        ["sudo", "security", "authorizationdb", "write", sign_macos.TRUST_RIGHT],
-    ]
-    assert calls[1][0][-1] == "allow"
-    assert calls[3][1] == "<plist>saved</plist>\n"
 
 
 def test_a_hung_command_fails_with_its_name(monkeypatch):
