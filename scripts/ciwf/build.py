@@ -233,7 +233,8 @@ def include_files(include: str, base: Path) -> list[Path]:
 
 
 def build_rust() -> int:
-    base = Path.cwd()
+    root = Path.cwd()
+    base = (root / gha.normalize_root(gha.env("CIWF_WORKDIR", "."))).resolve()
     target = gha.env("CIWF_TARGET")
     tool = gha.env("CIWF_TOOL", "cargo")
     profile = gha.env("CIWF_PROFILE", "release")
@@ -305,7 +306,7 @@ def build_rust() -> int:
             raise CiwfError("maturin produced no wheel; check [tool.maturin] in pyproject.toml")
         files += new
 
-    finish(out_dir, files, base)
+    finish(out_dir, files, root)
     return 0
 
 

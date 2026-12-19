@@ -1,8 +1,11 @@
 {
   "name": "ciwf-demo-js",
   "version": "0.1.0",
-  "files": ["lib"],
+  "files": [
+    "lib"
+  ],
   "scripts": {
     "build": "node build.js"
-  }
+  },
+  "packageManager": "pnpm@12.28.0"
 }

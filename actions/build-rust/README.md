@@ -72,7 +72,8 @@ for the manylinux container (design §6.5; untested there).
 | `version` | string | `""` | Version in the archive name. Empty reads it from cargo metadata. |
 | `wheel` | string | `off` | off, maturin-bin or maturin-abi3: also build a wheel with maturin 1.13.1 through uvx. |
 | `zig` | string | `false` | Add --zig to maturin on Linux, in place of a manylinux container. |
-| `out-dir` | string | `dist` | Output directory, relative to the repository root. |
+| `working-directory` | string | `.` | Directory of the crate or workspace, relative to the repository root. |
+| `out-dir` | string | `dist` | Output directory, relative to working-directory. |
 
 #### Outputs
 

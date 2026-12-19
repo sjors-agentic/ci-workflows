@@ -43,8 +43,11 @@ inputs:
   zig:
     description: Add --zig to maturin on Linux, in place of a manylinux container.
     default: "false"
+  working-directory:
+    description: Directory of the crate or workspace, relative to the repository root.
+    default: .
   out-dir:
-    description: Output directory, relative to the repository root.
+    description: Output directory, relative to working-directory.
     default: dist
 
 outputs:
@@ -75,6 +78,7 @@ runs:
         CIWF_VERSION: ${{ inputs.version }}
         CIWF_WHEEL: ${{ inputs.wheel }}
         CIWF_ZIG: ${{ inputs.zig }}
+        CIWF_WORKDIR: ${{ inputs.working-directory }}
         CIWF_OUT_DIR: ${{ inputs.out-dir }}
         CIWF_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         CIWF_RUNNER_OS: ${{ runner.os }}

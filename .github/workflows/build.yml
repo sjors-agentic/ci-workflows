@@ -430,6 +430,7 @@ jobs:
           version: ${{ fromJSON(inputs.build).version || inputs.version }}
           wheel: ${{ fromJSON(inputs.build).wheel || 'off' }}
           zig: ${{ toJSON(fromJSON(inputs.build).zig) == 'true' }}
+          working-directory: ${{ fromJSON(inputs.build).working-directory || '.' }}
           out-dir: ${{ fromJSON(inputs.build).out-dir || 'dist' }}
 
       - name: build-python
