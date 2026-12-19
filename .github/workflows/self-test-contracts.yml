@@ -138,7 +138,7 @@ jobs:
         uses: meabed/select-runner@3ca913ac6067da12e02b01cf4b522178f258bf29 # v3.0.0
         with:
           labels: self-hosted, linux, x64, pool-x86
-          min-idle: 2
+          min-idle: 1
           fallback: ubuntu-latest
           app-client-id: Iv23liL0O77mmlrJuQgw
           app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}

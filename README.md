@@ -91,11 +91,14 @@ need one, because gitleaks reads every file.
 
 ## A full consumer
 
-`ci.yml` routes its jobs through two selectors, one per job class. `select-light` feeds the
-light jobs (`pool-x86`, 2 CPU / 4 GB). The `select-heavy` job feeds the heavy ones (`pool-x86-large`,
-4 CPU / 6 GB). The `min-idle` input is the number of jobs in the class. Routing is best-effort. A busy or
-unreachable pool sends the job to the fallback. Jobs that need Docker, secrets or write grants
-stay on hosted runners. The required `ci-gate` never needs a selector.
+`ci.yml` routes its jobs through two selectors. `select-light` feeds the light jobs (`pool-x86`,
+2 CPU / 4 GB). Each heavy job gets a selector of its own (`pool-x86-large`, 4 CPU / 6 GB): here
+`select-test` feeds `test`. Every selector keeps `min-idle` at 1. Routing is best-effort. A busy or
+unreachable pool sends the job to the fallback. Two selectors that look at the same time can both
+see one idle runner, and the later job then waits for a pool slot. Jobs that need Docker, secrets
+or write grants stay on hosted runners. The required `ci-gate` never needs a selector. To route
+without selector calls while hosted capacity is saturated, add the `POOL_FORCE` switch from
+[docs/select-runner.md](docs/select-runner.md#pool_force).
 
 ```yaml
 # Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
@@ -126,17 +129,18 @@ jobs:
     permissions: {}
     with:
       class: light
-      min-idle: 1 # lint
+      min-idle: 1 # one call for the light class
       blacksmith: ${{ vars.BLACKSMITH_ENABLED || 'false' }}
     secrets:
       app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
 
-  select-heavy:
+  # One selector per heavy job.
+  select-test:
     uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@<40-hex> # vX.Y.Z
     permissions: {}
     with:
       class: heavy
-      min-idle: 1 # test
+      min-idle: 1
       blacksmith: ${{ vars.BLACKSMITH_ENABLED || 'false' }}
     secrets:
       app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
@@ -150,9 +154,9 @@ jobs:
       runs-on: ${{ needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
 
   test:
-    needs: [changes, select-heavy]
+    needs: [changes, select-test]
     if: ${{ !cancelled() && fromJSON(needs.changes.outputs.plan).test }}
-    runs-on: ${{ fromJSON(needs.select-heavy.outputs.runs-on || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(needs.select-test.outputs.runs-on || '"ubuntu-latest"') }}
     timeout-minutes: 30
     permissions: {contents: read}
     steps:
