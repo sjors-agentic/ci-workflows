@@ -1,0 +1,145 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# release-candidate.yml: tag the head of the open release PR as the component's next RC
+# (docs/release-candidate.md; design §6.1, §6.3, §6.8, and the §2.2 rev 3-4 bullets).
+#
+#   resolve  read-only: the release PR (author, same-repo head, head-ref pattern), its head, and
+#            the component's version there. Refuses a PR that changes no release-owned field of
+#            the component.
+#   cut      concurrency rc-cut-<component>-<version>, never cancelled. Mints the release App
+#            token, re-checks the head, allocates N over every RC family of the component, and
+#            creates the annotated tag through the API; a 422 moves to N+1, three tries. The tag
+#            is pushed by the App, so the caller's release.yml starts on it.
+#
+# The tag name comes from the component's cut family in the families file, never from a format
+# input. GITHUB_TOKEN stays at contents: read; the App token creates the tag (§17). Hosted only.
+name: release-candidate
+
+on:
+  workflow_call:
+    inputs:
+      app-client-id:
+        description: The release App's client ID (vars.RELEASE_APP_CLIENT_ID).
+        type: string
+        required: true
+      bot-login:
+        description: The release App's bot login (vars.RELEASE_APP_BOT_LOGIN); release PRs are authored by it.
+        type: string
+        required: true
+      pr:
+        description: Release PR number. Empty takes the one open release PR.
+        type: string
+        default: ""
+      component:
+        description: Component to cut. Empty works when the families file lists one component.
+        type: string
+        default: ""
+      families-file:
+        description: The tag-family table, read at the default branch.
+        type: string
+        default: .github/release-families.yml
+      config-ref:
+        description: Ref for the families file and release-please config. Empty is the default branch; only self-tests set it.
+        type: string
+        default: ""
+    secrets:
+      app-private-key:
+        description: The release App's private key (secrets.RELEASE_APP_PRIVATE_KEY).
+        required: true
+    outputs:
+      tag:
+        description: The RC tag created.
+        value: ${{ jobs.cut.outputs.tag }}
+      sha:
+        description: The tagged commit (the release PR head).
+        value: ${{ jobs.cut.outputs.sha }}
+      version:
+        description: X.Y.Z.
+        value: ${{ jobs.cut.outputs.version }}
+      tree:
+        description: The tagged commit's tree.
+        value: ${{ jobs.cut.outputs.tree }}
+
+permissions: {}
+
+jobs:
+  resolve:
+    name: release-candidate / resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      component: ${{ steps.resolve.outputs.component }}
+      version: ${{ steps.resolve.outputs.version }}
+      sha: ${{ steps.resolve.outputs.sha }}
+      pr: ${{ steps.resolve.outputs.pr }}
+    steps:
+      - &checkout
+        name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: scripts
+      - &uv
+        name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.16"
+          enable-cache: false
+      - name: Resolve the release PR
+        id: resolve
+        env:
+          CIWF_TOKEN: ${{ github.token }}
+          CIWF_BOT_LOGIN: ${{ inputs.bot-login }}
+          CIWF_PR: ${{ inputs.pr }}
+          CIWF_COMPONENT: ${{ inputs.component }}
+          CIWF_FAMILIES_FILE: ${{ inputs.families-file }}
+          CIWF_CONFIG_REF: ${{ inputs.config-ref }}
+        run: bash .ci-workflows/scripts/ciwf-run candidate resolve
+
+  cut:
+    name: release-candidate / cut
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    concurrency:
+      group: rc-cut-${{ needs.resolve.outputs.component }}-${{ needs.resolve.outputs.version }}
+      cancel-in-progress: false
+    outputs:
+      tag: ${{ steps.cut.outputs.tag }}
+      sha: ${{ steps.cut.outputs.sha }}
+      version: ${{ steps.cut.outputs.version }}
+      tree: ${{ steps.cut.outputs.tree }}
+    steps:
+      - *checkout
+      - *uv
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          permission-contents: write
+          permission-pull-requests: read
+      - name: Cut the candidate tag
+        id: cut
+        env:
+          CIWF_TOKEN: ${{ steps.app.outputs.token }}
+          CIWF_BOT_LOGIN: ${{ inputs.bot-login }}
+          CIWF_PR: ${{ needs.resolve.outputs.pr }}
+          CIWF_COMPONENT: ${{ needs.resolve.outputs.component }}
+          CIWF_EXPECT_SHA: ${{ needs.resolve.outputs.sha }}
+          CIWF_FAMILIES_FILE: ${{ inputs.families-file }}
+          CIWF_CONFIG_REF: ${{ inputs.config-ref }}
+        run: bash .ci-workflows/scripts/ciwf-run candidate cut

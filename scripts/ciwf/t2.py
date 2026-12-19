@@ -108,7 +108,9 @@ def value(f: Field, data: bytes | None) -> Any:
         # A virtual workspace root carries the version in [workspace.package].
         return (doc.get("workspace") or {}).get("package", {}).get("version")
     found = jsonpath.values(doc, f.path)
-    return found if len(found) != 1 else found[0]
+    if not found:
+        return None
+    return found[0] if len(found) == 1 else found
 
 
 def generic_tokens(text: str) -> list[str]:
