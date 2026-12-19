@@ -1129,6 +1129,7 @@ jobs:
           ACTOR: ${{ github.actor }}
           POOL_FORCE: ${{ vars.POOL_FORCE }}
           REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: python3 scripts/selftest_assert.py runner
 
   assert-pr-title:

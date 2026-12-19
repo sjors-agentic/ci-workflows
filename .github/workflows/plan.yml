@@ -142,7 +142,7 @@ on:
         description: Heavy pool jobs this run.
         value: ${{ jobs.plan.outputs.n-heavy }}
       trusted:
-        description: false for forks, Dependabot and pull_request_target; such runs never reach the pool.
+        description: false for forks, Dependabot, pull_request_target and a workflow_dispatch off the default branch; such runs never reach the pool.
         value: ${{ jobs.plan.outputs.trusted }}
       profile:
         description: public or private-free.

@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.3.0](https://github.com/srobroek/ci-workflows/compare/v1.2.0...v1.3.0) (2026-12-19)
+
+
+### Features
+
+* **select-runner:** POOL_FORCE and merge-queue fork trust in the shared selector ([6acc15f](https://github.com/srobroek/ci-workflows/commit/6acc15fca7f05c5aa5dcdb8a68c416c4065f7cee))
+
+
+### Bug Fixes
+
+* **select-runner:** keep a workflow_dispatch run off the default branch off the pool ([bc12f76](https://github.com/srobroek/ci-workflows/commit/bc12f76318d2601ff66e2a02990ee28e6124b8ff))
+
 ## [1.2.0](https://github.com/srobroek/ci-workflows/compare/v1.1.0...v1.2.0) (2026-12-19)
 
 

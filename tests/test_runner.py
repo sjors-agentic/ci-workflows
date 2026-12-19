@@ -47,6 +47,23 @@ def test_untrusted(event, actor, head_repo, expected):
 
 
 @pytest.mark.parametrize(
+    ("ref", "default_branch", "expected"),
+    [
+        ("refs/heads/main", "main", None),
+        # A dispatch on another branch can carry changes staged from a fork.
+        ("refs/heads/staging", "main", "a workflow_dispatch run on a branch other than the default branch"),
+        ("refs/tags/v1.0.0", "main", "a workflow_dispatch run on a branch other than the default branch"),
+        ("refs/heads/main", "", "a workflow_dispatch run on a branch other than the default branch"),
+    ],
+)
+def test_a_dispatch_may_use_the_pool_only_on_the_default_branch(ref, default_branch, expected):
+    got = runner.untrusted(
+        event="workflow_dispatch", actor="octocat", head_repo="", repository=REPO, ref=ref, default_branch=default_branch
+    )
+    assert got == expected
+
+
+@pytest.mark.parametrize(
     ("event", "expected"),
     [
         # A queue branch holds fork code; only merge_group gets the queue check there.

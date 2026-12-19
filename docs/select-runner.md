@@ -97,6 +97,12 @@ repository's default grant, which can include write scopes. Set the two read sco
 call. This workflow leaves the optional `token` input of the pinned `meabed/select-runner` step
 unset. Version 3.0.0 declares no default for it, so the step gets no `GITHUB_TOKEN`.
 
+A workflow that calls the selector can itself be called with `workflow_call`. When its selector
+calls request `pull-requests: read`, its own caller must grant that scope to the job that calls
+it. Otherwise the run fails to start, because a called workflow cannot ask for more than its
+caller grants. A chain that passes `permissions: {}` all the way down still starts, and its merge
+groups take the fallback.
+
 ## Trust
 
 The selector checks trust before anything else, in both routing modes. These runs always get the
@@ -105,7 +111,9 @@ fallback, with no selector call:
 - a run whose actor is `dependabot[bot]`;
 - a `pull_request_target` run;
 - a `pull_request*` event whose head is another repository, a deleted fork, or missing from the
-  payload.
+  payload;
+- a `workflow_dispatch` run on a ref other than the default branch. A maintainer can dispatch a
+  run on any branch, and that branch can hold changes staged from a fork.
 
 A merge queue branch (`gh-readonly-queue/*`) can hold fork code. Any event on such a branch other
 than `merge_group`, such as a push, gets the fallback.
@@ -137,9 +145,10 @@ gh variable set POOL_FORCE --body true -R <owner>/<repo>
 ```
 
 The selector compares the value as Actions expressions compare strings: case does not matter,
-whitespace does. So `True` turns the switch on, and ` true` does not. With the switch on, the selector skips the idle check. A trusted run then gets the
-class's pool labels, with or without the App key. The trust rules above still apply. A fork, a
-Dependabot run and a `pull_request_target` run keep the fallback. A merge group still reads the
+whitespace does. So `True` turns the switch on, and ` true` does not. With the switch on, the
+selector skips the idle check. A trusted run then gets the class's pool labels, with or without
+the App key. The trust rules above still apply. A fork, a Dependabot run, a `pull_request_target`
+run and a dispatch off the default branch keep the fallback. A merge group still reads the
 queue, and an untrusted group keeps the fallback. Each forced job waits for a pool slot, because
 nothing checks for idle runners. Any other value, or no variable, restores selector routing. Delete the
 variable with `gh variable delete POOL_FORCE -R <owner>/<repo>`.
@@ -150,15 +159,19 @@ The selector job itself runs on `ubuntu-latest`. When the hosted queue is full, 
 it too, and so does every job that needs it. A caller can then skip the selector job as well, and
 name the pool labels in each consumer:
 
-1. The calling job gets `if: vars.POOL_FORCE != 'true' || github.event_name == 'merge_group'`.
-   A merge group still runs the selector, because only the selector checks the queue's trust.
-2. Each consumer names the pool labels of its class when the switch is on, outside a merge group.
-   Otherwise it reads the selector output. Use `pool-x86-large` for a heavy job and `pool-x86` for
+1. The calling job gets this condition:
+   `if: vars.POOL_FORCE != 'true' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'`.
+   A merge group still runs the selector, because only the selector checks the queue's trust. A
+   dispatch still runs it too: only the selector compares the ref with the default branch
+   exactly, and Actions expressions compare strings without case.
+2. Each consumer names the pool labels of its class when the switch is on, outside a merge group
+   and a dispatch. Otherwise it reads the selector output. Use `pool-x86-large` for a heavy job and `pool-x86` for
    a light one:
 
    ```yaml
    runs-on: >-
      ${{ vars.POOL_FORCE == 'true' && github.event_name != 'merge_group'
+     && github.event_name != 'workflow_dispatch'
      && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
      && github.actor != 'dependabot[bot]'
      && github.event_name != 'pull_request_target'

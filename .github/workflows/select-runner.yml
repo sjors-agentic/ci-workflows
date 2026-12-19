@@ -12,8 +12,8 @@
 # then wait for a pool slot. Routing is best-effort and applies on every event, the merge queue
 # included. The output is never empty. Caller use:
 #   runs-on: ${{ fromJSON(needs.<selector>.outputs.runs-on || '"ubuntu-latest"') }}
-# Trust comes first. Dependabot, pull_request_target and a pull request whose head is another
-# repository always get the fallback. A merge group gets it unless its PR and every PR queued
+# Trust comes first. Dependabot, pull_request_target, a pull request whose head is another
+# repository and a workflow_dispatch run off the default branch always get the fallback. A merge group gets it unless its PR and every PR queued
 # ahead of it come from this repository; an error reading the queue counts as a fork. The queue
 # read uses the caller's GITHUB_TOKEN, so grant the call contents: read and pull-requests: read.
 # POOL_FORCE: when the caller's variable vars.POOL_FORCE is 'true' (any case), a trusted run gets
@@ -512,11 +512,13 @@ jobs:
               return BLACKSMITH[cls], "odd run number"
 
 
-          def untrusted(*, event: str, actor: str, head_repo: str, repository: str, ref: str = "") -> str | None:
+          def untrusted(*, event: str, actor: str, head_repo: str, repository: str, ref: str = "", default_branch: str = "") -> str | None:
               """Why this run may never use the pool, or None. Every pull_request* event needs a head in this
               repository; a missing head (an empty payload or a deleted fork) counts as another repository.
               A merge queue branch can hold fork code, so only a merge_group run there gets the queue check;
-              any other event on it (a push) is untrusted."""
+              any other event on it (a push) is untrusted. A maintainer can dispatch a run on any branch, and
+              that branch can hold changes staged from a fork, so a workflow_dispatch run may use the pool only
+              on the default branch; an unknown default branch counts as another branch."""
               if actor == "dependabot[bot]":
                   return "a Dependabot run"
               if event == "pull_request_target":
@@ -525,6 +527,8 @@ jobs:
                   return f"a {event or 'unknown'} run on a merge queue branch"
               if event.startswith("pull_request") and (not head_repo or head_repo != repository):
                   return "a pull request from another repository"
+              if event == "workflow_dispatch" and (not default_branch or ref != f"refs/heads/{default_branch}"):
+                  return "a workflow_dispatch run on a branch other than the default branch"
               return None
 
 
@@ -609,7 +613,10 @@ jobs:
                   actor=gha.env("CIWF_ACTOR"),
                   head_repo=gha.env("CIWF_HEAD_REPO"),
                   repository=repository,
-                  ref=gha.env("CIWF_REF"),
+                  # Unstripped: git allows trailing Unicode whitespace in a branch name, so a trimmed ref could
+                  # match the default branch it is not.
+                  ref=os.environ.get("CIWF_REF", ""),
+                  default_branch=os.environ.get("CIWF_DEFAULT_BRANCH", ""),
               )
               group = None
               if event == "merge_group" and not untrusted_why:
@@ -667,6 +674,7 @@ jobs:
           CIWF_ACTOR: ${{ github.actor }}
           CIWF_REPOSITORY: ${{ github.repository }}
           CIWF_REF: ${{ github.ref }}
+          CIWF_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           CIWF_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           CIWF_MG_BASE_REF: ${{ github.event.merge_group.base_ref }}
           CIWF_MG_HEAD_REF: ${{ github.event.merge_group.head_ref }}
