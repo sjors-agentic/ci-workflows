@@ -111,6 +111,7 @@ Make `release/rc-gate` a required check only after the first v2 certificate exis
 | `bot-login` | string | required | The release App's bot login (vars.RELEASE_APP_BOT_LOGIN). |
 | `families-file` | string | `.github/release-families.yml` | The tag-family table, read at the default branch. |
 | `release-head-prefix` | string | `release-please--` | Head-ref prefix of release PRs, to route their pull_request_target events to reconcile. The families file's release-pr.head-ref decides identity. |
+| `release-workflow` | string | `.github/workflows/release.yml` | The release workflow's path, as in the families file. A workflow_run of any other workflow starts reconcile only for a release-PR branch. |
 | `run-id` | string | `""` | workflow_dispatch: a release run to certify (owner recovery, T8 B6). |
 | `config-ref` | string | `""` | Ref for the families file and release-please config. Empty is the default branch; only self-tests set it. |
 | `base-branch` | string | `""` | Branch whose release PRs and queue are judged. Empty takes the families file's base-branch. |

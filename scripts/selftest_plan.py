@@ -60,7 +60,12 @@ ZERO = "0" * 40
 # Inline lanes for the tier scenarios (docs/test-tiers.md): T1 only, T1 and T2 (no tier), T2 only, T3.
 TIER_LANES = json.dumps(
     {
-        "lanes": {"lint": {"tier": "pr"}, "unit": {}, "integration": {"tier": "queue"}, "fuzz": {"tier": "heavy", "class": "heavy"}},
+        "lanes": {
+            "lint": {"tier": "pr"},
+            "unit": {},
+            "integration": {"tier": "queue"},
+            "fuzz": {"tier": "heavy", "class": "heavy"},
+        },
         "force": {"schedule": "all", "workflow_dispatch": "all"},
     }
 )
@@ -182,7 +187,11 @@ SCENARIOS = [
         "pull_request-other-label",
         "pull_request",
         {"docs/a.md": "# b\n"},
-        {"heavy": "false", "tiers": '["pr"]', "lanes": lanes(lint=True, rust=False, docs=True, fuzz=False, image=False, contracts=False)},
+        {
+            "heavy": "false",
+            "tiers": '["pr"]',
+            "lanes": lanes(lint=True, rust=False, docs=True, fuzz=False, image=False, contracts=False),
+        },
         payload=pr(labels=("bug",)),
     ),
     Scenario(
@@ -294,7 +303,10 @@ SCENARIOS = [
         "tier-pull_request",
         "pull_request",
         {"docs/a.md": "# b\n"},
-        {"tiers": '["pr"]', "lanes": json.dumps({"lint": True, "unit": True, "integration": False, "fuzz": False}, separators=(",", ":"))},
+        {
+            "tiers": '["pr"]',
+            "lanes": json.dumps({"lint": True, "unit": True, "integration": False, "fuzz": False}, separators=(",", ":")),
+        },
         payload=pr(),
         env={"CIWF_LANES": TIER_LANES},
     ),
@@ -313,7 +325,10 @@ SCENARIOS = [
         "tier-merge_group",
         "merge_group",
         {"docs/a.md": "# b\n"},
-        {"tiers": '["queue"]', "lanes": json.dumps({"lint": False, "unit": True, "integration": True, "fuzz": False}, separators=(",", ":"))},
+        {
+            "tiers": '["queue"]',
+            "lanes": json.dumps({"lint": False, "unit": True, "integration": True, "fuzz": False}, separators=(",", ":")),
+        },
         payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
         env={"CIWF_LANES": TIER_LANES},
     ),

@@ -255,7 +255,9 @@ def test_the_heavy_gate_joins_candidates_only():
 
 
 def test_a_listed_heavy_gate_is_not_added_twice():
-    text = HEAVY_FAMILIES.replace('required: [{id: smoke, name: "gate / smoke", evidence: true}]', f'required: [{{id: heavy, name: "{HEAVY}"}}]')
+    text = HEAVY_FAMILIES.replace(
+        'required: [{id: smoke, name: "gate / smoke", evidence: true}]', f'required: [{{id: heavy, name: "{HEAVY}"}}]'
+    )
     fams = families.parse(text)
     assert [g.name for g in fams.required_gates(fams.component("app"), prerelease=True)] == [HEAVY]
 

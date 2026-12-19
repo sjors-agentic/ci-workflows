@@ -66,12 +66,14 @@ def evaluate(api: Api, *, workflow: str, branch: str, head: str) -> Since:
     try:
         last = last_scheduled_success(api, workflow, branch)
     except ApiError as exc:
-        return Since(True, "", head, f"could not read the last successful nightly ({exc}); the heavy tier runs", [])
+        return Since(True, "", head, f"could not read the last successful nightly of {workflow} ({exc}); the heavy tier runs", [])
     if not last:
         return Since(True, "", head, f"no successful scheduled run of {workflow} on {branch} yet; the heavy tier runs", [])
     since = str(last.get("head_sha") or "")
     if since == head:
-        return Since(False, since, head, f"no commit on {branch} since run {last.get('id')} ({since[:12]}); the heavy tier is skipped", [])
+        return Since(
+            False, since, head, f"no commit on {branch} since run {last.get('id')} ({since[:12]}); the heavy tier is skipped", []
+        )
     try:
         cmp = api.get(f"/repos/{{repo}}/compare/{since}...{head}")
     except ApiError as exc:
@@ -117,7 +119,13 @@ def main() -> int:
         except (ApiError, CiwfError) as exc:
             s = Since(True, "", head, f"could not check the last nightly ({exc}); the heavy tier runs", [])
     gha.write_outputs(
-        {"changed": str(s.changed).lower(), "since-sha": s.since_sha, "head-sha": s.head_sha, "range": s.range, "reason": s.reason}
+        {
+            "changed": str(s.changed).lower(),
+            "since-sha": s.since_sha,
+            "head-sha": s.head_sha,
+            "range": s.range,
+            "reason": s.reason,
+        }
     )
     gha.write_summary(summary(s, repo, os.environ.get("GITHUB_SERVER_URL", "https://github.com")))
     print(f"changed={str(s.changed).lower()} {s.reason}")

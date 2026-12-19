@@ -188,7 +188,11 @@ both selectors run, fail, and fall back. A consumer job then runs on the decoded
 |---|---|---|---|
 | `lanes-file` | string | `.github/ci-lanes.yml` | Lane file (YAML or JSON) read at the head and the base commit. |
 | `lanes` | string | `""` | Inline lane file as JSON, instead of lanes-file (read at the head only). |
-| `heavy-events` | string | `["merge_group","schedule","workflow_dispatch"]` | JSON list of events that run heavy lanes. Without a merge queue, merge_group becomes pull_request. |
+| `heavy-events` | string | `["schedule","workflow_dispatch"]` | JSON list of events that run the heavy tier (T3). Listing merge_group adds it to the queue; without a merge queue, merge_group becomes pull_request. |
+| `heavy-label` | string | `ci:heavy` | A PR with this label runs the heavy tier. Add `labeled` to the caller's pull_request types. |
+| `heavy-tags` | string | `["**-rc.*"]` | JSON list of tag globs whose push runs the heavy tier. The default matches release candidates only. |
+| `release-pr-heavy` | boolean | `true` | A release-please PR runs the heavy tier. Set false when every component has require-rc true, so the RC run alone carries it. |
+| `nightly-changed` | string | `""` | The changed output of nightly-since.yml. On a schedule, false skips the heavy tier; empty (the job failed or was skipped) runs it. |
 | `merge-queue` | string | `auto` | auto: assume a queue in public organization repositories only. true or false: state it. |
 | `release-pr-lanes` | string | `["lint"]` | JSON list of the lanes a release-please PR runs when it changes only release-pr-files. |
 | `release-pr-files` | string | `["CHANGELOG.md","**/CHANGELOG.md",".release-please-manifest.json"]` | JSON list of globs a release-please PR may change and still run only release-pr-lanes. |
@@ -207,7 +211,9 @@ both selectors run, fail, and fall back. A consumer job then runs on the decoded
 |---|---|
 | `lanes` | JSON object, one boolean per lane. Pass it to ci-gate.yml as plan. |
 | `lane-class` | JSON object, lane to light, heavy or hosted. |
-| `heavy` | true on a heavy event. |
+| `heavy` | true when the heavy tier (T3) runs: dispatch, a schedule with new commits, the heavy label, a release PR, an RC tag. |
+| `heavy-reason` | Why heavy is true or false. |
+| `tiers` | JSON list of the tiers this run covers, of pr, queue and heavy. Gate a job with contains(fromJSON(needs.plan.outputs.tiers), 'queue'). |
 | `release-pr` | true on a release-please PR that changed only release files. |
 | `runs-on-light` | JSON runs-on for light lanes. |
 | `runs-on-heavy` | JSON runs-on for heavy lanes. |

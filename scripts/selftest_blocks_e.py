@@ -26,6 +26,9 @@ PASS = [
     "plan-live",
     "plan-consumer",
     "plan-events",
+    "since-live",
+    "since-missing",
+    "since-event",
 ]
 # Red cases run with dry-run: the job succeeds and its `failed` output must be true.
 RED = [
@@ -136,6 +139,12 @@ def main() -> int:
     for key, want in expect.items():
         if out.get(key) != want:
             problems.append(f"plan-live: {key} is {out.get(key)!r}, expected {want!r}")
+    want_heavy = {"pull_request": "false", "merge_group": "false", "workflow_dispatch": "true"}.get(event)
+    if want_heavy and out.get("heavy") != want_heavy:
+        problems.append(
+            f"plan-live: heavy is {out.get('heavy')!r}, expected {want_heavy!r} on {event} ({out.get('heavy-reason')})"
+        )
+    problems += check_since(needs, event)
     # No RUNNER_SELECT_APP_KEY is passed, so both selectors error and their classes fall back.
     for key in ("runs-on-light", "runs-on-heavy"):
         if out.get(key) != '"ubuntu-latest"':
@@ -146,6 +155,26 @@ def main() -> int:
         print(f"::error::{p}")
     print(f"{'FAIL' if problems else 'pass'}: {len(problems)} problems")
     return 1 if problems else 0
+
+
+def check_since(needs: dict, event: str) -> list[str]:
+    """nightly-since.yml: the live read is well formed, a missing workflow fails closed to run,
+    and a non-schedule event runs without a read."""
+    problems = []
+    live = needs.get("since-live", {}).get("outputs", {})
+    if live.get("changed") not in ("true", "false") or not live.get("reason"):
+        problems.append(f"since-live: outputs {live}")
+    elif live.get("changed") == "false" and live.get("since-sha") != live.get("head-sha"):
+        problems.append(f"since-live: changed false, but {live.get('since-sha')} differs from {live.get('head-sha')}")
+    elif live.get("since-sha") and live.get("range") != f"{live.get('since-sha')}..{live.get('head-sha')}":
+        problems.append(f"since-live: range {live.get('range')!r} does not match since-sha and head-sha")
+    missing = needs.get("since-missing", {}).get("outputs", {})
+    if missing.get("changed") != "true" or "does-not-exist.yml" not in (missing.get("reason") or ""):
+        problems.append(f"since-missing: expected changed true naming the workflow, got {missing}")
+    ev = needs.get("since-event", {}).get("outputs", {})
+    if ev.get("changed") != "true" or f"{event} is not a schedule" not in (ev.get("reason") or ""):
+        problems.append(f"since-event: expected changed true on {event} without a read, got {ev}")
+    return problems
 
 
 if __name__ == "__main__":
