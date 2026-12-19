@@ -109,7 +109,7 @@ class Api:
 
     def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         _, data = self._read("GET", self._url(path, params))
-        return json.loads(data) if data else None
+        return _json(data, path)
 
     def get_or_none(self, path: str, params: dict[str, Any] | None = None) -> Any:
         try:
@@ -130,7 +130,7 @@ class Api:
         url: str | None = self._url(path, params)
         while url:
             headers, data = self._read("GET", url)
-            page: Any = json.loads(data) if data else []
+            page: Any = _json(data, path) or []
             items = page.get(key, []) if key and isinstance(page, dict) else page
             yield from items
             url = _next_link(headers.get("Link") or headers.get("link") or "")
@@ -141,7 +141,7 @@ class Api:
         for attempt in range(self.tries):
             try:
                 _, _, data = self._request("POST", f"{self.base}/graphql", body)
-                out = json.loads(data)
+                out = _json(data, "/graphql") or {}
                 if out.get("errors"):
                     raise ApiError("POST", "/graphql", 200, json.dumps(out["errors"])[:300])
                 return out["data"]
@@ -158,11 +158,11 @@ class Api:
     def send(self, method: str, path: str, payload: Any = None) -> Any:
         body = json.dumps(payload).encode() if payload is not None else None
         _, _, data = self._request(method, self._url(path), body)
-        return json.loads(data) if data else None
+        return _json(data, path)
 
     def upload(self, url: str, data: bytes, content_type: str = "application/octet-stream") -> Any:
         _, _, out = self._request("POST", url, data, content_type=content_type)
-        return json.loads(out) if out else None
+        return _json(out, "upload")
 
     def download(self, path: str, accept: str = "application/octet-stream") -> bytes:
         """A binary that the API answers with a redirect (release assets, artifact zips). The
@@ -202,6 +202,15 @@ class Api:
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+def _json(data: bytes, what: str) -> Any:
+    if not data:
+        return None
+    try:
+        return json.loads(data)
+    except ValueError as exc:
+        raise ApiError("GET", what, 0, f"response is not JSON: {exc}") from None
 
 
 def _next_link(link: str) -> str | None:

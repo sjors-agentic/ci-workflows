@@ -1,0 +1,295 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/attest: per-subject SBOMs, SHA256SUMS, build provenance and one SBOM attestation per
+# subject (design §6.6; README.md beside this file).
+#
+# Order: plan (syft per subject through mise exec, then SHA256SUMS over the subjects and their
+# SBOMs) -> provenance for every SHA256SUMS line -> attest-sbom once per subject, each statement
+# binding one subject digest to its own SBOM. No step here uploads an artifact or writes to a
+# release (anchore/sbom-action is not used: its release uploader would, §6.6 rev 6 finding 8).
+# A composite cannot loop over an action, so the attest-sbom step is unrolled 32 times; call attest
+# once per component when a component has more subjects. The job needs id-token: write and
+# attestations: write, and runs on a GitHub-hosted runner.
+name: attest
+description: SBOM per subject, SHA256SUMS, provenance and SBOM attestations for the final release assets.
+
+inputs:
+  dist-dir:
+    description: Directory holding the final assets (the final-* artifacts), flat.
+    default: dist
+  subjects:
+    description: Space-separated globs inside dist-dir. SBOM, checksum and signature files are excluded.
+    default: "*"
+  sbom:
+    description: "per-subject: one SPDX JSON per subject (an existing <asset>.cdx.json is used instead). off: no SBOMs."
+    default: per-subject
+  checksums-file:
+    description: Name of the checksum file written into dist-dir.
+    default: SHA256SUMS
+  enabled:
+    description: "false skips the attestations with a notice (no attestations capability, design §17.4); SBOMs and SHA256SUMS are still written."
+    default: "true"
+
+outputs:
+  checksums:
+    description: Path of the checksum file.
+    value: ${{ steps.plan.outputs.checksums }}
+  sbom-paths:
+    description: JSON list of the SBOM file names written into dist-dir.
+    value: ${{ steps.plan.outputs.sbom-paths }}
+  record:
+    description: Path of attest-record.json (subject, digest, SBOM path and format, predicate types), which release-publish stage reads.
+    value: ${{ steps.plan.outputs.record }}
+  provenance-url:
+    description: URL of the provenance attestation.
+    value: ${{ steps.provenance.outputs.attestation-url }}
+
+runs:
+  using: composite
+  steps:
+    - name: attest / plan
+      id: plan
+      shell: bash
+      env:
+        CIWF_DIST_DIR: ${{ inputs.dist-dir }}
+        CIWF_SUBJECTS: ${{ inputs.subjects }}
+        CIWF_SBOM: ${{ inputs.sbom }}
+        CIWF_CHECKSUMS_FILE: ${{ inputs.checksums-file }}
+        CIWF_ENABLED: ${{ inputs.enabled }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" attest plan
+
+    - name: attest / provenance
+      id: provenance
+      if: ${{ inputs.enabled == 'true' }}
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-checksums: ${{ steps.plan.outputs.checksums }}
+
+    # >>> unrolled: one step per subject, MAX_SUBJECTS in scripts/ciwf/attest.py (tests/test_attest.py checks the count)
+    - name: attest / SBOM 1
+      if: ${{ steps.plan.outputs.sbom-1 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-1 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-1 }}
+        show-summary: false
+    - name: attest / SBOM 2
+      if: ${{ steps.plan.outputs.sbom-2 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-2 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-2 }}
+        show-summary: false
+    - name: attest / SBOM 3
+      if: ${{ steps.plan.outputs.sbom-3 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-3 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-3 }}
+        show-summary: false
+    - name: attest / SBOM 4
+      if: ${{ steps.plan.outputs.sbom-4 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-4 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-4 }}
+        show-summary: false
+    - name: attest / SBOM 5
+      if: ${{ steps.plan.outputs.sbom-5 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-5 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-5 }}
+        show-summary: false
+    - name: attest / SBOM 6
+      if: ${{ steps.plan.outputs.sbom-6 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-6 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-6 }}
+        show-summary: false
+    - name: attest / SBOM 7
+      if: ${{ steps.plan.outputs.sbom-7 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-7 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-7 }}
+        show-summary: false
+    - name: attest / SBOM 8
+      if: ${{ steps.plan.outputs.sbom-8 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-8 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-8 }}
+        show-summary: false
+    - name: attest / SBOM 9
+      if: ${{ steps.plan.outputs.sbom-9 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-9 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-9 }}
+        show-summary: false
+    - name: attest / SBOM 10
+      if: ${{ steps.plan.outputs.sbom-10 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-10 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-10 }}
+        show-summary: false
+    - name: attest / SBOM 11
+      if: ${{ steps.plan.outputs.sbom-11 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-11 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-11 }}
+        show-summary: false
+    - name: attest / SBOM 12
+      if: ${{ steps.plan.outputs.sbom-12 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-12 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-12 }}
+        show-summary: false
+    - name: attest / SBOM 13
+      if: ${{ steps.plan.outputs.sbom-13 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-13 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-13 }}
+        show-summary: false
+    - name: attest / SBOM 14
+      if: ${{ steps.plan.outputs.sbom-14 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-14 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-14 }}
+        show-summary: false
+    - name: attest / SBOM 15
+      if: ${{ steps.plan.outputs.sbom-15 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-15 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-15 }}
+        show-summary: false
+    - name: attest / SBOM 16
+      if: ${{ steps.plan.outputs.sbom-16 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-16 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-16 }}
+        show-summary: false
+    - name: attest / SBOM 17
+      if: ${{ steps.plan.outputs.sbom-17 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-17 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-17 }}
+        show-summary: false
+    - name: attest / SBOM 18
+      if: ${{ steps.plan.outputs.sbom-18 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-18 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-18 }}
+        show-summary: false
+    - name: attest / SBOM 19
+      if: ${{ steps.plan.outputs.sbom-19 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-19 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-19 }}
+        show-summary: false
+    - name: attest / SBOM 20
+      if: ${{ steps.plan.outputs.sbom-20 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-20 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-20 }}
+        show-summary: false
+    - name: attest / SBOM 21
+      if: ${{ steps.plan.outputs.sbom-21 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-21 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-21 }}
+        show-summary: false
+    - name: attest / SBOM 22
+      if: ${{ steps.plan.outputs.sbom-22 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-22 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-22 }}
+        show-summary: false
+    - name: attest / SBOM 23
+      if: ${{ steps.plan.outputs.sbom-23 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-23 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-23 }}
+        show-summary: false
+    - name: attest / SBOM 24
+      if: ${{ steps.plan.outputs.sbom-24 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-24 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-24 }}
+        show-summary: false
+    - name: attest / SBOM 25
+      if: ${{ steps.plan.outputs.sbom-25 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-25 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-25 }}
+        show-summary: false
+    - name: attest / SBOM 26
+      if: ${{ steps.plan.outputs.sbom-26 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-26 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-26 }}
+        show-summary: false
+    - name: attest / SBOM 27
+      if: ${{ steps.plan.outputs.sbom-27 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-27 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-27 }}
+        show-summary: false
+    - name: attest / SBOM 28
+      if: ${{ steps.plan.outputs.sbom-28 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-28 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-28 }}
+        show-summary: false
+    - name: attest / SBOM 29
+      if: ${{ steps.plan.outputs.sbom-29 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-29 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-29 }}
+        show-summary: false
+    - name: attest / SBOM 30
+      if: ${{ steps.plan.outputs.sbom-30 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-30 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-30 }}
+        show-summary: false
+    - name: attest / SBOM 31
+      if: ${{ steps.plan.outputs.sbom-31 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-31 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-31 }}
+        show-summary: false
+    - name: attest / SBOM 32
+      if: ${{ steps.plan.outputs.sbom-32 != '' }}
+      uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      with:
+        subject-path: ${{ steps.plan.outputs.subject-32 }}
+        sbom-path: ${{ steps.plan.outputs.sbom-32 }}
+        show-summary: false
+    # <<< unrolled

@@ -780,8 +780,11 @@ def main() -> int:
     event_path = gha.env("GITHUB_EVENT_PATH")
     event: dict[str, Any] = {}
     if event_path:
-        with open(event_path, encoding="utf-8") as f:
-            event = json.load(f)
+        try:
+            with open(event_path, encoding="utf-8") as f:
+                event = json.load(f)
+        except (OSError, ValueError) as exc:
+            raise CiwfError(f"cannot read the event payload {event_path}: {exc}") from None
     g = build_gate()
     if sys.argv[1] == "pr":
         return run_pr(g, event)

@@ -38,6 +38,14 @@ LOCAL_ONLY = ("attest-record.json", MANIFEST)
 SIDE_ORDER = ((".spdx.json", ".cdx.json"), ("SHA256SUMS",), (".minisig", ".sig"))
 
 
+def env_number(name: str, default: str, kind: type[int | float] = int) -> int:
+    raw = gha.env(name, default) or default
+    try:
+        return int(kind(raw))
+    except ValueError:
+        raise CiwfError(f"{name.lower().removeprefix('ciwf_').replace('_', '-')} must be a number, not '{raw}'") from None
+
+
 def upload_rank(name: str) -> int:
     """Assets first, then SBOMs, SHA256SUMS and signatures (§6.6 step 8)."""
     for i, group in enumerate(SIDE_ORDER, start=1):
@@ -137,7 +145,7 @@ def _release_for_stage(c: Ctx, sha: str) -> dict[str, Any]:
                 "make_latest": "false",
             },
         )
-    wait = float(gha.env("CIWF_WAIT_DRAFT", "10"))
+    wait = env_number("CIWF_WAIT_DRAFT", "10")
     deadline = time.monotonic() + wait * 60
     while rel is None:
         # release-please creates the forced tag before the draft (§6.9 step 8).
@@ -198,7 +206,7 @@ def cmd_stage() -> int:
     extra = sorted(set(existing) - set(local) - {MANIFEST})
     if extra:
         raise CiwfError(f"the draft holds assets this run did not build: {extra}; delete them by hand")
-    run_id, attempt = int(gha.env("GITHUB_RUN_ID", "0")), int(gha.env("GITHUB_RUN_ATTEMPT", "1"))
+    run_id, attempt = env_number("GITHUB_RUN_ID", "0"), env_number("GITHUB_RUN_ATTEMPT", "1")
     tree = c.api.get(f"/repos/{{repo}}/git/commits/{sha}")["tree"]["sha"]
     cut = read_record(c.api, c.tag) if c.parsed.prerelease else None
     manifest = {
@@ -248,7 +256,7 @@ def cmd_stage() -> int:
 
 def _job_id(api: Api) -> int:
     if gha.env("CIWF_JOB_ID"):
-        return int(gha.env("CIWF_JOB_ID"))
+        return env_number("CIWF_JOB_ID", "0")
     run, attempt, runner = gha.env("GITHUB_RUN_ID"), gha.env("GITHUB_RUN_ATTEMPT", "1"), gha.env("RUNNER_NAME")
     jobs = api.get(f"/repos/{{repo}}/actions/runs/{run}/attempts/{attempt}/jobs", {"per_page": 100})["jobs"]
     mine = [j for j in jobs if j.get("status") == "in_progress" and j.get("runner_name") == runner]
@@ -337,7 +345,7 @@ def cmd_verify() -> int:
     out = {"staged-dir": out_dir, "manifest-sha256": hashlib.sha256(body).hexdigest(), "evidence": ""}
     gate = gha.env("CIWF_GATE")
     if gate:
-        attempt = int(gha.env("GITHUB_RUN_ATTEMPT", "1"))
+        attempt = env_number("GITHUB_RUN_ATTEMPT", "1")
         ev = {
             "gate": gate,
             "job_id": _job_id(c.api),

@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/release-provenance: classify a tag with the strict parsers of the families file, then
+# check it may be released (design §6.3 rule 5, §6.8; README.md beside this file).
+#
+# classify needs no secret, so release.yml runs it first and fails a tag that matches no family,
+# or two, before any job sees a secret. production checks the version at the SHA and the family's
+# ancestry, and for a require-rc stable or component tag a T8 `certified` candidate with the tag's
+# tree. rehearsal is the publish-disabled shadow: it reads no certificate and writes evidence only.
+name: release-provenance
+description: Classify a release tag, then check its version, ancestry and certified candidate.
+
+inputs:
+  mode:
+    description: classify, production or rehearsal.
+    default: production
+  tag:
+    description: The tag. Defaults to the pushed tag.
+    default: ${{ github.ref_name }}
+  bot-login:
+    description: The release App's bot login (vars.RELEASE_APP_BOT_LOGIN).
+    required: true
+  app-slug:
+    description: The release App's slug; only its check runs count as certificates. Empty takes bot-login without [bot].
+    default: ""
+  token:
+    description: "Read token: contents, actions and checks read."
+    default: ${{ github.token }}
+  families-file:
+    description: The tag-family table.
+    default: .github/release-families.yml
+  config-ref:
+    description: Ref to read the families file and release-please config at. Empty is the default branch.
+    default: ""
+  legacy-workflow:
+    description: "rehearsal of a require-rc component: the old handler's workflow file name, whose runs prove the legacy RC."
+    default: ""
+  out-dir:
+    description: rehearsal only. Directory for the rehearsal evidence JSON.
+    default: rehearsal
+
+outputs:
+  family:
+    description: stable, rc, rc-legacy, component or crate.
+    value: ${{ steps.run.outputs.family }}
+  component:
+    description: The component the tag releases.
+    value: ${{ steps.run.outputs.component }}
+  version:
+    description: X.Y.Z.
+    value: ${{ steps.run.outputs.version }}
+  stamp-version:
+    description: X.Y.Z, or X.Y.Z-rc.N for an RC; the input for version-stamp.
+    value: ${{ steps.run.outputs.stamp-version }}
+  pep440:
+    description: The PEP 440 form (X.Y.ZrcN).
+    value: ${{ steps.run.outputs.pep440 }}
+  prerelease:
+    description: true for an RC family.
+    value: ${{ steps.run.outputs.prerelease }}
+  make-latest:
+    description: true when publishing moves GitHub's latest release (the root component's stable family).
+    value: ${{ steps.run.outputs.make-latest }}
+  require-rc:
+    description: The component's require-rc.
+    value: ${{ steps.run.outputs.require-rc }}
+  signing:
+    description: The component's signing (none or required).
+    value: ${{ steps.run.outputs.signing }}
+  candidate-tag:
+    description: production, stable or component tag of a require-rc component; the certified RC it was rebuilt from.
+    value: ${{ steps.run.outputs.candidate-tag }}
+  tree:
+    description: The tagged commit's tree.
+    value: ${{ steps.run.outputs.tree }}
+  rehearsal-file:
+    description: rehearsal only. Path of the evidence JSON.
+    value: ${{ steps.run.outputs.rehearsal-file }}
+
+runs:
+  using: composite
+  steps:
+    - name: release-provenance / ${{ inputs.mode }}
+      id: run
+      shell: bash
+      env:
+        CIWF_MODE: ${{ inputs.mode }}
+        CIWF_TAG: ${{ inputs.tag }}
+        CIWF_SHA: ${{ github.ref_type == 'tag' && github.sha || '' }}
+        CIWF_BOT_LOGIN: ${{ inputs.bot-login }}
+        CIWF_APP_SLUG: ${{ inputs.app-slug }}
+        CIWF_READ_TOKEN: ${{ inputs.token }}
+        CIWF_FAMILIES_FILE: ${{ inputs.families-file }}
+        CIWF_CONFIG_REF: ${{ inputs.config-ref }}
+        CIWF_LEGACY_WORKFLOW: ${{ inputs.legacy-workflow }}
+        CIWF_OUT_DIR: ${{ inputs.out-dir }}
+        CIWF_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: |
+        set -euo pipefail
+        case "$CIWF_MODE" in classify|production|rehearsal) ;; *) echo "::error::mode must be classify, production or rehearsal, not $CIWF_MODE"; exit 1 ;; esac
+        bash "$CIWF_RUN" provenance "$CIWF_MODE"
