@@ -190,8 +190,10 @@ rules above. A skipped selector leaves its output empty, so an untrusted run rea
 ## POOL_OFF
 
 `POOL_OFF` is the kill switch, the opposite of `POOL_FORCE`. Use it in a pool incident. An example
-is a host defect that fails jobs, such as an overlay-filesystem error. No caller needs a code
-change. Set the variable on a repository, or on an organization to cover all its repositories:
+is a host defect that fails jobs, such as an overlay-filesystem error. A caller of the shared
+workflow needs no code change beyond the new pin. A caller that copied the shortcut in "Skip the
+selector jobs" must also update both expressions there. Set the variable on a repository, or on an
+organization:
 
 ```sh
 gh variable set POOL_OFF --body true -R <owner>/<repo>
@@ -206,8 +208,11 @@ say "pool off (POOL_OFF)".
 
 The value compares as `POOL_FORCE` does: case does not matter, whitespace does. Any other value, or
 no variable, restores normal routing. Delete the variable to restore routing:
-`gh variable delete POOL_OFF -R <owner>/<repo>`, or `--org <org>` for an organization variable. A
-job that already runs on the pool keeps its runner. Re-run a job that waits for the pool.
+`gh variable delete POOL_OFF -R <owner>/<repo>`, or `--org <org>` for an organization variable. A repository variable named `POOL_OFF` overrides the
+organization one, so remove or update such a repository variable before you rely on an org-wide
+shutdown. A job
+that already runs on the pool keeps its runner. A re-run of only that job reuses the selector's old
+answer. Cancel the run and start a new workflow run, so the selector reads `POOL_OFF` again.
 
 ### Caller-side form
 
