@@ -179,6 +179,7 @@ jobs:
   wait-rc:
     name: release e2e / wait for the RC run
     needs: cut
+    if: ${{ !cancelled() && needs.cut.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -242,6 +243,7 @@ jobs:
   promote:
     name: release e2e / promote
     needs: [fixture, assert-rc]
+    if: ${{ !cancelled() && needs.assert-rc.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -261,6 +263,7 @@ jobs:
   wait-stable:
     name: release e2e / wait for the stable run
     needs: [probe, promote]
+    if: ${{ !cancelled() && needs.promote.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -283,7 +286,7 @@ jobs:
   assert-stable:
     name: release e2e / assert the staged stable draft
     needs: [probe, promote, wait-stable]
-    if: ${{ needs.probe.outputs.certify == 'true' }}
+    if: ${{ !cancelled() && needs.probe.outputs.certify == 'true' && needs.wait-stable.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -328,4 +331,11 @@ jobs:
         run: |
           set -euo pipefail
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")' >/dev/null || { echo "::error::a self-test-release job did not succeed; see the jobs above"; exit 1; }
+          # The path without the certification grant must still run: cut, the RC run, the
+          # promotion, the provenance refusal and cleanup. Only the certification jobs may skip,
+          # and only when the probe found no grant.
+          echo "$NEEDS" | jq -e '
+            (.probe.outputs.certify == "true") as $cert
+            | all(to_entries[]; .value.result == "success"
+                or (.value.result == "skipped" and ($cert | not)
+                    and (.key | IN("before", "assert-before", "certify", "assert-stable"))))' >/dev/null || { echo "::error::a self-test-release job did not succeed, or skipped where it must run; see the jobs above"; exit 1; }
