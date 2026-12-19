@@ -1,0 +1,525 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# build.yml: one build leg per target, then one checksums job (docs/build.md; design §2.2, §6.4,
+# §6.5 and §7).
+#
+#   matrix     expands `targets` (a JSON list of {target, os}, or the preset rust-5) and refuses
+#              kind tauri, which builds in caller jobs (design §6.5).
+#   build      one leg per target. Checks out the caller, then this repository at job.workflow_sha
+#              (.ci-workflows/), then setup-ci, version-stamp when `version` is set (in EVERY leg,
+#              design §6.4), and the build composite for `kind`. Uploads build-<kind>-<target>.
+#   checksums  downloads every leg, checks each leg's BUILD-SHA256SUMS, writes SHA256SUMS over all
+#              artifacts and uploads checksums-<component>.
+#
+# `finalize: true` also uploads each leg byte for byte as final-<component>-<target>, for a
+# component with `signing: none` (design §7). A signing job writes final-* itself otherwise.
+# Retention is 3 days for these hand-offs (design §20.7). Concurrency belongs to the caller.
+name: build
+
+on:
+  workflow_call:
+    inputs:
+      kind:
+        description: "rust, python or js. tauri is refused: a Tauri app builds in its own caller jobs (design §6.5)."
+        type: string
+        required: true
+      targets:
+        description: 'JSON list of {"target", "os"}, or the preset rust-5 (five triples, design §6.5). Empty means one leg, target any, for python and js.'
+        type: string
+        default: ""
+      version:
+        description: "Release version, X.Y.Z or X.Y.Z-rc.N. Empty means no stamp. Set, version-stamp runs in every leg before the build."
+        type: string
+        default: ""
+      stamp-command:
+        description: Passed to version-stamp. A repo recipe that replaces the built-in writers.
+        type: string
+        default: ""
+      extra:
+        description: Passed to version-stamp as `extra` (release-please extra-files entries, one per line).
+        type: string
+        default: ""
+      setup:
+        description: 'JSON object of setup-ci inputs: tools, mise-toml, install, install-args, install-dirs, cargo-tools, rust-cache, cache-key, cache-save, system-packages.'
+        type: string
+        default: "{}"
+      build:
+        description: JSON object of inputs for the build action of this kind (build-rust, build-python or build-js). The keys are the action's input names.
+        type: string
+        default: "{}"
+      component:
+        description: Component name. Names the checksums and final-* artifacts.
+        type: string
+        required: true
+      finalize:
+        description: Also upload each leg as final-<component>-<target>, unchanged, for a component with signing none (design §7).
+        type: boolean
+        default: false
+      runs-on:
+        description: JSON runs-on value for legs whose os is ubuntu-latest, and for the checksums job. Other os values use their hosted image.
+        type: string
+        default: '"ubuntu-latest"'
+      timeout-minutes:
+        description: Leg timeout on a hosted runner.
+        type: number
+        default: 60
+      pool-timeout-minutes:
+        description: Leg timeout on the pool, which includes the wait for a slot (design §20.7).
+        type: number
+        default: 75
+      dry-run:
+        description: Accepted for the shared interface. build.yml publishes nothing, so it has no effect.
+        type: boolean
+        default: false
+    outputs:
+      artifact-name:
+        description: Prefix of the leg artifacts. A leg's artifact is this prefix and its target.
+        value: ${{ jobs.matrix.outputs.artifact-name }}
+      artifacts:
+        description: JSON list of every artifact file name the legs produced, read from the downloaded legs.
+        value: ${{ jobs.checksums.outputs.artifacts }}
+      checksums-artifact:
+        description: Name of the artifact that holds SHA256SUMS.
+        value: ${{ jobs.checksums.outputs.name }}
+
+permissions: {}
+
+jobs:
+  matrix:
+    name: matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      matrix: ${{ steps.expand.outputs.matrix }}
+      artifact-name: ${{ format('build-{0}-', inputs.kind) }}
+    steps:
+      - name: Unpack ciwf scripts
+        run: |
+          set -euo pipefail
+          # >>> embed ciwf build_matrix
+          CIWF_LIB="$RUNNER_TEMP/ciwf-lib"
+          mkdir -p "$CIWF_LIB/ciwf"
+          : > "$CIWF_LIB/ciwf/__init__.py"
+          cat > "$CIWF_LIB/ciwf/build_matrix.py" <<'CIWF_PY'
+          """Expand build.yml's `targets` input into a job matrix (design §2.2, "build.yml"; §6.5).
+
+              python -P -m ciwf.build_matrix expand
+
+          Reads CIWF_KIND, CIWF_TARGETS, CIWF_RUNS_ON, CIWF_TIMEOUT and CIWF_POOL_TIMEOUT. Writes `matrix`
+          (a JSON object for `strategy.matrix`) and `legs` (the number of legs).
+          """
+
+          from __future__ import annotations
+
+          import json
+          import sys
+
+          from ciwf import gha
+          from ciwf.gha import CiwfError
+
+          KINDS = ("rust", "python", "js")
+
+          # slopvac's five triples (design §6.5).
+          PRESETS: dict[str, list[dict[str, str]]] = {
+              "rust-5": [
+                  {"target": "aarch64-apple-darwin", "os": "macos-latest"},
+                  {"target": "x86_64-apple-darwin", "os": "macos-15-intel"},
+                  {"target": "x86_64-unknown-linux-gnu", "os": "ubuntu-latest"},
+                  {"target": "aarch64-unknown-linux-gnu", "os": "ubuntu-24.04-arm"},
+                  {"target": "x86_64-unknown-linux-musl", "os": "ubuntu-latest"},
+              ]
+          }
+
+          # Python and JS build once, for every platform (design §6.5).
+          ANY = [{"target": "any", "os": "ubuntu-latest"}]
+
+
+          def check_kind(kind: str) -> str:
+              if kind == "tauri":
+                  raise CiwfError(
+                      "kind tauri is not built by build.yml: a Tauri app builds in its own caller jobs with setup-ci, "
+                      "version-stamp and the sign-* actions (design §6.5 and §2.2, rev 3); use kind rust, python or js here"
+                  )
+              if kind not in KINDS:
+                  raise CiwfError(f"kind must be one of {', '.join(KINDS)}, not '{kind}'")
+              return kind
+
+
+          def parse_targets(kind: str, targets: str) -> list[dict[str, str]]:
+              text = targets.strip()
+              if not text:
+                  if kind == "rust":
+                      raise CiwfError('kind rust needs targets: a JSON list of {"target", "os"} or the preset rust-5')
+                  return [dict(t) for t in ANY]
+              if text in PRESETS:
+                  if kind != "rust":
+                      raise CiwfError(f"preset {text} is for kind rust")
+                  return [dict(t) for t in PRESETS[text]]
+              if not text.startswith("["):
+                  raise CiwfError(f"targets must be a JSON list or one of {', '.join(PRESETS)}, not '{text}'")
+              try:
+                  items = json.loads(text)
+              except json.JSONDecodeError as exc:
+                  raise CiwfError(f"targets is not valid JSON: {exc}") from exc
+              legs = []
+              for item in items:
+                  if not isinstance(item, dict) or not isinstance(item.get("target"), str) or not item["target"]:
+                      raise CiwfError(f'every targets entry needs a "target" string, got {json.dumps(item)}')
+                  legs.append({"target": item["target"], "os": str(item.get("os") or "ubuntu-latest")})
+              if not legs:
+                  raise CiwfError("targets is an empty list; list at least one {target, os}")
+              if len({leg["target"] for leg in legs}) != len(legs):
+                  raise CiwfError("targets lists the same target twice; artifact names must be unique")
+              return legs
+
+
+          def is_pool(runs_on: str) -> bool:
+              """A runs-on JSON value that names self-hosted labels runs on the pool."""
+              try:
+                  value = json.loads(runs_on)
+              except json.JSONDecodeError:
+                  value = runs_on
+              labels = value if isinstance(value, list) else [value]
+              if isinstance(value, dict):
+                  labels = list(value.get("labels", [])) if isinstance(value.get("labels"), list) else [value.get("labels", "")]
+              return "self-hosted" in [str(x) for x in labels]
+
+
+          def expand(kind: str, targets: str, runs_on: str, timeout: int, pool_timeout: int) -> dict:
+              """The matrix. `runs-on` is a JSON text for fromJSON(): the caller's runs-on for ubuntu-latest legs,
+              the hosted image name otherwise. A pool leg gets the longer timeout, since it waits for a slot."""
+              check_kind(kind)
+              include = []
+              for leg in parse_targets(kind, targets):
+                  label = runs_on if leg["os"] == "ubuntu-latest" else json.dumps(leg["os"])
+                  include.append({**leg, "runs-on": label, "timeout": pool_timeout if is_pool(label) else timeout})
+              return {"include": include}
+
+
+          def expand_cmd() -> int:
+              runs_on = gha.env("CIWF_RUNS_ON", '"ubuntu-latest"')
+              try:
+                  timeout, pool_timeout = int(gha.env("CIWF_TIMEOUT", "60")), int(gha.env("CIWF_POOL_TIMEOUT", "75"))
+              except ValueError as exc:
+                  raise CiwfError("timeout-minutes and pool-timeout-minutes must be whole numbers") from exc
+              matrix = expand(gha.env("CIWF_KIND"), gha.env("CIWF_TARGETS"), runs_on, timeout, pool_timeout)
+              gha.write_outputs({"matrix": json.dumps(matrix), "legs": str(len(matrix["include"]))})
+              return 0
+
+
+          def main() -> int:
+              if sys.argv[1:] != ["expand"]:
+                  raise CiwfError("usage: python -m ciwf.build_matrix expand")
+              return expand_cmd()
+
+
+          if __name__ == "__main__":
+              gha.run_main(main)
+          CIWF_PY
+          cat > "$CIWF_LIB/ciwf/gha.py" <<'CIWF_PY'
+          """GitHub Actions I/O shared by the ciwf scripts: annotations, step outputs, the summary, git paths and tool runs."""
+
+          from __future__ import annotations
+
+          import contextlib
+          import os
+          import re
+          import subprocess
+          import sys
+
+
+          class CiwfError(Exception):
+              """An input or environment problem the caller must fix; printed as ::error:: and exit 1."""
+
+
+          def escape(msg: str) -> str:
+              return msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+          def annotate(level: str, msg: str, file: str | None = None, line: int | None = None) -> None:
+              props = ""
+              if file:
+                  props = f" file={file}" + (f",line={line}" if line else "")
+              print(f"::{level}{props}::{escape(msg)}", flush=True)
+
+
+          def write_outputs(values: dict[str, str]) -> None:
+              """Append to $GITHUB_OUTPUT (multi-line values use a delimiter); print when unset (local runs)."""
+              path = os.environ.get("GITHUB_OUTPUT")
+              lines = []
+              for key, value in values.items():
+                  if "\n" in value:
+                      lines.append(f"{key}<<CIWF_EOF\n{value}\nCIWF_EOF")
+                  else:
+                      lines.append(f"{key}={value}")
+              if path:
+                  with open(path, "a", encoding="utf-8") as f:
+                      f.write("\n".join(lines) + "\n")
+              else:
+                  print("\n".join(lines))
+
+
+          def write_summary(markdown: str) -> None:
+              path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if path:
+                  with open(path, "a", encoding="utf-8") as f:
+                      f.write(markdown.rstrip("\n") + "\n")
+
+
+          def env(name: str, default: str = "") -> str:
+              return os.environ.get(name, default).strip()
+
+
+          def env_bool(name: str, default: bool = False) -> bool:
+              value = env(name, "true" if default else "false").lower()
+              if value not in ("true", "false"):
+                  raise CiwfError(f"{name.lower().removeprefix('ciwf_').replace('_', '-')} must be true or false, not '{value}'")
+              return value == "true"
+
+
+          def git(*args: str, cwd: str | None = None) -> str:
+              return subprocess.run(["git", *args], check=True, capture_output=True, text=True, cwd=cwd).stdout
+
+
+          def normalize_root(root: str) -> str:
+              root = os.path.normpath(root or ".").replace(os.sep, "/")
+              if os.path.isabs(root) or root == ".." or root.startswith("../"):
+                  raise CiwfError(f"root must be a directory inside the repository, not '{root}'")
+              return root
+
+
+          def to_root(path: str, root: str) -> str | None:
+              """Repository-relative path -> root-relative path, or None when it lies outside the root."""
+              if root == ".":
+                  return path
+              prefix = root + "/"
+              return path[len(prefix) :] if path.startswith(prefix) else None
+
+
+          def from_root(path: str, root: str) -> str:
+              return path if root == "." else f"{root}/{path}"
+
+
+          def tracked_files(root: str, cwd: str | None = None) -> list[str]:
+              """Repository-relative paths git tracks under root, read NUL-delimited so no name is split."""
+              out = git("ls-files", "-z", "--", root, cwd=cwd)
+              return [p for p in out.split("\0") if p]
+
+
+          def run_main(main) -> None:
+              try:
+                  code = main()
+              except CiwfError as exc:
+                  annotate("error", str(exc))
+                  sys.exit(1)
+              sys.exit(code or 0)
+
+
+          def slug(path: str) -> str:
+              return re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-") or "root"
+
+
+          def run(cmd: list[str], *, cwd: str | None = None, stdout: str | None = None, stderr: str | None = None, env=None) -> int:
+              print(f"::group::{' '.join(cmd)}" + (f" (in {cwd})" if cwd else ""), flush=True)
+              with contextlib.ExitStack() as stack:
+                  out = stack.enter_context(open(stdout, "w", encoding="utf-8")) if stdout else None
+                  err = stack.enter_context(open(stderr, "w", encoding="utf-8")) if stderr else None
+                  try:
+                      rc = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=err, env=env, check=False).returncode
+                  except FileNotFoundError:
+                      rc = 127
+              print("::endgroup::", flush=True)
+              print(f"exit {rc}", flush=True)
+              return rc
+          CIWF_PY
+          py=""
+          for c in python3 python; do
+            if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+          done
+          if [ -z "$py" ] && command -v uv >/dev/null; then
+            py=$(uv python find '>=3.11' 2>/dev/null || { uv python install 3.12 >/dev/null && uv python find '>=3.11'; })
+          fi
+          if [ -z "$py" ]; then echo "::error::ci-workflows needs Python 3.11+ or uv on the runner"; exit 1; fi
+          echo "CIWF_PYTHON=$py" >> "$GITHUB_ENV"
+          echo "CIWF_LIB=$CIWF_LIB" >> "$GITHUB_ENV"
+          # <<< embed
+
+      - name: Expand targets
+        id: expand
+        env:
+          CIWF_KIND: ${{ inputs.kind }}
+          CIWF_TARGETS: ${{ inputs.targets }}
+          CIWF_RUNS_ON: ${{ inputs.runs-on }}
+          CIWF_TIMEOUT: ${{ inputs.timeout-minutes }}
+          CIWF_POOL_TIMEOUT: ${{ inputs.pool-timeout-minutes }}
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.build_matrix expand
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: matrix
+    runs-on: ${{ fromJSON(matrix.runs-on) }}
+    timeout-minutes: ${{ matrix.timeout }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.matrix.outputs.matrix) }}
+    steps:
+      - name: Check out the caller
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The composites and scripts come from the commit the caller pinned (design §1).
+      # .git/info/exclude hides the checkout from git status, prek and the build itself.
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            scripts
+      - name: Hide the ci-workflows checkout
+        run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
+
+      - name: setup-ci
+        uses: ./.ci-workflows/actions/setup-ci # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          tools: ${{ fromJSON(inputs.setup).tools || '' }}
+          mise-toml: ${{ fromJSON(inputs.setup).mise-toml || '' }}
+          install: ${{ fromJSON(inputs.setup).install || 'auto' }}
+          install-args: ${{ fromJSON(inputs.setup).install-args || '' }}
+          install-dirs: ${{ fromJSON(inputs.setup).install-dirs && toJSON(fromJSON(inputs.setup).install-dirs) || '["."]' }}
+          cargo-tools: ${{ fromJSON(inputs.setup).cargo-tools || '' }}
+          rust-cache: ${{ fromJSON(inputs.setup).rust-cache || 'auto' }}
+          cache-key: ${{ fromJSON(inputs.setup).cache-key || '' }}
+          cache-save: ${{ fromJSON(inputs.setup).cache-save || 'auto' }}
+          system-packages: ${{ fromJSON(inputs.setup).system-packages || '' }}
+
+      # Every leg checks out fresh, so every leg stamps (design §6.4).
+      - name: version-stamp
+        if: ${{ inputs.version != '' }}
+        uses: ./.ci-workflows/actions/version-stamp # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          version: ${{ inputs.version }}
+          extra: ${{ inputs.extra }}
+          stamp-command: ${{ inputs.stamp-command }}
+          working-directory: ${{ fromJSON(inputs.build).working-directory || '.' }}
+
+      - name: build-rust
+        id: build-rust
+        if: ${{ inputs.kind == 'rust' }}
+        uses: ./.ci-workflows/actions/build-rust # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          target: ${{ matrix.target }}
+          tool: ${{ fromJSON(inputs.build).tool || 'cargo' }}
+          profile: ${{ fromJSON(inputs.build).profile || 'release' }}
+          packages: ${{ fromJSON(inputs.build).packages || '--workspace' }}
+          bins: ${{ fromJSON(inputs.build).bins || '' }}
+          features: ${{ fromJSON(inputs.build).features || '' }}
+          archive: ${{ fromJSON(inputs.build).archive || 'auto' }}
+          include: ${{ fromJSON(inputs.build).include || 'LICENSE,README.md' }}
+          name: ${{ fromJSON(inputs.build).name || '' }}
+          version: ${{ fromJSON(inputs.build).version || inputs.version }}
+          wheel: ${{ fromJSON(inputs.build).wheel || 'off' }}
+          zig: ${{ toJSON(fromJSON(inputs.build).zig) == 'true' }}
+          out-dir: ${{ fromJSON(inputs.build).out-dir || 'dist' }}
+
+      - name: build-python
+        id: build-python
+        if: ${{ inputs.kind == 'python' }}
+        uses: ./.ci-workflows/actions/build-python # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          packages: ${{ fromJSON(inputs.build).packages || '--all-packages' }}
+          sdist: ${{ toJSON(fromJSON(inputs.build).sdist) != 'false' }}
+          smoke: ${{ toJSON(fromJSON(inputs.build).smoke) != 'false' }}
+          smoke-command: ${{ fromJSON(inputs.build).smoke-command || '' }}
+          out-dir: ${{ fromJSON(inputs.build).out-dir || 'dist' }}
+          working-directory: ${{ fromJSON(inputs.build).working-directory || '.' }}
+
+      - name: build-js
+        id: build-js
+        if: ${{ inputs.kind == 'js' }}
+        uses: ./.ci-workflows/actions/build-js # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          working-directory: ${{ fromJSON(inputs.build).working-directory || '.' }}
+          build-script: ${{ fromJSON(inputs.build).build-script || 'build' }}
+          pack: ${{ toJSON(fromJSON(inputs.build).pack) != 'false' }}
+          out-dir: ${{ fromJSON(inputs.build).out-dir || 'dist' }}
+
+      # The archives and wheels are compressed already, so the artifact stores them as they are.
+      - name: Upload the leg
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ inputs.kind }}-${{ matrix.target }}
+          path: ${{ steps.build-rust.outputs.dist-dir || steps.build-python.outputs.dist-dir || steps.build-js.outputs.dist-dir }}
+          retention-days: 3
+          if-no-files-found: error
+          compression-level: 0
+
+      # A component with signing none: the same bytes, a second name (design §7).
+      - name: Upload the final copy
+        if: ${{ inputs.finalize }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: final-${{ inputs.component }}-${{ matrix.target }}
+          path: ${{ steps.build-rust.outputs.dist-dir || steps.build-python.outputs.dist-dir || steps.build-js.outputs.dist-dir }}
+          retention-days: 3
+          if-no-files-found: error
+          compression-level: 0
+
+  checksums:
+    name: checksums
+    needs: [matrix, build]
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 10
+    permissions: {}
+    outputs:
+      artifacts: ${{ steps.sums.outputs.artifacts }}
+      name: ${{ steps.sums.outputs.name }}
+    steps:
+      - name: Download every leg
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ needs.matrix.outputs.artifact-name }}*
+          path: legs
+
+      - name: Write SHA256SUMS
+        id: sums
+        env:
+          CIWF_COMPONENT: ${{ inputs.component }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          : > out/SHA256SUMS
+          # Each leg's own BUILD-SHA256SUMS must still hold after the transfer.
+          for leg in legs/*/; do
+            (cd "$leg" && sha256sum --check --quiet BUILD-SHA256SUMS) || { echo "::error::$leg changed between the build and the download; re-run the build"; exit 1; }
+          done
+          dups=$(find legs -type f ! -name BUILD-SHA256SUMS -printf '%f\n' | sort | uniq -d)
+          if [ -n "$dups" ]; then echo "::error::two legs produced the same file name ($dups); give each target a distinct archive name"; exit 1; fi
+          while IFS= read -r f; do
+            (cd "$(dirname "$f")" && sha256sum -- "$(basename "$f")") >> out/SHA256SUMS
+          done < <(find legs -type f ! -name BUILD-SHA256SUMS | sort)
+          LC_ALL=C sort -k2 -o out/SHA256SUMS out/SHA256SUMS
+          if [ ! -s out/SHA256SUMS ]; then echo "::error::no artifact in any leg; check the build jobs"; exit 1; fi
+          cat out/SHA256SUMS
+          {
+            echo "artifacts=$(awk '{print $2}' out/SHA256SUMS | jq -R -s -c 'split("\n") | map(select(length > 0))')"
+            echo "name=checksums-$CIWF_COMPONENT"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload SHA256SUMS
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checksums-${{ inputs.component }}
+          path: out/SHA256SUMS
+          retention-days: 3
+          if-no-files-found: error
