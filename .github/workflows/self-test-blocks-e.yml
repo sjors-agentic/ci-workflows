@@ -426,6 +426,7 @@ jobs:
       - env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           ARTIFACTS: ${{ runner.temp }}/st
         run: python3 scripts/selftest_blocks_e.py
 

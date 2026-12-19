@@ -18,7 +18,7 @@ against intentionally broken fixtures first (`self-test.yml`).
 | `ci-gate.yml` | the single required check | any | none | none | [doc](docs/ci-gate.md) |
 | `lint.yml` | prek, then a just recipe or built-in checks per language (Biome and tsc for JS and TS); opt-in `typecheck` and `config` parts | any | `contents: read` | none | [doc](docs/lint.md) |
 | `contracts.yml` | contract gates per kind (TypeSpec, JSON Schema, OpenAPI, protobuf, JSON-RPC, CEL) against the base commit | pull_request, merge_group, schedule, dispatch | `contents: read` | none | [doc](docs/contracts.md) |
-| `select-runner.yml` | pool runner, or a hosted or Blacksmith fallback | any | none | `app-private-key` (optional) | [doc](docs/select-runner.md) |
+| `select-runner.yml` | pool runner, or a hosted or Blacksmith fallback | any | `contents: read`, `pull-requests: read` (merge-queue trust) | `app-private-key` (optional) | [doc](docs/select-runner.md) |
 | `plan.yml` | lanes per event from a lane file, the job count per pool class, one hosted selector job per class, capabilities and the contracts plan | any | `contents: read` | `RUNNER_SELECT_APP_KEY` (optional) | [doc](docs/plan.md) |
 | `test.yml` | one test runner (nextest, pytest, vitest, bun, go, playwright, custom) over an `os` by shard matrix | any | `contents: read` | none | [doc](docs/test.md) |
 | `e2e.yml` | web (Playwright), desktop (Tauri WebDriver) or cli (golden) end-to-end tests against the built artifact | any | `contents: read` | none | [doc](docs/e2e.md) |
@@ -96,9 +96,11 @@ need one, because gitleaks reads every file.
 `select-test` feeds `test`. Every selector keeps `min-idle` at 1. Routing is best-effort. A busy or
 unreachable pool sends the job to the fallback. Two selectors that look at the same time can both
 see one idle runner, and the later job then waits for a pool slot. Jobs that need Docker, secrets
-or write grants stay on hosted runners. The required `ci-gate` never needs a selector. To route
-without selector calls while hosted capacity is saturated, add the `POOL_FORCE` switch from
-[docs/select-runner.md](docs/select-runner.md#pool_force).
+or write grants stay on hosted runners. The required `ci-gate` never needs a selector. Fork pull
+requests, Dependabot runs and merge groups that hold a fork PR always get the fallback. Each call
+grants `contents: read` and `pull-requests: read` for the merge-queue check. Set the variable
+`POOL_FORCE` to `true` to send trusted jobs to the pool without an idle check
+([docs/select-runner.md](docs/select-runner.md#pool_force)).
 
 ```yaml
 # Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
@@ -126,7 +128,7 @@ jobs:
 
   select-light:
     uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@<40-hex> # vX.Y.Z
-    permissions: {}
+    permissions: {contents: read, pull-requests: read}
     with:
       class: light
       min-idle: 1 # one call for the light class
@@ -137,7 +139,7 @@ jobs:
   # One selector per heavy job.
   select-test:
     uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@<40-hex> # vX.Y.Z
-    permissions: {}
+    permissions: {contents: read, pull-requests: read}
     with:
       class: heavy
       min-idle: 1

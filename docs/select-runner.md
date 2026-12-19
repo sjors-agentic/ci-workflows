@@ -21,9 +21,10 @@ The owner accepts this race.
 jobs:
   # One call for the light class: lint and docs.
   select-light:
-    if: vars.POOL_FORCE != 'true'
     uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@<sha> # vX.Y.Z
-    permissions: {}
+    permissions:
+      contents: read
+      pull-requests: read
     with:
       class: light
       blacksmith: ${{ vars.BLACKSMITH_ENABLED || 'false' }}
@@ -32,9 +33,10 @@ jobs:
 
   # One call per heavy job.
   select-test:
-    if: vars.POOL_FORCE != 'true'
     uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@<sha> # vX.Y.Z
-    permissions: {}
+    permissions:
+      contents: read
+      pull-requests: read
     with:
       class: heavy
       blacksmith: ${{ vars.BLACKSMITH_ENABLED || 'false' }}
@@ -48,24 +50,12 @@ jobs:
     permissions:
       contents: read
     with:
-      runs-on: >-
-        ${{ vars.POOL_FORCE == 'true' && github.actor != 'dependabot[bot]'
-        && github.event_name != 'pull_request_target'
-        && (!startsWith(github.event_name, 'pull_request')
-        || github.event.pull_request.head.repo.full_name == github.repository)
-        && '["self-hosted","linux","x64","pool-x86"]'
-        || needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
+      runs-on: ${{ needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
 
   docs:
     needs: select-light
     if: ${{ !cancelled() }}
-    runs-on: >-
-      ${{ vars.POOL_FORCE == 'true' && github.actor != 'dependabot[bot]'
-      && github.event_name != 'pull_request_target'
-      && (!startsWith(github.event_name, 'pull_request')
-      || github.event.pull_request.head.repo.full_name == github.repository)
-      && fromJSON('["self-hosted","linux","x64","pool-x86"]')
-      || fromJSON(needs.select-light.outputs.runs-on || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(needs.select-light.outputs.runs-on || '"ubuntu-latest"') }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -78,13 +68,7 @@ jobs:
   test:
     needs: select-test
     if: ${{ !cancelled() }}
-    runs-on: >-
-      ${{ vars.POOL_FORCE == 'true' && github.actor != 'dependabot[bot]'
-      && github.event_name != 'pull_request_target'
-      && (!startsWith(github.event_name, 'pull_request')
-      || github.event.pull_request.head.repo.full_name == github.repository)
-      && fromJSON('["self-hosted","linux","x64","pool-x86-large"]')
-      || fromJSON(needs.select-test.outputs.runs-on || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(needs.select-test.outputs.runs-on || '"ubuntu-latest"') }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -98,22 +82,85 @@ jobs:
 A consumer job keeps its own predicate behind `!cancelled()`
 (`if: ${{ !cancelled() && <original predicate> }}`), so a failed or skipped selector never skips
 it. The `|| '"ubuntu-latest"'` guard covers a selector that produced no output. The required
-`ci-gate` job never needs a selector.
+`ci-gate` job never needs a selector. A shared workflow's `runs-on` input takes the JSON text
+without `fromJSON`, as the `lint` job shows.
+
+The `select` job has no `permissions` block of its own, so it runs with the grant of the calling
+job. Grant `contents: read` and `pull-requests: read`, as above: the merge-queue trust check reads
+the queue with that `GITHUB_TOKEN`. With a smaller grant the check fails, and every merge group
+takes the fallback. Other events need no grant.
+
+Upgrading from v1.2.0 or earlier: the `select` job used to drop every grant (`permissions: {}`).
+It now keeps the caller's. A calling job with `permissions: {}` keeps working, and only its merge
+groups lose the pool. A calling job without a `permissions` block gets the workflow's or the
+repository's default grant, which can include write scopes. Set the two read scopes on every
+call. This workflow leaves the optional `token` input of the pinned `meabed/select-runner` step
+unset. Version 3.0.0 declares no default for it, so the step gets no `GITHUB_TOKEN`.
+
+## Trust
+
+The selector checks trust before anything else, in both routing modes. These runs always get the
+fallback, with no selector call:
+
+- a run whose actor is `dependabot[bot]`;
+- a `pull_request_target` run;
+- a `pull_request*` event whose head is another repository, a deleted fork, or missing from the
+  payload.
+
+A merge queue branch (`gh-readonly-queue/*`) can hold fork code. Any event on such a branch other
+than `merge_group`, such as a push, gets the fallback.
+
+A merge group builds its own PR on top of every PR queued ahead of it, and the `merge_group`
+event names no head repository. For a merge group, the selector reads the queue with the GraphQL
+`mergeQueue.entries` query. It finds this group's entry by the PR number in the queue ref and by
+the head commit. The group may use the pool only when that entry and every entry ahead of it have
+`isCrossRepository: false`. The group gets the fallback in each of these cases:
+
+- a PR in the group comes from a fork;
+- the query fails, or its answer is not JSON;
+- the queue has no entry for the group, or two;
+- an entry has no position;
+- the answer lacks an entry at a position ahead of the group's entry (positions start at 1);
+- the queue has more than 100 entries;
+- the queue ref has an unexpected form.
+
+The `reason` output says which rule applied.
 
 ## POOL_FORCE
 
-Set the repository variable `POOL_FORCE` to `true` to send every routed job to the pool without
-a selector call. When the hosted queue is full, turn it on: the selector jobs themselves run on
-`ubuntu-latest` and wait in that queue. A reusable workflow cannot skip itself, so the caller
-applies the switch in two places:
+Set the variable `POOL_FORCE` to `true` to send every trusted routed job to the pool without an
+idle check. In a reusable workflow, `vars` holds the variables of the caller's repository and
+organization. Set the variable on either one:
 
-1. The calling job gets `if: vars.POOL_FORCE != 'true'`, so the selector job never starts.
-2. Each consumer names the pool labels of its class when the switch is on, and reads the selector
-   output otherwise. Use `pool-x86-large` for a heavy job and `pool-x86` for a light one:
+```sh
+gh variable set POOL_FORCE --body true -R <owner>/<repo>
+```
+
+The selector compares the value as Actions expressions compare strings: case does not matter,
+whitespace does. So `True` turns the switch on, and ` true` does not. With the switch on, the selector skips the idle check. A trusted run then gets the
+class's pool labels, with or without the App key. The trust rules above still apply. A fork, a
+Dependabot run and a `pull_request_target` run keep the fallback. A merge group still reads the
+queue, and an untrusted group keeps the fallback. Each forced job waits for a pool slot, because
+nothing checks for idle runners. Any other value, or no variable, restores selector routing. Delete the
+variable with `gh variable delete POOL_FORCE -R <owner>/<repo>`.
+
+### Skip the selector jobs
+
+The selector job itself runs on `ubuntu-latest`. When the hosted queue is full, that job waits in
+it too, and so does every job that needs it. A caller can then skip the selector job as well, and
+name the pool labels in each consumer:
+
+1. The calling job gets `if: vars.POOL_FORCE != 'true' || github.event_name == 'merge_group'`.
+   A merge group still runs the selector, because only the selector checks the queue's trust.
+2. Each consumer names the pool labels of its class when the switch is on, outside a merge group.
+   Otherwise it reads the selector output. Use `pool-x86-large` for a heavy job and `pool-x86` for
+   a light one:
 
    ```yaml
    runs-on: >-
-     ${{ vars.POOL_FORCE == 'true' && github.actor != 'dependabot[bot]'
+     ${{ vars.POOL_FORCE == 'true' && github.event_name != 'merge_group'
+     && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
+     && github.actor != 'dependabot[bot]'
      && github.event_name != 'pull_request_target'
      && (!startsWith(github.event_name, 'pull_request')
      || github.event.pull_request.head.repo.full_name == github.repository)
@@ -121,30 +168,15 @@ applies the switch in two places:
      || fromJSON(needs.select-test.outputs.runs-on || '"ubuntu-latest"') }}
    ```
 
-   A shared workflow's `runs-on` input takes the JSON text without `fromJSON`, as the `lint` job
-   above shows.
-
-The consumer keeps `!cancelled()` in its `if:`. When a job in `needs` skips, Actions skips the
-consumer too, unless its `if:` calls a status function such as `!cancelled()`.
-
 The `github.actor`, `github.event_name` and `github.event.pull_request` terms repeat the trust
-rule of the selector's `untrusted` default. Every `pull_request*` event needs a head from this
-repository. These runs never get the pool labels:
-
-- a Dependabot run;
-- a `pull_request_target` run;
-- a pull request event whose head is another repository, a deleted fork, or missing from the
-  payload.
-
-The switch skips their selector too, so their output is empty and they run on `ubuntu-latest`,
-not on Blacksmith.
-
-Each forced job waits for a pool slot, because nothing checks for idle runners. Delete the
-variable to return to selector routing: `gh variable delete POOL_FORCE -R <owner>/<repo>`.
+rules above. A skipped selector leaves its output empty, so an untrusted run reads
+`ubuntu-latest`, not Blacksmith. The consumer keeps `!cancelled()` in its `if:`: when a job in
+`needs` skips, Actions skips the consumer too, unless its `if:` calls a status function.
 
 ## Fallback
 
-The pool wins when the selector sees `min-idle` idle runners. Otherwise the job gets the fallback:
+Without POOL_FORCE, the pool wins when the selector sees `min-idle` idle runners. Otherwise the job
+gets the fallback:
 
 1. the `fallback` input, when it is non-empty;
 2. Blacksmith (`blacksmith-2vcpu-ubuntu-2404` for light, `blacksmith-4vcpu-ubuntu-2404` for heavy)
@@ -157,14 +189,29 @@ The odd/even split spends hosted minutes and Blacksmith minutes about evenly. Pa
 `${{ vars.BLACKSMITH_ENABLED || 'false' }}` so an organization switches Blacksmith on with one
 variable.
 
-Routing applies on every event, the merge queue included. The selector forces nothing to the
-fallback. `untrusted` stays at the action's default, so fork pull requests and Dependabot runs get
-the fallback. Without the secret, or when the selector step fails, the output is the fallback,
-never empty. Jobs that need Docker, secrets or write grants stay on hosted runners: don't route
-them.
+Routing applies on every event, the merge queue included. Without the secret, or when the
+selector step fails, the output is the fallback, never empty. The one exception is a trusted run
+with POOL_FORCE on: it gets the pool labels without the secret. Jobs that need Docker, secrets or
+write grants stay on hosted runners: don't route them.
 
 The pool image runs jobs as root today, with mise, uv, Node with pnpm through corepack, rustup,
 Go, just, prek, sccache and gh. It has no Docker.
+
+## Self-test
+
+The `self-test.yml` workflow calls the selector without an App key. Each call takes its computed
+fallback, unless POOL_FORCE is on: a trusted call then gets the pool labels. The `runner-trust` call passes the documented grant and checks the trust part
+of `reason`. The `runner-modes` job runs
+[scripts/selftest_runner.py](../scripts/selftest_runner.py) with the env the workflow sets. Its
+cases cover POOL_FORCE on trusted and untrusted runs. They also cover merge groups against a
+local stand-in for the queue API. The stand-in answers with one of these:
+
+- PRs from this repository;
+- a fork ahead of the group, or behind it;
+- an HTTP error or a GraphQL error;
+- a body that is not JSON.
+
+One more case points the selector at a closed port.
 
 ## Interface
 
@@ -194,6 +241,6 @@ Go, just, prek, sccache and gh. It has no Docker.
 
 | Secret | Required | Description |
 |---|---|---|
-| `app-private-key` | no | Private key of that App (RUNNER_SELECT_APP_KEY). Without it the fallback is used. |
+| `app-private-key` | no | Private key of that App (RUNNER_SELECT_APP_KEY). Without it the fallback is used, unless POOL_FORCE is on. |
 
 <!-- interface:end -->

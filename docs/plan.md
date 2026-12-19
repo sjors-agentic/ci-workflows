@@ -52,16 +52,20 @@ on the fallback.
 
 The selector step gets these inputs:
 
-- the class labels, and `min-idle` equal to the class's job count;
+- the class labels, and `min-idle` 1, so one idle runner sends the class to the pool;
 - the plan's fallback label;
 - `app-client-id: Iv23liL0O77mmlrJuQgw` and `app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}`;
 - `untrusted` at its default, and no `force`.
 
-A selector job runs only under three conditions. Its class has jobs this run. The count is within
+A selector job runs only under four conditions. Its class has jobs this run. The count is within
 the cap of [presets/pool/capacity.yml](../presets/pool/capacity.yml) (table T7: 6 heavy and 6
-light runners registered per org). The run is trusted. Otherwise the job is skipped, needs no
-runner, and its class gets the fallback. A class above its cap gets the notice
-`pool-cap: <class> needs <n>, <cap> registered per org`. Untrusted runs are `pull_request_target`
+light runners registered per org). The run is trusted and not on a merge queue branch. Otherwise
+the job is skipped, needs no runner, and its class gets the fallback. A class above its cap gets
+the notice `pool-cap: <class> needs <n>, <cap> registered per org`. A merge group, and any other
+run on a `gh-readonly-queue/*` branch, gets the notice
+`merge-queue: <class> runs hosted; plan checks no queue trust`. A queue commit can hold a fork
+PR, and plan does not read the queue. To route merge groups to the pool, call
+[select-runner.yml](select-runner.md), which checks the queue. Untrusted runs are `pull_request_target`
 runs, fork PRs, and runs whose actor or PR author is `dependabot[bot]`.
 
 ## Base and head
@@ -159,9 +163,11 @@ and `proto`. `contracts: none` turns detection off.
   forms. Anything else fails the plan.
 - A `fallback` input with a `blacksmith-*` label fails the plan while the rule is false. While
   the rule holds, it applies on odd run numbers only, like the computed label.
-- The selector's `min-idle` is always the class's job count (T7 rule V1). `min-idle-light` and
-  `min-idle-heavy` only validate. A value above the cap fails the plan with the T7 message. So
-  does any other nonzero value that differs from the count.
+- The selector's `min-idle` is 1. When the selector sees one idle runner, the jobs of the class
+  share the pool. A job that finds no free slot waits for one. `min-idle-light` and
+  `min-idle-heavy` override it. A value above the cap fails the plan with the T7 message. A heavy
+  job that needs its own idle check calls
+  [select-runner.yml](select-runner.md) once per job instead.
 
 ## Self-test
 
@@ -198,8 +204,8 @@ both selectors run, fail, and fall back. A consumer job then runs on the decoded
 | `blacksmith-enabled` | string | `""` | Callers pass vars.BLACKSMITH_ENABLED. Empty is false. |
 | `blacksmith-public` | boolean | `false` | Also use Blacksmith in a public organization repository. |
 | `fallback` | string | `""` | Fallback runner label for both classes. Empty computes it (design §17.1). |
-| `min-idle-light` | number | `0` | Validation only. A nonzero value must equal the light job count and stay within the T7 cap; the selector always gets the count. |
-| `min-idle-heavy` | number | `0` | Validation only. A nonzero value must equal the heavy job count and stay within the T7 cap; the selector always gets the count. |
+| `min-idle-light` | number | `0` | The light selector's min-idle. 0 means 1; a nonzero value must stay within the T7 cap. |
+| `min-idle-heavy` | number | `0` | The heavy selector's min-idle. 0 means 1; a nonzero value must stay within the T7 cap. |
 
 #### Outputs
 

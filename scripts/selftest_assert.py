@@ -161,12 +161,9 @@ EXPECT: dict[str, dict[str, dict]] = {
         "gate-extra-key": {"verdict": "fail"},
         "gate-no-plan": {"verdict": "fail"},
     },
-    "runner": {
-        "runner-light": {"runs-on": '"ubuntu-latest"', "self-hosted": "false", "fallback": "ubuntu-latest"},
-        # Filled in by runner_expectations(): depends on the owner type and the run number.
-        "runner-heavy-blacksmith": {},
-        "runner-override": {"runs-on": '"ubuntu-24.04"', "self-hosted": "false", "fallback": "ubuntu-24.04"},
-    },
+    # Filled in by runner_expectations(): they depend on the event, the actor, the ref, POOL_FORCE,
+    # the owner type and the run number.
+    "runner": {"runner-light": {}, "runner-heavy-blacksmith": {}, "runner-override": {}, "runner-trust": {}},
     "pr-title": {"pr-title-accepted": {"verdict": "pass"}, "pr-title-rejected": {"verdict": "fail"}},
     "docs": {"docs": {"published": ""}},
     # cache-*-cold and cache-*-warm run the same call twice; warm needs cold. Only merge_group and
@@ -388,6 +385,9 @@ def check_setup() -> list[str]:
 
 
 def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
+    if "any" in exp:  # alternatives: the first that matches wins
+        tries = [check(group, job, out, alt) for alt in exp["any"]]
+        return [] if any(not t for t in tries) else [e for t in tries for e in t]
     if group == "typecheck":
         return check_typecheck(out, exp)
     if group == "config":
@@ -446,17 +446,68 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
     for key, want in exp.items():
         if key in ("fire", "clean", "off", "min_findings", "failed"):
             continue
+        if isinstance(want, str) and want.startswith("^"):
+            if not out.get(key, "").startswith(want[1:]):
+                errs.append(f"{key} {out.get(key)!r}, expected to start with {want[1:]!r}")
+            continue
         if out.get(key, "") != want:
             errs.append(f"{key} {out.get(key)!r}, expected {want!r}")
     return errs
 
 
 def runner_expectations() -> None:
-    """blacksmith: 'true' picks Blacksmith only for an organization owner on an odd run number."""
+    """What each select-runner call returns without an App key, for this run's context.
+
+    blacksmith: 'true' picks Blacksmith only for an organization owner on an odd run number. An
+    untrusted run takes its fallback. A trusted run takes the pool labels under POOL_FORCE, else
+    its fallback (no key). In a merge group only runner-trust can read the queue: it may go
+    either way, by the live queue, and runner-modes checks each queue answer. The others fall
+    back. Only runner-trust checks the reason."""
     org = os.environ.get("OWNER_TYPE") == "Organization"
     odd = int(os.environ.get("RUN_NUMBER") or "0") % 2 == 1
-    label = "blacksmith-4vcpu-ubuntu-2404" if org and odd else "ubuntu-latest"
-    EXPECT["runner"]["runner-heavy-blacksmith"] = {"runs-on": json.dumps(label), "self-hosted": "false", "fallback": label}
+    event, repo, ref = os.environ.get("EVENT", ""), os.environ.get("REPO", ""), os.environ.get("REF", "")
+    force = os.environ.get("POOL_FORCE", "").lower() == "true"
+    if os.environ.get("ACTOR") == "dependabot[bot]":
+        untrusted = "a Dependabot run"
+    elif event.startswith("pull_request") and os.environ.get("HEAD_REPO") != repo:
+        untrusted = "a pull request from another repository"
+    elif event != "merge_group" and ref.removeprefix("refs/heads/").startswith("gh-readonly-queue/"):
+        untrusted = f"a {event} run on a merge queue branch"
+    else:
+        untrusted = ""
+    no_key = "no app-private-key secret: fallback (blacksmith disabled)"
+    calls = {
+        "runner-light": ("pool-x86", "ubuntu-latest", ""),
+        "runner-heavy-blacksmith": ("pool-x86-large", "blacksmith-4vcpu-ubuntu-2404" if org and odd else "ubuntu-latest", ""),
+        "runner-override": ("pool-x86-large", "ubuntu-24.04", ""),
+        "runner-trust": ("pool-x86-large", "ubuntu-latest", "trust"),
+    }
+    for job, (pool, label, check_reason) in calls.items():
+        hosted = {"runs-on": json.dumps(label), "self-hosted": "false", "fallback": label}
+        forced = {
+            "runs-on": json.dumps(["self-hosted", "linux", "x64", pool], separators=(",", ":")),
+            "self-hosted": "true",
+            "fallback": label,
+        }
+        if check_reason:
+            forced["reason"] = "POOL_FORCE is 'true': the pool labels, with no idle check"
+        if untrusted:
+            exp = {
+                **hosted,
+                **({"reason": f"{untrusted} never uses the pool: fallback (blacksmith disabled)"} if check_reason else {}),
+            }
+        elif event == "merge_group" and not check_reason:
+            # These calls grant permissions: {}, so the queue read fails and the group falls back.
+            exp = hosted
+        elif event == "merge_group":
+            selected = {**hosted, "reason": f"^{no_key}; every PR in the merge group is from this repository: #"}
+            rejected = {**hosted, "reason": "^merge group: "}
+            exp = {"any": [forced if force else selected, rejected]}
+        elif force:
+            exp = forced
+        else:
+            exp = {**hosted, **({"reason": f"{no_key}; trusted run"} if check_reason else {})}
+        EXPECT["runner"][job] = exp
 
 
 def main() -> int:
