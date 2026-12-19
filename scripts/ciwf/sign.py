@@ -433,21 +433,40 @@ def match_unsigned(directory: str, patterns: str, submitted: set[str]) -> set[st
 
 
 def authenticode_size(data: bytes) -> int | None:
-    """Size of a PE file's certificate table (its Authenticode signature), or None when `data` is no PE file."""
+    """Size of a PE file's certificate table (its Authenticode signature), or None when `data` is no PE file.
+
+    0 means no signature. A size counts only when the table is declared and lies inside the file:
+    the optional header holds data directory 4, and the table's file offset and size are in bounds
+    and start with a WIN_CERTIFICATE header whose length fits the table."""
+
+    def u16(at: int) -> int:
+        return int.from_bytes(data[at : at + 2], "little")
+
+    def u32(at: int) -> int:
+        return int.from_bytes(data[at : at + 4], "little")
+
     if data[:2] != b"MZ" or len(data) < 0x40:
         return None
-    pe = int.from_bytes(data[0x3C:0x40], "little")
-    if data[pe : pe + 4] != b"PE\0\0":
+    pe = u32(0x3C)
+    if data[pe : pe + 4] != b"PE\0\0" or len(data) < pe + 24:
         return None
-    opt = pe + 24
-    magic = int.from_bytes(data[opt : opt + 2], "little")
-    dirs = opt + {0x10B: 96, 0x20B: 112}.get(magic, -opt - 1)
-    if dirs < 0:
+    opt, opt_size = pe + 24, u16(pe + 20)
+    layout = {0x10B: (92, 96), 0x20B: (108, 112)}.get(u16(opt))
+    if layout is None or len(data) < opt + opt_size:
         return None
-    entry = dirs + 4 * 8  # IMAGE_DIRECTORY_ENTRY_SECURITY
-    if len(data) < entry + 8:
-        return None
-    return int.from_bytes(data[entry + 4 : entry + 8], "little")
+    count_at, dirs_at = layout
+    entry = dirs_at + 4 * 8  # IMAGE_DIRECTORY_ENTRY_SECURITY, inside the optional header
+    if opt_size < entry + 8 or u32(opt + count_at) < 5:
+        return 0
+    offset, size = u32(opt + entry), u32(opt + entry + 4)
+    if size == 0:
+        return 0
+    if offset == 0 or size < 8 or offset + size > len(data):
+        return 0
+    length = u32(offset)
+    if length < 8 or length > size:
+        return 0
+    return size
 
 
 def unsigned_pe(src: str, dest: str, names: set[str]) -> list[str]:
