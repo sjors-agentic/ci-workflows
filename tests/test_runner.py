@@ -162,6 +162,30 @@ def test_decide(untrusted_why, group, force, mode):
     assert runner.decide(untrusted_why=untrusted_why, group=group, force=force)[0] == mode
 
 
+@pytest.mark.parametrize(
+    ("untrusted_why", "group", "force", "off", "mode"),
+    [
+        (None, None, "", "true", "fallback"),
+        (None, None, "", "TRUE", "fallback"),
+        # POOL_OFF wins over POOL_FORCE.
+        (None, None, "true", "true", "fallback"),
+        (None, (True, "ok"), "true", "true", "fallback"),
+        # Only 'true' without case turns it off, as Actions compares strings.
+        (None, None, "true", "yes", "force"),
+        (None, None, "true", " true", "force"),
+        (None, None, "", "false", "select"),
+        (None, None, "", "", "select"),
+        ("a Dependabot run", None, "", "true", "fallback"),
+    ],
+)
+def test_decide_pool_off(untrusted_why, group, force, off, mode):
+    assert runner.decide(untrusted_why=untrusted_why, group=group, force=force, off=off)[0] == mode
+
+
+def test_pool_off_reason():
+    assert runner.decide(untrusted_why=None, group=None, force="true", off="true") == ("fallback", "pool off (POOL_OFF)")
+
+
 @pytest.mark.parametrize(("cls", "labels"), [("light", "pool-x86"), ("heavy", "pool-x86-large")])
 def test_pool_list_is_the_forced_runs_on(cls, labels):
     assert runner.pool_list(cls) == ["self-hosted", "linux", "x64", labels]
