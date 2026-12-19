@@ -14,9 +14,25 @@ name: self-test-presets
 
 on:
   pull_request:
+    # Best-effort path filter (docs/README.md#self-test-path-filters): only this block's files, or a release PR
+    # (CHANGELOG.md and the manifest change), run it. The full matrix runs on merge_group, nightly and
+    # dispatch. tests/test_selftest_paths.py keeps this list covering everything the block uses.
+    paths:
+      - ".github/workflows/self-test-presets.yml"
+      - "scripts/preset_selftest.py"
+      - "tests/test_hooks.py"
+      - ".gitignore"
+      - ".pre-commit-hooks.yaml"
+      - "fixtures/presets/**"
+      - "hooks/**"
+      - "presets/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "CHANGELOG.md"
+      - ".release-please-manifest.json"
   merge_group:
   schedule:
-    - cron: "41 5 * * 2"
+    - cron: "23 4 * * *"
   workflow_dispatch:
 
 permissions: {}

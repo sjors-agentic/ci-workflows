@@ -17,6 +17,54 @@ name: self-test-blocks-e
 
 on:
   pull_request:
+    # Best-effort path filter (docs/README.md#self-test-path-filters): only this block's files, or a release PR
+    # (CHANGELOG.md and the manifest change), run it. The full matrix runs on merge_group and
+    # dispatch. tests/test_selftest_paths.py keeps this list covering everything the block uses.
+    paths:
+      - ".github/workflows/ci-gate.yml"
+      - ".github/workflows/e2e.yml"
+      - ".github/workflows/nightly-since.yml"
+      - ".github/workflows/plan.yml"
+      - ".github/workflows/self-test-blocks-e.yml"
+      - ".github/workflows/test.yml"
+      - "actions/e2e-cli/**"
+      - "actions/e2e-desktop/**"
+      - "actions/e2e-web/**"
+      - "actions/setup-ci/**"
+      - "actions/test/**"
+      - "scripts/ciwf/__init__.py"
+      - "scripts/ciwf/e2e.py"
+      - "scripts/ciwf/gha.py"
+      - "scripts/ciwf/ghapi.py"
+      - "scripts/ciwf/globs.py"
+      - "scripts/ciwf/plan.py"
+      - "scripts/ciwf/setup_ci.py"
+      - "scripts/ciwf/since.py"
+      - "scripts/ciwf/testrun.py"
+      - "scripts/selftest_blocks_e.py"
+      - "scripts/selftest_plan.py"
+      - "fixtures/e2e/**"
+      - "fixtures/plan/**"
+      - "fixtures/test/**"
+      - "presets/pool/capacity.yml"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "mise.toml"
+      - ".mise.toml"
+      - "mise/config.toml"
+      - ".config/mise.toml"
+      - ".config/mise/config.toml"
+      - "mise.lock"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "go.mod"
+      - "go.sum"
+      - "package-lock.json"
+      - "pnpm-lock.yaml"
+      - "bun.lock"
+      - "bun.lockb"
+      - "CHANGELOG.md"
+      - ".release-please-manifest.json"
   merge_group:
   workflow_dispatch:
 

@@ -18,9 +18,34 @@ name: self-test-contracts
 
 on:
   pull_request:
+    # Best-effort path filter (docs/README.md#self-test-path-filters): only this block's files, or a release PR
+    # (CHANGELOG.md and the manifest change), run it. The full matrix runs on merge_group, nightly and
+    # dispatch. tests/test_selftest_paths.py keeps this list covering everything the block uses.
+    paths:
+      - ".github/workflows/contracts.yml"
+      - ".github/workflows/self-test-contracts.yml"
+      - "actions/contracts/**"
+      - "actions/setup-ci/**"
+      - "scripts/ciwf/__init__.py"
+      - "scripts/ciwf/contract_lint.py"
+      - "scripts/ciwf/contracts.py"
+      - "scripts/ciwf/contracts_plan.py"
+      - "scripts/ciwf/gha.py"
+      - "scripts/ciwf/schema_compat.py"
+      - "scripts/ciwf/setup_ci.py"
+      - "scripts/selftest_contracts.py"
+      - "fixtures/contracts/**"
+      - "justfile"
+      - "presets/contracts/**"
+      - "presets/schemas/openrpc-meta-schema.json"
+      - "presets/schemas/json-schema-tools-meta-schema.json"
+      - ".github/ci-lanes.yml"
+      - "contracts/breaking-allow.yml"
+      - "CHANGELOG.md"
+      - ".release-please-manifest.json"
   merge_group:
   schedule:
-    - cron: "23 5 * * 3"
+    - cron: "17 4 * * *"
   workflow_dispatch:
 
 permissions: {}

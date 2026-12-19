@@ -26,7 +26,28 @@ name: self-test-sign
 
 on:
   pull_request:
+    # Best-effort path filter (docs/README.md#self-test-path-filters): only this block's files, or a release PR
+    # (CHANGELOG.md and the manifest change), run it. The full matrix runs on merge_group, nightly and
+    # dispatch. tests/test_selftest_paths.py keeps this list covering everything the block uses.
+    paths:
+      - ".github/workflows/self-test-sign.yml"
+      - "actions/sign-macos/**"
+      - "actions/sign-minisign/**"
+      - "actions/sign-windows/**"
+      - "scripts/ciwf-run"
+      - "scripts/ciwf/__init__.py"
+      - "scripts/ciwf/families.py"
+      - "scripts/ciwf/gha.py"
+      - "scripts/ciwf/globs.py"
+      - "scripts/ciwf/sign.py"
+      - "scripts/ciwf/sign_macos.py"
+      - "scripts/selftest_sign.py"
+      - "fixtures/sign/**"
+      - "CHANGELOG.md"
+      - ".release-please-manifest.json"
   merge_group:
+  schedule:
+    - cron: "31 4 * * *"
   workflow_dispatch:
 
 permissions: {}

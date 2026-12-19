@@ -42,6 +42,9 @@ on:
       - "scripts/ciwf/publish.py"
       - "scripts/ciwf/t2.py"
       - "scripts/selftest_release.py"
+      # A release-please PR changes these: the release self-test runs before every release.
+      - "CHANGELOG.md"
+      - ".release-please-manifest.json"
   workflow_dispatch:
 
 permissions: {}

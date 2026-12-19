@@ -18,7 +18,46 @@ name: self-test-build
 
 on:
   pull_request:
+    # Best-effort path filter (docs/README.md#self-test-path-filters): only this block's files, or a release PR
+    # (CHANGELOG.md and the manifest change), run it. The full matrix runs on merge_group, nightly and
+    # dispatch. tests/test_selftest_paths.py keeps this list covering everything the block uses.
+    paths:
+      - ".github/workflows/build.yml"
+      - ".github/workflows/self-test-build.yml"
+      - "actions/build-js/**"
+      - "actions/build-python/**"
+      - "actions/build-rust/**"
+      - "actions/setup-ci/**"
+      - "actions/version-stamp/**"
+      - "scripts/ciwf/__init__.py"
+      - "scripts/ciwf/build.py"
+      - "scripts/ciwf/build_matrix.py"
+      - "scripts/ciwf/gha.py"
+      - "scripts/ciwf/setup_ci.py"
+      - "scripts/ciwf/stamp.py"
+      - "scripts/selftest_build.py"
+      - "fixtures/build/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "mise.toml"
+      - ".mise.toml"
+      - "mise/config.toml"
+      - ".config/mise.toml"
+      - ".config/mise/config.toml"
+      - "mise.lock"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "go.mod"
+      - "go.sum"
+      - "package-lock.json"
+      - "pnpm-lock.yaml"
+      - "bun.lock"
+      - "bun.lockb"
+      - "CHANGELOG.md"
+      - ".release-please-manifest.json"
   merge_group:
+  schedule:
+    - cron: "13 4 * * *"
   workflow_dispatch:
 
 permissions: {}
