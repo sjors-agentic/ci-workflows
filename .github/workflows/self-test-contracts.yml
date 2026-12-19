@@ -76,7 +76,7 @@ jobs:
         env:
           CASE: ${{ matrix.case }}
           MISE_LOCKED: "0"
-        run: uv run --no-project --with pyyaml==6.0.4 python scripts/selftest_contracts.py build "$CASE"
+        run: mise exec uv@0.13.16 -- uv run --no-project --python ">=3.11" --with pyyaml==6.0.4 python scripts/selftest_contracts.py build "$CASE"
       - name: contracts
         id: contracts
         uses: ./actions/contracts # zizmor: ignore[self-repository]
