@@ -160,8 +160,8 @@ and `proto`. `contracts: none` turns detection off.
 - A `fallback` input with a `blacksmith-*` label fails the plan while the rule is false. While
   the rule holds, it applies on odd run numbers only, like the computed label.
 - The selector's `min-idle` is always the class's job count (T7 rule V1). `min-idle-light` and
-  `min-idle-heavy` only validate: a value above the cap, or another nonzero value that differs
-  from the count, fails the plan with the T7 message.
+  `min-idle-heavy` only validate. A value above the cap fails the plan with the T7 message. So
+  does any other nonzero value that differs from the count.
 
 ## Self-test
 
