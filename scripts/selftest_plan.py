@@ -350,6 +350,44 @@ SCENARIOS = [
         env={"CIWF_LANES": TIER_LANES, "CIWF_NIGHTLY_CHANGED": "false"},
     ),
     Scenario(
+        "legacy-heavy-with-paths-workflow_dispatch",
+        "workflow_dispatch",
+        {},
+        {"heavy": "true", "lanes": json.dumps({"fuzz": True}, separators=(",", ":"))},
+        env={"CIWF_LANES": json.dumps({"lanes": {"fuzz": {"heavy": True, "paths": ["src/**"]}}, "force": {}})},
+    ),
+    Scenario(
+        "legacy-heavy-with-paths-label-no-match",
+        "pull_request",
+        {"docs/a.md": "# b\n"},
+        {"heavy": "true", "lanes": json.dumps({"fuzz": False}, separators=(",", ":"))},
+        payload=pr(labels=("ci:heavy",)),
+        env={"CIWF_LANES": json.dumps({"lanes": {"fuzz": {"heavy": True, "paths": ["src/**"]}}})},
+    ),
+    Scenario(
+        "release-pr-custom-head-ref",
+        "pull_request",
+        {"CHANGELOG.md": "# Changelog\n\n## 1.1.0\n"},
+        {"release-pr": "true", "heavy": "true", "heavy-reason": "release PR"},
+        payload=pr(ref="releases/next", author="ciwf-release[bot]"),
+        env={"CIWF_BOT_LOGIN": "ciwf-release[bot]", "CIWF_RELEASE_PR_HEAD_REF": "releases/*"},
+    ),
+    Scenario(
+        "contracts-lane-honors-its-tier",
+        "pull_request",
+        {"schemas/event.json": '{"type": "array"}\n'},
+        {"contracts-required": '["jsonschema"]', "lanes": json.dumps({"contracts": False}, separators=(",", ":"))},
+        payload=pr(),
+        env={
+            "CIWF_LANES": json.dumps(
+                {
+                    "lanes": {"contracts": {"tier": "queue"}},
+                    "contracts": {"kinds": {"jsonschema": {"paths": ["schemas/**/*.json"]}}},
+                }
+            )
+        },
+    ),
+    Scenario(
         "tier-heavy-with-paths-refused",
         "schedule",
         {},

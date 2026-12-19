@@ -80,20 +80,30 @@ jobs:
     permissions: {contents: read}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
+        with:
+          # On a PR, test the head commit: rc-gate compares the head's tree, not the merge commit's.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - run: just test-heavy
   heavy-gate:
     if: ${{ always() }}
     needs: [cad-kernel]
-    uses: srobroek/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions: {}
-    with:
-      needs: ${{ toJSON(needs) }}
-      plan-adapter: none
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -e 'to_entries | all(.value.result == "success")' <<<"$NEEDS"
 ```
 
-With `plan-adapter: none`, `heavy-gate` allows no skipped job, so a skipped heavy job fails the
-gate.
+- `heavy-gate` is a plain job, not a call to `ci-gate.yml`. A nested call would add its own job
+  name, `heavy / heavy-gate / verdict`, and rc-gate would not find `heavy / heavy-gate`.
+- The gate fails unless every job it needs succeeded, so a skipped heavy job fails it too.
+- On a PR, the heavy jobs check out the PR head. The rc-gate verdict judges the tree of the head,
+  and a queue head must have the same tree.
+- In a repository without a merge queue, require an up-to-date branch before a merge. A base that
+  moved after the heavy run then cannot merge on the old result.
 
 | Caller | When it calls `heavy.yml` |
 |---|---|
@@ -136,8 +146,13 @@ heavy:
 - **`require-rc: false`:** `ci.yml` runs the heavy tier on the release PR. The `rc-gate`
   reconcile job reads the `heavy / heavy-gate` job of the newest `pull_request` run of
   `heavy.workflow` on the head of the release PR. V5 needs that job green. V6 waits while it
-  runs. V7 fails when the job failed, did not run, or ended `skipped`. V3 and V4 let a release
-  PR change only release-owned fields, so the tested code is the code that ships.
+  runs. V7 fails when the job failed, did not run, or ended `skipped`. The heavy run tests the
+  tree of the release PR head. The queue head of the release PR must have that tree (V12), so
+  the tested code is the code that ships.
+- **`require-rc: false` callers:** `ci.yml` passes `bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}`
+  to plan, because plan treats a PR as a release PR only with it. The caller of `rc-gate.yml`
+  lists `ci` in `workflow_run.workflows` next to `release`
+  ([rc-gate.md](rc-gate.md)). The status then turns green when the heavy run ends.
 - **Both settings:** the stable tag runs the heavy tier no second time. The one heavy run of a
   release is in the RC run, or on the release PR.
 - When every component has `require-rc: true`, set plan's `release-pr-heavy: false`. The release

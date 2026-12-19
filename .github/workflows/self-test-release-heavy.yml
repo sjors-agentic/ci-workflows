@@ -14,10 +14,22 @@ on:
 permissions: {}
 
 jobs:
-  heavy-gate:
-    name: heavy-gate
+  suite:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
-      - run: echo "the fixture's heavy tier passes"
+      - run: echo "the fixture's heavy suite passes"
+
+  # A plain job, as docs/test-tiers.md shows: a call to ci-gate.yml would nest its name a level deeper.
+  heavy-gate:
+    name: heavy-gate
+    if: ${{ always() }}
+    needs: [suite]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -e 'to_entries | all(.value.result == "success")' <<<"$NEEDS"

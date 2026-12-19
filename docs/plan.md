@@ -114,8 +114,10 @@ contracts:
   fails with `lane <l> needs a hosted runner (<reason>); remove the pool override`.
 - Lane names are the caller's job ids, so `lanes` is the `plan` input of ci-gate.yml.
 - `tier` names the tiers a lane belongs to. `heavy: true` is the older spelling of `tier: heavy`;
-  a lane with both fails. A heavy-tier lane with `paths` fails with `a heavy-tier lane takes no
-  paths`.
+  a lane with both fails. A `tier: heavy` lane with `paths` fails with `a heavy-tier lane takes no
+  paths`. A `heavy: true` lane keeps its `paths`, as before tiers existed.
+- The `contracts` lane follows its `events` and `tier`. Within them, the contracts plan decides
+  whether it runs.
 
 ## Tiers and the heavy tier
 
@@ -138,8 +140,8 @@ this order:
    `pull_request`.
 3. A PR with the `heavy-label` label (`ci:heavy`). The caller's `pull_request` trigger needs the
    `labeled` type.
-4. A release-please PR (branch `release-please--*`, author `bot-login`), unless
-   `release-pr-heavy` is false.
+4. A release-please PR (branch `release-pr-head-ref`, author `bot-login`), unless
+   `release-pr-heavy` is false. Pass `bot-login`: without it, no PR counts as a release PR.
 5. A tag push whose tag matches `heavy-tags` (`**-rc.*`, release candidates). A stable tag never
    runs it.
 
@@ -152,10 +154,10 @@ For each lane, in this order:
 1. A lane with `events` that does not list this event is off.
 2. A lane outside this run's tiers is off. `merge-queue: auto` assumes a
    merge queue in public organization repositories only. `false` or `true` states it.
-3. A heavy-tier lane runs when the heavy tier is on.
+3. A heavy-tier lane without `paths` runs when the heavy tier is on.
 4. On a release-please PR that changed only `release-pr-files`, only `release-pr-lanes` (`lint`)
-   run, with the heavy-tier lanes of rule 3. A release PR's branch starts with
-   `release-please--`, and its author is `bot-login`. With `bot-login` empty, no PR counts as a
+   run, with the heavy-tier lanes of rule 3. A release PR's branch matches
+   `release-pr-head-ref` (`release-please--*`), and its author is `bot-login`. With `bot-login` empty, no PR counts as a
    release PR. An unknown lane in `release-pr-lanes` fails the plan.
 5. A lane in this event's `force` entry runs. `force` overrides paths, never tiers.
 6. A lane without `paths` runs. A lane with `paths` runs when a changed path at the base or the
@@ -239,6 +241,7 @@ both selectors run, fail, and fall back. A consumer job then runs on the decoded
 | `merge-queue` | string | `auto` | auto: assume a queue in public organization repositories only. true or false: state it. |
 | `release-pr-lanes` | string | `["lint"]` | JSON list of the lanes a release-please PR runs when it changes only release-pr-files. |
 | `release-pr-files` | string | `["CHANGELOG.md","**/CHANGELOG.md",".release-please-manifest.json"]` | JSON list of globs a release-please PR may change and still run only release-pr-lanes. |
+| `release-pr-head-ref` | string | `release-please--*` | Glob of a release PR's head branch, as the families file's release-pr.head-ref. |
 | `bot-login` | string | `""` | The release App's login; a release PR must be authored by it. Callers pass vars.RELEASE_APP_BOT_LOGIN. |
 | `contracts` | string | `auto` | auto: the lane file's contracts section, or the default kind globs. none: no contracts. |
 | `github-plan` | string | `free` | free, team or enterprise. GITHUB_TOKEN cannot read the account plan. |

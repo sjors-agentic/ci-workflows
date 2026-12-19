@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from ciwf import certify, families
 from ciwf.gha import CiwfError
+from ghfake import REPO
 from test_certify import FAMILIES, World, files, must
 
 HEAVY = "heavy / heavy-gate"
@@ -38,10 +39,15 @@ class HeavyWorld(World):
         attempt: int = 1,
         path: str = ".github/workflows/ci.yml",
         event: str = "pull_request",
+        branch: str = "release-please--branches--main",
+        repo: str = REPO,
+        prs: tuple[int, ...] = (7,),
     ) -> dict[str, Any]:
         r = {
             "id": rid,
-            "head_branch": "release-please--branches--main",
+            "head_branch": branch,
+            "head_repository": {"full_name": repo},
+            "pull_requests": [{"number": n} for n in prs],
             "head_sha": sha or self.lib_head,
             "status": status,
             "conclusion": conclusion,
@@ -74,7 +80,11 @@ class HeavyWorld(World):
 
 def test_v6_no_heavy_run_yet_is_pending():
     v = HeavyWorld().lib_verdict()
-    assert (v.row, v.state, v.description) == ("V6", "pending", f"heavy: no ci.yml run on {HeavyWorld().lib_head[:12]} yet")
+    assert (v.row, v.state, v.description) == (
+        "V6",
+        "pending",
+        f"heavy: no ci.yml run for #7 on {HeavyWorld().lib_head[:12]} yet",
+    )
 
 
 def test_v6_a_running_heavy_run_is_pending():
@@ -118,8 +128,11 @@ def test_v7_a_completed_run_without_the_heavy_job_fails():
         {"path": ".github/workflows/other.yml"},
         {"event": "push"},
         {"sha": "f" * 40},
+        {"branch": "feature-8", "prs": (8,)},
+        {"repo": "fork/r", "prs": ()},
+        {"prs": (8,)},
     ],
-    ids=["other-workflow", "other-event", "other-commit"],
+    ids=["other-workflow", "other-event", "other-commit", "other-branch", "fork", "other-pr"],
 )
 def test_a_same_named_green_job_elsewhere_never_counts(run):
     w = HeavyWorld()
@@ -159,6 +172,23 @@ def test_the_newest_run_on_the_head_decides():
     w.ci_run(301, conclusion="failure")
     w.ci_job(301, "failure")
     assert w.lib_verdict().row == "V7"
+
+
+def test_another_pr_on_the_same_head_never_replaces_the_release_prs_run():
+    # PR #8 shares the release PR's head SHA from another branch; its newer run failed.
+    w = HeavyWorld()
+    w.ci_run(300)
+    w.ci_job(300, "success")
+    w.ci_run(301, conclusion="failure", branch="copy-of-release", prs=(8,))
+    w.ci_job(301, "failure")
+    assert w.lib_verdict().row == "V5"
+
+
+def test_a_run_without_listed_pull_requests_counts_by_branch_and_repo():
+    w = HeavyWorld()
+    w.ci_run(300, prs=())
+    w.ci_job(300, "success")
+    assert w.lib_verdict().row == "V5"
 
 
 def test_without_a_heavy_tier_require_rc_false_passes_as_before():
@@ -236,6 +266,16 @@ def test_a_failed_heavy_job_refuses_the_certificate():
     cand = certify_app(w, "failure")
     assert (cand.state, cand.reason) == (certify.A4, f"T3 row 5: gate {HEAVY} is failure in attempt 1")
     assert w.verdict().row == "V7"
+
+
+def test_a_certificate_issued_before_the_heavy_tier_no_longer_counts():
+    w = HeavyWorld()
+    w.candidate_ok()
+    g = World.gate(w)  # the families file without heavy
+    g.issue(must(g.candidate("v1.1.0-rc.1")))
+    assert must(World.gate(w).candidate("v1.1.0-rc.1")).state == certify.A3
+    cand = must(w.gate().candidate("v1.1.0-rc.1"))
+    assert (cand.state, cand.reason) == (certify.A4, f"the certificate records no passed {HEAVY}; cut a new candidate")
 
 
 def test_a_candidate_run_without_the_heavy_job_is_refused():

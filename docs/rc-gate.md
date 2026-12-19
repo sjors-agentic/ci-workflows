@@ -46,8 +46,9 @@ jobs:
 | `pr` | W1 | `pull_request_target` for a PR that is not a release PR | `release/rc-gate` on the PR head: V1, V2 or V3 |
 | `reconcile` | W2 | every other event, and `pull_request_target` for a release PR | certificates, then `release/rc-gate` on every open release-PR head and merge-queue head |
 
-A `workflow_run` event starts `reconcile` only for a run of `release-workflow`, or for a run on a
-branch that starts with `release-head-prefix`. Other runs of `ci` skip the job.
+A `workflow_run` event of a `pull_request` run starts `reconcile` only on a branch that starts with
+`release-head-prefix`. The `pull_request` runs of `ci` on other branches skip the job. Every other
+`workflow_run` event starts it, as before.
 
 A release PR has three properties:
 
@@ -131,7 +132,12 @@ The release App token writes check runs and statuses, so the App needs `checks: 
 `statuses: write` (design §17). Without `checks: write`, `reconcile` fails with an error that
 names the grant.
 
-Make `release/rc-gate` a required check only after the first v2 certificate exists (T8 part G).
+Make `release/rc-gate` a required check after its first passing verdict on a release PR (T8 part
+G):
+
+- with a `require-rc: true` component, after the first v2 certificate exists;
+- when every component has `require-rc: false`, after the first release PR gets V5 with
+  `heavy passed`.
 
 ## Interface
 
@@ -146,7 +152,6 @@ Make `release/rc-gate` a required check only after the first v2 certificate exis
 | `bot-login` | string | required | The release App's bot login (vars.RELEASE_APP_BOT_LOGIN). |
 | `families-file` | string | `.github/release-families.yml` | The tag-family table, read at the default branch. |
 | `release-head-prefix` | string | `release-please--` | Head-ref prefix of release PRs, to route their pull_request_target events to reconcile. The families file's release-pr.head-ref decides identity. |
-| `release-workflow` | string | `.github/workflows/release.yml` | The release workflow's path, as in the families file. A workflow_run of any other workflow starts reconcile only for a release-PR branch. |
 | `run-id` | string | `""` | workflow_dispatch: a release run to certify (owner recovery, T8 B6). |
 | `config-ref` | string | `""` | Ref for the families file and release-please config. Empty is the default branch; only self-tests set it. |
 | `base-branch` | string | `""` | Branch whose release PRs and queue are judged. Empty takes the families file's base-branch. |

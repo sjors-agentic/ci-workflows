@@ -216,8 +216,9 @@ def parse_lanes(doc) -> dict[str, Lane]:
         if not isinstance(heavy, bool):
             raise CiwfError(f"{where}.heavy must be true or false")
         tiers = parse_tiers(spec.get("tier"), heavy, where)
-        if "heavy" in tiers and "paths" in spec:
+        if "tier" in spec and "heavy" in tiers and "paths" in spec:
             # T3 is a full run (docs/test-tiers.md): a path filter would skip it on the release PR.
+            # The older `heavy: true` keeps its paths, as before tiers existed.
             raise CiwfError(f"{where}: a heavy-tier lane takes no paths; the heavy tier always runs in full")
         lanes[name] = Lane(
             name=name,
@@ -287,12 +288,16 @@ def trusted(ev: Event) -> tuple[bool, str]:
     return True, "trusted"
 
 
-def release_pr(ev: Event, bot_login: str) -> bool:
-    """A release-please PR: its branch is release-please--*, and its author is the release App when
-    bot-login is set (design §17.2: the author is more exact than the branch name)."""
+DEFAULT_RELEASE_HEAD_REF = "release-please--*"
+
+
+def release_pr(ev: Event, bot_login: str, head_ref: str = DEFAULT_RELEASE_HEAD_REF) -> bool:
+    """A release-please PR: its branch matches head_ref (the families file's release-pr.head-ref),
+    and its author is the release App when bot-login is set (design §17.2: the author is more
+    exact than the branch name)."""
     if not ev.pr:
         return False
-    if not (ev.pr.get("head") or {}).get("ref", "").startswith("release-please--"):
+    if not matches((ev.pr.get("head") or {}).get("ref", ""), [head_ref]):
         return False
     author = (ev.pr.get("user") or {}).get("login", "")
     if not bot_login:
@@ -482,7 +487,7 @@ def select(
             sel.lanes[name], sel.why[name] = False, f"not on {event}"
         elif not tiers.intersection(lane.tiers):
             sel.lanes[name], sel.why[name] = False, f"tier {','.join(lane.tiers)} is off on this run"
-        elif lane.heavy and "heavy" in tiers:
+        elif lane.heavy and "heavy" in tiers and lane.paths is None:
             sel.lanes[name], sel.why[name] = True, "heavy tier"
         elif release_lanes is not None:
             on = name in release_lanes
@@ -768,7 +773,7 @@ def main() -> int:
     heavy_events = json_list(gha.env("CIWF_HEAVY_EVENTS"), "heavy-events", DEFAULT_HEAVY_EVENTS)
     if not caps_out["merge_queue"] and "merge_group" in heavy_events:
         heavy_events = [("pull_request" if e == "merge_group" else e) for e in heavy_events]
-    is_release = release_pr(ev, gha.env("CIWF_BOT_LOGIN"))
+    is_release = release_pr(ev, gha.env("CIWF_BOT_LOGIN"), gha.env("CIWF_RELEASE_PR_HEAD_REF") or DEFAULT_RELEASE_HEAD_REF)
     nightly_changed = gha.env("CIWF_NIGHTLY_CHANGED").strip().lower()
     if nightly_changed not in ("", "true", "false"):
         raise CiwfError(f"nightly-changed must be true, false or empty, not '{nightly_changed}'")
@@ -806,8 +811,10 @@ def main() -> int:
         fires_always=changed is None or ev.name == "merge_group" or is_release,
     )
     if "contracts" in lanes:
-        sel.lanes["contracts"] = bool(contracts["required"])
-        sel.why["contracts"] = f"required {','.join(contracts['required']) or 'none'}"
+        lane = lanes["contracts"]
+        if (lane.events is None or ev.name in lane.events) and tiers.intersection(lane.tiers):
+            sel.lanes["contracts"] = bool(contracts["required"])
+            sel.why["contracts"] = f"required {','.join(contracts['required']) or 'none'}"
 
     is_trusted, trust_why = trusted(ev)
     n = counts(lanes, sel, ev.name)

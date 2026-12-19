@@ -229,6 +229,11 @@ class Gate:
         asset = next((a for a in release.get("assets", []) if a["name"] == "release-manifest.json"), None)
         if not asset or asset_sha256(self.ro, asset) != record.get("manifest_sha256"):
             return "release-manifest.json changed since certification"
+        if self.fams.heavy:
+            # A certificate issued before the families file declared the heavy tier lacks its gate.
+            gates = {g.get("name"): g.get("conclusion") for g in record.get("gates") or []}
+            if gates.get(self.fams.heavy.job) != "success":
+                return f"the certificate records no passed {self.fams.heavy.job}; cut a new candidate"
         return asset_problem(self.ro, release, record.get("manifest", {}))
 
     # -- T3: issue and revoke (B7 step 1) --
@@ -380,21 +385,22 @@ class Gate:
 
     # -- RC tags of a version (B7 step 1b) --
 
-    def heavy_result(self, sha: str) -> tuple[str, str]:
+    def heavy_result(self, sha: str, pull: dict[str, Any]) -> tuple[str, str]:
         """The heavy tier on a release-PR head, for a require-rc false component (V5-V7): the gate
-        job `heavy.job` in the newest `pull_request` run of `heavy.workflow` on `sha`, read from the
-        Actions API, so a same-named job of another workflow, event or commit never counts.
-        Returns (success|pending|failure, description)."""
+        job `heavy.job` in the newest `pull_request` run of `heavy.workflow` for that PR on `sha`,
+        read from the Actions API. A same-named job of another workflow, event, commit, branch or
+        PR never counts. Returns (success|pending|failure, description)."""
         h = self.fams.heavy
         if h is None:
             return "success", ""
         wf = h.workflow.rsplit("/", 1)[-1]
+        head_ref = (pull.get("head") or {}).get("ref", "")
         runs = self.ro.get(
             f"/repos/{{repo}}/actions/workflows/{wf}/runs", {"head_sha": sha, "event": "pull_request", "per_page": 100}
         )["workflow_runs"]
-        runs = [r for r in runs if r.get("path") == h.workflow and r.get("head_sha") == sha and r.get("event") == "pull_request"]
+        runs = [r for r in runs if self._heavy_run_of(r, sha, head_ref, pull.get("number"))]
         if not runs:
-            return "pending", f"heavy: no {wf} run on {sha[:12]} yet"
+            return "pending", f"heavy: no {wf} run for #{pull.get('number')} on {sha[:12]} yet"
         rid = max(r["id"] for r in runs)
         live = self.ro.get(f"/repos/{{repo}}/actions/runs/{rid}")
         latest = live["run_attempt"]
@@ -409,6 +415,21 @@ class Gate:
         if job.get("conclusion") != "success":
             return "failure", f"heavy {h.job} {job.get('conclusion')} in run {rid}"
         return "success", f"heavy passed in run {rid}"
+
+    def _heavy_run_of(self, run: dict[str, Any], sha: str, head_ref: str, number: Any) -> bool:
+        """A pull_request run of heavy.workflow for this release PR: same commit, same-repo head
+        branch, and the PR among the run's pull requests when GitHub lists them."""
+        h = self.fams.heavy
+        prs = [p.get("number") for p in run.get("pull_requests") or []]
+        return (
+            h is not None
+            and run.get("path") == h.workflow
+            and run.get("event") == "pull_request"
+            and run.get("head_sha") == sha
+            and run.get("head_branch") == head_ref
+            and (run.get("head_repository") or {}).get("full_name") == self.repo_name
+            and (not prs or number in prs)
+        )
 
     def candidates_for(self, comp: Component, version: str, tree: str) -> list[Candidate]:
         out = []
@@ -539,7 +560,7 @@ class Judge:
                     return Verdict("success", "not a release PR", "V2")
                 labels = next(iter(changed.values()))
                 return Verdict("failure", _desc(f"release-owned field {labels[0]} changes only through the release PR"), "V3")
-            return self.release(before, after, heavy_sha=t.head_sha)
+            return self.release(before, after, t.pr)
         members = self.members(t)
         if members is None:
             return Verdict("failure", "unresolved queue membership", "V8")
@@ -550,13 +571,12 @@ class Judge:
             return Verdict("success", "ordinary group", "V9")
         if len(members) > 1:
             return Verdict("failure", "queue the release PR alone", "V11")
-        member_head = self.pull(members[0]["pullRequest"]["number"])["head"]["sha"]
-        v = self.release(t.base_sha, t.head_sha, heavy_sha=member_head)
+        v = self.release(t.base_sha, t.head_sha, members[0]["pullRequest"]["number"])
         return Verdict(v.state, v.description, f"V12/{v.row}")
 
-    def release(self, before: str, after: str, heavy_sha: str = "") -> Verdict:
-        """V4-V7 for the pair. heavy_sha is the release-PR head whose heavy run counts; for a queue
-        head it is the member PR's head, and its tree must equal tree(after)."""
+    def release(self, before: str, after: str, pr: int) -> Verdict:
+        """V4-V7 for the pair. pr is the release PR whose heavy run counts: the target's own PR, or
+        the queue head's one member, whose head tree must equal tree(after)."""
         changed = self.affected(before, after)
         if not changed:
             return Verdict("failure", "release PR changes no release-owned field", "V4")
@@ -585,11 +605,12 @@ class Judge:
         heavy_note = ""
         if free and self.g.fams.heavy:
             # require-rc false: the heavy tier on the release PR's head stands in for the RC run.
-            sha = heavy_sha or after
+            pull = self.pull(pr)
+            sha = pull["head"]["sha"]
             if self.g.repo.tree(sha) != tree:
                 state, heavy_note = "failure", f"heavy ran on {sha[:12]}, another tree; wait for the release PR to update"
             else:
-                state, heavy_note = self.g.heavy_result(sha)
+                state, heavy_note = self.g.heavy_result(sha, pull)
             if state == "failure":
                 failures.append(heavy_note)
             elif state == "pending":

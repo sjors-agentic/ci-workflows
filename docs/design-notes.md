@@ -68,14 +68,24 @@ queue head gets V7 until release-please updates the PR.
 
 #### Triggers
 
-The caller of rc-gate adds the PR workflow to its `workflow_run` list. The reconcile job skips a
-`workflow_run` event of any other workflow, unless the run is on a release-PR branch. Ordinary CI
-runs therefore do not fill the `rc-reconcile` queue (L5).
+The caller of rc-gate adds the PR workflow to its `workflow_run` list. The reconcile job skips the
+`workflow_run` event of a `pull_request` run, unless the run is on a release-PR branch. Ordinary
+PR runs therefore do not fill the `rc-reconcile` queue (L5). Every other `workflow_run` event
+starts it as before, so a custom `release-workflow` in the families file keeps working.
 
-### Open
+#### Which run counts for a release PR
 
-- Whether GitHub names the jobs of a called workflow `<caller job> / <called job>` in the jobs
-  API is checked by the self-test fixture's job name, which imitates it. The first adopter run
-  confirms it on a real nested call.
+The run must be a `pull_request` run of `heavy.workflow` on the head SHA, from the release PR's
+own branch in this repository. When GitHub lists the run's pull requests, the list must hold the
+release PR. Another PR that shares the head SHA therefore cannot replace its result. A certificate
+issued before the families file declared `heavy` no longer counts, because its record names no
+heavy gate.
+
+### Checks and open points
+
+- The jobs API names a called workflow's job `<caller job> / <called job>`. The self-test
+  fixture calls `self-test-release-heavy.yml` from a job named `heavy`, and its run lists
+  `heavy / heavy-gate`. A gate that calls `ci-gate.yml` would add a third level, so the gate is a
+  plain job.
 - `release-pr-heavy` defaults to true, so a repository whose components all set
   `require-rc: true` runs T3 twice (release PR and candidate) until it sets the input to false.

@@ -143,7 +143,9 @@ def main() -> int:
     for key, want in expect.items():
         if out.get(key) != want:
             problems.append(f"plan-live: {key} is {out.get(key)!r}, expected {want!r}")
-    want_heavy = {"pull_request": "false", "merge_group": "false", "workflow_dispatch": "true"}.get(event)
+    # A PR with the ci:heavy label runs the heavy tier; the assert job passes HEAVY_LABEL.
+    labelled = os.environ.get("HEAVY_LABEL") == "true"
+    want_heavy = {"pull_request": str(labelled).lower(), "merge_group": "false", "workflow_dispatch": "true"}.get(event)
     if want_heavy and out.get("heavy") != want_heavy:
         problems.append(
             f"plan-live: heavy is {out.get('heavy')!r}, expected {want_heavy!r} on {event} ({out.get('heavy-reason')})"

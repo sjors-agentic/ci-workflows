@@ -61,6 +61,10 @@ on:
         description: JSON list of globs a release-please PR may change and still run only release-pr-lanes.
         type: string
         default: '["CHANGELOG.md","**/CHANGELOG.md",".release-please-manifest.json"]'
+      release-pr-head-ref:
+        description: Glob of a release PR's head branch, as the families file's release-pr.head-ref.
+        type: string
+        default: release-please--*
       bot-login:
         description: The release App's login; a release PR must be authored by it. Callers pass vars.RELEASE_APP_BOT_LOGIN.
         type: string
@@ -246,6 +250,7 @@ jobs:
           CIWF_RELEASE_PR_LANES: ${{ inputs.release-pr-lanes }}
           CIWF_RELEASE_PR_FILES: ${{ inputs.release-pr-files }}
           CIWF_BOT_LOGIN: ${{ inputs.bot-login }}
+          CIWF_RELEASE_PR_HEAD_REF: ${{ inputs.release-pr-head-ref }}
           CIWF_CONTRACTS: ${{ inputs.contracts }}
           CIWF_GITHUB_PLAN: ${{ inputs.github-plan }}
           CIWF_BLACKSMITH_ENABLED: ${{ inputs.blacksmith-enabled }}
