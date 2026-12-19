@@ -56,7 +56,7 @@ inputs:
     description: stage only. Recorded per asset in release-manifest.json; false for a component with signing none.
     default: "false"
   attestations:
-    description: verify only. false skips the attestation checks (no attestations capability).
+    description: "stage, verify and public. false neither requires nor checks attestations (no attestations capability, design §17.4)."
     default: "true"
   smoke-command:
     description: verify only. Shell command run against the staged bytes (CIWF_STAGED_DIR, CIWF_VERSION).
@@ -67,6 +67,9 @@ inputs:
   job-id:
     description: verify with gate. This job's id; empty finds it through the jobs API.
     default: ""
+  read-token:
+    description: verify with gate. Token for the jobs API (actions read), so the App token needs no actions grant.
+    default: ${{ github.token }}
   make-latest:
     description: "publish only. auto: the root component's stable family moves GitHub's latest release. false never."
     default: auto
@@ -110,6 +113,7 @@ runs:
         CIWF_SMOKE_COMMAND: ${{ inputs.smoke-command }}
         CIWF_GATE: ${{ inputs.gate }}
         CIWF_JOB_ID: ${{ inputs.job-id }}
+        CIWF_READ_TOKEN: ${{ inputs.read-token }}
         CIWF_MAKE_LATEST: ${{ inputs.make-latest }}
         CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
       run: |

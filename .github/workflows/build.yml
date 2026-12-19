@@ -471,7 +471,11 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: final-${{ inputs.component }}-${{ matrix.target }}
-          path: ${{ steps.build-rust.outputs.dist-dir || steps.build-python.outputs.dist-dir || steps.build-js.outputs.dist-dir }}
+          # The leg's BUILD-SHA256SUMS is a build hand-off, not a release asset (attest and the
+          # asset list must not see it).
+          path: |
+            ${{ steps.build-rust.outputs.dist-dir || steps.build-python.outputs.dist-dir || steps.build-js.outputs.dist-dir }}
+            !${{ steps.build-rust.outputs.dist-dir || steps.build-python.outputs.dist-dir || steps.build-js.outputs.dist-dir }}/BUILD-SHA256SUMS
           retention-days: 3
           if-no-files-found: error
           compression-level: 0
@@ -500,10 +504,14 @@ jobs:
           set -euo pipefail
           mkdir -p out
           : > out/SHA256SUMS
-          # Each leg's own BUILD-SHA256SUMS must still hold after the transfer.
-          for leg in legs/*/; do
+          # Each leg's own BUILD-SHA256SUMS must still hold after the transfer. download-artifact
+          # unpacks a single matching artifact straight into legs/, so find the sums files.
+          found=0
+          while IFS= read -r leg; do
+            found=1
             (cd "$leg" && sha256sum --check --quiet BUILD-SHA256SUMS) || { echo "::error::$leg changed between the build and the download; re-run the build"; exit 1; }
-          done
+          done < <(find legs -name BUILD-SHA256SUMS -printf '%h\n' | sort)
+          if [ "$found" = 0 ]; then echo "::error::no leg holds a BUILD-SHA256SUMS; check the build jobs"; exit 1; fi
           dups=$(find legs -type f ! -name BUILD-SHA256SUMS -printf '%f\n' | sort | uniq -d)
           if [ -n "$dups" ]; then echo "::error::two legs produced the same file name ($dups); give each target a distinct archive name"; exit 1; fi
           while IFS= read -r f; do

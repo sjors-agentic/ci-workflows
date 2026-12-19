@@ -161,6 +161,20 @@ def test_production_accepts_an_rc_tag_with_its_cut_record():
     )
 
 
+def test_stage_needs_an_attestation_record_when_attestations_are_on(tmp_path):
+    (tmp_path / "a.tar.gz").write_bytes(b"x")
+    with pytest.raises(CiwfError, match="attest-record.json is missing"):
+        publish.load_record(str(tmp_path), ["a.tar.gz"], True)
+    assert publish.load_record(str(tmp_path), ["a.tar.gz"], False) == {}
+
+
+def test_stage_refuses_a_subject_without_an_attestation(tmp_path):
+    rec = {"subjects": [{"subject": "a.tar.gz", "predicate_types": ["p"]}, {"subject": "b.whl", "predicate_types": []}]}
+    (tmp_path / "attest-record.json").write_text(json.dumps(rec))
+    with pytest.raises(CiwfError, match=r"no attestation for \['b.whl'\]"):
+        publish.load_record(str(tmp_path), ["a.tar.gz", "a.tar.gz.spdx.json", "SHA256SUMS", "b.whl"], True)
+
+
 def test_a_require_rc_false_component_needs_no_candidate():
     w = World()
     merged = w.f.commit("lib-merged", files(lib="0.2.0"), on=("main",))
@@ -170,14 +184,56 @@ def test_a_require_rc_false_component_needs_no_candidate():
     assert (out["component"], out["make-latest"]) == ("lib", "false")
 
 
-def test_rehearsal_reads_no_certificate(tmp_path):
+def lib_world(extra: dict[str, str] | None = None) -> tuple[World, str]:
     w = World()
-    merged = w.f.commit("lib-merged", files(lib="0.2.0"), on=("main",))
+    lists = {".github/release-assets/lib.txt": "lib-{version}.crate\n"} | (extra or {})
+    merged = w.f.commit("lib-merged", files(lib="0.2.0", extra=lists), on=("main",))
+    w.f.branches["main"] = merged
     w.f.tag("lib-v0.2.0", merged)
+    return w, merged
+
+
+def test_rehearsal_reads_no_certificate(tmp_path):
+    w, merged = lib_world()
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "lib-0.2.0.crate").write_bytes(b"x")
     g = w.gate()
-    out = provenance.rehearsal(g, g.fams.classify("lib-v0.2.0"), merged, "", str(tmp_path))
+    out = provenance.rehearsal(g, g.fams.classify("lib-v0.2.0"), merged, "", str(tmp_path / "ev"), str(dist))
     assert json.loads(Path(out["rehearsal-file"]).read_text())["tag"] == "lib-v0.2.0"
     assert w.f.checks == [] and w.f.writes == []
+
+
+def test_rehearsal_refuses_an_inventory_outside_the_delta(tmp_path):
+    w, merged = lib_world()
+    (tmp_path / "lib-0.2.0.crate").write_bytes(b"x")
+    (tmp_path / "extra.bin").write_bytes(b"x")
+    g = w.gate()
+    with pytest.raises(CiwfError, match=r"extra \['extra.bin'\], missing \[\]"):
+        provenance.rehearsal(g, g.fams.classify("lib-v0.2.0"), merged, "", str(tmp_path / "ev"), str(tmp_path))
+
+
+def test_rehearsal_accepts_a_signed_off_delta(tmp_path):
+    w, merged = lib_world({".github/release-assets/lib.shadow-delta.txt": "+extra.bin\n-lib-{version}.crate\n"})
+    (tmp_path / "extra.bin").write_bytes(b"x")
+    g = w.gate()
+    provenance.rehearsal(g, g.fams.classify("lib-v0.2.0"), merged, "", str(tmp_path / "ev"), str(tmp_path))
+
+
+def test_rehearsal_of_a_require_rc_false_component_needs_the_inventory(tmp_path):
+    w, merged = lib_world()
+    g = w.gate()
+    with pytest.raises(CiwfError, match="pass dist-dir"):
+        provenance.rehearsal(g, g.fams.classify("lib-v0.2.0"), merged, "", str(tmp_path))
+
+
+def test_rehearsal_picks_the_highest_legacy_rc_across_families():
+    w = World()
+    for tag in ["v1.1.0-rc.9", "rc/v1.1.0-rc.10", "v1.1.0-rc.2"]:
+        w.f.tag(tag, w.head)
+    w.f.tag("v1.1.0-rc.11", w.base)  # another tree
+    g = w.gate()
+    assert provenance.newest_legacy_rc(g, g.fams.component("app"), "1.1.0", w.f.trees[w.head])[0] == "rc/v1.1.0-rc.10"
 
 
 # --- T2 and the JSONPath subset -------------------------------------------------------------------

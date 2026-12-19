@@ -48,6 +48,7 @@ The job grants `contents: read`, `actions: read` and `checks: read`.
 | `base-branch` | string | `""` | Branch that stable and component tags must be ancestors of. Empty takes base-branch from the families file. |
 | `legacy-workflow` | string | `""` | rehearsal of a require-rc component: the old handler's workflow file name, whose runs prove the legacy RC. |
 | `out-dir` | string | `rehearsal` | rehearsal only. Directory for the rehearsal evidence JSON. |
+| `dist-dir` | string | `""` | rehearsal only. The built files, checked against the asset list and .github/release-assets/<component>.shadow-delta.txt. Required for a require-rc: false component. |
 
 #### Outputs
 

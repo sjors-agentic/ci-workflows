@@ -44,8 +44,8 @@ digests. `publish` leaves a published release unchanged.
 ## Permissions
 
 `stage`, `verify` and `publish` need an App token with `contents: write`. GitHub shows an
-unpublished release only to tokens with write access. With `gate`, `verify` also needs
-`actions: read` to find its own job ID. `public` needs no token.
+unpublished release only to tokens with write access. With `gate`, `verify` reads the jobs API
+through `read-token` to find its own job ID, so that job grants `actions: read`. `public` needs no token.
 
 ## Interface
 
@@ -69,10 +69,11 @@ unpublished release only to tokens with write access. With `gate`, `verify` also
 | `wait-draft` | string | `10` | stage only. Minutes to wait for the unpublished release that release-please creates (§6.9 step 8). |
 | `notes` | string | `""` | stage only. Body of a release that stage creates. |
 | `signed` | string | `false` | stage only. Recorded per asset in release-manifest.json; false for a component with signing none. |
-| `attestations` | string | `true` | verify only. false skips the attestation checks (no attestations capability). |
+| `attestations` | string | `true` | stage, verify and public. false neither requires nor checks attestations (no attestations capability, design §17.4). |
 | `smoke-command` | string | `""` | verify only. Shell command run against the staged bytes (CIWF_STAGED_DIR, CIWF_VERSION). |
 | `gate` | string | `""` | verify only. Gate id to write evidence for (the gate's id in the families file). |
 | `job-id` | string | `""` | verify with gate. This job's id; empty finds it through the jobs API. |
+| `read-token` | string | `${{ github.token }}` | verify with gate. Token for the jobs API (actions read), so the App token needs no actions grant. |
 | `make-latest` | string | `auto` | publish only. auto: the root component's stable family moves GitHub's latest release. false never. |
 
 #### Outputs

@@ -4,6 +4,9 @@
 # base-branch is passed as an input, not read from here.
 version: 1
 base-branch: main
+# ci-workflows has immutable releases off (an owner setting), so the fixture
+# cannot require them. Adopters keep the default, true.
+immutable-releases: false
 release-workflow: .github/workflows/self-test-release-fixture.yml
 release-please-config: fixtures/release/config.json
 release-please-manifest: fixtures/release/manifest.json

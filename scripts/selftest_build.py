@@ -145,14 +145,15 @@ def check_js(art: Path) -> None:
 
 
 def check_final(art: Path) -> None:
-    """finalize: true copies each rust leg byte for byte; the other components have no final-* artifact."""
+    """finalize: true copies each rust leg byte for byte, minus BUILD-SHA256SUMS; the other components have no final-* artifact."""
     finals = sorted(p.name for p in art.glob("final-*"))
     expected = sorted(f"final-rust-demo-{t}" for t in (LINUX, WINDOWS))
     check(finals == expected, f"final-* artifacts are {finals}, expected {expected}")
     for target in (LINUX, WINDOWS):
         final, build = art / f"final-rust-demo-{target}", art / f"build-rust-{target}"
         if final.is_dir() and build.is_dir():
-            check(names(final) == names(build), f"{final.name} holds {names(final)}, {build.name} holds {names(build)}")
+            want = [n for n in names(build) if n != "BUILD-SHA256SUMS"]
+            check(names(final) == want, f"{final.name} holds {names(final)}, expected {want} (the leg minus BUILD-SHA256SUMS)")
             for n in names(final):
                 check(
                     n in names(build) and digest(final / n) == digest(build / n),

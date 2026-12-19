@@ -128,12 +128,28 @@ def cmd_wait() -> int:
             if runs and runs[0]["status"] == "completed":
                 run = runs[0]
                 gha.write_outputs({"run-id": str(run["id"]), "conclusion": run["conclusion"], "sha": sha})
+                if gha.env("CIWF_EXPECT", "success") == "provenance-refusal":
+                    return expect_refusal(a, run, tag)
                 if run["conclusion"] != "success":
                     raise CiwfError(f"the fixture release run {run['html_url']} on {tag} ended {run['conclusion']}")
                 gha.write_summary(f"fixture release run on `{tag}`: {run['html_url']} succeeded")
                 return 0
         time.sleep(20)
     raise CiwfError(f"no completed fixture release run on {tag} within the wait")
+
+
+def expect_refusal(a: Api, run: dict, tag: str) -> int:
+    """The run on a stable tag with no certified candidate must fail in provenance, before any
+    job that holds a secret, and stage nothing."""
+    jobs = {j["name"]: j["conclusion"] for j in a.paginate(f"/repos/{{repo}}/actions/runs/{run['id']}/jobs", key="jobs")}
+    problems: list[str] = []
+    expect(run["conclusion"] == "failure", f"the stable run ended {run['conclusion']}", problems)
+    expect(jobs.get("fixture / provenance") == "failure", f"fixture / provenance is {jobs.get('fixture / provenance')}", problems)
+    expect(jobs.get("fixture / stage") in (None, "skipped"), f"fixture / stage is {jobs.get('fixture / stage')}", problems)
+    expect(
+        not [r for r in a.paginate("/repos/{repo}/releases") if r["tag_name"] == tag], f"no release exists for {tag}", problems
+    )
+    return finish(problems)
 
 
 def status(a: Api, sha: str) -> dict:
@@ -164,6 +180,19 @@ def cmd_assert_rc() -> int:
     tag, sha, head = gha.env("CIWF_TAG"), gha.env("CIWF_TAG_SHA"), gha.env("CIWF_HEAD_SHA")
     problems: list[str] = []
     expect(sha == head, "the RC tag is on the release-PR head", problems)
+    rel = a.get_or_none(f"/repos/{{repo}}/releases/tags/{tag}")
+    expect(bool(rel) and rel["prerelease"] and not rel["draft"], "the RC release is a published prerelease", problems)
+    if rel:
+        names_ = sorted(x["name"] for x in rel["assets"])
+        v = tag.removeprefix(PREFIX + "v")
+        want = sorted(["SHA256SUMS", "release-manifest.json", f"ciwf-selftest-{v}.tar.gz", f"ciwf-selftest-{v}.tar.gz.spdx.json"])
+        expect(names_ == want, f"RC assets {names_}", problems)
+    if gha.env("CIWF_CERTIFY") != "true":
+        gha.annotate(
+            "warning",
+            "certification not exercised: the release App token cannot get checks: write and statuses: write (design §17, owner action)",
+        )
+        return finish(problems)
     checks = a.get(f"/repos/{{repo}}/commits/{sha}/check-runs", {"check_name": CERT_PREFIX + "selftest"})["check_runs"]
     ok = [c for c in checks if c.get("conclusion") == "success" and c.get("external_id") == f"{gha.env('CIWF_RUN')}/1"]
     expect(bool(ok), f"certificate {CERT_PREFIX}selftest for run {gha.env('CIWF_RUN')}/1 is success", problems)
@@ -173,13 +202,6 @@ def cmd_assert_rc() -> int:
         f"V5 on the release-PR head: {s['state']} {s['description']!r}",
         problems,
     )
-    rel = a.get_or_none(f"/repos/{{repo}}/releases/tags/{tag}")
-    expect(bool(rel) and rel["prerelease"] and not rel["draft"], "the RC release is a published prerelease", problems)
-    if rel:
-        names_ = sorted(x["name"] for x in rel["assets"])
-        v = tag.removeprefix(PREFIX + "v")
-        want = sorted(["SHA256SUMS", "release-manifest.json", f"ciwf-selftest-{v}.tar.gz", f"ciwf-selftest-{v}.tar.gz.spdx.json"])
-        expect(names_ == want, f"RC assets {names_}", problems)
     return finish(problems)
 
 

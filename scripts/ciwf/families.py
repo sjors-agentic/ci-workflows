@@ -120,6 +120,7 @@ class Families:
     config_file: str
     manifest_file: str
     release_head_ref: str
+    immutable_releases: bool
     components: tuple[Component, ...]
     legacy: tuple[str, ...]
 
@@ -292,6 +293,7 @@ def parse(text: str, source: str = "release-families.yml") -> Families:
         config_file=str(data.get("release-please-config", "release-please-config.json")),
         manifest_file=str(data.get("release-please-manifest", ".release-please-manifest.json")),
         release_head_ref=str(pr.get("head-ref", "release-please--*")),
+        immutable_releases=data.get("immutable-releases", True) is not False,
         components=tuple(comps),
         legacy=tuple(str(x) for x in data.get("legacy") or []),
     )

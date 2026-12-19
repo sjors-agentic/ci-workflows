@@ -25,7 +25,7 @@ import urllib.request
 from typing import Any
 
 from ciwf import gha
-from ciwf.attest import ensure_dir, parse_json, read_bytes, sha256_file, write_bytes, write_text
+from ciwf.attest import SIDE, ensure_dir, parse_json, read_bytes, sha256_file, write_bytes, write_text
 from ciwf.candidate import load as load_families
 from ciwf.candidate import read_record
 from ciwf.certify import canonical
@@ -73,6 +73,27 @@ def local_assets(dist: str) -> list[str]:
     except OSError as exc:
         raise CiwfError(f"cannot list {dist}: {exc}") from None
     return sorted(n for n in entries if os.path.isfile(os.path.join(dist, n)) and n not in LOCAL_ONLY)
+
+
+def is_side(name: str) -> bool:
+    """SBOMs, checksums and signatures: files that describe a subject, not subjects."""
+    return name.endswith(SIDE) or name == "SHA256SUMS"
+
+
+def load_record(dist: str, local: list[str], attested: bool) -> dict[str, dict[str, Any]]:
+    """attest-record.json by subject. With attestations on, every subject needs an entry with its
+    predicate types, so verify cannot pass an asset that was never attested."""
+    path = os.path.join(dist, "attest-record.json")
+    if not os.path.isfile(path):
+        if attested:
+            raise CiwfError(f"{path} is missing; run actions/attest on dist-dir first, or pass attestations: false")
+        return {}
+    record = {s["subject"]: s for s in parse_json(read_bytes(path), path)["subjects"]}
+    if attested:
+        missing = [n for n in local if not is_side(n) and not record.get(n, {}).get("predicate_types")]
+        if missing:
+            raise CiwfError(f"attest-record.json has no attestation for {missing}; attest every subject before staging")
+    return record
 
 
 def find_release(api: Api, tag: str) -> dict[str, Any] | None:
@@ -181,10 +202,7 @@ def cmd_stage() -> int:
             f"asset-manifest: missing {sorted(set(want) - set(local))}, extra {sorted(set(local) - set(want))} (against {assets_file})"
         )
     rel = _release_for_stage(c, sha)
-    record = {}
-    rec_path = os.path.join(c.dist, "attest-record.json")
-    if os.path.isfile(rec_path):
-        record = {s["subject"]: s for s in parse_json(read_bytes(rec_path), rec_path)["subjects"]}
+    record = load_record(c.dist, local, gha.env_bool("CIWF_ATTESTATIONS", True))
     digests = {n: sha256_file(os.path.join(c.dist, n)) for n in local}
     existing = {a["name"]: a for a in rel.get("assets", [])}
     if not rel.get("draft"):
@@ -258,7 +276,8 @@ def _job_id(api: Api) -> int:
     if gha.env("CIWF_JOB_ID"):
         return env_number("CIWF_JOB_ID", "0")
     run, attempt, runner = gha.env("GITHUB_RUN_ID"), gha.env("GITHUB_RUN_ATTEMPT", "1"), gha.env("RUNNER_NAME")
-    jobs = api.get(f"/repos/{{repo}}/actions/runs/{run}/attempts/{attempt}/jobs", {"per_page": 100})["jobs"]
+    reader = Api(gha.env("CIWF_READ_TOKEN"), api.repo) if gha.env("CIWF_READ_TOKEN") else api
+    jobs = reader.get(f"/repos/{{repo}}/actions/runs/{run}/attempts/{attempt}/jobs", {"per_page": 100})["jobs"]
     mine = [j for j in jobs if j.get("status") == "in_progress" and j.get("runner_name") == runner]
     if len(mine) != 1:
         raise CiwfError("cannot identify this job in the jobs API; pass job-id")
@@ -307,6 +326,19 @@ def verify_attestations(c: Ctx, path: str, entry: dict[str, Any], sbom_dir: str)
     return problems
 
 
+def check_attestations(c: Ctx, manifest: dict[str, Any], files_dir: str) -> list[str]:
+    """Every subject in the manifest has predicate types, and each verifies on these bytes."""
+    problems = []
+    for entry in manifest["assets"]:
+        if is_side(entry["name"]):
+            continue
+        if not entry.get("predicate_types"):
+            problems.append(f"{entry['name']}: the manifest records no attestation")
+            continue
+        problems += verify_attestations(c, os.path.join(files_dir, entry["name"]), entry, files_dir)
+    return problems
+
+
 def cmd_verify() -> int:
     c = Ctx()
     rel = find_release(c.api, c.tag)
@@ -330,9 +362,7 @@ def cmd_verify() -> int:
             problems.append(f"{entry['name']}: staged digest differs from the manifest")
         write_bytes(os.path.join(out_dir, entry["name"]), data)
     if gha.env_bool("CIWF_ATTESTATIONS", True):
-        for entry in manifest["assets"]:
-            if entry.get("predicate_types"):
-                problems += verify_attestations(c, os.path.join(out_dir, entry["name"]), entry, out_dir)
+        problems += check_attestations(c, manifest, out_dir)
     smoke = gha.env("CIWF_SMOKE_COMMAND")
     if not problems and smoke:
         env = dict(os.environ, CIWF_STAGED_DIR=out_dir, CIWF_VERSION=c.stamp_version)
@@ -395,12 +425,18 @@ def cmd_public() -> int:
     if MANIFEST not in by_name:
         raise CiwfError(f"the release of {c.tag} has no {MANIFEST}")
     manifest = parse_json(_fetch(by_name[MANIFEST]["browser_download_url"]), MANIFEST)
-    problems = [
-        f"{e['name']}: public download differs from the manifest"
-        for e in manifest["assets"]
-        if e["name"] not in by_name
-        or hashlib.sha256(_fetch(by_name[e["name"]]["browser_download_url"])).hexdigest() != e["sha256"]
-    ]
+    out_dir = ensure_dir(os.path.join(gha.env("RUNNER_TEMP", "/tmp"), "ciwf-public"))
+    problems = []
+    for e in manifest["assets"]:
+        if e["name"] not in by_name:
+            problems.append(f"{e['name']}: not on the published release")
+            continue
+        data = _fetch(by_name[e["name"]]["browser_download_url"])
+        if hashlib.sha256(data).hexdigest() != e["sha256"]:
+            problems.append(f"{e['name']}: public download differs from the manifest")
+        write_bytes(os.path.join(out_dir, e["name"]), data)
+    if not problems and gha.env_bool("CIWF_ATTESTATIONS", True):
+        problems += check_attestations(c, manifest, out_dir)
     for p in problems:
         gha.annotate("error", p)
     if not problems:

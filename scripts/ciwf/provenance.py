@@ -96,7 +96,54 @@ def production(g: certify.Gate, p: Parsed, sha: str) -> dict[str, str]:
     return out
 
 
-def rehearsal(g: certify.Gate, p: Parsed, sha: str, legacy_workflow: str, out_dir: str) -> dict[str, str]:
+def read_list(g: certify.Gate, path: str, values: dict[str, str], required: bool) -> list[str]:
+    from ciwf.publish import expected_assets
+
+    ref = gha.env("CIWF_CONFIG_REF") or g.default_branch
+    try:
+        text = g.ro.raw(f"/repos/{{repo}}/contents/{path}", {"ref": ref}).decode("utf-8")
+    except ApiError as exc:
+        if exc.status == 404 and not required:
+            return []
+        raise CiwfError(f"cannot read {path} at {ref}: {exc}") from None
+    return expected_assets(text, values)
+
+
+def inventory_problem(g: certify.Gate, comp, version: str, pep: str, tag: str, have: list[str]) -> str:
+    """The asset inventory against the component's asset list and its signed-off shadow delta
+    (§6.8 cutover step 2): `+name` allows an extra file, `-name` a missing one."""
+    values = {"version": version, "pep440": pep, "tag": tag}
+    want = set(read_list(g, comp.assets, values, required=True))
+    delta = read_list(g, comp.assets.removesuffix(".txt") + ".shadow-delta.txt", values, required=False)
+    extra_ok = {d[1:].strip() for d in delta if d.startswith("+")}
+    missing_ok = {d[1:].strip() for d in delta if d.startswith("-")}
+    have_set = set(have) - {"release-manifest.json"}
+    extra = sorted(have_set - want - extra_ok)
+    missing = sorted(want - have_set - missing_ok)
+    if extra or missing:
+        return f"inventory of {tag} differs from {comp.assets} and its shadow delta: extra {extra}, missing {missing}"
+    return ""
+
+
+def newest_legacy_rc(g: certify.Gate, comp, version: str, tree: str) -> tuple[str, str]:
+    """The highest-numbered RC of `version`, across every RC family of the component, whose
+    tagged tree is `tree`."""
+    found: list[tuple[int, str, str]] = []
+    for fam in comp.rc_families:
+        for tag in g.repo.tags_with_prefix(f"{fam.ref_prefix}{version}-rc."):
+            parsed = g.fams.try_classify(tag)
+            if not parsed or parsed.component != comp.name or parsed.version != version or parsed.rc is None:
+                continue
+            tsha = g.repo.tag_commit(tag)
+            if tsha and g.repo.tree(tsha) == tree:
+                found.append((parsed.rc, tag, tsha))
+    if not found:
+        raise CiwfError(f"no legacy RC of {comp.name} {version} has tree {tree[:12]}")
+    _, tag, tsha = max(found)
+    return tag, tsha
+
+
+def rehearsal(g: certify.Gate, p: Parsed, sha: str, legacy_workflow: str, out_dir: str, dist_dir: str = "") -> dict[str, str]:
     """The publish-disabled shadow (§6.8 rev 5-6). No certificate is consulted or created."""
     check_version(g, p, sha)
     held = [check_ancestry(g, p, sha)] if p.kind in RELEASE_KINDS else []
@@ -105,21 +152,21 @@ def rehearsal(g: certify.Gate, p: Parsed, sha: str, legacy_workflow: str, out_di
     out["tree"] = tree
     evidence: dict = {"tag": p.tag, "tree": tree, "rehearsal_rc": "", "legacy_run_id": None, "checks": held}
     comp = g.fams.component(p.component)
+    if dist_dir:
+        try:
+            built = sorted(n for n in os.listdir(dist_dir) if os.path.isfile(os.path.join(dist_dir, n)))
+        except OSError as exc:
+            raise CiwfError(f"cannot list dist-dir {dist_dir}: {exc}") from None
+        problem = inventory_problem(g, comp, out["stamp-version"], out["pep440"], p.tag, built)
+        if problem:
+            raise CiwfError(problem)
+        held.append(f"inventory of {len(built)} built files")
+    elif p.kind in RELEASE_KINDS and not comp.require_rc:
+        raise CiwfError("rehearsal of a require-rc: false component checks the built inventory; pass dist-dir")
     if p.kind in RELEASE_KINDS and comp.require_rc:
         if not legacy_workflow:
             raise CiwfError("rehearsal of a require-rc component needs legacy-workflow (the old handler's file name)")
-        found = None
-        for fam in comp.rc_families:
-            for tag in sorted(g.repo.tags_with_prefix(f"{fam.ref_prefix}{p.version}-rc."), reverse=True):
-                tsha = g.repo.tag_commit(tag)
-                if tsha and g.repo.tree(tsha) == tree:
-                    found = (tag, tsha)
-                    break
-            if found:
-                break
-        if not found:
-            raise CiwfError(f"no legacy RC of {p.version} has tree {tree[:12]}")
-        tag, tsha = found
+        tag, tsha = newest_legacy_rc(g, comp, p.version, tree)
         try:
             runs = g.ro.get(f"/repos/{{repo}}/actions/workflows/{legacy_workflow}/runs", {"head_sha": tsha, "status": "success"})[
                 "workflow_runs"
@@ -134,7 +181,12 @@ def rehearsal(g: certify.Gate, p: Parsed, sha: str, legacy_workflow: str, out_di
         rel = g.ro.get_or_none(f"/repos/{{repo}}/releases/tags/{tag}")
         if not rel or rel.get("draft") or not rel.get("prerelease"):
             raise CiwfError(f"legacy RC {tag} has no published prerelease")
-        evidence.update(rehearsal_rc=tag, legacy_run_id=runs[0]["id"], assets=sorted(a["name"] for a in rel.get("assets", [])))
+        names = sorted(a["name"] for a in rel.get("assets", []))
+        rc_version = f"{p.version}-rc.{must_rc(g, tag)}"
+        problem = inventory_problem(g, comp, rc_version, pep440(rc_version), tag, names)
+        if problem:
+            raise CiwfError(problem)
+        evidence.update(rehearsal_rc=tag, legacy_run_id=runs[0]["id"], assets=names)
         held.append(f"legacy RC {tag} run {runs[0]['id']}")
     path = os.path.join(out_dir, f"rehearsal-{p.component}-{p.tag.replace('/', '_')}.json")
     try:
@@ -146,6 +198,13 @@ def rehearsal(g: certify.Gate, p: Parsed, sha: str, legacy_workflow: str, out_di
     out["rehearsal-file"] = path
     gha.write_summary(f"release-provenance (rehearsal): `{p.tag}`: " + ("; ".join(held) or "version checked"))
     return out
+
+
+def must_rc(g: certify.Gate, tag: str) -> int:
+    parsed = g.fams.classify(tag)
+    if parsed.rc is None:
+        raise CiwfError(f"{tag} is not an RC tag")
+    return parsed.rc
 
 
 def main() -> int:
@@ -171,7 +230,9 @@ def main() -> int:
         if mode == "production":
             out = production(g, parsed, sha)
         else:
-            out = rehearsal(g, parsed, sha, gha.env("CIWF_LEGACY_WORKFLOW"), gha.env("CIWF_OUT_DIR", "rehearsal"))
+            out = rehearsal(
+                g, parsed, sha, gha.env("CIWF_LEGACY_WORKFLOW"), gha.env("CIWF_OUT_DIR", "rehearsal"), gha.env("CIWF_DIST_DIR")
+            )
     out["classified"] = json.dumps(parsed.as_json())
     gha.write_outputs(out)
     return 0

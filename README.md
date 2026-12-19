@@ -22,7 +22,7 @@ against intentionally broken fixtures first (`self-test.yml`).
 | `release-please.yml` | release PR and releases | push | `contents, pull-requests: write` | `app-private-key` (with `app-client-id`) | [doc](docs/release-please.md) |
 | `build.yml` | one build leg per target, version-stamped, then `SHA256SUMS` | `workflow_call` from `release.yml` | `contents: read` | none | [doc](docs/build.md) |
 | `release-candidate.yml` | tag the release PR head as the next RC | dispatch, `release:rc` label | `contents, pull-requests: read` | `app-private-key` (with `app-client-id`) | [doc](docs/release-candidate.md) |
-| `rc-gate.yml` | RC certificates and the `release/rc-gate` status (T8) | pull_request_target, merge_group, workflow_run, dispatch | `contents, pull-requests, actions, checks: read` | `app-private-key` (with `app-client-id`) | [doc](docs/rc-gate.md) |
+| `rc-gate.yml` | RC certificates and the `release/rc-gate` status (T8) | pull_request_target, merge_group, workflow_run, dispatch | `contents, pull-requests, actions, checks, statuses: read` | `app-private-key` (with `app-client-id`) | [doc](docs/rc-gate.md) |
 | `pages-deploy.yml` | deploy a Pages artifact in the same repository | push | `pages: write, id-token: write` | none | [doc](docs/pages-deploy.md) |
 | `docs-publish.yml` | build a site and push it to another repository | push, pull_request (build only) | `contents: read` | `deploy-key` or `app-private-key` | [doc](docs/docs-publish.md) |
 

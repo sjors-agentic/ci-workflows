@@ -28,6 +28,7 @@ jobs:
       pull-requests: read
       actions: read
       checks: read
+      statuses: read
     with:
       app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
       bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}
@@ -88,7 +89,9 @@ more with `release-owned` in the families file.
 
 ## Permissions
 
-The caller grants `contents: read`, `pull-requests: read`, `actions: read` and `checks: read`.
+The caller grants `contents: read`, `pull-requests: read`, `actions: read`, `checks: read`
+and `statuses: read`. Both jobs read a head's current `release/rc-gate` status before they
+post, and post only a change.
 The release App token writes check runs and statuses, so the App needs `checks: write` and
 `statuses: write` (design §17). Without `checks: write`, `reconcile` fails with an error that
 names the grant.

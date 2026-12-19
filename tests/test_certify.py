@@ -702,10 +702,81 @@ def test_w1_posts_v3_on_an_ordinary_pr():
     assert must(w.f.status_of(head))["state"] == "failure"
 
 
-def test_w1_posts_v1_when_the_release_pr_listing_fails():
+def test_w1_writes_nothing_when_the_release_pr_listing_fails():
     w = World()
     head = w.f.commit("feat", files(extra={"a": "1"}))
     p = w.f.pull(8, head, w.base, release=False)
     w.f.fail.add(r"/pulls$")
-    certify.run_pr(w.gate(), {"pull_request": p})
-    assert must(w.f.status_of(head))["description"].startswith("unresolved:")
+    with pytest.raises(CiwfError, match="left unwritten"):
+        certify.run_pr(w.gate(), {"pull_request": p})
+    assert w.f.statuses == []
+
+
+def test_w2_posts_v1_when_the_final_reread_fails(monkeypatch):
+    w = World()
+    w.candidate_ok()
+    g = w.gate()
+    monkeypatch.setattr(certify, "reread", lambda _g, _t: (None, "re-read of the target failed: GET /pulls/7: 500 boom"))
+    certify.run_reconcile(g, "workflow_dispatch", {})
+    s = must(w.f.status_of(w.head))
+    assert (s["state"], s["description"]) == ("failure", "unresolved: re-read of the target failed: GET /pulls/7: 500 boom")
+
+
+def test_reread_failure_is_unresolved_not_kept():
+    w = World()
+    w.f.fail.add(r"/pulls/7$")
+    assert certify.reread(w.gate(), certify.Target("pr", 7, w.base, w.head))[0] is None
+
+
+def test_a_replaced_manifest_refuses_a_certified_candidate():
+    w = World()
+    w.candidate_ok()
+    g = w.gate()
+    g.issue(must(g.candidate("v1.1.0-rc.1")))
+    rel = w.f.releases[0]
+    rel["assets"] = [a for a in rel["assets"] if a["name"] != "release-manifest.json"]
+    w.f._asset(rel, "release-manifest.json", b'{"other": true}')
+    cand = must(w.gate().candidate("v1.1.0-rc.1"))
+    assert (cand.state, cand.reason) == (certify.A4, "release-manifest.json changed since certification")
+
+
+def test_a_mutable_release_is_refused_by_default():
+    w = World()
+    w.candidate_ok()
+    w.f.releases[0]["immutable"] = False
+    conclusion, check = issued(w)
+    assert conclusion == "failure"
+    assert check["output"]["title"].startswith("T3 row 3: release v1.1.0-rc.1 is not immutable")
+
+
+def test_immutable_releases_false_accepts_a_mutable_release():
+    w = World()
+    w.candidate_ok()
+    w.f.releases[0]["immutable"] = False
+    g = w.gate()
+    g.fams = families.parse(FAMILIES + "immutable-releases: false\n")
+    g.issue(must(g.candidate("v1.1.0-rc.1")))
+    assert w.f.checks[-1]["conclusion"] == "success"
+
+
+def test_top_level_extra_files_are_release_owned():
+    w = World()
+    config = {
+        "extra-files": [{"type": "json", "path": "root.json", "jsonpath": "$.v"}],
+        "packages": {".": {"release-type": "rust"}, "crates/lib": {}},
+    }
+    w.f.files[w.base]["crates/lib/root.json"] = b'{"v": "1"}'
+    head = w.f.commit("root-field", files(extra={"crates/lib/root.json": '{"v": "9"}'}))
+    w.f.pull(8, head, w.base, release=False)
+    g = w.gate()
+    g.config = config
+    v = certify.Judge(g, []).verdict(certify.Target("pr", 8, w.base, head))
+    assert v.row == "V3"
+
+
+def test_the_default_release_type_is_node():
+    from ciwf import t2
+
+    g = World().gate()
+    labels = [f.label for f in t2.fields(g.fams, g.fams.component("lib"), {"packages": {"crates/lib": {}}})]
+    assert "crates/lib/package.json:$.version" in labels

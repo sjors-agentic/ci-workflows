@@ -75,6 +75,7 @@ jobs:
       pull-requests: read
       actions: read
       checks: read
+      statuses: read
     concurrency:
       group: rc-gate-pr-${{ github.event.pull_request.number }}
       cancel-in-progress: true
@@ -131,6 +132,7 @@ jobs:
       pull-requests: read
       actions: read
       checks: read
+      statuses: read
     concurrency:
       group: rc-reconcile
       cancel-in-progress: false

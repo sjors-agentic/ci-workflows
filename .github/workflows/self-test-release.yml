@@ -90,15 +90,42 @@ jobs:
           CIWF_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: uv run --no-project --quiet --python ">=3.11" --with pyyaml==6.0.3 python -P scripts/selftest_release.py setup
 
+  # The release App needs checks: write and statuses: write for certification (§17). That grant
+  # is the owner's; without it the certification jobs are skipped with a warning, and the stable
+  # tag must then be refused by provenance instead.
+  probe:
+    name: release e2e / probe the App grants
+    needs: fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      certify: ${{ steps.app.outcome == 'success' }}
+    steps:
+      - name: Mint a checks and statuses token
+        id: app
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-checks: write
+          permission-statuses: write
+      - name: Report
+        if: ${{ steps.app.outcome != 'success' }}
+        run: echo "::warning::the release App has no checks write or statuses write grant; certification is not exercised (design §17, owner action)"
+
   before:
     name: release e2e / gate before any RC
-    needs: fixture
+    needs: [fixture, probe]
+    if: ${{ needs.probe.outputs.certify == 'true' }}
     uses: ./.github/workflows/rc-gate.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
       pull-requests: read
       actions: read
       checks: read
+      statuses: read
     with:
       app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
       bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}
@@ -111,6 +138,7 @@ jobs:
   assert-before:
     name: release e2e / assert V7
     needs: [fixture, before]
+    if: ${{ needs.before.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -127,6 +155,7 @@ jobs:
   cut:
     name: release e2e / cut
     needs: [fixture, assert-before]
+    if: ${{ !cancelled() && needs.fixture.result == 'success' && needs.assert-before.result != 'failure' }}
     uses: ./.github/workflows/release-candidate.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -163,13 +192,15 @@ jobs:
 
   certify:
     name: release e2e / certify
-    needs: [fixture, wait-rc]
+    needs: [fixture, probe, wait-rc]
+    if: ${{ needs.probe.outputs.certify == 'true' }}
     uses: ./.github/workflows/rc-gate.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
       pull-requests: read
       actions: read
       checks: read
+      statuses: read
     with:
       app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
       bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}
@@ -182,7 +213,8 @@ jobs:
 
   assert-rc:
     name: release e2e / assert the certified RC
-    needs: [fixture, cut, wait-rc, certify]
+    needs: [fixture, probe, cut, wait-rc, certify]
+    if: ${{ !cancelled() && needs.wait-rc.result == 'success' && needs.certify.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -198,6 +230,7 @@ jobs:
           CIWF_TAG_SHA: ${{ needs.wait-rc.outputs.sha }}
           CIWF_HEAD_SHA: ${{ needs.fixture.outputs.head-sha }}
           CIWF_RUN: ${{ needs.wait-rc.outputs.run-id }}
+          CIWF_CERTIFY: ${{ needs.probe.outputs.certify }}
         run: uv run --no-project --quiet --python ">=3.11" --with pyyaml==6.0.3 python -P scripts/selftest_release.py assert-rc
 
   promote:
@@ -221,7 +254,7 @@ jobs:
 
   wait-stable:
     name: release e2e / wait for the stable run
-    needs: promote
+    needs: [probe, promote]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -233,11 +266,14 @@ jobs:
       - env:
           CIWF_TOKEN: ${{ github.token }}
           CIWF_TAG: ${{ needs.promote.outputs.tag }}
+          # Without a certificate, provenance must refuse the stable tag (§6.3 rule 5).
+          CIWF_EXPECT: ${{ needs.probe.outputs.certify == 'true' && 'success' || 'provenance-refusal' }}
         run: uv run --no-project --quiet --python ">=3.11" --with pyyaml==6.0.3 python -P scripts/selftest_release.py wait
 
   assert-stable:
     name: release e2e / assert the staged stable draft
-    needs: [cut, promote, wait-stable]
+    needs: [probe, promote, wait-stable]
+    if: ${{ needs.probe.outputs.certify == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -270,7 +306,7 @@ jobs:
 
   self-test-release:
     name: self-test-release
-    needs: [fixture, before, assert-before, cut, wait-rc, certify, assert-rc, promote, wait-stable, assert-stable, cleanup]
+    needs: [fixture, probe, before, assert-before, cut, wait-rc, certify, assert-rc, promote, wait-stable, assert-stable, cleanup]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

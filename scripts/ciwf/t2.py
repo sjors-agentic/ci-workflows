@@ -30,6 +30,7 @@ TYPE_FILES = {
     "node": ("package.json", "json", "$.version"),
     "simple": ("version.txt", "text", ""),
 }
+DEFAULT_RELEASE_TYPE = "node"
 _TOKEN = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?")
 
 
@@ -57,10 +58,13 @@ def _join(base: str, rel: str) -> str:
 def fields(fams: Families, comp: Component, config: dict[str, Any]) -> list[Field]:
     """The T2 fields of `comp`, from the default-branch release-please config."""
     out = [Field(fams.manifest_file, "manifest", comp.path)]
-    pkg = (config.get("packages") or {}).get(comp.path)
-    if pkg is None:
+    own = (config.get("packages") or {}).get(comp.path)
+    if own is None:
         raise CiwfError(f"{fams.config_file} has no package '{comp.path}' for component {comp.name}; set the component's path")
-    rtype = pkg.get("release-type", config.get("release-type", ""))
+    # release-please applies the top-level options to every package; a package's own option
+    # replaces the default, and the release type defaults to node.
+    pkg = {k: v for k, v in config.items() if k != "packages"} | own
+    rtype = pkg.get("release-type", DEFAULT_RELEASE_TYPE)
     if rtype in TYPE_FILES:
         name, ftype, path = TYPE_FILES[rtype]
         out.append(Field(_join(comp.path, name), ftype, path))

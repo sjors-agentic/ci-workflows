@@ -223,6 +223,12 @@ class Gate:
         release = self.ro.get_or_none(f"/repos/{{repo}}/releases/tags/{cand.tag}")
         if not release:
             return f"release {cand.tag} is gone"
+        problem = release_problem(release, self.bot_login, self.fams.immutable_releases)
+        if problem:
+            return problem
+        asset = next((a for a in release.get("assets", []) if a["name"] == "release-manifest.json"), None)
+        if not asset or asset_sha256(self.ro, asset) != record.get("manifest_sha256"):
+            return "release-manifest.json changed since certification"
         return asset_problem(self.ro, release, record.get("manifest", {}))
 
     # -- T3: issue and revoke (B7 step 1) --
@@ -245,10 +251,11 @@ class Gate:
             return f"T3 row 2: attempt {att} is no longer the latest successful attempt", {}
         # Row 3: the staged manifest.
         release = self.ro.get_or_none(f"/repos/{{repo}}/releases/tags/{cand.tag}")
-        if not release or release.get("draft"):
+        if not release:
             return f"T3 row 3: no published release for {cand.tag}", {}
-        if (release.get("author") or {}).get("login") != self.bot_login:
-            return f"T3 row 3: release {cand.tag} was not created by {self.bot_login}", {}
+        problem = release_problem(release, self.bot_login, self.fams.immutable_releases)
+        if problem:
+            return f"T3 row 3: {problem}", {}
         asset = next((a for a in release.get("assets", []) if a["name"] == "release-manifest.json"), None)
         if not asset:
             return "T3 row 3: the release has no release-manifest.json", {}
@@ -294,7 +301,13 @@ class Gate:
                 if problem:
                     return problem, {}
             gates.append({"name": gate.name, "job_id": job["id"], "run_attempt": job["run_attempt"], "conclusion": "success"})
-        record = {"manifest": manifest, "certified_attempt": att, "staged_attempt": staged, "gates": gates}
+        record = {
+            "manifest": manifest,
+            "manifest_sha256": sha256(manifest_bytes),
+            "certified_attempt": att,
+            "staged_attempt": staged,
+            "gates": gates,
+        }
         return "", record
 
     def evidence_problem(self, rid: int, gate: fam_mod.Gate, job: dict[str, Any], cand: Candidate, manifest_sha: str) -> str:
@@ -384,6 +397,25 @@ def effective_job(jobs: list[dict[str, Any]], name: str, attempt: int) -> dict[s
     return max(mine, key=lambda j: (j.get("run_attempt", 0), j.get("completed_at") or ""))
 
 
+def release_problem(release: dict[str, Any], bot_login: str, immutable: bool) -> str:
+    """T3 row 3's release checks: published, by the release App, and immutable when the families
+    file says the repository has immutable releases on."""
+    if release.get("draft"):
+        return f"release {release.get('tag_name')} is not published"
+    if (release.get("author") or {}).get("login") != bot_login:
+        return f"release {release.get('tag_name')} was not created by {bot_login}"
+    if immutable and release.get("immutable") is not True:
+        return f"release {release.get('tag_name')} is not immutable; turn on immutable releases, or set immutable-releases: false"
+    return ""
+
+
+def asset_sha256(ro: Api, asset: dict[str, Any]) -> str:
+    digest = str(asset.get("digest") or "")
+    if digest.startswith("sha256:"):
+        return digest.removeprefix("sha256:")
+    return sha256(ro.download(f"/repos/{{repo}}/releases/assets/{asset['id']}"))
+
+
 def asset_problem(ro: Api, release: dict[str, Any], manifest: dict[str, Any]) -> str:
     """T3 row 4: the release holds exactly the manifest's assets, with the manifest's digests."""
     want = {a["name"]: a["sha256"] for a in manifest.get("assets", [])}
@@ -392,13 +424,7 @@ def asset_problem(ro: Api, release: dict[str, Any], manifest: dict[str, Any]) ->
         extra, missing = sorted(set(have) - set(want)), sorted(set(want) - set(have))
         return f"T3 row 4: assets differ from the manifest (extra {extra}, missing {missing})"
     for name, asset in have.items():
-        digest = str(asset.get("digest") or "")
-        actual = (
-            digest.removeprefix("sha256:")
-            if digest.startswith("sha256:")
-            else sha256(ro.download(f"/repos/{{repo}}/releases/assets/{asset['id']}"))
-        )
-        if actual != want[name]:
+        if asset_sha256(ro, asset) != want[name]:
             return f"T3 row 4: asset {name} changed since staging"
     return ""
 
@@ -604,15 +630,17 @@ def run_pr(g: Gate, event: dict[str, Any]) -> int:
     try:
         release_heads = {p["head"]["sha"] for p in open_release_prs(g)}
     except ApiError as exc:
-        release_heads = set()
-        v = Verdict("failure", _desc(f"unresolved: {exc}"), "V1")
-    else:
-        if head in release_heads:
-            gha.annotate("notice", f"{head[:12]} is also a release-PR head; W1 does not write it")
-            return 0
-        judge = Judge(g, [])
-        judge.pulls[pull["number"]] = pull
-        v = judge.verdict(Target("pr", pull["number"], pull["base"]["sha"], head))
+        # W1 may write only a head that no release PR shares (B1). When that is unknown it writes
+        # nothing: the PR's next event, or a reconcile, posts the status.
+        raise CiwfError(
+            f"cannot list the open release PRs ({exc}); {CONTEXT} is left unwritten on {head[:12]}; rerun the job"
+        ) from None
+    if head in release_heads:
+        gha.annotate("notice", f"{head[:12]} is also a release-PR head; W1 does not write it")
+        return 0
+    judge = Judge(g, [])
+    judge.pulls[pull["number"]] = pull
+    v = judge.verdict(Target("pr", pull["number"], pull["base"]["sha"], head))
     posted = post(g, head, v)
     gha.write_summary(
         f"rc-gate pr: #{pull['number']} {head[:12]} {v.row} {v.state} `{v.description}` ({'posted' if posted else 'unchanged'})"
@@ -700,7 +728,9 @@ def run_reconcile(g: Gate, event_name: str, event: dict[str, Any], run_id: str =
     for t in targets:
         v = judge.verdict(t)
         keep, why = reread(g, t)
-        if not keep:
+        if keep is None:
+            v = Verdict("failure", _desc(f"unresolved: {why}"), "V1")
+        elif not keep:
             rows.append(f"| {t.kind} | #{t.pr} | `{t.head_sha[:12]}` | {v.row} | discarded: {why} |")
             continue
         posted = post(g, t.head_sha, v)
@@ -717,8 +747,9 @@ def run_reconcile(g: Gate, event_name: str, event: dict[str, Any], run_id: str =
     return 0
 
 
-def reread(g: Gate, t: Target) -> tuple[bool, str]:
-    """B7 step 4: discard a result whose target moved or left."""
+def reread(g: Gate, t: Target) -> tuple[bool | None, str]:
+    """B7 step 4: discard a result whose target moved or left. None when the re-read itself
+    failed: the verdict then becomes V1, never the result computed before it."""
     try:
         if t.kind == "pr":
             pull = g.ro.get(f"/repos/{{repo}}/pulls/{t.pr}")
@@ -731,9 +762,8 @@ def reread(g: Gate, t: Target) -> tuple[bool, str]:
         if not any(e["headCommit"]["oid"] == t.head_sha for e in list_queue(g)):
             return False, "queue entry gone or rebuilt"
         return True, ""
-    except ApiError:
-        # Keep the result: the verdict was computed from live reads just now.
-        return True, ""
+    except ApiError as exc:
+        return None, f"re-read of the target failed: {exc}"
 
 
 # --- entry point -----------------------------------------------------------------------------------

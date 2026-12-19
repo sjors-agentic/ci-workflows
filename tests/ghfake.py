@@ -123,6 +123,7 @@ class Fake:
             "id": self.new_id(),
             "tag_name": tag,
             "draft": draft,
+            "immutable": not draft,
             "prerelease": True,
             "author": {"login": author},
             "assets": [],
