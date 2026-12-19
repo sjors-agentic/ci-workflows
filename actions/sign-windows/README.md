@@ -48,7 +48,9 @@ The runner needs Python 3.11 or later with PyYAML, uv or mise (`ciwf-run`).
    submitted must come back, or the step fails and names the missing files. A file that may stay
    unsigned (a side file the artifact configuration leaves out) is listed in `unsigned-files`, as
    space-separated globs inside `dir`; it keeps its bytes. A file that comes back with the bytes
-   that were submitted is not signed and fails the step, unless `unsigned-files` lists it. The
+   that were submitted is not signed and fails the step, unless `unsigned-files` lists it. A
+   submitted PE file (it starts with `MZ`) must also come back with a non-empty certificate table,
+   which holds its Authenticode signature. The
    expected set is what step 4 uploads: hidden files (a name part that starts with `.`) are not
    sent and not expected. A symbolic link in `dir` or in the signed output fails the step. The
    new `dir` is built in a fresh directory beside it and then moved in.

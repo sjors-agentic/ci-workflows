@@ -386,7 +386,8 @@ def cmd_minisign() -> int:
 
 def refuse_links(root: str, what: str) -> None:
     """Refuse a symbolic link (to a file or a directory) anywhere under `root`, and `root` itself."""
-    if os.path.islink(root):
+    # normpath drops a trailing slash: islink("dist/") follows the link and answers False.
+    if os.path.islink(os.path.normpath(root)):
         raise CiwfError(f"{what} is a symbolic link; use the real directory")
     for base, dirs, files in os.walk(root):
         for name in (*dirs, *files):
@@ -431,6 +432,41 @@ def match_unsigned(directory: str, patterns: str, submitted: set[str]) -> set[st
     return found
 
 
+def authenticode_size(data: bytes) -> int | None:
+    """Size of a PE file's certificate table (its Authenticode signature), or None when `data` is no PE file."""
+    if data[:2] != b"MZ" or len(data) < 0x40:
+        return None
+    pe = int.from_bytes(data[0x3C:0x40], "little")
+    if data[pe : pe + 4] != b"PE\0\0":
+        return None
+    opt = pe + 24
+    magic = int.from_bytes(data[opt : opt + 2], "little")
+    dirs = opt + {0x10B: 96, 0x20B: 112}.get(magic, -opt - 1)
+    if dirs < 0:
+        return None
+    entry = dirs + 4 * 8  # IMAGE_DIRECTORY_ENTRY_SECURITY
+    if len(data) < entry + 8:
+        return None
+    return int.from_bytes(data[entry + 4 : entry + 8], "little")
+
+
+def unsigned_pe(src: str, dest: str, names: set[str]) -> list[str]:
+    """Submitted PE files (MZ) that came back without an Authenticode certificate table: SignPath's evidence."""
+    bad = []
+    for n in sorted(names):
+        with open(os.path.join(dest, n), "rb") as f:
+            if f.read(2) != b"MZ":
+                continue
+        try:
+            with open(os.path.join(src, n), "rb") as f:
+                size = authenticode_size(f.read())
+        except OSError as exc:
+            raise CiwfError(f"cannot read the signed {n}: {exc}") from None
+        if not size:
+            bad.append(n)
+    return bad
+
+
 def merge_signed(src: str, dest: str, unsigned: str = "") -> tuple[list[str], set[str]]:
     """Rebuild `dest` from the files SignPath returned in `src`; return (names now in dest, names that were signed).
 
@@ -464,6 +500,12 @@ def merge_signed(src: str, dest: str, unsigned: str = "") -> tuple[list[str], se
         raise CiwfError(
             f"SignPath returned {', '.join(same)} with the bytes that were submitted, so it is not signed. "
             "Nothing is uploaded. Make the artifact configuration sign it, or list it in unsigned-files"
+        )
+    no_signature = unsigned_pe(src, dest, (submitted & set(returned)) - allowed)
+    if no_signature:
+        raise CiwfError(
+            f"SignPath returned {', '.join(no_signature)} without an Authenticode signature (an empty PE certificate "
+            "table). Nothing is uploaded. Make the artifact configuration sign it, or list it in unsigned-files"
         )
     keep = allowed - set(returned)
     signed = {n for n in returned if n not in allowed}

@@ -955,3 +955,47 @@ def test_sign_macos_checks_for_a_bundle_before_it_imports_a_key():
     assert names.index("sign-macos / refuse to upload a bundle") < names.index("sign-macos / import the identity")
     step = next(s for s in action_steps("sign-macos") if s["name"] == "sign-macos / refuse to upload a bundle")
     assert step["if"] == "${{ inputs.upload-artifact != '' }}"
+
+
+def pe_bytes(cert_size: int, magic: int = 0x20B) -> bytes:
+    """A minimal PE image: MZ header, PE signature, COFF header, optional header and data directories."""
+    pe = 0x40
+    opt = pe + 24
+    dirs = opt + (112 if magic == 0x20B else 96)
+    data = bytearray(dirs + 16 * 8)
+    data[:2] = b"MZ"
+    data[0x3C:0x40] = pe.to_bytes(4, "little")
+    data[pe : pe + 4] = b"PE\0\0"
+    data[opt : opt + 2] = magic.to_bytes(2, "little")
+    entry = dirs + 4 * 8
+    data[entry : entry + 4] = (len(data) if cert_size else 0).to_bytes(4, "little")
+    data[entry + 4 : entry + 8] = cert_size.to_bytes(4, "little")
+    return bytes(data) + b"\0" * cert_size
+
+
+@pytest.mark.parametrize("magic", [0x10B, 0x20B])
+def test_authenticode_size_reads_the_certificate_table(magic):
+    assert sign.authenticode_size(pe_bytes(0, magic)) == 0
+    assert sign.authenticode_size(pe_bytes(24, magic)) == 24
+    assert sign.authenticode_size(b"signed-a") is None
+
+
+def test_merge_fails_a_pe_file_that_came_back_changed_but_without_a_signature(tmp_path):
+    dest = tmp_path / "dist"
+    dest.mkdir()
+    (dest / "a.exe").write_bytes(pe_bytes(0) + b"build")
+    src = make_signed(tmp_path, {"a.exe": pe_bytes(0) + b"other"})
+    with pytest.raises(CiwfError, match=r"a\.exe without an Authenticode signature"):
+        sign.merge(str(src), str(dest))
+    assert (dest / "a.exe").read_bytes().endswith(b"build")
+    src2 = make_signed(tmp_path / "ok", {"a.exe": pe_bytes(24)})
+    assert sign.merge(str(src2), str(dest)) == ["a.exe"]
+
+
+def test_refuse_links_sees_a_linked_root_written_with_a_trailing_slash(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "a.exe").write_bytes(b"x")
+    (tmp_path / "dist").symlink_to(real, target_is_directory=True)
+    with pytest.raises(CiwfError, match="is a symbolic link"):
+        sign.refuse_links(str(tmp_path / "dist") + "/", "dir dist/")
