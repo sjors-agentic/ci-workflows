@@ -129,9 +129,9 @@ def test_group_with_unexpected_ref_falls_back_without_a_query(base_ref, head_ref
         (None, None, "false", "select"),
         (None, None, "yes", "select"),
         (None, None, "true", "force"),
-        # Actions compares strings without case, and so does the caller-side shortcut.
+        # Actions compares strings without case but with whitespace, as the caller-side shortcut does.
         (None, None, "TRUE", "force"),
-        (None, None, " True ", "force"),
+        (None, None, " True ", "select"),
         (None, (True, "ok"), "true", "force"),
         (None, (True, "ok"), "", "select"),
         # A fork, Dependabot or an untrusted group never reaches the pool, POOL_FORCE or not.

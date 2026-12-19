@@ -5,8 +5,8 @@ head and, when the event has one, at the base commit, diffs the two, and writes:
 
 - `lanes`: one boolean per lane (the `plan` input of ci-gate.yml);
 - `lane-class`, `n-light`, `n-heavy`: the class of each lane and the pool jobs per class this run;
-- `route-light`, `route-heavy`: `pool` when 0 < n <= cap (table T7) and the run is trusted and
-  not a merge group, else `hosted`; the selector job of a `hosted` class is skipped;
+- `route-light`, `route-heavy`: `pool` when 0 < n <= cap (table T7), the run is trusted and it is
+  not on a merge queue branch, else `hosted`; the selector job of a `hosted` class is skipped;
 - `min-idle-light`, `min-idle-heavy`: the selector's min-idle, 1 unless the caller overrides it;
 - `fallback-light`, `fallback-heavy`: the JSON fallback label (§17.1: Blacksmith on odd runs of a
   private org repo with BLACKSMITH_ENABLED, else ubuntu-latest);
@@ -226,6 +226,12 @@ class Event:
     run_number: int = 0
     actor: str = ""
     sha: str = ""
+    ref: str = ""
+
+    @property
+    def queue_branch(self) -> bool:
+        """The run is on a merge queue branch, whose commits can hold fork PRs."""
+        return self.name == "merge_group" or self.ref.removeprefix("refs/heads/").startswith("gh-readonly-queue/")
 
     @property
     def pr(self) -> dict:
@@ -472,11 +478,12 @@ def routes(
     caps: dict[str, int],
     is_trusted: bool,
     min_idle: dict[str, int] | None = None,
-    event: str = "",
+    queue_branch: bool = False,
 ) -> tuple[dict, list[str]]:
     """(route per class, notices). A class routes to the pool when it has jobs, the run is trusted
-    and its job count fits the cap of registered runners per org. A merge group always routes
-    hosted: a group can hold a fork PR, and plan does not read the queue (select-runner.yml does).
+    and its job count fits the cap of registered runners per org. A merge group, or any run on a
+    merge queue branch, always routes hosted: its commit can hold a fork PR, and plan does not read
+    the queue (select-runner.yml does).
     A nonzero min-idle override must stay within the cap; the selector's min-idle is
     min_idle_for()."""
     route, notes = {}, []
@@ -487,9 +494,9 @@ def routes(
             raise CiwfError(f"min-idle {want} exceeds the {cap} registered {cls} runners per org (presets/pool/capacity.yml)")
         if n[cls] == 0 or not is_trusted:
             route[cls] = "hosted"
-        elif event == "merge_group":
+        elif queue_branch:
             route[cls] = "hosted"
-            notes.append(f"merge-group: {cls} runs hosted; plan checks no queue trust")
+            notes.append(f"merge-queue: {cls} runs hosted; plan checks no queue trust")
         elif n[cls] > cap:
             route[cls] = "hosted"
             notes.append(f"pool-cap: {cls} needs {n[cls]}, {cap} registered per org")
@@ -634,6 +641,7 @@ def read_event() -> Event:
         run_number=run_number,
         actor=gha.env("GITHUB_ACTOR"),
         sha=gha.env("GITHUB_SHA"),
+        ref=gha.env("GITHUB_REF") or str(payload.get("ref") or ""),
     )
 
 
@@ -710,7 +718,7 @@ def main() -> int:
     n = counts(lanes, sel, ev.name)
     caps = load_caps(gha.env("CIWF_CAPACITY_FILE"))
     min_idle = {"light": int_input("min-idle-light"), "heavy": int_input("min-idle-heavy")}
-    route, notes = routes(n, caps, is_trusted, min_idle, ev.name)
+    route, notes = routes(n, caps, is_trusted, min_idle, ev.queue_branch)
     for note in notes:
         gha.annotate("notice", note)
 

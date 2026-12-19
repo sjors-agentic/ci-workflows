@@ -94,7 +94,8 @@ Upgrading from v1.2.0 or earlier: the `select` job used to drop every grant (`pe
 It now keeps the caller's. A calling job with `permissions: {}` keeps working, and only its merge
 groups lose the pool. A calling job without a `permissions` block gets the workflow's or the
 repository's default grant, which can include write scopes. Set the two read scopes on every
-call. The `meabed/select-runner` step takes no token input, so it gets no `GITHUB_TOKEN`.
+call. This workflow leaves the optional `token` input of the pinned `meabed/select-runner` step
+unset. Version 3.0.0 declares no default for it, so the step gets no `GITHUB_TOKEN`.
 
 ## Trust
 
@@ -135,8 +136,8 @@ organization. Set the variable on either one:
 gh variable set POOL_FORCE --body true -R <owner>/<repo>
 ```
 
-The selector compares the value without case, as Actions expressions compare strings, so `True`
-works too. With the switch on, the selector skips the idle check. A trusted run then gets the
+The selector compares the value as Actions expressions compare strings: case does not matter,
+whitespace does. So `True` turns the switch on, and ` true` does not. With the switch on, the selector skips the idle check. A trusted run then gets the
 class's pool labels, with or without the App key. The trust rules above still apply. A fork, a
 Dependabot run and a `pull_request_target` run keep the fallback. A merge group still reads the
 queue, and an untrusted group keeps the fallback. Each forced job waits for a pool slot, because
@@ -174,7 +175,8 @@ rules above. A skipped selector leaves its output empty, so an untrusted run rea
 
 ## Fallback
 
-The pool wins when the selector sees `min-idle` idle runners. Otherwise the job gets the fallback:
+Without POOL_FORCE, the pool wins when the selector sees `min-idle` idle runners. Otherwise the job
+gets the fallback:
 
 1. the `fallback` input, when it is non-empty;
 2. Blacksmith (`blacksmith-2vcpu-ubuntu-2404` for light, `blacksmith-4vcpu-ubuntu-2404` for heavy)
@@ -188,7 +190,8 @@ The odd/even split spends hosted minutes and Blacksmith minutes about evenly. Pa
 variable.
 
 Routing applies on every event, the merge queue included. Without the secret, or when the
-selector step fails, the output is the fallback, never empty. Jobs that need Docker, secrets or
+selector step fails, the output is the fallback, never empty. The one exception is a trusted run
+with POOL_FORCE on: it gets the pool labels without the secret. Jobs that need Docker, secrets or
 write grants stay on hosted runners: don't route them.
 
 The pool image runs jobs as root today, with mise, uv, Node with pnpm through corepack, rustup,

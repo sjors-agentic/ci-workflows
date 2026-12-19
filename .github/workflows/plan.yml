@@ -9,8 +9,9 @@
 # them, and outputs the lanes, the job count per pool class, the routes, the fallbacks and the
 # contracts plan. `select-light` and `select-heavy` (hosted, permissions: {}) each run the pinned
 # selector once, with min-idle 1: one idle runner sends the class to the pool. A selector whose
-# answer is already known (no jobs of the class, a class above its T7 cap, an untrusted run, a
-# merge group, which plan cannot check for fork PRs) is skipped and its class gets plan's fallback. For a job that needs its own idle check, call
+# answer is already known (no jobs of the class, a class above its T7 cap, an untrusted run, a run
+# on a merge queue branch, which plan cannot check for fork PRs) is skipped and its class gets
+# plan's fallback. For a job that needs its own idle check, call
 # select-runner.yml once per job instead (docs/select-runner.md). Routing is best-effort: any selector error also yields the
 # fallback. Consumers decode the route with
 #   runs-on: ${{ fromJSON(needs.plan.outputs.runs-on-heavy || '"ubuntu-latest"') }}

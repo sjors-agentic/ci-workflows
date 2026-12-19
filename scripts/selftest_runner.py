@@ -84,6 +84,7 @@ CASES = [
     Case("force-dependabot", "pull_request", {"mode": "fallback"}, force="true", actor="dependabot[bot]", head_repo=OWNER_REPO),
     Case("force-pr-target", "pull_request_target", {"mode": "fallback"}, force="true", head_repo=OWNER_REPO),
     Case("force-mixed-case", "push", {"mode": "force", "pool-json": HEAVY}, force="True"),
+    Case("force-padded", "push", {"mode": "select"}, force=" true"),
     Case("force-queue-branch-push", "push", {"mode": "fallback"}, force="true", ref=HEAD_REF, reason="merge queue branch"),
     Case("group-trusted-auto", "merge_group", {"mode": "select"}, answer=SAME_REPO, reason="#5, #7", queries=1),
     Case("group-trusted-force", "merge_group", {"mode": "force", "pool-json": HEAVY}, force="true", answer=SAME_REPO, queries=1),

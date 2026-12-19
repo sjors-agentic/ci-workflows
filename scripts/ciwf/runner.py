@@ -20,6 +20,7 @@ The mode says what the workflow does next:
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Callable
 from typing import Any
@@ -148,8 +149,9 @@ def decide(*, untrusted_why: str | None, group: tuple[bool, str] | None, force: 
         return "fallback", f"{untrusted_why} never uses the pool"
     if group is not None and not group[0]:
         return "fallback", f"merge group: {group[1]}"
-    # Actions compares strings without case, so a caller-side `vars.POOL_FORCE == 'true'` agrees.
-    if force.strip().lower() == "true":
+    # Actions compares strings without case but with whitespace, so a caller-side
+    # `vars.POOL_FORCE == 'true'` agrees.
+    if force.lower() == "true":
         return "force", "POOL_FORCE is 'true': the pool labels, with no idle check"
     return "select", group[1] if group else "trusted run"
 
@@ -189,7 +191,7 @@ def main() -> int:
             head_ref=gha.env("CIWF_MG_HEAD_REF"),
             head_sha=gha.env("CIWF_MG_HEAD_SHA"),
         )
-    mode, mode_why = decide(untrusted_why=untrusted_why, group=group, force=gha.env("CIWF_POOL_FORCE"))
+    mode, mode_why = decide(untrusted_why=untrusted_why, group=group, force=os.environ.get("CIWF_POOL_FORCE", ""))
     gha.write_outputs(
         {
             "labels": pool_labels(cls),

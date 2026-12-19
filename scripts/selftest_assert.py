@@ -161,14 +161,9 @@ EXPECT: dict[str, dict[str, dict]] = {
         "gate-extra-key": {"verdict": "fail"},
         "gate-no-plan": {"verdict": "fail"},
     },
-    "runner": {
-        "runner-light": {"runs-on": '"ubuntu-latest"', "self-hosted": "false", "fallback": "ubuntu-latest"},
-        # Filled in by runner_expectations(): depends on the owner type and the run number.
-        "runner-heavy-blacksmith": {},
-        "runner-override": {"runs-on": '"ubuntu-24.04"', "self-hosted": "false", "fallback": "ubuntu-24.04"},
-        # Filled in by runner_expectations(): the reason names the trust check of this event.
-        "runner-trust": {},
-    },
+    # Filled in by runner_expectations(): they depend on the event, the actor, the ref, POOL_FORCE,
+    # the owner type and the run number.
+    "runner": {"runner-light": {}, "runner-heavy-blacksmith": {}, "runner-override": {}, "runner-trust": {}},
     "pr-title": {"pr-title-accepted": {"verdict": "pass"}, "pr-title-rejected": {"verdict": "fail"}},
     "docs": {"docs": {"published": ""}},
     # cache-*-cold and cache-*-warm run the same call twice; warm needs cold. Only merge_group and
@@ -461,35 +456,58 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
 
 
 def runner_expectations() -> None:
-    """blacksmith: 'true' picks Blacksmith only for an organization owner on an odd run number."""
+    """What each select-runner call returns without an App key, for this run's context.
+
+    blacksmith: 'true' picks Blacksmith only for an organization owner on an odd run number. An
+    untrusted run takes its fallback. A trusted run takes the pool labels under POOL_FORCE, else
+    its fallback (no key). A merge group may go either way, by the live queue; runner-modes checks
+    each queue answer, so here the result must match one of the two. Only runner-trust checks the
+    reason."""
     org = os.environ.get("OWNER_TYPE") == "Organization"
     odd = int(os.environ.get("RUN_NUMBER") or "0") % 2 == 1
-    label = "blacksmith-4vcpu-ubuntu-2404" if org and odd else "ubuntu-latest"
-    EXPECT["runner"]["runner-heavy-blacksmith"] = {"runs-on": json.dumps(label), "self-hosted": "false", "fallback": label}
-    event, repo = os.environ.get("EVENT", ""), os.environ.get("REPO", "")
-    force = os.environ.get("POOL_FORCE", "").strip().lower() == "true"
-    hosted = {"runs-on": '"ubuntu-latest"', "self-hosted": "false", "fallback": "ubuntu-latest"}
-    forced = {
-        "runs-on": '["self-hosted","linux","x64","pool-x86-large"]',
-        "self-hosted": "true",
-        "fallback": "ubuntu-latest",
-        "reason": "POOL_FORCE is 'true': the pool labels, with no idle check",
-    }
-    no_key = "no app-private-key secret: fallback (blacksmith disabled)"
+    event, repo, ref = os.environ.get("EVENT", ""), os.environ.get("REPO", ""), os.environ.get("REF", "")
+    force = os.environ.get("POOL_FORCE", "").lower() == "true"
     if os.environ.get("ACTOR") == "dependabot[bot]":
-        exp = {**hosted, "reason": "a Dependabot run never uses the pool: fallback (blacksmith disabled)"}
+        untrusted = "a Dependabot run"
     elif event.startswith("pull_request") and os.environ.get("HEAD_REPO") != repo:
-        exp = {**hosted, "reason": "a pull request from another repository never uses the pool: fallback (blacksmith disabled)"}
-    elif event == "merge_group":
-        # The live queue decides: a trusted group selects (or is forced), any other group falls
-        # back. runner-modes checks each answer against a fixed queue; here the reason must name one.
-        trusted = forced if force else {**hosted, "reason": f"^{no_key}; every PR in the merge group is from this repository: #"}
-        exp = {"any": [trusted, {**hosted, "reason": "^merge group: "}]}
-    elif force:
-        exp = forced
+        untrusted = "a pull request from another repository"
+    elif event != "merge_group" and ref.removeprefix("refs/heads/").startswith("gh-readonly-queue/"):
+        untrusted = f"a {event} run on a merge queue branch"
     else:
-        exp = {**hosted, "reason": f"{no_key}; trusted run"}
-    EXPECT["runner"]["runner-trust"] = exp
+        untrusted = ""
+    no_key = "no app-private-key secret: fallback (blacksmith disabled)"
+    calls = {
+        "runner-light": ("pool-x86", "ubuntu-latest", ""),
+        "runner-heavy-blacksmith": ("pool-x86-large", "blacksmith-4vcpu-ubuntu-2404" if org and odd else "ubuntu-latest", ""),
+        "runner-override": ("pool-x86-large", "ubuntu-24.04", ""),
+        "runner-trust": ("pool-x86-large", "ubuntu-latest", "trust"),
+    }
+    for job, (pool, label, check_reason) in calls.items():
+        hosted = {"runs-on": json.dumps(label), "self-hosted": "false", "fallback": label}
+        forced = {
+            "runs-on": json.dumps(["self-hosted", "linux", "x64", pool], separators=(",", ":")),
+            "self-hosted": "true",
+            "fallback": label,
+        }
+        if check_reason:
+            forced["reason"] = "POOL_FORCE is 'true': the pool labels, with no idle check"
+        if untrusted:
+            exp = {
+                **hosted,
+                **({"reason": f"{untrusted} never uses the pool: fallback (blacksmith disabled)"} if check_reason else {}),
+            }
+        elif event == "merge_group":
+            selected = {
+                **hosted,
+                **({"reason": f"^{no_key}; every PR in the merge group is from this repository: #"} if check_reason else {}),
+            }
+            rejected = {**hosted, **({"reason": "^merge group: "} if check_reason else {})}
+            exp = {"any": [forced if force else selected, rejected]}
+        elif force:
+            exp = forced
+        else:
+            exp = {**hosted, **({"reason": f"{no_key}; trusted run"} if check_reason else {})}
+        EXPECT["runner"][job] = exp
 
 
 def main() -> int:

@@ -59,11 +59,12 @@ The selector step gets these inputs:
 
 A selector job runs only under four conditions. Its class has jobs this run. The count is within
 the cap of [presets/pool/capacity.yml](../presets/pool/capacity.yml) (table T7: 6 heavy and 6
-light runners registered per org). The run is trusted. The event is not `merge_group`. Otherwise
+light runners registered per org). The run is trusted and not on a merge queue branch. Otherwise
 the job is skipped, needs no runner, and its class gets the fallback. A class above its cap gets
-the notice `pool-cap: <class> needs <n>, <cap> registered per org`. A merge group gets the notice
-`merge-group: <class> runs hosted; plan checks no queue trust`: a group can hold a fork PR, and
-plan does not read the queue. To route merge groups to the pool, call
+the notice `pool-cap: <class> needs <n>, <cap> registered per org`. A merge group, and any other
+run on a `gh-readonly-queue/*` branch, gets the notice
+`merge-queue: <class> runs hosted; plan checks no queue trust`. A queue commit can hold a fork
+PR, and plan does not read the queue. To route merge groups to the pool, call
 [select-runner.yml](select-runner.md), which checks the queue. Untrusted runs are `pull_request_target`
 runs, fork PRs, and runs whose actor or PR author is `dependabot[bot]`.
 

@@ -157,6 +157,14 @@ SCENARIOS = [
         payload={"before": "@base", "ref": "refs/heads/main"},
     ),
     Scenario(
+        # A push to a merge queue branch carries the queue's commit, which can hold a fork PR.
+        "push-queue-branch",
+        "push",
+        {"docs/a.md": "# pushed\n"},
+        {"n-heavy": "3", "n-light": "2", "route-heavy": "hosted", "route-light": "hosted"},
+        payload={"before": "@base", "ref": f"refs/heads/gh-readonly-queue/main/pr-3-{'a' * 40}"},
+    ),
+    Scenario(
         "schedule",
         "schedule",
         {},
