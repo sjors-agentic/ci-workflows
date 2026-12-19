@@ -32,7 +32,12 @@ components:
       - {kind: component, prefix: "lib-"}
       - {kind: rc, prefix: "lib-"}
 """
-CONFIG = {"packages": {".": {"release-type": "rust"}, "crates/lib": {"release-type": "rust", "extra-files": [{"type": "json", "path": "meta.json", "jsonpath": "$.version"}]}}}
+CONFIG = {
+    "packages": {
+        ".": {"release-type": "rust"},
+        "crates/lib": {"release-type": "rust", "extra-files": [{"type": "json", "path": "meta.json", "jsonpath": "$.version"}]},
+    }
+}
 
 
 def files(app: str = "1.0.0", lib: str = "0.1.0", extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -81,11 +86,27 @@ class World:
 
     def rc(self, tag: str = "v1.1.0-rc.1", commit: str | None = None, rid: int = 50, **run: Any) -> dict[str, Any]:
         commit = commit or self.head
-        rec = {"record": "ciwf-candidate/v1", "component": "app", "version": "1.1.0", "release_pr": 7, "head_sha": commit, "base_sha": self.base}
+        rec = {
+            "record": "ciwf-candidate/v1",
+            "component": "app",
+            "version": "1.1.0",
+            "release_pr": 7,
+            "head_sha": commit,
+            "base_sha": self.base,
+        }
         self.f.tag(tag, commit, json.dumps(rec))
         return self.f.run(rid, tag, **run)
 
-    def staged(self, tag: str = "v1.1.0-rc.1", rid: int = 50, attempt: int = 1, *, assets: dict[str, bytes] | None = None, author: str = BOT, **override: Any) -> dict[str, Any]:
+    def staged(
+        self,
+        tag: str = "v1.1.0-rc.1",
+        rid: int = 50,
+        attempt: int = 1,
+        *,
+        assets: dict[str, bytes] | None = None,
+        author: str = BOT,
+        **override: Any,
+    ) -> dict[str, Any]:
         assets = assets if assets is not None else {"app-1.1.0-rc.1.tar.gz": b"bytes"}
         commit = self.f.tags[tag]["sha"]
         manifest = {
@@ -102,15 +123,40 @@ class World:
         rel = self.f.release(tag, assets, author=author, manifest=manifest)
         return manifest | {"_release": rel}
 
-    def gate_job(self, rid: int, attempt: int = 1, conclusion: str = "success", *, evidence: bool = True, jid: int | None = None, name: str = "gate / smoke") -> None:
+    def gate_job(
+        self,
+        rid: int,
+        attempt: int = 1,
+        conclusion: str = "success",
+        *,
+        evidence: bool = True,
+        jid: int | None = None,
+        name: str = "gate / smoke",
+    ) -> None:
         tag = self.f.runs[rid]["head_branch"]
         commit = self.f.tags[tag]["sha"]
         jid = jid or self.f.new_id()
-        self.f.jobs.setdefault(rid, []).append({"id": jid, "name": name, "run_attempt": attempt, "conclusion": conclusion, "head_sha": commit, "completed_at": f"t{attempt}"})
+        self.f.jobs.setdefault(rid, []).append(
+            {
+                "id": jid,
+                "name": name,
+                "run_attempt": attempt,
+                "conclusion": conclusion,
+                "head_sha": commit,
+                "completed_at": f"t{attempt}",
+            }
+        )
         if evidence and conclusion == "success" and name == "gate / smoke":
             rel = next(r for r in self.f.releases if r["tag_name"] == tag)
             mblob = next(self.f.blobs[a["id"]] for a in rel["assets"] if a["name"] == "release-manifest.json")
-            payload = {"gate": "smoke", "job_id": jid, "run_attempt": attempt, "tag": tag, "sha": commit, "manifest_sha256": hashlib.sha256(mblob).hexdigest()}
+            payload = {
+                "gate": "smoke",
+                "job_id": jid,
+                "run_attempt": attempt,
+                "tag": tag,
+                "sha": commit,
+                "manifest_sha256": hashlib.sha256(mblob).hexdigest(),
+            }
             self.f.evidence(rid, f"gate-evidence-smoke-a{attempt}", payload)
 
     def candidate_ok(self, tag: str = "v1.1.0-rc.1", rid: int = 50) -> None:
@@ -141,7 +187,21 @@ def test_each_family_parses_its_tags(tag, component, kind, version, rc):
     assert (p.component, p.kind, p.version, p.rc) == (component, kind, version, rc)
 
 
-@pytest.mark.parametrize("tag", ["v1.2", "v01.2.3", "v1.2.3-rc.0", "v1.2.3-rc.01", "v1.2.3-beta.1", "1.2.3", "lib-v1.2.3-rc", "other-v1.0.0", "rc/lib-v1.0.0-rc.1", "v1.2.3 "])
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "v1.2",
+        "v01.2.3",
+        "v1.2.3-rc.0",
+        "v1.2.3-rc.01",
+        "v1.2.3-beta.1",
+        "1.2.3",
+        "lib-v1.2.3-rc",
+        "other-v1.0.0",
+        "rc/lib-v1.0.0-rc.1",
+        "v1.2.3 ",
+    ],
+)
 def test_a_tag_outside_every_family_is_refused(tag):
     with pytest.raises(CiwfError, match="matches no tag family"):
         families.parse(FAMILIES).classify(tag)
@@ -154,9 +214,12 @@ def test_a_legacy_prefix_is_named_in_the_refusal():
 
 
 def test_overlapping_parsers_are_refused_at_classify():
-    text = FAMILIES + """  - name: dup
+    text = (
+        FAMILIES
+        + """  - name: dup
     families: [{kind: stable, parser: '^v(?P<version>1\\.2\\.3)$', example: v1.2.3}]
 """
+    )
     fams = families.parse(text)
     with pytest.raises(CiwfError, match="more than one family"):
         fams.classify("v1.2.3")
@@ -168,7 +231,7 @@ def test_the_shipped_table_checks_clean():
 
 
 def test_a_push_filter_that_misses_its_example_is_reported():
-    text = FAMILIES.replace("{kind: component, prefix: \"lib-\"}", '{kind: component, prefix: "lib-", push: "lib/v*"}')
+    text = FAMILIES.replace('{kind: component, prefix: "lib-"}', '{kind: component, prefix: "lib-", push: "lib/v*"}')
     assert "lib/component: push filter lib/v* does not admit lib-v1.2.3" in families.check(families.parse(text))
 
 
@@ -333,7 +396,9 @@ def test_v2_an_ordinary_pr_passes():
     assert (v.row, v.state) == ("V2", "success")
 
 
-@pytest.mark.parametrize("field_files", [files(app="9.9.9"), files(lib="0.1.0", extra={"crates/lib/meta.json": '{"version": "5.0.0"}'})])
+@pytest.mark.parametrize(
+    "field_files", [files(app="9.9.9"), files(lib="0.1.0", extra={"crates/lib/meta.json": '{"version": "5.0.0"}'})]
+)
 def test_v3_an_ordinary_pr_changing_a_release_owned_field_fails(field_files):
     w = World()
     head = w.f.commit("sneaky", field_files)
@@ -489,7 +554,10 @@ def test_issue_refuses_an_extra_asset():
     w.candidate_ok()
     w.f._asset(w.f.releases[0], "sneaky.bin", b"x")
     conclusion, check = issued(w)
-    assert (conclusion, check["output"]["title"]) == ("failure", "T3 row 4: assets differ from the manifest (extra ['sneaky.bin'], missing [])")
+    assert (conclusion, check["output"]["title"]) == (
+        "failure",
+        "T3 row 4: assets differ from the manifest (extra ['sneaky.bin'], missing [])",
+    )
 
 
 def test_issue_refuses_evidence_for_another_manifest():
@@ -498,7 +566,18 @@ def test_issue_refuses_evidence_for_another_manifest():
     w.staged()
     w.gate_job(50, evidence=False)
     job = w.f.jobs[50][0]
-    w.f.evidence(50, "gate-evidence-smoke-a1", {"gate": "smoke", "job_id": job["id"], "run_attempt": 1, "tag": "v1.1.0-rc.1", "sha": w.head, "manifest_sha256": "0" * 64})
+    w.f.evidence(
+        50,
+        "gate-evidence-smoke-a1",
+        {
+            "gate": "smoke",
+            "job_id": job["id"],
+            "run_attempt": 1,
+            "tag": "v1.1.0-rc.1",
+            "sha": w.head,
+            "manifest_sha256": "0" * 64,
+        },
+    )
     conclusion, check = issued(w)
     assert (conclusion, check["output"]["title"]) == ("failure", "T3 row 7: gate-evidence-smoke-a1 names another manifest_sha256")
 
@@ -539,7 +618,11 @@ def test_a_failed_rerun_revokes_the_older_certificate():
     g = w.gate()
     g.issue(must(g.candidate("v1.1.0-rc.1")))
     check = w.f.checks[-1]
-    assert (check["external_id"], check["conclusion"], check["output"]["title"]) == ("50/2", "failure", "revoked: attempt 2 failure")
+    assert (check["external_id"], check["conclusion"], check["output"]["title"]) == (
+        "50/2",
+        "failure",
+        "revoked: attempt 2 failure",
+    )
 
 
 def test_a_missing_checks_grant_names_the_fix():

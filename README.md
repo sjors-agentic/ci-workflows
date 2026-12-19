@@ -20,6 +20,9 @@ against intentionally broken fixtures first (`self-test.yml`).
 | `select-runner.yml` | pool runner, or a hosted or Blacksmith fallback | any | none | `app-private-key` (optional) | [doc](docs/select-runner.md) |
 | `pr-title.yml` | Conventional Commits title check | pull_request, merge_group | none | none | [doc](docs/pr-title.md) |
 | `release-please.yml` | release PR and releases | push | `contents, pull-requests: write` | `app-private-key` (with `app-client-id`) | [doc](docs/release-please.md) |
+| `build.yml` | one build leg per target, version-stamped, then `SHA256SUMS` | `workflow_call` from `release.yml` | `contents: read` | none | [doc](docs/build.md) |
+| `release-candidate.yml` | tag the release PR head as the next RC | dispatch, `release:rc` label | `contents, pull-requests: read` | `app-private-key` (with `app-client-id`) | [doc](docs/release-candidate.md) |
+| `rc-gate.yml` | RC certificates and the `release/rc-gate` status (T8) | pull_request_target, merge_group, workflow_run, dispatch | `contents, pull-requests, actions, checks: read` | `app-private-key` (with `app-client-id`) | [doc](docs/rc-gate.md) |
 | `pages-deploy.yml` | deploy a Pages artifact in the same repository | push | `pages: write, id-token: write` | none | [doc](docs/pages-deploy.md) |
 | `docs-publish.yml` | build a site and push it to another repository | push, pull_request (build only) | `contents: read` | `deploy-key` or `app-private-key` | [doc](docs/docs-publish.md) |
 
@@ -31,6 +34,14 @@ Composite actions, for a caller's own job steps ([actions/README.md](actions/REA
 |---|---|---|
 | `actions/setup-ci` | tools through mise, the project install from its lockfiles, and caches that only trusted runs save | [README](actions/setup-ci/README.md) |
 | `actions/validate-config` | yamllint, schema validation of YAML, JSON and TOML config, and the `CARGO_TARGET_DIR` rule | [README](actions/validate-config/README.md) |
+| `actions/version-stamp` | write the release version into the checkout, with no commit | [README](actions/version-stamp/README.md) |
+| `actions/build-rust` | cargo, cross or cargo-dist build of one target, archives and maturin wheels | [README](actions/build-rust/README.md) |
+| `actions/build-python` | `uv build` of wheels and sdists, with a smoke install | [README](actions/build-python/README.md) |
+| `actions/build-js` | package build and `pnpm pack` | [README](actions/build-js/README.md) |
+| `actions/attest` | SBOM per asset, `SHA256SUMS`, provenance and SBOM attestations | [README](actions/attest/README.md) |
+| `actions/release-provenance` | classify a tag, then check its version, ancestry and certified RC | [README](actions/release-provenance/README.md) |
+| `actions/release-publish` | stage, verify and publish the App-authored GitHub release | [README](actions/release-publish/README.md) |
+| `actions/release-certify` | the T8 certifier and gate that `rc-gate.yml` runs | [README](actions/release-certify/README.md) |
 
 lint, security, supply-chain, docs-publish and codeql cache their dependencies and tools. Every
 run restores; only `merge_group` runs and default-branch `push` or `schedule` runs save. Pass

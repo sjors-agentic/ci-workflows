@@ -13,6 +13,14 @@ actions/
 |---|---|---|
 | `setup-ci` | tools through mise, the project install, and caches that only trusted runs save | [README](setup-ci/README.md) |
 | `validate-config` | yamllint, schema validation of YAML, JSON and TOML config, and the `CARGO_TARGET_DIR` rule | [README](validate-config/README.md) |
+| `version-stamp` | write the release version into the checkout, with no commit | [README](version-stamp/README.md) |
+| `build-rust` | cargo, cross or cargo-dist build of one target, archives and maturin wheels | [README](build-rust/README.md) |
+| `build-python` | `uv build` of wheels and sdists, with a smoke install | [README](build-python/README.md) |
+| `build-js` | package build and `pnpm pack` | [README](build-js/README.md) |
+| `attest` | SBOM per asset, `SHA256SUMS`, provenance and SBOM attestations | [README](attest/README.md) |
+| `release-provenance` | classify a tag, then check its version, ancestry and certified RC | [README](release-provenance/README.md) |
+| `release-publish` | stage, verify and publish the App-authored GitHub release | [README](release-publish/README.md) |
+| `release-certify` | the T8 certifier and gate that `rc-gate.yml` runs | [README](release-certify/README.md) |
 
 A caller pins one the same way as a workflow:
 

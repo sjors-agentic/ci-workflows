@@ -33,6 +33,9 @@ inputs:
   config-ref:
     description: Ref to read the families file and release-please config at. Empty is the default branch.
     default: ""
+  base-branch:
+    description: Branch that stable and component tags must be ancestors of. Empty takes base-branch from the families file.
+    default: ""
   legacy-workflow:
     description: "rehearsal of a require-rc component: the old handler's workflow file name, whose runs prove the legacy RC."
     default: ""
@@ -93,6 +96,7 @@ runs:
         CIWF_READ_TOKEN: ${{ inputs.token }}
         CIWF_FAMILIES_FILE: ${{ inputs.families-file }}
         CIWF_CONFIG_REF: ${{ inputs.config-ref }}
+        CIWF_BASE_BRANCH: ${{ inputs.base-branch }}
         CIWF_LEGACY_WORKFLOW: ${{ inputs.legacy-workflow }}
         CIWF_OUT_DIR: ${{ inputs.out-dir }}
         CIWF_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

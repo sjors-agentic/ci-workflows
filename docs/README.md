@@ -51,3 +51,14 @@ checker. The `cfg-*` and `config-direct` cases run actions/validate-config on `f
 through lint and as a direct composite call. This repository's CodeQL and Scorecard scans run every night in `nightly.yml`.
 release-please runs as the release App. Its release PR therefore triggers
 self-test like any other PR.
+
+The release blocks have two more self-test files:
+
+- `self-test-build.yml` calls `build.yml` for Rust, Python and JS fixtures in `fixtures/build/`
+  and checks the artifacts with `scripts/selftest_build.py`.
+- `self-test-release.yml` runs one release candidate end to end on a disposable fixture
+  (`fixtures/release/`), through the release App. It creates a base branch and an App-authored
+  release PR, cuts an RC and certifies it. It then tags the stable version and checks that the
+  stable run stages an unpublished release. It deletes every branch, tag and release it made.
+  `self-test-release-fixture.yml` is the fixture's `release.yml`. It starts only on
+  `ciwf-selftest-v*` tags.

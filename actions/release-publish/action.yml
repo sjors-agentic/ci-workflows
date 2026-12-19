@@ -44,10 +44,10 @@ inputs:
     description: Ref to read the families file and the asset list at. Empty is the default branch.
     default: ""
   create-release:
-    description: "stage only. auto: create for an RC family, wait for release-please's draft otherwise. true or false force it."
+    description: "stage only. auto: an RC family creates the release, and other families wait for release-please. true or false forces it."
     default: auto
   wait-draft:
-    description: stage only. Minutes to wait for release-please's draft (§6.9 step 8).
+    description: stage only. Minutes to wait for the unpublished release that release-please creates (§6.9 step 8).
     default: "10"
   notes:
     description: stage only. Body of a release that stage creates.

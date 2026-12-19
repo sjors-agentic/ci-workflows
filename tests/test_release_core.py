@@ -153,7 +153,12 @@ def test_production_accepts_an_rc_tag_with_its_cut_record():
     w.rc()
     g = w.gate()
     out = provenance.production(g, g.fams.classify("v1.1.0-rc.1"), w.head)
-    assert (out["prerelease"], out["stamp-version"], out["pep440"], out["candidate-tag"]) == ("true", "1.1.0-rc.1", "1.1.0rc1", "")
+    assert (out["prerelease"], out["stamp-version"], out["pep440"], out["candidate-tag"]) == (
+        "true",
+        "1.1.0-rc.1",
+        "1.1.0rc1",
+        "",
+    )
 
 
 def test_a_require_rc_false_component_needs_no_candidate():
@@ -208,7 +213,11 @@ def test_t2_fields_come_from_the_release_please_config():
     w = World()
     g = w.gate()
     labels = [f.label for f in t2.fields(g.fams, g.fams.component("lib"), g.config)]
-    assert labels == [".release-please-manifest.json:crates/lib", "crates/lib/Cargo.toml:$.package.version", "crates/lib/meta.json:$.version"]
+    assert labels == [
+        ".release-please-manifest.json:crates/lib",
+        "crates/lib/Cargo.toml:$.package.version",
+        "crates/lib/meta.json:$.version",
+    ]
 
 
 def test_a_virtual_workspace_reads_workspace_package_version():
@@ -264,11 +273,16 @@ def test_plan_writes_sums_over_subjects_and_sboms(tmp_path, monkeypatch):
     assert "sbom-1=" + os.path.join(str(tmp_path), "a.tar.gz.cdx.json") in out_file.read_text()
 
 
-@pytest.mark.parametrize(("name", "rank"), [("a.tar.gz", 0), ("a.tar.gz.spdx.json", 1), ("SHA256SUMS", 2), ("a.tar.gz.minisig", 3)])
+@pytest.mark.parametrize(
+    ("name", "rank"), [("a.tar.gz", 0), ("a.tar.gz.spdx.json", 1), ("SHA256SUMS", 2), ("a.tar.gz.minisig", 3)]
+)
 def test_upload_order(name, rank):
     assert publish.upload_rank(name) == rank
 
 
 def test_expected_assets_fill_placeholders_and_skip_comments():
     text = "# assets\napp-{version}.tar.gz\napp-{pep440}.whl  # wheel\n\n"
-    assert publish.expected_assets(text, {"version": "1.0.0-rc.1", "pep440": "1.0.0rc1"}) == ["app-1.0.0-rc.1.tar.gz", "app-1.0.0rc1.whl"]
+    assert publish.expected_assets(text, {"version": "1.0.0-rc.1", "pep440": "1.0.0rc1"}) == [
+        "app-1.0.0-rc.1.tar.gz",
+        "app-1.0.0rc1.whl",
+    ]

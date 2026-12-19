@@ -57,9 +57,23 @@ class Fake:
         return c
 
     def tag(self, name: str, commit: str, message: str | None = None) -> None:
-        self.tags[name] = {"sha": commit, "annotated": message is not None, "message": message or "", "obj": sha("tagobj:" + name)}
+        self.tags[name] = {
+            "sha": commit,
+            "annotated": message is not None,
+            "message": message or "",
+            "obj": sha("tagobj:" + name),
+        }
 
-    def pull(self, n: int, head: str, base: str, *, release: bool = True, ref: str = "release-please--branches--main", fork: bool = False) -> dict[str, Any]:
+    def pull(
+        self,
+        n: int,
+        head: str,
+        base: str,
+        *,
+        release: bool = True,
+        ref: str = "release-please--branches--main",
+        fork: bool = False,
+    ) -> dict[str, Any]:
         p = {
             "number": n,
             "state": "open",
@@ -71,7 +85,17 @@ class Fake:
         self.pulls[n] = p
         return p
 
-    def run(self, rid: int, tag: str, *, status: str = "completed", conclusion: str | None = "success", attempt: int = 1, path: str = ".github/workflows/release.yml", event: str = "push") -> dict[str, Any]:
+    def run(
+        self,
+        rid: int,
+        tag: str,
+        *,
+        status: str = "completed",
+        conclusion: str | None = "success",
+        attempt: int = 1,
+        path: str = ".github/workflows/release.yml",
+        event: str = "push",
+    ) -> dict[str, Any]:
         r = {
             "id": rid,
             "head_branch": tag,
@@ -85,8 +109,26 @@ class Fake:
         self.runs[rid] = r
         return r
 
-    def release(self, tag: str, assets: dict[str, bytes], *, author: str = BOT, draft: bool = False, manifest: dict[str, Any] | None = None, digest: bool = True) -> dict[str, Any]:
-        rel = {"id": self.new_id(), "tag_name": tag, "draft": draft, "prerelease": True, "author": {"login": author}, "assets": [], "html_url": f"https://x/{tag}", "upload_url": f"https://uploads/{tag}{{?name}}"}
+    def release(
+        self,
+        tag: str,
+        assets: dict[str, bytes],
+        *,
+        author: str = BOT,
+        draft: bool = False,
+        manifest: dict[str, Any] | None = None,
+        digest: bool = True,
+    ) -> dict[str, Any]:
+        rel = {
+            "id": self.new_id(),
+            "tag_name": tag,
+            "draft": draft,
+            "prerelease": True,
+            "author": {"login": author},
+            "assets": [],
+            "html_url": f"https://x/{tag}",
+            "upload_url": f"https://uploads/{tag}{{?name}}",
+        }
         for name, data in assets.items():
             self._asset(rel, name, data, digest)
         if manifest is not None:
@@ -97,7 +139,14 @@ class Fake:
     def _asset(self, rel: dict[str, Any], name: str, data: bytes, digest: bool = True) -> None:
         aid = self.new_id()
         self.blobs[aid] = data
-        rel["assets"].append({"id": aid, "name": name, "digest": ("sha256:" + hashlib.sha256(data).hexdigest()) if digest else None, "browser_download_url": f"https://dl/{aid}"})
+        rel["assets"].append(
+            {
+                "id": aid,
+                "name": name,
+                "digest": ("sha256:" + hashlib.sha256(data).hexdigest()) if digest else None,
+                "browser_download_url": f"https://dl/{aid}",
+            }
+        )
 
     def evidence(self, rid: int, name: str, payload: dict[str, Any]) -> None:
         buf = io.BytesIO()
@@ -108,7 +157,17 @@ class Fake:
         self.artifacts.setdefault(rid, []).append({"id": aid, "name": name})
 
     def check_for(self, head: str, name: str, external: str, conclusion: str, *, slug: str = SLUG, text: str = "") -> None:
-        self.checks.append({"id": self.new_id(), "name": name, "head_sha": head, "external_id": external, "conclusion": conclusion, "app": {"slug": slug}, "output": {"title": conclusion, "text": text}})
+        self.checks.append(
+            {
+                "id": self.new_id(),
+                "name": name,
+                "head_sha": head,
+                "external_id": external,
+                "conclusion": conclusion,
+                "app": {"slug": slug},
+                "output": {"title": conclusion, "text": text},
+            }
+        )
 
     def status_of(self, commit: str) -> dict[str, Any] | None:
         mine = [s for s in self.statuses if s["sha"] == commit]
@@ -141,7 +200,10 @@ class FakeApi(Api):
             t = f.tags.get(m[1])
             if not t:
                 raise ApiError("GET", path, 404, "Not Found")
-            return {"ref": f"refs/tags/{m[1]}", "object": {"type": "tag" if t["annotated"] else "commit", "sha": t["obj"] if t["annotated"] else t["sha"]}}
+            return {
+                "ref": f"refs/tags/{m[1]}",
+                "object": {"type": "tag" if t["annotated"] else "commit", "sha": t["obj"] if t["annotated"] else t["sha"]},
+            }
         if m := re.fullmatch(r"/git/ref/heads/(.+)", p):
             if m[1] not in f.branches:
                 raise ApiError("GET", path, 404, "Not Found")

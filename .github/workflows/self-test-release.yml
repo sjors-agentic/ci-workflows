@@ -1,0 +1,285 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# self-test-release.yml: an end-to-end RC on a disposable fixture (fixtures/release), through the
+# real release App: candidate -> certify -> promote, prereleases only (design §6.11 part G).
+#
+#   fixture        a base branch and a release-PR branch (both ciwf-selftest/*-<run>-<attempt>),
+#                  and an App-authored release PR between them.
+#   before         rc-gate reconcile with no RC: release/rc-gate is V7 on the PR head.
+#   cut            release-candidate.yml tags the PR head ciwf-selftest-v<version>-rc.1; the tag
+#                  starts self-test-release-fixture.yml (stage, gate, publish a prerelease).
+#   certify        rc-gate reconcile with the run id (B6): the certificate, then V5 on the PR head.
+#   promote        fast-forward the base branch to the PR head and tag the stable version. The
+#                  fixture run checks the certified candidate, stages a draft and never publishes.
+#   cleanup        always: close the PR, delete the fixture releases, tags and branches.
+#
+# It runs only on this repository's own PRs (it needs the release App secret) and only when the
+# release blocks change. The fixture PR itself never starts it (branches-ignore).
+name: self-test-release
+
+on:
+  pull_request:
+    branches-ignore: ["ciwf-selftest/**"]
+    paths:
+      - ".github/workflows/self-test-release*.yml"
+      - ".github/workflows/rc-gate.yml"
+      - ".github/workflows/release-candidate.yml"
+      - "actions/attest/**"
+      - "actions/release-*/**"
+      - "actions/version-stamp/**"
+      - "fixtures/release/**"
+      - "scripts/ciwf-run"
+      - "scripts/ciwf/attest.py"
+      - "scripts/ciwf/candidate.py"
+      - "scripts/ciwf/certify.py"
+      - "scripts/ciwf/families.py"
+      - "scripts/ciwf/ghapi.py"
+      - "scripts/ciwf/jsonpath.py"
+      - "scripts/ciwf/provenance.py"
+      - "scripts/ciwf/publish.py"
+      - "scripts/ciwf/t2.py"
+      - "scripts/selftest_release.py"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('self-test-release-pr-{0}', github.event.pull_request.number) || format('self-test-release-run-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  fixture:
+    name: release e2e / fixture
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      pr: ${{ steps.setup.outputs.pr }}
+      base-branch: ${{ steps.setup.outputs.base-branch }}
+      base-sha: ${{ steps.setup.outputs.base-sha }}
+      head-sha: ${{ steps.setup.outputs.head-sha }}
+      version: ${{ steps.setup.outputs.version }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.16"
+          enable-cache: false
+      - &app
+        name: Release App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Create the fixture branches and release PR
+        id: setup
+        env:
+          CIWF_TOKEN: ${{ steps.app.outputs.token }}
+          CIWF_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: uv run --no-project --quiet --python ">=3.11" --with pyyaml==6.0.3 python -P scripts/selftest_release.py setup
+
+  before:
+    name: release e2e / gate before any RC
+    needs: fixture
+    uses: ./.github/workflows/rc-gate.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      checks: read
+    with:
+      app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+      bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+      families-file: fixtures/release/families.yml
+      config-ref: ${{ needs.fixture.outputs.head-sha }}
+      base-branch: ${{ needs.fixture.outputs.base-branch }}
+    secrets:
+      app-private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+  assert-before:
+    name: release e2e / assert V7
+    needs: [fixture, before]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      - *checkout
+      - *uv
+      - env:
+          CIWF_TOKEN: ${{ github.token }}
+          CIWF_HEAD_SHA: ${{ needs.fixture.outputs.head-sha }}
+        run: uv run --no-project --quiet --python ">=3.11" --with pyyaml==6.0.3 python -P scripts/selftest_release.py assert-before
+
+  cut:
+    name: release e2e / cut
+    needs: [fixture, assert-before]
+    uses: ./.github/workflows/release-candidate.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+      bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+      pr: ${{ needs.fixture.outputs.pr }}
+      component: selftest
+      families-file: fixtures/release/families.yml
+      config-ref: ${{ needs.fixture.outputs.head-sha }}
+    secrets:
+      app-private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+  wait-rc:
+    name: release e2e / wait for the RC run
+    needs: cut
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run-id: ${{ steps.wait.outputs.run-id }}
+      sha: ${{ steps.wait.outputs.sha }}
+    steps:
+      - *checkout
+      - *uv
+      - id: wait
+        env:
+          CIWF_TOKEN: ${{ github.token }}
+          CIWF_TAG: ${{ needs.cut.outputs.tag }}
+        run: uv run --no-project --quiet --python ">=3.11" --with pyyaml==6.0.3 python -P scripts/selftest_release.py wait
+
+  certify:
+    name: release e2e / certify
+    needs: [fixture, wait-rc]
+    uses: ./.github/workflows/rc-gate.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      checks: read
+    with:
+      app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+      bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+      families-file: fixtures/release/families.yml
+      config-ref: ${{ needs.fixture.outputs.head-sha }}
+      base-branch: ${{ needs.fixture.outputs.base-branch }}
+      run-id: ${{ needs.wait-rc.outputs.run-id }}
+    secrets:
+      app-private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+  assert-rc:
+    name: release e2e / assert the certified RC
+    needs: [fixture, cut, wait-rc, certify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+      statuses: read
+    steps:
+      - *checkout
+      - *uv
+      - env:
+          CIWF_TOKEN: ${{ github.token }}
+          CIWF_TAG: ${{ needs.cut.outputs.tag }}
+          CIWF_TAG_SHA: ${{ needs.wait-rc.outputs.sha }}
+          CIWF_HEAD_SHA: ${{ needs.fixture.outputs.head-sha }}
+          CIWF_RUN: ${{ needs.wait-rc.outputs.run-id }}
+        run: uv run --no-project --quiet --python ">=3.11" --with pyyaml==6.0.3 python -P scripts/selftest_release.py assert-rc
+
+  promote:
+    name: release e2e / promote
+    needs: [fixture, assert-rc]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.promote.outputs.tag }}
+    steps:
+      - *checkout
+      - *uv
+      - *app
+      - id: promote
+        env:
+          CIWF_TOKEN: ${{ steps.app.outputs.token }}
+          CIWF_HEAD_SHA: ${{ needs.fixture.outputs.head-sha }}
+        run: uv run --no-project --quiet --python ">=3.11" --with pyyaml==6.0.3 python -P scripts/selftest_release.py promote
+
+  wait-stable:
+    name: release e2e / wait for the stable run
+    needs: promote
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - *checkout
+      - *uv
+      - env:
+          CIWF_TOKEN: ${{ github.token }}
+          CIWF_TAG: ${{ needs.promote.outputs.tag }}
+        run: uv run --no-project --quiet --python ">=3.11" --with pyyaml==6.0.3 python -P scripts/selftest_release.py wait
+
+  assert-stable:
+    name: release e2e / assert the staged stable draft
+    needs: [cut, promote, wait-stable]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - *checkout
+      - *uv
+      - *app
+      - env:
+          CIWF_TOKEN: ${{ steps.app.outputs.token }}
+          CIWF_TAG: ${{ needs.promote.outputs.tag }}
+        run: uv run --no-project --quiet --python ">=3.11" --with pyyaml==6.0.3 python -P scripts/selftest_release.py assert-stable
+
+  cleanup:
+    name: release e2e / cleanup
+    needs: [fixture, assert-stable]
+    if: ${{ always() && needs.fixture.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - *checkout
+      - *uv
+      - *app
+      - env:
+          CIWF_TOKEN: ${{ steps.app.outputs.token }}
+          CIWF_PR: ${{ needs.fixture.outputs.pr }}
+        run: uv run --no-project --quiet --python ">=3.11" --with pyyaml==6.0.3 python -P scripts/selftest_release.py cleanup
+
+  self-test-release:
+    name: self-test-release
+    needs: [fixture, before, assert-before, cut, wait-rc, certify, assert-rc, promote, wait-stable, assert-stable, cleanup]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")' >/dev/null || { echo "::error::a self-test-release job did not succeed; see the jobs above"; exit 1; }

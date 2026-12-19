@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# The tag-family table of the self-test release fixture
+# (self-test-release.yml). The fixture's base branch is per run, so
+# base-branch is passed as an input, not read from here.
+version: 1
+base-branch: main
+release-workflow: .github/workflows/self-test-release-fixture.yml
+release-please-config: fixtures/release/config.json
+release-please-manifest: fixtures/release/manifest.json
+release-pr:
+  head-ref: "ciwf-selftest/rp-*"
+components:
+  - name: selftest
+    path: fixtures/release/pkg
+    require-rc: true
+    latest: false
+    assets: fixtures/release/assets.txt
+    families:
+      - {kind: stable, prefix: "ciwf-selftest-"}
+      - {kind: rc, prefix: "ciwf-selftest-", cut: true}
+    gates:
+      required:
+        - {id: staged, name: "fixture / gate staged", evidence: true}
