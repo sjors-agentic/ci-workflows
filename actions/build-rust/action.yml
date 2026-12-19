@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/build-rust: one target: build, package, checksum (README.md beside this file, design §6.5).
+# The build logic is scripts/ciwf/build.py; it writes BUILD-SHA256SUMS beside the artifacts.
+name: build-rust
+description: Build one Rust target, package it as an archive, and checksum it.
+
+inputs:
+  target:
+    description: Rust target triple, for example x86_64-unknown-linux-gnu.
+    required: true
+  tool:
+    description: "cargo, cross or dist. cross runs in Docker and fails on the pool. dist runs `dist build --artifacts=local --target <t>` and needs cargo-dist installed."
+    default: cargo
+  profile:
+    description: Cargo profile. release maps to --release.
+    default: release
+  packages:
+    description: --workspace, or a space list of package names (-p flags).
+    default: --workspace
+  bins:
+    description: "Space list of bin targets. Empty builds every bin target of the selected packages."
+    default: ""
+  features:
+    description: Cargo features, space or comma separated.
+    default: ""
+  archive:
+    description: "auto: tar.gz on Unix targets, zip on Windows targets. Or tar.gz, zip, none (the bare binaries)."
+    default: auto
+  include:
+    description: Comma list of files added to the archive when they exist.
+    default: LICENSE,README.md
+  name:
+    description: Archive name stem. Empty uses the first bin.
+    default: ""
+  version:
+    description: Version in the archive name. Empty reads it from cargo metadata.
+    default: ""
+  wheel:
+    description: "off, maturin-bin or maturin-abi3: also build a wheel with maturin 1.13.1 through uvx."
+    default: "off"
+  zig:
+    description: Add --zig to maturin on Linux, in place of a manylinux container.
+    default: "false"
+  out-dir:
+    description: Output directory, relative to the repository root.
+    default: dist
+
+outputs:
+  artifacts:
+    description: JSON list of the artifact paths, relative to the repository root.
+    value: ${{ steps.build.outputs.artifacts }}
+  dist-dir:
+    description: The output directory, relative to the repository root. It holds BUILD-SHA256SUMS.
+    value: ${{ steps.build.outputs.dist-dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: build-rust / build
+      id: build
+      shell: bash
+      env:
+        CIWF_ACTION: ${{ github.action_path }}
+        CIWF_TARGET: ${{ inputs.target }}
+        CIWF_TOOL: ${{ inputs.tool }}
+        CIWF_PROFILE: ${{ inputs.profile }}
+        CIWF_PACKAGES: ${{ inputs.packages }}
+        CIWF_BINS: ${{ inputs.bins }}
+        CIWF_FEATURES: ${{ inputs.features }}
+        CIWF_ARCHIVE: ${{ inputs.archive }}
+        CIWF_INCLUDE: ${{ inputs.include }}
+        CIWF_NAME: ${{ inputs.name }}
+        CIWF_VERSION: ${{ inputs.version }}
+        CIWF_WHEEL: ${{ inputs.wheel }}
+        CIWF_ZIG: ${{ inputs.zig }}
+        CIWF_OUT_DIR: ${{ inputs.out-dir }}
+        CIWF_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        CIWF_RUNNER_OS: ${{ runner.os }}
+      run: |
+        set -euo pipefail
+        # ciwf needs Python 3.11+: the runner's, else uv's.
+        py=""
+        for c in python3 python; do
+          if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+        done
+        if [ -z "$py" ] && command -v uv >/dev/null; then py=$(uv python find '>=3.11' 2>/dev/null || true); fi
+        if [ -z "$py" ]; then echo "::error::build-rust needs Python 3.11+ or uv on the runner; run setup-ci first"; exit 1; fi
+        # pwd -W gives a Windows path in Git Bash, which Windows Python needs in PYTHONPATH.
+        lib=$(cd "$CIWF_ACTION/../../scripts" && { pwd -W 2>/dev/null || pwd; })
+        PYTHONPATH="$lib" "$py" -P -m ciwf.build rust

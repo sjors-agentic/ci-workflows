@@ -1,0 +1,11 @@
+[build-system]
+requires = ["maturin>=1.13,<2"]
+build-backend = "maturin"
+
+[project]
+name = "hello-bin"
+dynamic = ["version"]
+description = "Fixture: a Rust binary shipped as a wheel"
+
+[tool.maturin]
+bindings = "bin"
