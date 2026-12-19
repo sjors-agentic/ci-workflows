@@ -198,17 +198,14 @@ jobs:
           gate: staged
           smoke-command: tar -tzf "$CIWF_STAGED_DIR/ciwf-selftest-$CIWF_VERSION.tar.gz" | grep -qx pkg/version.txt
 
-  # The heavy tier of a release candidate (docs/test-tiers.md). The families file names this job in
-  # heavy.job, so certification requires it; a real caller runs its heavy.yml here. Stable tags skip it.
+  # The heavy tier of a release candidate (docs/test-tiers.md), a nested call as in an adopter's
+  # release.yml. GitHub names its gate job `heavy / heavy-gate`, the families file's heavy.job, so
+  # certification requires it. Stable tags skip it.
   heavy:
-    name: heavy / heavy-gate
     needs: provenance
     if: ${{ needs.provenance.outputs.prerelease == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    uses: ./.github/workflows/self-test-release-heavy.yml # zizmor: ignore[self-repository]
     permissions: {}
-    steps:
-      - run: echo "the fixture's heavy tier passes"
 
   publish:
     name: fixture / publish

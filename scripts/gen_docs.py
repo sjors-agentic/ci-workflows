@@ -72,6 +72,8 @@ def render(call: dict, composite: bool = False) -> str:
 def reusable() -> dict[str, dict]:
     out = {}
     for wf in sorted(WORKFLOWS.glob("*.yml")):
+        if wf.stem.startswith("self-test-"):
+            continue  # self-test helpers are not part of the catalog
         data = yaml.safe_load(wf.read_text(encoding="utf-8"))
         on = data.get("on", data.get(True)) or {}
         if isinstance(on, dict) and "workflow_call" in on:
