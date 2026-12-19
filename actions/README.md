@@ -14,6 +14,10 @@ actions/
 | `setup-ci` | tools through mise, the project install, and caches that only trusted runs save | [README](setup-ci/README.md) |
 | `contracts` | the contract gates per kind: TypeSpec, JSON Schema, OpenAPI, protobuf, JSON-RPC and CEL | [README](contracts/README.md) |
 | `validate-config` | yamllint, schema validation of YAML, JSON and TOML config, and the `CARGO_TARGET_DIR` rule | [README](validate-config/README.md) |
+| `test` | one test runner on one shard, failed tests in the summary, JUnit and coverage artifacts | [README](test/README.md) |
+| `e2e-web` | Playwright against a served web app | [README](e2e-web/README.md) |
+| `e2e-cli` | golden and scripted tests of a built CLI, installed in isolation | [README](e2e-cli/README.md) |
+| `e2e-desktop` | Tauri WebDriver tests through nextest, under xvfb on Linux | [README](e2e-desktop/README.md) |
 
 A caller pins one the same way as a workflow:
 

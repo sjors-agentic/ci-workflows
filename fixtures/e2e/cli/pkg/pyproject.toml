@@ -1,0 +1,12 @@
+[project]
+name = "ciwf-hello"
+version = "0.1.0"
+description = "Self-test fixture for actions/e2e-cli."
+requires-python = ">=3.11"
+
+[project.scripts]
+ciwf-hello = "ciwf_hello:main"
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
