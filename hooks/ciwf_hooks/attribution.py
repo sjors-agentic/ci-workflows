@@ -39,11 +39,12 @@ _AGENT_NAME = r"""(?:
   | codeium | cline | roo[ ]+code | jules | goose | tabnine | cody
   | ai | an?[ ]+ai | ai[ ]+(?:agent|assistant) | llm | language[ ]+model
 )(?:[ ]+(?:code|cli|agent|assistant|ai|opus|sonnet|haiku|pro|flash|mini|[0-9][\w.-]*))*"""
-# Agent mailboxes and bot logins. A generic `[bot]` (dependabot, renovate) is not an agent.
+# Complete agent mailboxes and bot logins. A vendor domain alone is not an agent (its staff sign
+# off from it), and a generic `[bot]` (dependabot, renovate) is not an agent either.
 _AGENT_ADDRESS = (
-    r"noreply@anthropic\.com|noreply@openai\.com|cursoragent@cursor\.com|@cognition(?:-labs)?\.|@aider\.chat|@all-hands\.dev"
-    r"|@codeium\.com|(?:\d+\+)?(?:copilot|claude|cursor(?:-agent)?|devin-ai-integration|copilot-swe-agent"
-    r"|chatgpt-codex-connector|openhands-agent|kiro-agent)(?:\[bot\])?@users\.noreply\.github\.com"
+    r"(?:noreply@anthropic\.com|noreply@openai\.com|cursoragent@cursor\.com|noreply@aider\.chat"
+    r"|openhands@all-hands\.dev|(?:\d+\+)?(?:copilot|claude|cursor(?:-agent)?|devin-ai-integration|copilot-swe-agent"
+    r"|chatgpt-codex-connector|openhands-agent|kiro-agent)(?:\[bot\])?@users\.noreply\.github\.com)"
 )
 
 PATTERNS: list[tuple[str, str]] = [
@@ -52,15 +53,15 @@ PATTERNS: list[tuple[str, str]] = [
         "a trailer naming an AI agent",
     ),
     (
-        rf"^[\x20\t]*{TRAILER_KEYS}[\x20\t]*:[^\n]*<[^>\n]*(?:{_AGENT_ADDRESS})[^>\n]*>",
+        rf"^[\x20\t]*{TRAILER_KEYS}[\x20\t]*:[^\n]*<{_AGENT_ADDRESS}>",
         "a trailer pointing at an AI agent address",
     ),
     (rf"{_LEAD}{_GENERATED}", "a generated-with signature line"),
     (rf"{_GENERATED}[\x20\t\.\!\"'\)]*$", "a generated-with phrase closing a line"),
     (
         (
-            r"claude\.com/claude-code|claude\.ai/code|cursor\.(?:com|sh)/|github\.com/features/copilot|devin\.ai|"
-            r"aider\.chat|codeium\.com"
+            r"https?://(?:www\.)?(?:claude\.com/claude-code|claude\.ai/code|cursor\.(?:com|sh)/|github\.com/features/copilot"
+            r"|devin\.ai|aider\.chat|codeium\.com)"
         ),
         "an AI agent signature URL",
     ),

@@ -113,7 +113,9 @@ def cargo_lints(root: Path, path: Path) -> tuple[dict, str]:
         if ws is None:
             raise mf.ManifestError(f"{rel}: lints.workspace = true, but no workspace root in the repository")
         return load_config(ws).get("workspace", {}).get("lints", {}), f"{ws.relative_to(root).as_posix()} [workspace.lints]"
-    if "lints" in cargo:
+    # A package gets only its own [lints]: Cargo applies [workspace.lints] to it only through
+    # `lints.workspace = true`. A virtual workspace (no [package]) is checked at [workspace.lints].
+    if "package" in cargo:
         return lints, f"{rel} [lints]"
     return cargo.get("workspace", {}).get("lints", {}), f"{rel} [workspace.lints]"
 
@@ -149,8 +151,19 @@ def check_keys(rel: str, repo, baseline, prefix: str = "") -> list[str]:
                 errors += check_keys(rel, repo[key], want, name)
         return errors
     if isinstance(baseline, list) and isinstance(repo, list):
-        return [f"{rel}: {prefix} lacks {item!r}" for item in baseline if item not in repo]
-    return [] if repo == baseline else [f"{rel}: {prefix} is {repo!r}, the shared value is {baseline!r}"]
+        return [f"{rel}: {prefix} lacks {item!r}" for item in baseline if not any(_same(x, item) for x in repo)]
+    return [] if _same(repo, baseline) else [f"{rel}: {prefix} is {repo!r}, the shared value is {baseline!r}"]
+
+
+def _same(a, b) -> bool:
+    """Equal in value and type: `1` is not `true`, and `1` is not `1.0`."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b, strict=True))
+    return a == b
 
 
 def _check_entry(root: Path, presets: Path, entry: mf.Entry, version: str) -> list[str]:

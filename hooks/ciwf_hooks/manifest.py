@@ -56,8 +56,10 @@ class Manifest:
 
 def load(root: Path) -> Manifest | None:
     path = root / PATH
-    if not path.is_file():
+    if not path.is_file() and not path.is_symlink():
         return None
+    if not is_contained(root, PATH.as_posix()):
+        raise ManifestError(f"{PATH} resolves outside the repository")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
@@ -95,6 +97,16 @@ def is_contained(root: Path, rel: str) -> bool:
     return (base / pure).resolve().is_relative_to(base)
 
 
+def _node(node: yaml.Node):
+    """A composed YAML node as plain data. A scalar becomes [resolved tag, source text], so both
+    its type (`false` against `"false"`) and its spelling (`on` against `yes`) count."""
+    if isinstance(node, yaml.MappingNode):
+        return {str(k.value) if isinstance(k, yaml.ScalarNode) else json.dumps(_node(k)): _node(v) for k, v in node.value}
+    if isinstance(node, yaml.SequenceNode):
+        return [_node(v) for v in node.value]
+    return [node.tag, node.value]
+
+
 def _strip_with(doc):
     """The workflow with its parameters emptied: `jobs.<id>.with` and `jobs.<id>.steps[*].with`.
 
@@ -116,16 +128,14 @@ def _strip_with(doc):
 def shape(path: Path) -> str:
     """sha256 of the workflow's job logic: its parsed YAML without the `with:` parameters.
 
-    The YAML is read with BaseLoader, so every scalar keeps its spelling (`on`, `yes` and `true`
-    differ). Comments, key order and layout do not count.
+    Every scalar keeps its resolved type and its spelling (`_node`). Comments, key order and
+    layout do not count.
     """
-    loader = yaml.BaseLoader(path.read_text(encoding="utf-8"))  # builds only str, list and dict
     try:
-        doc = loader.get_single_data()
+        root = yaml.compose(path.read_text(encoding="utf-8"), Loader=yaml.SafeLoader)
     except yaml.YAMLError as exc:
         raise ManifestError(f"{path} is not valid YAML: {exc}") from exc
-    finally:
-        loader.dispose()
+    doc = _node(root) if root is not None else None
     canonical = json.dumps(_strip_with(doc), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -134,6 +144,8 @@ def build(root: Path, version: str, specs: list[tuple[str, str, str]]) -> dict:
     """A manifest for the files as they are now. specs: (mode, path, preset-or-empty)."""
     files = []
     for mode, rel, preset in specs:
+        if not is_contained(root, rel):
+            raise ManifestError(f"{rel!r} is not a path inside the repository")
         entry: dict[str, str] = {"path": rel, "mode": mode}
         if mode == "synced":
             entry["sha256"] = sha256(root / rel)

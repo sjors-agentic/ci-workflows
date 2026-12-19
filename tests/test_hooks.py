@@ -78,6 +78,10 @@ def test_attribution_flags_an_agent_author(message):
         "feat: y\n\nSigned-off-by: Claude Martin <claude@example.org>\n",
         "chore: y\n\nCo-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>\n",
         "feat: y\n\nCo-authored-by: Jane Doe <jane@openai.com>\n",
+        "feat: y\n\nSigned-off-by: Jane Doe <jane@codeium.com>\n",
+        "feat: y\n\nSigned-off-by: Jane Doe <jane@cognition.ai>\n",
+        "feat: y\n\nSigned-off-by: Jane Doe <jane@anthropic.com>\n",
+        "feat: y\n\nSigned-off-by: Jane Doe <jane@cursor.com>\n",
         "feat: z\n# Co-authored-by: Claude (a git comment line, dropped by git)\n",
         "feat: z\n\nbody\n# ------------------------ >8 ------------------------\nCo-authored-by: Claude\n",
     ],
@@ -135,6 +139,13 @@ def test_shape_keeps_a_job_named_with_and_scalar_spelling(tmp_path):
     assert mf.shape(write(tmp_path, "c.yml", push.format("on"))) != mf.shape(write(tmp_path, "d.yml", push.format("yes")))
 
 
+def test_shape_keeps_scalar_types(tmp_path):
+    matrix = "jobs:\n  a:\n    strategy: {{matrix: {{enabled: [{}]}}}}\n    steps:\n      - if: matrix.enabled\n"
+    assert mf.shape(write(tmp_path, "a.yml", matrix.format("false"))) != mf.shape(
+        write(tmp_path, "b.yml", matrix.format('"false"'))
+    )
+
+
 def test_shape_ignores_step_inputs_only(tmp_path):
     step = "jobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: o/a@1\n        with: {{v: {}}}\n"
     assert mf.shape(write(tmp_path, "a.yml", step.format(1))) == mf.shape(write(tmp_path, "b.yml", step.format(2)))
@@ -184,6 +195,18 @@ def test_drift_verified_lint_levels(tmp_path):
     assert drift.check(tmp_path) == ["Cargo.toml [workspace.lints].clippy.pedantic has priority 0, above the baseline -1"]
 
 
+def test_drift_verified_root_package_needs_its_own_lints(tmp_path):
+    baseline = (drift.presets_dir() / "rust" / "lints.toml").read_text(encoding="utf-8")
+    body = baseline.replace("[rust]", "[workspace.lints.rust]").replace("[clippy]", "[workspace.lints.clippy]")
+    package = '[package]\nname = "root"\n\n[workspace]\nmembers = []\n\n'
+    write(tmp_path, "Cargo.toml", package + body)
+    write_manifest(tmp_path, [{"path": "Cargo.toml", "mode": "verified", "preset": "rust/lints.toml"}])
+    assert len(drift.check(tmp_path)) == 11
+    assert drift.check(tmp_path)[0] == "Cargo.toml [lints].rust lacks unsafe_code (baseline forbid)"
+    write(tmp_path, "Cargo.toml", package + body + "\n[lints]\nworkspace = true\n")
+    assert drift.check(tmp_path) == []
+
+
 @pytest.mark.parametrize("member", ["crates/a/Cargo.toml", "nested/b/Cargo.toml"])
 def test_drift_verified_member_inherits_workspace_lints(tmp_path, member):
     baseline = (drift.presets_dir() / "rust" / "lints.toml").read_text(encoding="utf-8")
@@ -225,6 +248,36 @@ def test_manifest_rejects_paths_outside_the_repository(tmp_path, path):
     write_manifest(tmp_path / "repo", [{"path": path, "mode": "local"}])
     with pytest.raises(mf.ManifestError, match="not a path inside the repository"):
         mf.load(tmp_path / "repo")
+
+
+def test_drift_verified_values_keep_their_type(tmp_path):
+    preset = (drift.presets_dir() / "rust" / "clippy.toml").read_text(encoding="utf-8")
+    write(tmp_path, "clippy.toml", preset.replace("allow-panic-in-tests = true", "allow-panic-in-tests = 1"))
+    write_manifest(tmp_path, [{"path": "clippy.toml", "mode": "verified", "preset": "rust/clippy.toml"}])
+    assert drift.check(tmp_path) == ["clippy.toml: allow-panic-in-tests is 1, the shared value is True"]
+
+
+def test_manifest_file_behind_a_symlink_is_refused(tmp_path, monkeypatch):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    repo = tmp_path / "repo"
+    (repo / ".config").mkdir(parents=True)
+    (repo / ".config" / "ciwf").symlink_to(outside)
+    write(outside, "MANIFEST.json", json.dumps({"ciwf": "v2.0.0", "files": []}))
+    with pytest.raises(mf.ManifestError, match="resolves outside the repository"):
+        mf.load(repo)
+    monkeypatch.chdir(repo)
+    write(repo, ".editorconfig", "root = true\n")
+    assert cli(["manifest", "--version", "v2.0.0", "--synced", ".editorconfig"]) == 1
+    assert json.loads((outside / "MANIFEST.json").read_text(encoding="utf-8"))["files"] == []
+
+
+def test_manifest_writer_refuses_inputs_outside_the_repository(tmp_path, monkeypatch):
+    (tmp_path / "repo").mkdir()
+    write(tmp_path, "secret.txt", "x")
+    monkeypatch.chdir(tmp_path / "repo")
+    assert cli(["manifest", "--version", "v2.0.0", "--synced", "../secret.txt"]) == 1
+    assert not (tmp_path / "repo" / mf.PATH).exists()
 
 
 def test_drift_rejects_a_preset_outside_the_presets(tmp_path):

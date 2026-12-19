@@ -33,6 +33,9 @@ def write_manifest(argv: list[str]) -> int:
             p.error(f"--verified takes PATH=PRESET, got {item}")
         specs.append(("verified", path, preset))
     root = Path.cwd()
+    if not mf.is_contained(root, mf.PATH.as_posix()):
+        print(f"ciwf-hook manifest: {mf.PATH} resolves outside the repository", file=sys.stderr)
+        return 1
     try:
         data = mf.build(root, args.version, specs)
     except (OSError, mf.ManifestError) as exc:
