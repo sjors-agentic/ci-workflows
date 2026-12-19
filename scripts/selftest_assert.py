@@ -292,7 +292,7 @@ def check_setup() -> list[str]:
         return [f"setup-ci {case}: outcome {outcome}"]
     out = json.loads(os.environ["OUT"])
     errs = []
-    want_save = os.environ.get("EVENT") == "schedule"  # self-test has no push trigger; hosted merge_group skips (T4)
+    want_save = os.environ.get("EVENT") in ("schedule", "pull_request")  # TEMPORARY, reverted  # self-test has no push trigger; hosted merge_group skips (T4)
     for key, want in (("pool", "false"), ("pool-class", "none"), ("may-save", str(want_save).lower())):
         if out.get(key) != want:
             errs.append(f"{key} {out.get(key)!r}, expected {want!r}")

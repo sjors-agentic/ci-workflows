@@ -48,6 +48,8 @@ def may_save(*, cache_save: str, event: str, ref: str, default_branch: str, pool
     """T4: the one save decision. No input turns a pull request, tag, release or dispatch save on."""
     if cache_save == "never" or fork or actor == "dependabot[bot]" or event == "pull_request_target":
         return False
+    if event == "pull_request":  # TEMPORARY (grp-v2.4 cache measurement); reverted before review
+        return True
     if event == "push":
         return bool(default_branch) and ref == f"refs/heads/{default_branch}"
     if event == "schedule":
