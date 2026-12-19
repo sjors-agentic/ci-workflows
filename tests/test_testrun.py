@@ -101,6 +101,18 @@ def test_read_junit(tmp_path: Path):
     assert res.failed_names == ["a.bad", "err"]
 
 
+def test_codecov_refuses_any_self_hosted_runner(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("CIWF_RUNNER", "pytest")
+    monkeypatch.setenv("CIWF_COVERAGE", "lcov")
+    monkeypatch.setenv("CIWF_COVERAGE_UPLOAD", "codecov")
+    monkeypatch.setenv("CIWF_RUNNER_ENVIRONMENT", "self-hosted")
+    monkeypatch.setenv("CIWF_POOL_CACHE", str(tmp_path / "absent"))
+    with pytest.raises(CiwfError, match="needs a hosted runner"):
+        testrun.read_inputs()
+    monkeypatch.setenv("CIWF_RUNNER_ENVIRONMENT", "github-hosted")
+    assert testrun.read_inputs().coverage_upload == "codecov"
+
+
 def test_codecov_refuses_the_pool(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("CIWF_RUNNER", "pytest")
     monkeypatch.setenv("CIWF_COVERAGE", "lcov")

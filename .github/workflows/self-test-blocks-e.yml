@@ -311,7 +311,15 @@ jobs:
     with:
       type: web
       setup: '{"tools": "node@24.24.0", "install-dirs": ["fixtures/e2e/web"], "playwright": "chromium"}'
-      config: '{"serve": "python3 -m http.server 8765 --bind 127.0.0.1 --directory site", "url": "http://127.0.0.1:8765/", "config": "playwright.config.js", "working-directory": "fixtures/e2e/web", "name": "e-web"}'
+      config: '{"serve": "python3 -m http.server 8765 --bind 127.0.0.1 --directory site", "url": "http://127.0.0.1:8765/", "config": "playwright.config.js", "working-directory": "fixtures/e2e/web", "name": "e-web", "project": "chromium"}'
+  e-web-firefox:
+    uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      type: web
+      setup: '{"tools": "node@24.24.0", "install-dirs": ["fixtures/e2e/web"], "playwright": "chromium"}'
+      config: '{"serve": "python3 -m http.server 8765 --bind 127.0.0.1 --directory site", "url": "http://127.0.0.1:8765/", "config": "playwright.config.js", "working-directory": "fixtures/e2e/web", "name": "e-web-firefox", "project": "firefox", "browsers": "firefox"}'
   e-web-bad:
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     permissions:
@@ -319,7 +327,7 @@ jobs:
     with:
       type: web
       setup: '{"tools": "node@24.24.0", "install-dirs": ["fixtures/e2e/web"], "playwright": "chromium"}'
-      config: '{"serve": "python3 -m http.server 8765 --bind 127.0.0.1 --directory site-bad", "url": "http://127.0.0.1:8765/", "config": "playwright.config.js", "working-directory": "fixtures/e2e/web", "name": "e-web-bad"}'
+      config: '{"serve": "python3 -m http.server 8765 --bind 127.0.0.1 --directory site-bad", "url": "http://127.0.0.1:8765/", "config": "playwright.config.js", "working-directory": "fixtures/e2e/web", "name": "e-web-bad", "project": "chromium"}'
       dry-run: true
 
   e-desktop-macos:
@@ -376,7 +384,7 @@ jobs:
 
   # --- assertions and the gate.
   assert-blocks-e:
-    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-bad, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events]
+    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

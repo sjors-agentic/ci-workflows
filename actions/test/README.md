@@ -26,7 +26,8 @@ steps of its own. `test.yml` wraps both actions in an `os` by shard matrix
 own.
 
 The job needs `permissions: contents: read`. `coverage-upload: codecov` also needs
-`id-token: write`, and it fails on the pool, because OIDC is a write grant.
+`id-token: write`. It fails on any runner that is not GitHub-hosted, because OIDC is a write
+grant.
 
 ## Runners
 

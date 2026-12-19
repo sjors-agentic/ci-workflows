@@ -46,6 +46,9 @@ jobs:
   sees the call's result. One failed or cancelled leg makes it `failure` or `cancelled`. A skipped
   call that the plan selected fails the gate with `selected, result skipped`.
 
+`dry-run` is for the self-test. A failing test step then leaves the leg green, and `failed`
+still reports it. It needs one leg: `shards: 1` and one `os`.
+
 A job that needs steps of its own (a selection script, an xvfb group, a ratchet) calls setup-ci
 and actions/test from its own steps instead, because a reusable workflow cannot take steps.
 

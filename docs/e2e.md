@@ -27,7 +27,11 @@ jobs:
 | `service` | not built | hosted (Docker) | the design specifies `e2e-service`; the type fails with a notice until a repository needs it |
 
 - `shards` above 1 is accepted for `web` only.
-- `runs-on` routes the `ubuntu-latest` legs. Keep it hosted for `web` and `desktop`.
+- `runs-on` routes the `ubuntu-latest` legs of type `cli` only. `web` and `desktop` legs always
+  run on the hosted image they name.
+- For `desktop`, `config.app-artifact` names a second artifact, downloaded to
+  `$RUNNER_TEMP/ciwf-app`. `app-path` resolves inside it, and `archive` inside `build-artifact`.
+- `dry-run` (self-test only) needs one leg: `shards: 1` and one `os`.
 - The `failed` output is `true` unless every leg succeeded.
 
 ## Self-test
@@ -56,7 +60,7 @@ A real Tauri desktop run is not exercised.
 | `setup` | string | `{}` | JSON object of actions/setup-ci inputs. |
 | `os` | string | `["ubuntu-latest"]` | JSON list of runner images. ubuntu-latest legs use runs-on instead. |
 | `shards` | number | `1` | Number of shards, 1 to 16 (web only; Playwright --shard). |
-| `runs-on` | string | `"ubuntu-latest"` | JSON runs-on for the Linux legs. Keep it hosted for web and desktop. |
+| `runs-on` | string | `"ubuntu-latest"` | JSON runs-on for the ubuntu-latest legs of type cli. web and desktop always run on the hosted image. |
 | `timeout-minutes` | number | `30` | Job timeout. |
 | `dry-run` | boolean | `false` | Self-test only. A failing type check or e2e step does not fail the leg; the failed output still reports it. |
 

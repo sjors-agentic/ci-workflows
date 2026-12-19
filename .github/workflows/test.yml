@@ -145,8 +145,13 @@ jobs:
           SETUP: ${{ inputs.setup }}
           RUNNER: ${{ inputs.runner }}
           COVERAGE: ${{ inputs.coverage }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          SHARDS: ${{ inputs.shards }}
+          OS: ${{ inputs.os }}
         run: |
           set -euo pipefail
+          # A matrix job keeps one leg's outputs, so dry-run reports a failure only with one leg.
+          if [ "$DRY_RUN" = true ] && { [ "$SHARDS" != 1 ] || [ "$(jq length <<<"$OS")" != 1 ]; }; then echo "::error::dry-run needs one leg: shards 1 and one os"; exit 1; fi
           # The setup JSON must be an object; its cargo-tools gain what the runner needs.
           jq -e 'type == "object"' <<<"$SETUP" >/dev/null || { echo "::error::setup must be a JSON object, not $SETUP"; exit 1; }
           tools=$(jq -r '."cargo-tools" // ""' <<<"$SETUP")

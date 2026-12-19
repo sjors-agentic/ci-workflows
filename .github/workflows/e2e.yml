@@ -39,7 +39,7 @@ on:
         type: number
         default: 1
       runs-on:
-        description: JSON runs-on for the Linux legs. Keep it hosted for web and desktop.
+        description: JSON runs-on for the ubuntu-latest legs of type cli. web and desktop always run on the hosted image.
         type: string
         default: '"ubuntu-latest"'
       timeout-minutes:
@@ -60,7 +60,8 @@ permissions: {}
 jobs:
   e2e:
     name: e2e ${{ inputs.type }} ${{ matrix.os }} ${{ matrix.shard }}/${{ inputs.shards }}
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && fromJSON(inputs.runs-on) || matrix.os }}
+    # web and desktop need apt (Playwright --with-deps, webkit2gtk, xvfb), so only cli takes the route.
+    runs-on: ${{ (matrix.os == 'ubuntu-latest' && inputs.type == 'cli') && fromJSON(inputs.runs-on) || matrix.os }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
@@ -84,6 +85,8 @@ jobs:
           CONFIG: ${{ inputs.config }}
           SETUP: ${{ inputs.setup }}
           SHARDS: ${{ inputs.shards }}
+          OS: ${{ inputs.os }}
+          DRY_RUN: ${{ inputs.dry-run }}
         run: |
           set -euo pipefail
           case "$TYPE" in
@@ -93,6 +96,8 @@ jobs:
           esac
           for j in "$CONFIG" "$SETUP"; do jq -e 'type == "object"' <<<"$j" >/dev/null || { echo "::error::config and setup must be JSON objects"; exit 1; }; done
           if [ "$TYPE" != web ] && [ "$SHARDS" != 1 ]; then echo "::error::shards is for type web (Playwright --shard)"; exit 1; fi
+          # A matrix job keeps one leg's outputs, so dry-run reports a failure only with one leg.
+          if [ "$DRY_RUN" = true ] && { [ "$SHARDS" != 1 ] || [ "$(jq length <<<"$OS")" != 1 ]; }; then echo "::error::dry-run needs one leg: shards 1 and one os"; exit 1; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ steps.type.outcome == 'success' }}
         with:
@@ -127,7 +132,7 @@ jobs:
           cache-key: ${{ fromJSON(inputs.setup)['cache-key'] || '' }}
           cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}
           system-packages: ${{ fromJSON(inputs.setup)['system-packages'] || '' }}
-          playwright: ${{ fromJSON(inputs.setup).playwright || (inputs.type == 'web' && 'chromium' || '') }}
+          playwright: ${{ fromJSON(inputs.setup).playwright || (inputs.type == 'web' && (fromJSON(inputs.config).browsers || 'chromium') || '') }}
 
       - name: Download the build artifact
         if: ${{ steps.type.outcome == 'success' && inputs.build-artifact != '' }}
@@ -135,6 +140,12 @@ jobs:
         with:
           name: ${{ inputs.build-artifact }}
           path: ${{ runner.temp }}/ciwf-artifact
+      - name: Download the app artifact
+        if: ${{ steps.type.outcome == 'success' && inputs.type == 'desktop' && fromJSON(inputs.config)['app-artifact'] }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ fromJSON(inputs.config)['app-artifact'] }}
+          path: ${{ runner.temp }}/ciwf-app
 
       - name: e2e-web
         id: web
@@ -205,8 +216,8 @@ jobs:
           driver-version: ${{ fromJSON(inputs.config)['driver-version'] || '' }}
           features: ${{ fromJSON(inputs.config).features || 'e2e' }}
           archive: ${{ fromJSON(inputs.config).archive && (inputs.build-artifact != '' && format('{0}/ciwf-artifact/{1}', runner.temp, fromJSON(inputs.config).archive) || fromJSON(inputs.config).archive) || '' }}
-          app-artifact: ${{ inputs.build-artifact }}
-          app-path: ${{ fromJSON(inputs.config)['app-path'] && (inputs.build-artifact != '' && format('{0}/ciwf-artifact/{1}', runner.temp, fromJSON(inputs.config)['app-path']) || fromJSON(inputs.config)['app-path']) || '' }}
+          app-artifact: ${{ fromJSON(inputs.config)['app-artifact'] || '' }}
+          app-path: ${{ fromJSON(inputs.config)['app-path'] && (fromJSON(inputs.config)['app-artifact'] && format('{0}/ciwf-app/{1}', runner.temp, fromJSON(inputs.config)['app-path']) || (inputs.build-artifact != '' && format('{0}/ciwf-artifact/{1}', runner.temp, fromJSON(inputs.config)['app-path']) || fromJSON(inputs.config)['app-path'])) || '' }}
           app-env: ${{ fromJSON(inputs.config)['app-env'] || 'E2E_APP_BIN' }}
           nextest-profile: ${{ fromJSON(inputs.config)['nextest-profile'] || 'e2e' }}
           filter: ${{ fromJSON(inputs.config).filter && (startsWith(toJSON(fromJSON(inputs.config).filter), '{') && toJSON(fromJSON(inputs.config).filter) || fromJSON(inputs.config).filter) || '' }}
@@ -224,8 +235,8 @@ jobs:
           driver-version: ${{ fromJSON(inputs.config)['driver-version'] || '' }}
           features: ${{ fromJSON(inputs.config).features || 'e2e' }}
           archive: ${{ fromJSON(inputs.config).archive && (inputs.build-artifact != '' && format('{0}/ciwf-artifact/{1}', runner.temp, fromJSON(inputs.config).archive) || fromJSON(inputs.config).archive) || '' }}
-          app-artifact: ${{ inputs.build-artifact }}
-          app-path: ${{ fromJSON(inputs.config)['app-path'] && (inputs.build-artifact != '' && format('{0}/ciwf-artifact/{1}', runner.temp, fromJSON(inputs.config)['app-path']) || fromJSON(inputs.config)['app-path']) || '' }}
+          app-artifact: ${{ fromJSON(inputs.config)['app-artifact'] || '' }}
+          app-path: ${{ fromJSON(inputs.config)['app-path'] && (fromJSON(inputs.config)['app-artifact'] && format('{0}/ciwf-app/{1}', runner.temp, fromJSON(inputs.config)['app-path']) || (inputs.build-artifact != '' && format('{0}/ciwf-artifact/{1}', runner.temp, fromJSON(inputs.config)['app-path']) || fromJSON(inputs.config)['app-path'])) || '' }}
           app-env: ${{ fromJSON(inputs.config)['app-env'] || 'E2E_APP_BIN' }}
           nextest-profile: ${{ fromJSON(inputs.config)['nextest-profile'] || 'e2e' }}
           filter: ${{ fromJSON(inputs.config).filter && (startsWith(toJSON(fromJSON(inputs.config).filter), '{') && toJSON(fromJSON(inputs.config).filter) || fromJSON(inputs.config).filter) || '' }}

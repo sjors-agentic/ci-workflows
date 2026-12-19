@@ -133,9 +133,9 @@ runs:
         retention-days: 3
         if-no-files-found: error
 
-    # ciwf.testrun refuses codecov on the pool before running, so this runs on hosted runners only.
+    # ciwf.testrun refuses codecov on any runner that is not GitHub-hosted; the if checks it again.
     - name: test / Codecov
-      if: ${{ !cancelled() && steps.run.outputs.codecov == 'true' }}
+      if: ${{ !cancelled() && steps.run.outputs.codecov == 'true' && runner.environment == 'github-hosted' }}
       uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
       with:
         use_oidc: true

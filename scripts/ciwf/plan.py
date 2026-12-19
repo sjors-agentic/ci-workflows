@@ -235,7 +235,10 @@ def release_pr(ev: Event, bot_login: str) -> bool:
     if not (ev.pr.get("head") or {}).get("ref", "").startswith("release-please--"):
         return False
     author = (ev.pr.get("user") or {}).get("login", "")
-    return not bot_login or author == bot_login
+    if not bot_login:
+        gha.annotate("notice", "plan: release-please branch, but bot-login is empty; running the full lanes")
+        return False
+    return author == bot_login
 
 
 # --- capabilities and fallbacks (§17.1, §17.4) ------------------------------------------------------
@@ -268,12 +271,18 @@ def blacksmith_rule(*, owner_type: str, enabled: str, private: bool, public_ok: 
 
 
 def fallbacks(*, blacksmith: bool, run_number: int, override: str) -> dict[str, str]:
-    """class -> fallback label (not JSON). An override wins, but never a Blacksmith label the rule forbids."""
+    """class -> fallback label (not JSON). The fallback is always a hosted label: a selector may be
+    skipped (an untrusted run), so the fallback must never reach the pool. An override must be one
+    hosted label; a Blacksmith override follows the odd-run rule like the computed one, and
+    check_blacksmith_labels refuses it when the rule is false."""
+    if override and (override.startswith(("[", "{")) or "self-hosted" in override or "pool-x86" in override or "," in override):
+        raise CiwfError(f"fallback {override} is not one hosted runner label; the fallback must never reach the pool")
+    odd = blacksmith and run_number % 2 == 1
     out = {}
     for cls in ("light", "heavy"):
-        if override:
+        if override and (odd or not override.startswith("blacksmith-")):
             label = override
-        elif blacksmith and run_number % 2 == 1:
+        elif not override and odd:
             label = BLACKSMITH[cls]
         else:
             label = HOSTED
@@ -441,6 +450,11 @@ def routes(n: dict[str, int], caps: dict[str, int], min_idle: dict[str, int], is
             raise CiwfError(
                 f"min-idle {min_idle[cls]} exceeds the {cap} registered {cls} runners per org (presets/pool/capacity.yml)"
             )
+        if min_idle.get(cls) and min_idle[cls] < n[cls]:
+            # T7 rule V1: min-idle = n, so n jobs never route to fewer idle runners.
+            raise CiwfError(
+                f"min-idle {min_idle[cls]} is below the {n[cls]} {cls} jobs this run; it must be at least the job count"
+            )
         idle[cls] = want
         if n[cls] == 0:
             route[cls] = "hosted"
@@ -602,6 +616,9 @@ def main() -> int:
     if contracts_mode not in ("auto", "none"):
         raise CiwfError(f"contracts must be auto or none, not '{contracts_mode}'")
 
+    if ev.name == "pull_request_target":
+        # Its checkout is the base branch, not the PR, so a diff would plan the wrong commit.
+        raise CiwfError("plan.yml does not plan pull_request_target runs; call it from a pull_request workflow")
     base, head = resolve_base(ev, cwd, os.path.join(cwd, ".ciwf-base"))
     if inline:
         head_doc = to_json(inline, "the lanes input")
@@ -634,6 +651,9 @@ def main() -> int:
     release_files = json_list(gha.env("CIWF_RELEASE_PR_FILES"), "release-pr-files", DEFAULT_RELEASE_FILES)
     release_only = is_release and changed is not None and all(matches(p, release_files) for p in changed)
     release_lanes = json_list(gha.env("CIWF_RELEASE_PR_LANES"), "release-pr-lanes", ["lint"]) if release_only else None
+    unknown = [n for n in release_lanes or [] if n not in lanes]
+    if unknown:
+        raise CiwfError(f"release-pr-lanes: unknown lanes {', '.join(unknown)}")
     sel = select(lanes, force, event=ev.name, heavy=heavy, changed=changed, release_lanes=release_lanes)
 
     base_manifest = contract_manifest(base_doc, contracts_mode) if base_doc else {}
@@ -663,8 +683,9 @@ def main() -> int:
     bs = blacksmith_rule(
         owner_type=owner_type, enabled=enabled, private=private, public_ok=gha.env_bool("CIWF_BLACKSMITH_PUBLIC")
     )
-    fb = fallbacks(blacksmith=bs, run_number=ev.run_number, override=gha.env("CIWF_FALLBACK"))
-    check_blacksmith_labels(list(fb.values()), blacksmith=bs, owner_type=owner_type, enabled=enabled)
+    override = gha.env("CIWF_FALLBACK")
+    fb = fallbacks(blacksmith=bs, run_number=ev.run_number, override=override)
+    check_blacksmith_labels([*fb.values(), override], blacksmith=bs, owner_type=owner_type, enabled=enabled)
 
     lane_class = {name: lane.cls for name, lane in lanes.items()}
     reason = (

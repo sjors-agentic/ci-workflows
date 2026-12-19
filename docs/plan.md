@@ -73,7 +73,8 @@ runs, fork PRs, and runs whose actor or PR author is `dependabot[bot]`.
 | `push` | `before`, the same way; none for a new branch (`before` all zeros) or a forced push | the pushed commit |
 | `schedule`, `workflow_dispatch`, others | none | the checked-out commit |
 
-Without a base there is no diff, and every eligible lane runs.
+Without a base there is no diff, and every eligible lane runs. A `pull_request_target` run fails
+the plan: its checkout is the base branch, so a diff would describe the wrong commit.
 
 ## The lane file
 
@@ -113,8 +114,9 @@ For each lane, in this order:
 
 1. A lane with `events` that does not list this event is off.
 2. On a release-please PR that changed only `release-pr-files`, only `release-pr-lanes` (`lint`)
-   run. A release PR's branch starts with `release-please--`, and with `bot-login` set, its author
-   must be that login.
+   run. A release PR's branch starts with `release-please--`, and its author is `bot-login`.
+   With `bot-login` empty, no PR counts as a release PR. An unknown lane in `release-pr-lanes`
+   fails the plan.
 3. A lane in this event's `force` entry runs.
 4. A `heavy: true` lane runs only on `heavy-events` (`merge_group`, `schedule`,
    `workflow_dispatch`). Without a merge queue, `pull_request` takes the place of `merge_group`:
@@ -151,8 +153,12 @@ and `proto`. `contracts: none` turns detection off.
   organization owner, `blacksmith-enabled: true`, and a private repository (or
   `blacksmith-public`). Light gets `blacksmith-2vcpu-ubuntu-2404` and heavy gets
   `blacksmith-4vcpu-ubuntu-2404`. Otherwise the fallback is `ubuntu-latest`. An empty `blacksmith-enabled` counts as false, with a notice.
-- A `fallback` input with a `blacksmith-*` label while the rule is false fails the plan.
-- A `min-idle-light` or `min-idle-heavy` override above the cap fails the plan.
+- The fallback is one hosted label, because a skipped selector hands it to the job as is. A
+  `fallback` input with `self-hosted`, a pool label, a list or JSON fails the plan.
+- A `fallback` input with a `blacksmith-*` label fails the plan while the rule is false. While
+  the rule holds, it applies on odd run numbers only, like the computed label.
+- A `min-idle-light` or `min-idle-heavy` override above the cap, or below the class's job count,
+  fails the plan (T7: `min-idle` is at least the job count).
 
 ## Self-test
 

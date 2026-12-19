@@ -109,6 +109,7 @@ def read_inputs() -> Inputs:
         name=gha.env("CIWF_NAME"),
         pool=gha.env("CIWF_RUNNER_ENVIRONMENT") == "self-hosted" and os.path.isdir(gha.env("CIWF_POOL_CACHE", "/pool-cache")),
     )
+    self_hosted = gha.env("CIWF_RUNNER_ENVIRONMENT") != "github-hosted"
     if runner == "custom" and not inp.command:
         raise CiwfError("runner custom needs a command; {k} and {n} are replaced with the shard")
     if inp.doctests and runner != "nextest":
@@ -119,7 +120,7 @@ def read_inputs() -> Inputs:
         raise CiwfError("archive is a nextest archive (cargo nextest archive) and needs runner nextest")
     if inp.coverage_upload == "codecov" and inp.coverage == "off":
         raise CiwfError("coverage-upload codecov needs coverage lcov or cobertura")
-    if inp.coverage_upload == "codecov" and inp.pool:
+    if inp.coverage_upload == "codecov" and (inp.pool or self_hosted):
         raise CiwfError(
             "actions/test needs a hosted runner (Codecov OIDC is a write grant, id-token: write); route this job to "
             "ubuntu-latest, or upload coverage as an artifact and send it from a hosted job"

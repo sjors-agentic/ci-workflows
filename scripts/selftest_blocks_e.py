@@ -22,6 +22,7 @@ PASS = [
     "e-cli-wheel",
     "e-cli-archive",
     "e-web",
+    "e-web-firefox",
     "plan-live",
     "plan-consumer",
     "plan-events",
