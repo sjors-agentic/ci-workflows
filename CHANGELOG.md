@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/srobroek/ci-workflows/compare/v1.3.0...v1.4.0) (2026-12-19)
+
+
+### Features
+
+* test tiers, and the heavy tier blocks every release ([31c6702](https://github.com/srobroek/ci-workflows/commit/31c67026cc2eb5974f510c0b8b6e691670b48bc5))
+
 ## [1.3.0](https://github.com/srobroek/ci-workflows/compare/v1.2.0...v1.3.0) (2026-12-19)
 
 
