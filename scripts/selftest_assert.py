@@ -166,6 +166,8 @@ EXPECT: dict[str, dict[str, dict]] = {
         # Filled in by runner_expectations(): depends on the owner type and the run number.
         "runner-heavy-blacksmith": {},
         "runner-override": {"runs-on": '"ubuntu-24.04"', "self-hosted": "false", "fallback": "ubuntu-24.04"},
+        # Filled in by runner_expectations(): the reason names the trust check of this event.
+        "runner-trust": {},
     },
     "pr-title": {"pr-title-accepted": {"verdict": "pass"}, "pr-title-rejected": {"verdict": "fail"}},
     "docs": {"docs": {"published": ""}},
@@ -446,6 +448,10 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
     for key, want in exp.items():
         if key in ("fire", "clean", "off", "min_findings", "failed"):
             continue
+        if isinstance(want, str) and want.startswith("^"):
+            if not out.get(key, "").startswith(want[1:]):
+                errs.append(f"{key} {out.get(key)!r}, expected to start with {want[1:]!r}")
+            continue
         if out.get(key, "") != want:
             errs.append(f"{key} {out.get(key)!r}, expected {want!r}")
     return errs
@@ -457,6 +463,22 @@ def runner_expectations() -> None:
     odd = int(os.environ.get("RUN_NUMBER") or "0") % 2 == 1
     label = "blacksmith-4vcpu-ubuntu-2404" if org and odd else "ubuntu-latest"
     EXPECT["runner"]["runner-heavy-blacksmith"] = {"runs-on": json.dumps(label), "self-hosted": "false", "fallback": label}
+    event, repo = os.environ.get("EVENT", ""), os.environ.get("REPO", "")
+    if event.startswith("pull_request") and os.environ.get("HEAD_REPO") != repo:
+        reason = "a pull request from another repository never uses the pool: fallback (blacksmith disabled)"
+    elif event == "merge_group":
+        # The group's PR numbers vary; the prefix proves that the live queue read succeeded.
+        reason = (
+            "^no app-private-key secret: fallback (blacksmith disabled); every PR in the merge group is from this repository: #"
+        )
+    else:
+        reason = "no app-private-key secret: fallback (blacksmith disabled); trusted run"
+    EXPECT["runner"]["runner-trust"] = {
+        "runs-on": '"ubuntu-latest"',
+        "self-hosted": "false",
+        "fallback": "ubuntu-latest",
+        "reason": reason,
+    }
 
 
 def main() -> int:

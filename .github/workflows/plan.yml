@@ -8,9 +8,10 @@
 # Three jobs. `plan` (hosted, contents: read) reads the lane file at the head and the base, diffs
 # them, and outputs the lanes, the job count per pool class, the routes, the fallbacks and the
 # contracts plan. `select-light` and `select-heavy` (hosted, permissions: {}) each run the pinned
-# selector once, with min-idle equal to their class's job count; a selector whose answer is
-# already known (no jobs of the class, a class above its T7 cap, an untrusted run) is skipped and
-# its class gets plan's fallback. Routing is best-effort: any selector error also yields the
+# selector once, with min-idle 1: one idle runner sends the class to the pool. A selector whose
+# answer is already known (no jobs of the class, a class above its T7 cap, an untrusted run) is
+# skipped and its class gets plan's fallback. For a job that needs its own idle check, call
+# select-runner.yml once per job instead (docs/select-runner.md). Routing is best-effort: any selector error also yields the
 # fallback. Consumers decode the route with
 #   runs-on: ${{ fromJSON(needs.plan.outputs.runs-on-heavy || '"ubuntu-latest"') }}
 # and keep their own conditions behind `!cancelled() &&`. The required gate needs only `plan`.
@@ -68,11 +69,11 @@ on:
         type: string
         default: ""
       min-idle-light:
-        description: Validation only. A nonzero value must equal the light job count and stay within the T7 cap; the selector always gets the count.
+        description: The light selector's min-idle. 0 means 1; a nonzero value must stay within the T7 cap.
         type: number
         default: 0
       min-idle-heavy:
-        description: Validation only. A nonzero value must equal the heavy job count and stay within the T7 cap; the selector always gets the count.
+        description: The heavy selector's min-idle. 0 means 1; a nonzero value must stay within the T7 cap.
         type: number
         default: 0
     secrets:

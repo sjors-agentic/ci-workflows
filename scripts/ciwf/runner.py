@@ -1,22 +1,56 @@
-"""select-runner.yml: the pool labels for a job class, and the fallback when the pool cannot take the job.
+"""select-runner.yml: the pool labels for a job class, the fallback, and whether the run may use the pool.
 
 One call selects one class. `light` maps to the pool-x86 runners (2 CPU / 4 GB) and `heavy` to
 pool-x86-large (4 CPU / 6 GB). A non-empty `fallback` input wins. Otherwise the fallback is
 Blacksmith only when the caller enabled it, the repository belongs to an organization (Blacksmith
 works only for org-owned repositories) and the run number is odd, so hosted and Blacksmith minutes
 are spent about evenly; in every other case it is ubuntu-latest.
+
+The mode says what the workflow does next:
+
+- `fallback`: the run may not use the pool. Dependabot, `pull_request_target` and a pull request
+  event whose head is not this repository never do. A merge group may use the pool only when its
+  own PR and every PR queued ahead of it come from this repository; any error reading the queue
+  counts as a fork.
+- `force`: the caller's POOL_FORCE variable is 'true'. The output is the pool labels, with no API
+  call and no idle check.
+- `select`: ask the pinned selector for an idle runner.
 """
 
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Callable
+from typing import Any
 
 from ciwf import gha
 from ciwf.gha import CiwfError
+from ciwf.ghapi import API, Api
 
 CLASSES = {"light": "pool-x86", "heavy": "pool-x86-large"}
 BLACKSMITH = {"light": "blacksmith-2vcpu-ubuntu-2404", "heavy": "blacksmith-4vcpu-ubuntu-2404"}
 HOSTED = "ubuntu-latest"
+POOL_BASE = ["self-hosted", "linux", "x64"]
+
+QUEUE_QUERY = """
+query($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) {
+    mergeQueue(branch: $branch) {
+      entries(first: 100) {
+        pageInfo { hasNextPage }
+        nodes {
+          position
+          headCommit { oid }
+          pullRequest { number isCrossRepository }
+        }
+      }
+    }
+  }
+}
+"""
+QUEUE_REF = re.compile(r"gh-readonly-queue/(?P<base>.+)/pr-(?P<number>\d+)-[0-9a-f]{40}")
+SHA = re.compile(r"[0-9a-f]{40}")
 
 
 def check_class(cls: str) -> str:
@@ -25,8 +59,12 @@ def check_class(cls: str) -> str:
     return cls
 
 
+def pool_list(cls: str) -> list[str]:
+    return [*POOL_BASE, CLASSES[check_class(cls)]]
+
+
 def pool_labels(cls: str) -> str:
-    return f"self-hosted, linux, x64, {CLASSES[check_class(cls)]}"
+    return ", ".join(pool_list(cls))
 
 
 def fallback_label(*, cls: str, override: str, blacksmith: bool, owner_type: str, run_number: int) -> tuple[str, str]:
@@ -41,6 +79,72 @@ def fallback_label(*, cls: str, override: str, blacksmith: bool, owner_type: str
     if run_number % 2 == 0:
         return HOSTED, "even run number"
     return BLACKSMITH[cls], "odd run number"
+
+
+def untrusted(*, event: str, actor: str, head_repo: str, repository: str) -> str | None:
+    """Why this run may never use the pool, or None. Every pull_request* event needs a head in this
+    repository; a missing head (an empty payload or a deleted fork) counts as another repository."""
+    if actor == "dependabot[bot]":
+        return "a Dependabot run"
+    if event == "pull_request_target":
+        return "a pull_request_target run"
+    if event.startswith("pull_request") and (not head_repo or head_repo != repository):
+        return "a pull request from another repository"
+    return None
+
+
+def group_trust(entries: Any, *, number: int, head_sha: str) -> tuple[bool, str]:
+    """Whether the merge group of PR `number` at `head_sha` holds only PRs from this repository.
+
+    `entries` is the mergeQueue.entries object of QUEUE_QUERY. The group is this PR's entry and
+    every entry ahead of it. A second page, a missing or duplicate entry, an entry without a
+    position, or a cross-repository PR answers False."""
+    if not isinstance(entries, dict) or entries.get("pageInfo", {}).get("hasNextPage") is not False:
+        return False, "the merge queue has more entries than one page"
+    nodes = entries.get("nodes")
+    if not isinstance(nodes, list):
+        return False, "the merge queue answer has no entries"
+    mine = [n for n in nodes if n["pullRequest"]["number"] == number and n["headCommit"]["oid"] == head_sha]
+    if len(mine) != 1:
+        return False, f"found {len(mine)} queue entries for PR #{number} at {head_sha}"
+    if any(type(n["position"]) is not int for n in nodes):
+        return False, "a queue entry has no position"
+    group = [n for n in nodes if n["position"] <= mine[0]["position"]]
+    for node in group:
+        pull = node["pullRequest"]
+        if pull["isCrossRepository"] is not False:
+            return False, f"PR #{pull['number']} in the group is not from this repository"
+    numbers = ", ".join(f"#{n['pullRequest']['number']}" for n in group)
+    return True, f"every PR in the merge group is from this repository: {numbers}"
+
+
+def merge_group_trust(
+    graphql: Callable[[str, dict[str, Any]], Any], *, repository: str, base_ref: str, head_ref: str, head_sha: str
+) -> tuple[bool, str]:
+    """Read the queue and judge the group. Fails closed: any error answers False."""
+    base = base_ref.removeprefix("refs/heads/")
+    found = QUEUE_REF.fullmatch(head_ref.removeprefix("refs/heads/"))
+    if not found or found["base"] != base or not SHA.fullmatch(head_sha):
+        return False, f"unexpected merge queue ref '{head_ref}'"
+    owner, _, name = repository.partition("/")
+    try:
+        data = graphql(QUEUE_QUERY, {"owner": owner, "name": name, "branch": base})
+        entries = data["repository"]["mergeQueue"]["entries"]
+        return group_trust(entries, number=int(found["number"]), head_sha=head_sha)
+    except Exception as exc:  # noqa: BLE001 - fail closed: any surprise keeps the fallback
+        return False, f"the merge queue check failed ({type(exc).__name__})"
+
+
+def decide(*, untrusted_why: str | None, group: tuple[bool, str] | None, force: str) -> tuple[str, str]:
+    """(mode, why): fallback, force or select. Trust comes first, so POOL_FORCE never sends an
+    untrusted run or merge group to the pool."""
+    if untrusted_why:
+        return "fallback", f"{untrusted_why} never uses the pool"
+    if group is not None and not group[0]:
+        return "fallback", f"merge group: {group[1]}"
+    if force == "true":
+        return "force", "POOL_FORCE is 'true': the pool labels, with no idle check"
+    return "select", group[1] if group else "trusted run"
 
 
 def main() -> int:
@@ -59,8 +163,36 @@ def main() -> int:
         owner_type=gha.env("CIWF_OWNER_TYPE", ""),
         run_number=run_number,
     )
-    gha.write_outputs({"labels": pool_labels(cls), "fallback": label, "fallback-json": json.dumps(label), "fallback-reason": why})
-    print(f"class {cls}: pool '{pool_labels(cls)}', fallback {label} ({why})")
+    event = gha.env("CIWF_EVENT")
+    repository = gha.env("CIWF_REPOSITORY")
+    untrusted_why = untrusted(
+        event=event, actor=gha.env("CIWF_ACTOR"), head_repo=gha.env("CIWF_HEAD_REPO"), repository=repository
+    )
+    group = None
+    if event == "merge_group" and not untrusted_why:
+        api = Api(gha.env("GH_TOKEN"), repository, base=gha.env("GITHUB_API_URL") or API, tries=2, delay=5.0)
+        group = merge_group_trust(
+            api.graphql,
+            repository=repository,
+            base_ref=gha.env("CIWF_MG_BASE_REF"),
+            head_ref=gha.env("CIWF_MG_HEAD_REF"),
+            head_sha=gha.env("CIWF_MG_HEAD_SHA"),
+        )
+    mode, mode_why = decide(untrusted_why=untrusted_why, group=group, force=gha.env("CIWF_POOL_FORCE"))
+    gha.write_outputs(
+        {
+            "labels": pool_labels(cls),
+            "pool-json": json.dumps(pool_list(cls), separators=(",", ":")),
+            "fallback": label,
+            "fallback-json": json.dumps(label),
+            "fallback-reason": why,
+            "mode": mode,
+            "mode-reason": mode_why,
+        }
+    )
+    print(f"class {cls}: pool '{pool_labels(cls)}', fallback {label} ({why}); mode {mode}: {mode_why}")
+    if mode == "fallback":
+        gha.annotate("notice", f"select-runner: the fallback, because {mode_why}")
     return 0
 
 

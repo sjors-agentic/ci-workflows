@@ -1,0 +1,205 @@
+"""Self-test of select-runner.yml's trust and POOL_FORCE decision, end to end through `ciwf.runner`.
+
+`python3 scripts/selftest_runner.py` runs `python -m ciwf.runner` once per case, with the env that
+select-runner.yml sets, and checks the step outputs it writes. A merge-group case points
+GITHUB_API_URL at a local server that answers the merge queue query with a fixture, an HTTP error
+or a body that is not JSON, or at a closed port. The cases:
+
+- POOL_FORCE on a trusted pull request gives the pool labels, with no query;
+- POOL_FORCE never reaches a fork pull request or a Dependabot run;
+- a merge group whose PRs are all from this repository may use the pool, in both modes;
+- a fork in the group, or ahead of it, gives the fallback, in both modes;
+- a query that fails (HTTP 500, a GraphQL error, a body that is not JSON, no server) gives the
+  fallback, in both modes.
+"""
+
+from __future__ import annotations
+
+import http.server
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+OWNER_REPO = "ciwf/fixture"
+SHA = "d" * 40
+HEAD_REF = f"refs/heads/gh-readonly-queue/main/pr-7-{'e' * 40}"
+HEAVY = '["self-hosted","linux","x64","pool-x86-large"]'
+
+
+def entry(number: int, position: int, fork: bool, oid: str = "f" * 40) -> dict:
+    return {"position": position, "headCommit": {"oid": oid}, "pullRequest": {"number": number, "isCrossRepository": fork}}
+
+
+def queue(*nodes: dict) -> tuple[int, bytes]:
+    data = {"data": {"repository": {"mergeQueue": {"entries": {"pageInfo": {"hasNextPage": False}, "nodes": list(nodes)}}}}}
+    return 200, json.dumps(data).encode()
+
+
+SAME_REPO = queue(entry(5, 0, False), entry(7, 1, False, SHA))
+FORK_AHEAD = queue(entry(5, 0, True), entry(7, 1, False, SHA))
+FORK_BEHIND = queue(entry(7, 0, False, SHA), entry(9, 1, True))
+GRAPHQL_ERROR = (200, json.dumps({"errors": [{"message": "Resource not accessible by integration"}]}).encode())
+
+
+@dataclass
+class Case:
+    name: str
+    event: str
+    expect: dict[str, str]
+    force: str = ""
+    actor: str = "octocat"
+    head_repo: str = ""
+    answer: tuple[int, bytes] | None = None  # the merge queue server's reply; None: no server
+    reason: str = ""  # a substring of mode-reason
+    queries: int | None = None  # queries the server must have seen; a failed one is tried twice
+    env: dict[str, str] = field(default_factory=dict)
+
+
+CASES = [
+    Case("force-pr", "pull_request", {"mode": "force", "pool-json": HEAVY}, force="true", head_repo=OWNER_REPO),
+    Case("force-push", "push", {"mode": "force", "pool-json": HEAVY}, force="true"),
+    Case("auto-pr", "pull_request", {"mode": "select"}, head_repo=OWNER_REPO),
+    Case("force-off-value", "pull_request", {"mode": "select"}, force="yes", head_repo=OWNER_REPO),
+    Case(
+        "force-fork-pr",
+        "pull_request",
+        {"mode": "fallback"},
+        force="true",
+        head_repo="someone/fixture",
+        reason="another repository",
+    ),
+    Case("force-empty-head", "pull_request", {"mode": "fallback"}, force="true", reason="another repository"),
+    Case("force-dependabot", "pull_request", {"mode": "fallback"}, force="true", actor="dependabot[bot]", head_repo=OWNER_REPO),
+    Case("force-pr-target", "pull_request_target", {"mode": "fallback"}, force="true", head_repo=OWNER_REPO),
+    Case("group-trusted-auto", "merge_group", {"mode": "select"}, answer=SAME_REPO, reason="#5, #7", queries=1),
+    Case("group-trusted-force", "merge_group", {"mode": "force", "pool-json": HEAVY}, force="true", answer=SAME_REPO, queries=1),
+    Case("group-fork-behind", "merge_group", {"mode": "force"}, force="true", answer=FORK_BEHIND, queries=1),
+    Case("group-fork-auto", "merge_group", {"mode": "fallback"}, answer=FORK_AHEAD, reason="PR #5 in the group"),
+    Case("group-fork-force", "merge_group", {"mode": "fallback"}, force="true", answer=FORK_AHEAD, reason="PR #5 in the group"),
+    Case(
+        "group-missing-entry",
+        "merge_group",
+        {"mode": "fallback"},
+        force="true",
+        answer=queue(entry(5, 0, False)),
+        reason="found 0",
+    ),
+    Case("group-api-500", "merge_group", {"mode": "fallback"}, force="true", answer=(500, b"{}"), reason="(ApiError)", queries=2),
+    Case("group-api-error", "merge_group", {"mode": "fallback"}, answer=GRAPHQL_ERROR, reason="(ApiError)", queries=2),
+    Case(
+        "group-api-not-json",
+        "merge_group",
+        {"mode": "fallback"},
+        force="true",
+        answer=(200, b"<html>"),
+        reason="(ApiError)",
+        queries=2,
+    ),
+    Case("group-api-down", "merge_group", {"mode": "fallback"}, force="true", reason="(ApiError)"),
+]
+
+
+class Server:
+    """A one-route GraphQL stand-in that replies with a fixed (status, body) and counts queries."""
+
+    def __init__(self, answer: tuple[int, bytes]) -> None:
+        status, body = answer
+        self.queries = 0
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                outer.queries += 1
+                try:
+                    sent = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+                    ok = self.path == "/graphql" and sent["variables"] == {"owner": "ciwf", "name": "fixture", "branch": "main"}
+                except (ValueError, KeyError, TypeError):
+                    ok = False
+                self.send_response(status if ok else 400)
+                self.end_headers()
+                self.wfile.write(body if ok else b"{}")
+
+            def log_message(self, format, *args):
+                pass
+
+        self.httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_port}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def closed_port() -> str:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return f"http://127.0.0.1:{s.getsockname()[1]}"
+
+
+def run(case: Case, tmp: Path) -> list[str]:
+    server = Server(case.answer) if case.answer else None
+    out = tmp / f"{case.name}.out"
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "PYTHONPATH": str(REPO / "scripts"),
+        "GITHUB_OUTPUT": str(out),
+        "GITHUB_API_URL": server.url if server else closed_port(),
+        "GH_TOKEN": "selftest-token",
+        "CIWF_CLASS": "heavy",
+        "CIWF_BLACKSMITH": "false",
+        "CIWF_RUN_NUMBER": "3",
+        "CIWF_POOL_FORCE": case.force,
+        "CIWF_EVENT": case.event,
+        "CIWF_ACTOR": case.actor,
+        "CIWF_REPOSITORY": OWNER_REPO,
+        "CIWF_HEAD_REPO": case.head_repo,
+        "CIWF_MG_BASE_REF": "main" if case.event == "merge_group" else "",
+        "CIWF_MG_HEAD_REF": HEAD_REF if case.event == "merge_group" else "",
+        "CIWF_MG_HEAD_SHA": SHA if case.event == "merge_group" else "",
+        **case.env,
+    }
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-P", "-m", "ciwf.runner"], check=False, env=env, capture_output=True, text=True, timeout=120
+        )
+    finally:
+        if server:
+            server.close()
+    if proc.returncode != 0:
+        return [f"exit {proc.returncode}: {proc.stdout}{proc.stderr}"]
+    got = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines() if "=" in line)
+    errs = [f"{k} {got.get(k)!r}, expected {v!r}" for k, v in case.expect.items() if got.get(k) != v]
+    if got.get("fallback-json") != '"ubuntu-latest"':
+        errs.append(f"fallback-json {got.get('fallback-json')!r}")
+    if case.reason and case.reason not in got.get("mode-reason", ""):
+        errs.append(f"mode-reason {got.get('mode-reason')!r} lacks {case.reason!r}")
+    seen = server.queries if server else 0
+    want = case.queries if case.queries is not None else (1 if server else 0)
+    if seen != want:
+        errs.append(f"{seen} merge queue queries, expected {want}")
+    return errs
+
+
+def main() -> int:
+    failures = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for case in CASES:
+            errs = run(case, Path(tmp))
+            print(f"{'ok  ' if not errs else 'FAIL'} {case.name}")
+            for e in errs:
+                print(f"::error title=select-runner {case.name}::{e}")
+            failures += bool(errs)
+    print(f"{len(CASES) - failures}/{len(CASES)} select-runner cases passed")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

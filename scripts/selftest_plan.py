@@ -136,7 +136,7 @@ SCENARIOS = [
             "n-light": "2",
             "n-heavy": "4",
             "route-heavy": "pool",
-            "min-idle-heavy": "4",
+            "min-idle-heavy": "1",
             "contracts-required": '["jsonschema"]',
         },
         payload={
@@ -258,21 +258,12 @@ SCENARIOS = [
         fails_with="fallback ubuntu-private is not one hosted runner label",
     ),
     Scenario(
-        "min-idle-equal-count",
+        "min-idle-override",
         "merge_group",
         {"src/lib.rs": "pub fn g() {}\n"},
-        {"min-idle-heavy": "4", "route-heavy": "pool"},
+        {"min-idle-heavy": "2", "min-idle-light": "1", "route-heavy": "pool"},
         payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
-        env={"CIWF_MIN_IDLE_HEAVY": "4"},
-    ),
-    Scenario(
-        "min-idle-unequal-count",
-        "merge_group",
-        {"src/lib.rs": "pub fn g() {}\n"},
-        {},
-        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
-        env={"CIWF_MIN_IDLE_HEAVY": "5"},
-        fails_with="min-idle 5 differs from the 4 heavy jobs this run",
+        env={"CIWF_MIN_IDLE_HEAVY": "2"},
     ),
     Scenario(
         "min-idle-over-cap",

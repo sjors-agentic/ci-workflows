@@ -7,6 +7,7 @@ head and, when the event has one, at the base commit, diffs the two, and writes:
 - `lane-class`, `n-light`, `n-heavy`: the class of each lane and the pool jobs per class this run;
 - `route-light`, `route-heavy`: `pool` when 0 < n <= cap (table T7) and the run is trusted, else
   `hosted`; the selector job of a `hosted` class is skipped;
+- `min-idle-light`, `min-idle-heavy`: the selector's min-idle, 1 unless the caller overrides it;
 - `fallback-light`, `fallback-heavy`: the JSON fallback label (§17.1: Blacksmith on odd runs of a
   private org repo with BLACKSMITH_ENABLED, else ubuntu-latest);
 - `profile`, `capabilities`, `heavy`, `release-pr`, `base-sha`, `head-sha` and the contracts outputs.
@@ -469,17 +470,15 @@ def counts(lanes: dict[str, Lane], sel: Selection, event: str) -> dict[str, int]
 def routes(
     n: dict[str, int], caps: dict[str, int], is_trusted: bool, min_idle: dict[str, int] | None = None
 ) -> tuple[dict, list[str]]:
-    """(route per class, notices). Rule V1 (T7): min-idle = n and n <= cap. The selector always gets
-    the job count; a nonzero min-idle override is validated only: above the cap, or unequal to n,
-    it fails, so n jobs never route to fewer idle runners."""
+    """(route per class, notices). A class routes to the pool when it has jobs, the run is trusted
+    and its job count fits the cap of registered runners per org. A nonzero min-idle override must
+    stay within the cap; the selector's min-idle is min_idle_for()."""
     route, notes = {}, []
     for cls in ("light", "heavy"):
         cap = caps[cls]
         want = (min_idle or {}).get(cls, 0)
         if want > cap:
             raise CiwfError(f"min-idle {want} exceeds the {cap} registered {cls} runners per org (presets/pool/capacity.yml)")
-        if want and want != n[cls]:
-            raise CiwfError(f"min-idle {want} differs from the {n[cls]} {cls} jobs this run; T7 requires min-idle = n")
         if n[cls] == 0 or not is_trusted:
             route[cls] = "hosted"
         elif n[cls] > cap:
@@ -488,6 +487,12 @@ def routes(
         else:
             route[cls] = "pool"
     return route, notes
+
+
+def min_idle_for(override: int) -> int:
+    """The selector's min-idle: 1 (one idle runner sends the class to the pool), or a nonzero
+    override."""
+    return override or 1
 
 
 # --- git -----------------------------------------------------------------------------------------
@@ -695,7 +700,8 @@ def main() -> int:
     is_trusted, trust_why = trusted(ev)
     n = counts(lanes, sel, ev.name)
     caps = load_caps(gha.env("CIWF_CAPACITY_FILE"))
-    route, notes = routes(n, caps, is_trusted, {"light": int_input("min-idle-light"), "heavy": int_input("min-idle-heavy")})
+    min_idle = {"light": int_input("min-idle-light"), "heavy": int_input("min-idle-heavy")}
+    route, notes = routes(n, caps, is_trusted, min_idle)
     for note in notes:
         gha.annotate("notice", note)
 
@@ -722,8 +728,8 @@ def main() -> int:
         "release-pr": str(release_only).lower(),
         "n-light": str(n["light"]),
         "n-heavy": str(n["heavy"]),
-        "min-idle-light": str(n["light"]),
-        "min-idle-heavy": str(n["heavy"]),
+        "min-idle-light": str(min_idle_for(min_idle["light"])),
+        "min-idle-heavy": str(min_idle_for(min_idle["heavy"])),
         "route-light": route["light"],
         "route-heavy": route["heavy"],
         "fallback-light": json.dumps(fb["light"]),

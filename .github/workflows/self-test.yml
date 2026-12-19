@@ -911,6 +911,28 @@ jobs:
       fallback: ubuntu-24.04
       blacksmith: ${{ 'true' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
 
+  # The grant select-runner documents: on merge_group the trust check reads the live queue.
+  runner-trust:
+    uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      class: heavy
+
+  # POOL_FORCE, fork pull requests, Dependabot and merge-group trust, against a stand-in queue API.
+  runner-modes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - run: python3 scripts/selftest_runner.py
+
   pr-title-accepted:
     uses: ./.github/workflows/pr-title.yml # zizmor: ignore[self-repository]
     permissions: {}
@@ -1086,7 +1108,7 @@ jobs:
         run: python3 scripts/selftest_assert.py gate
 
   assert-runner:
-    needs: [runner-light, runner-heavy-blacksmith, runner-override]
+    needs: [runner-light, runner-heavy-blacksmith, runner-override, runner-trust]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1101,6 +1123,9 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           OWNER_TYPE: ${{ github.event.repository.owner.type }}
           RUN_NUMBER: ${{ github.run_number }}
+          EVENT: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
         run: python3 scripts/selftest_assert.py runner
 
   assert-pr-title:
@@ -1218,7 +1243,7 @@ jobs:
           if [ -n "$saved" ]; then while IFS= read -r l; do echo "::error::a pull_request run saved $l"; done <<<"$saved"; exit 1; fi
 
   self-test:
-    needs: [lint, setup-ci, typecheck-direct, assert-typecheck, assert-config, assert-cache, assert-scorecard, supply-merge-group, assert-merge-group, assert-supply, assert-dep-review, assert-security, assert-secrets, assert-lint, assert-gate, assert-runner, assert-pr-title, assert-docs, assert-smoke]
+    needs: [lint, setup-ci, typecheck-direct, assert-typecheck, assert-config, assert-cache, assert-scorecard, supply-merge-group, assert-merge-group, assert-supply, assert-dep-review, assert-security, assert-secrets, assert-lint, assert-gate, assert-runner, runner-modes, assert-pr-title, assert-docs, assert-smoke]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
