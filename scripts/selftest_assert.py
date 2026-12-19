@@ -104,22 +104,15 @@ EXPECT: dict[str, dict[str, dict]] = {
     "typecheck": {
         "tc-ts-ok": tc("pass", ts="pass"),
         "tc-ts-bad": tc("fail", ts="fail", checks={"tsc": "fail"}),
-        "tc-ts-solution": tc("pass", ts="pass", checks={"tsc": "pass"}),
-        "tc-ts-vacuous": tc("fail", ts="fail", checks={"typecheck-script": "fail"}),
-        "tc-ts-vacuous-p": tc("fail", ts="fail", checks={"typecheck-script": "fail"}),
         "tc-py-pyright-ok": tc("pass", python="pass", checks={"pyright": "pass"}),
         "tc-py-pyright-bad": tc("fail", python="fail", checks={"pyright": "fail"}),
         "tc-py-mypy-ok": tc("pass", python="pass", checks={"mypy": "pass"}),
         "tc-py-mypy-bad": tc("fail", python="fail", checks={"mypy": "fail"}),
-        "tc-py-unconfigured": tc("empty", python="not-run"),
-        "tc-py-required": tc("fail", python="fail"),
         "tc-rust-ok": tc("pass", rust="pass", checks={"cargo-check": "pass"}),
         "tc-rust-bad": tc("fail", rust="fail", checks={"cargo-check": "fail"}),
-        "tc-rust-target-outside": tc("fail", rust="fail", checks={"cargo-target-dir": "fail"}),
         "tc-rust-covered": tc("pass", rust="covered"),
         "tc-go-ok": tc("pass", go="pass", checks={"go-build": "pass", "go-vet": "pass"}),
         "tc-go-bad": tc("fail", go="fail", checks={"go-build": "pass", "go-vet": "fail"}),
-        "tc-shell": tc("fail", shell="fail", checks={"sh -n": "fail"}),
     },
     # config: sub-check -> status, or (status, the files that must fail).
     "config": {
@@ -290,6 +283,55 @@ def check_typecheck(out: dict, exp: dict) -> list[str]:
     return errs
 
 
+# typecheck-direct: (case, root, languages to run, typecheck-required, part status, languages, checks)
+TYPECHECK_DIRECT = [
+    ("ts-solution", "fixtures/typecheck/ts-solution", ["ts"], False, "pass", {"ts": "pass"}, {"tsc": "pass"}),
+    ("ts-vacuous", "fixtures/typecheck/ts-vacuous", ["ts"], False, "fail", {"ts": "fail"}, {"typecheck-script": "fail"}),
+    ("ts-vacuous-p", "fixtures/typecheck/ts-vacuous-p", ["ts"], False, "fail", {"ts": "fail"}, {"typecheck-script": "fail"}),
+    ("py-unconfigured", "fixtures/typecheck/python/unconfigured", ["python"], False, "not-run", {"python": "not-run"}, {}),
+    ("py-required", "fixtures/typecheck/python/unconfigured", ["python"], True, "fail", {"python": "fail"}, {}),
+    (
+        "rust-target-outside",
+        "fixtures/setup/target-outside",
+        ["rust"],
+        False,
+        "fail",
+        {"rust": "fail"},
+        {"cargo-target-dir": "fail"},
+    ),
+    ("shell", "fixtures/typecheck/shell/bad", ["shell"], False, "fail", {"shell": "fail"}, {"sh -n": "fail", "bash -n": None}),
+    ("shell-ok", "fixtures/typecheck/shell/ok", ["shell"], False, "pass", {"shell": "pass"}, {"bash -n": "pass"}),
+]
+
+
+def check_typecheck_direct() -> int:
+    """Runs ciwf.typecheck per case, as lint.yml's typecheck steps do, and compares the part result."""
+    import subprocess
+    import tempfile
+
+    failures = 0
+    env_base = {**os.environ, "PYTHONPATH": os.path.join(os.path.dirname(os.path.abspath(__file__)))}
+    for case, root, langs, required, status, want_langs, want_checks in TYPECHECK_DIRECT:
+        with tempfile.TemporaryDirectory() as tmp:
+            store, out = os.path.join(tmp, "tc.json"), os.path.join(tmp, "out")
+            env = {**env_base, "CIWF_ROOT": root, "CIWF_TYPECHECK_FILE": store, "GITHUB_OUTPUT": out}
+            env["CIWF_TYPECHECK_REQUIRED"] = str(required).lower()
+            for lang in [*langs, "merge"]:
+                subprocess.run([sys.executable, "-P", "-m", "ciwf.typecheck", lang], env=env, check=True)
+            with open(out, encoding="utf-8") as f:
+                part = json.loads(next(ln for ln in f if ln.startswith("typecheck="))[10:])
+        got_langs = {k: v["status"] for k, v in part["languages"].items()}
+        checks = {k: v["status"] for lang in part["languages"].values() for k, v in lang.get("checks", {}).items()}
+        errs = [] if part["status"] == status else [f"status {part['status']!r}, expected {status!r}"]
+        errs += [] if got_langs == want_langs else [f"languages {got_langs}, expected {want_langs}"]
+        errs += [f"check {k}: {checks.get(k)!r}, expected {v!r}" for k, v in want_checks.items() if checks.get(k) != v]
+        for e in errs:
+            print(f"::error title=typecheck-direct {case}::{e}")
+        print(f"{'FAIL' if errs else 'ok  '} {case}: {json.dumps(part)[:300]}")
+        failures += bool(errs)
+    return 1 if failures else 0
+
+
 def check_setup() -> list[str]:
     """One setup-ci leg, inside its own job: CASE, EXPECT, OUTCOME and OUT (the step outputs)."""
     case, outcome = os.environ["CASE"], os.environ["OUTCOME"]
@@ -395,6 +437,8 @@ def runner_expectations() -> None:
 
 def main() -> int:
     group = sys.argv[1]
+    if group == "typecheck-direct":
+        return check_typecheck_direct()
     if group == "setup-ci":
         errs = check_setup()
         for e in errs:

@@ -483,33 +483,6 @@ jobs:
       toolchain: builtin
       parts: '["typecheck"]'
 
-  tc-ts-solution:
-    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
-    permissions: {contents: read}
-    with:
-      root: fixtures/typecheck/ts-solution
-      enforce: false
-      toolchain: builtin
-      parts: '["typecheck"]'
-
-  tc-ts-vacuous:
-    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
-    permissions: {contents: read}
-    with:
-      root: fixtures/typecheck/ts-vacuous
-      enforce: false
-      toolchain: builtin
-      parts: '["typecheck"]'
-
-  tc-ts-vacuous-p:
-    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
-    permissions: {contents: read}
-    with:
-      root: fixtures/typecheck/ts-vacuous-p
-      enforce: false
-      toolchain: builtin
-      parts: '["typecheck"]'
-
   tc-py-pyright-ok:
     uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
@@ -546,15 +519,6 @@ jobs:
       toolchain: builtin
       parts: '["typecheck"]'
 
-  tc-py-unconfigured:
-    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
-    permissions: {contents: read}
-    with:
-      root: fixtures/typecheck/python/unconfigured
-      enforce: false
-      toolchain: builtin
-      parts: '["typecheck"]'
-
   tc-rust-ok:
     uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
@@ -569,16 +533,6 @@ jobs:
     permissions: {contents: read}
     with:
       root: fixtures/typecheck/rust/bad
-      enforce: false
-      toolchain: builtin
-      parts: '["typecheck"]'
-
-  # .cargo/config.toml sends the target outside the workspace: cargo check must not run (§20.5).
-  tc-rust-target-outside:
-    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
-    permissions: {contents: read}
-    with:
-      root: fixtures/setup/target-outside
       enforce: false
       toolchain: builtin
       parts: '["typecheck"]'
@@ -600,25 +554,6 @@ jobs:
       enforce: false
       toolchain: builtin
       parts: '["typecheck"]'
-
-  tc-shell:
-    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
-    permissions: {contents: read}
-    with:
-      root: fixtures/typecheck/shell/bad
-      enforce: false
-      toolchain: builtin
-      parts: '["typecheck"]'
-
-  tc-py-required:
-    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
-    permissions: {contents: read}
-    with:
-      root: fixtures/typecheck/python/unconfigured
-      enforce: false
-      toolchain: builtin
-      parts: '["typecheck"]'
-      typecheck-required: true
 
   tc-rust-covered:
     uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
@@ -661,6 +596,29 @@ jobs:
       toolchain: builtin
       parts: '["config"]'
       config: '{"extra": [{"glob": "multi/*.yml", "schema": "fixtures/config/doc-schema.json"}]}'
+
+  # The typecheck module on its own, for the cases that need no lint.yml wiring: the solution
+  # configs, the not-run and required paths, the Rust target guard and shell. Tools come from
+  # setup-ci, which this job also exercises. (One lint.yml call per case would push self-test past
+  # GitHub's maximum workflow size.)
+  typecheck-direct:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./actions/setup-ci # zizmor: ignore[self-repository]
+        with:
+          tools: uv@0.13.16 node@24.24.0 rust@1.100.1
+          install: none
+      - name: Cases
+        env:
+          PYRIGHT_VERSION: 1.1.414
+          MYPY_VERSION: 2.5.0
+        run: python3 scripts/selftest_assert.py typecheck-direct
 
   config-direct:
     runs-on: ubuntu-latest
@@ -1121,7 +1079,7 @@ jobs:
         run: python3 scripts/selftest_assert.py smoke
 
   assert-typecheck:
-    needs: [tc-ts-ok, tc-ts-bad, tc-ts-solution, tc-ts-vacuous, tc-ts-vacuous-p, tc-py-pyright-ok, tc-py-pyright-bad, tc-py-mypy-ok, tc-py-mypy-bad, tc-py-unconfigured, tc-rust-ok, tc-rust-bad, tc-rust-target-outside, tc-go-ok, tc-go-bad, tc-shell, tc-py-required, tc-rust-covered]
+    needs: [tc-ts-ok, tc-ts-bad, tc-py-pyright-ok, tc-py-pyright-bad, tc-py-mypy-ok, tc-py-mypy-bad, tc-rust-ok, tc-rust-bad, tc-go-ok, tc-go-bad, tc-rust-covered]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1154,7 +1112,7 @@ jobs:
 
   # Needs every job that restores a cache, so the cache list below is final.
   assert-cache:
-    needs: [lint, cache-off, cache-lint-cold, cache-lint-warm, cache-supply-cold, cache-supply-warm, assert-supply, assert-security, assert-lint, assert-docs, setup-ci, assert-typecheck, assert-config]
+    needs: [lint, cache-off, cache-lint-cold, cache-lint-warm, cache-supply-cold, cache-supply-warm, assert-supply, assert-security, assert-lint, assert-docs, setup-ci, typecheck-direct, assert-typecheck, assert-config]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1187,7 +1145,7 @@ jobs:
           if [ -n "$saved" ]; then while IFS= read -r l; do echo "::error::a pull_request run saved $l"; done <<<"$saved"; exit 1; fi
 
   self-test:
-    needs: [lint, setup-ci, assert-typecheck, assert-config, assert-cache, assert-scorecard, supply-merge-group, assert-merge-group, assert-supply, assert-dep-review, assert-security, assert-secrets, assert-lint, assert-gate, assert-runner, assert-pr-title, assert-docs, assert-smoke]
+    needs: [lint, setup-ci, typecheck-direct, assert-typecheck, assert-config, assert-cache, assert-scorecard, supply-merge-group, assert-merge-group, assert-supply, assert-dep-review, assert-security, assert-secrets, assert-lint, assert-gate, assert-runner, assert-pr-title, assert-docs, assert-smoke]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
