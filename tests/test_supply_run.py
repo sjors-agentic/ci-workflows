@@ -155,26 +155,70 @@ lock-version = "1.0"
   name = "local-contracts"
   directory = { path = "../contracts" }
 
+[tool.uv]
+note = "kept"
+
   [[packages]]
   name = "jinja2"
   version = "3.1.6"
 
-[[packages]]
+[["packages"]]
 name = ""
 directory = { path = "../nameless" }
 
-  [tool.uv]
-  note = "kept"
+[packages . vcs-less]
+x = 1
+"""
+
+SPLIT = """\
+[[packages]]
+name = "local-contracts"
+directory = { path = "../contracts" }
+
+[ packages . directory-extra ]
+note = "belongs to local-contracts"
+
+[tool.uv]
+note = "kept"
+
+[[packages]]
+name = "jinja2"
+version = "3.1.6"
 """
 
 
 def test_drop_unversioned_packages_handles_indented_headers_and_keeps_tool_tables(tmp_path):
     lock = tmp_path / "pylock.toml"
-    lock.write_text(INDENTED)
+    lock.write_text(SPLIT)
+    assert supply_run.drop_unversioned_packages(str(lock)) == (["local-contracts"], 1)
+    out = tomllib.loads(lock.read_text())
+    assert [p["name"] for p in out["packages"]] == ["jinja2"]
+    assert out["tool"]["uv"]["note"] == "kept"
+
+
+def test_drop_unversioned_packages_keeps_nameless_entries_for_pip_audit(tmp_path):
+    lock = tmp_path / "pylock.toml"
+    lock.write_text(INDENTED.split("[packages . vcs-less]")[0])
     assert supply_run.drop_unversioned_packages(str(lock)) == (["local-contracts"], 2)
     out = tomllib.loads(lock.read_text())
-    assert [p["name"] for p in out["packages"]] == ["jinja2", ""]  # a nameless entry stays for pip-audit to reject
+    assert [p["name"] for p in out["packages"]] == ["jinja2", ""]
     assert out["tool"]["uv"]["note"] == "kept"
+
+
+def test_a_source_key_set_to_false_is_not_a_source(tmp_path):
+    lock = tmp_path / "pylock.toml"
+    lock.write_text('[[packages]]\nname = "a"\ndirectory = false\n')
+    assert supply_run.drop_unversioned_packages(str(lock)) == ([], 1)
+
+
+def test_an_unfilterable_lock_is_a_record_error_and_later_targets_still_run(tmp_path, monkeypatch):
+    (tmp_path / "bad.toml").write_text("[[packages]]\nname = \n")
+    (tmp_path / "pylock.toml").write_text(PYLOCK)
+    monkeypatch.setattr(supply_run, "run", lambda args, **kw: 0)
+    targets = [{"kind": "pylock", "path": str(tmp_path / n)} for n in ("bad.toml", "pylock.toml")]
+    runner = supply_run.Runner(plan(**{"pip-audit": targets}), str(tmp_path / "out"), "")
+    bad, good = runner.pip_audit()
+    assert "cannot filter" in bad["error"] and good["rc"] == 0
 
 
 def test_pip_audit_with_only_local_packages_writes_an_empty_report(tmp_path, monkeypatch):
