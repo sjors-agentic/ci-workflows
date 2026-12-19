@@ -2,7 +2,7 @@
 # yamllint disable rule:line-length
 # Pool capacity, table T7 of the v2 design (§17.5); gh-runner-pool host/README.md at ff63fe2.
 # registered-per-org bounds min-idle: plan.yml routes a class hosted when its job count exceeds
-# it, because no idle count could reach it. slots is the physical limit shared by all 7 orgs; a
+# it, because the class would hold more jobs than the org has runners. slots is the physical limit shared by all 7 orgs; a
 # routed job waits for a slot in the host's hook within its timeout-minutes. The owner changes
 # this file in the same week as any change to gh-runner-pool/host/hosts/*.env.
 heavy:

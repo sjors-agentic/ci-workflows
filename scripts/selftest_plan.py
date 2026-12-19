@@ -204,8 +204,10 @@ SCENARIOS = [
             "tiers": '["queue"]',
             "n-light": "2",
             "n-heavy": "3",
-            "route-heavy": "pool",
-            "min-idle-heavy": "3",
+            # A merge group can hold a fork PR, and plan reads no queue: hosted.
+            "route-heavy": "hosted",
+            "route-light": "hosted",
+            "min-idle-heavy": "1",
             "contracts-required": '["jsonschema"]',
         },
         payload={
@@ -222,6 +224,14 @@ SCENARIOS = [
             "n-heavy": "3",
         },
         payload={"before": "@base", "ref": "refs/heads/main"},
+    ),
+    Scenario(
+        # A push to a merge queue branch carries the queue's commit, which can hold a fork PR.
+        "push-queue-branch",
+        "push",
+        {"docs/a.md": "# pushed\n"},
+        {"n-heavy": "3", "n-light": "2", "route-heavy": "hosted", "route-light": "hosted"},
+        payload={"before": "@base", "ref": f"refs/heads/gh-readonly-queue/main/pr-3-{'a' * 40}"},
     ),
     Scenario(
         "schedule",
@@ -454,21 +464,11 @@ SCENARIOS = [
         fails_with="fallback ubuntu-private is not one hosted runner label",
     ),
     Scenario(
-        "min-idle-equal-count",
-        "merge_group",
-        {"src/lib.rs": "pub fn g() {}\n"},
-        {"min-idle-heavy": "3", "route-heavy": "pool"},
-        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
-        env={"CIWF_MIN_IDLE_HEAVY": "3"},
-    ),
-    Scenario(
-        "min-idle-unequal-count",
-        "merge_group",
-        {"src/lib.rs": "pub fn g() {}\n"},
+        "min-idle-override",
+        "schedule",
         {},
-        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
-        env={"CIWF_MIN_IDLE_HEAVY": "5"},
-        fails_with="min-idle 5 differs from the 3 heavy jobs this run",
+        {"min-idle-heavy": "2", "min-idle-light": "1", "route-heavy": "pool"},
+        env={"CIWF_MIN_IDLE_HEAVY": "2"},
     ),
     Scenario(
         "min-idle-over-cap",
