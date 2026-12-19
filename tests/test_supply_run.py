@@ -1,4 +1,5 @@
 import json
+import tomllib
 from pathlib import Path
 
 from ciwf import supply_run
@@ -56,3 +57,82 @@ def test_cargo_deny_sarif_for_colliding_slugs_keeps_each_workspace(tmp_path, mon
     assert len(files) == 2
     rules = sorted(json.loads(f.read_text())["runs"][0]["results"][0]["ruleId"] for f in files)
     assert rules == ["svc-api", "svc/api"]
+
+
+PYLOCK = """\
+lock-version = "1.0"
+created-by = "uv"
+
+[[packages]]
+name = "local-contracts"
+directory = { path = "../contracts", editable = true }
+
+[[packages]]
+name = "jinja2"
+version = "3.1.6"
+wheels = [
+    { url = "https://example.test/jinja2.whl", hashes = { sha256 = "aa" } },
+]
+
+[[packages]]
+name = "from-git"
+
+[packages.vcs]
+type = "git"
+url = "https://example.test/x.git"
+commit-id = "abc"
+
+[[packages]]
+name = "markupsafe"
+version = "3.0.4"
+"""
+
+
+def test_drop_unversioned_packages_keeps_versioned_ones(tmp_path):
+    lock = tmp_path / "pylock.toml"
+    lock.write_text(PYLOCK)
+    assert supply_run.drop_unversioned_packages(str(lock)) == ["local-contracts", "from-git"]
+    out = tomllib.loads(lock.read_text())
+    assert [p["name"] for p in out["packages"]] == ["jinja2", "markupsafe"]
+    assert out["lock-version"] == "1.0"
+    assert "wheels" in out["packages"][0]
+
+
+def test_drop_unversioned_packages_leaves_a_clean_lock_alone(tmp_path):
+    lock = tmp_path / "pylock.toml"
+    text = PYLOCK.split('[[packages]]\nname = "jinja2"')[0].split("[[packages]]")[0] + '[[packages]]\nname = "a"\nversion = "1"\n'
+    lock.write_text(text)
+    assert supply_run.drop_unversioned_packages(str(lock)) == []
+    assert lock.read_text() == text
+
+
+def test_pip_audit_skips_local_package_with_a_notice(tmp_path, monkeypatch, capsys):
+    (tmp_path / "pylock.toml").write_text(PYLOCK)
+    calls = []
+
+    def fake_run(args, **kw):
+        calls.append(args)
+        lock = Path(args[-1]) / "pylock.toml"
+        assert [p["name"] for p in tomllib.loads(lock.read_text())["packages"]] == ["jinja2", "markupsafe"]
+        return 0
+
+    monkeypatch.setattr(supply_run, "run", fake_run)
+    runner = supply_run.Runner(
+        plan(**{"pip-audit": [{"kind": "pylock", "path": str(tmp_path / "pylock.toml")}]}), str(tmp_path / "out"), ""
+    )
+    (rec,) = runner.pip_audit()
+    assert rec["rc"] == 0 and len(calls) == 1
+    out = capsys.readouterr().out
+    assert "pip-audit skips local package local-contracts (no version); osv-scanner still reads the lock" in out
+    assert "pip-audit skips local package from-git (no version)" in out
+    assert tomllib.loads((tmp_path / "pylock.toml").read_text())["packages"][0]["name"] == "local-contracts"
+
+
+def test_pip_audit_failure_still_reports_its_exit_code(tmp_path, monkeypatch):
+    (tmp_path / "pylock.toml").write_text(PYLOCK)
+    monkeypatch.setattr(supply_run, "run", lambda args, **kw: 2)
+    runner = supply_run.Runner(
+        plan(**{"pip-audit": [{"kind": "pylock", "path": str(tmp_path / "pylock.toml")}]}), str(tmp_path / "out"), ""
+    )
+    (rec,) = runner.pip_audit()
+    assert rec["rc"] == 2

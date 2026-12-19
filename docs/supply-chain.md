@@ -46,6 +46,20 @@ On either diff event, a change to `.github/workflows/`, `.github/actions/`, `mis
 policy file (`osv-scanner.toml`) or `ignore-file` runs every auditor. A repository with a
 `changes` planner can map the same path list to its `deps` key instead.
 
+## pip-audit inputs
+
+For each `uv.lock` the planner runs `uv export --frozen --format pylock.toml` with all extras,
+groups and workspace members, then runs `pip-audit --strict --locked` on the export. It audits a
+`pylock.toml` as it is, and a `requirements.txt` only when every line pins a version.
+
+pip-audit needs a version for every package. A local path package (a `directory`, `archive` or
+`vcs` source) lacks one. `uv export --no-emit-workspace` drops the members of the project's own
+workspace, but a path dependency outside it stays in the export. Before the audit, the runner
+removes each such entry from its copy of the lock and emits a notice:
+`pip-audit skips local package X (no version); osv-scanner still reads the lock`. The lock in your
+repository does not change, so osv-scanner still reads it. An exit code other than 0 or 1 from
+pip-audit, and a missing report, still make the verdict `error`.
+
 ## Verdict
 
 The `Verdict` step sets the outputs. It then fails the job when the verdict is `fail` or `error`.

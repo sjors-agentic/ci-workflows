@@ -63,6 +63,7 @@ EXPECT: dict[str, dict[str, dict]] = {
             "fail", ["python"], **{"osv-scanner": ("ran", ID["requests"]), "pip-audit": ("ran", ID["jinja2"])}
         ),
         "supply-python-clean": supply("pass", ["python"], **{"osv-scanner": ("ran", 0), "pip-audit": ("ran", 0)}),
+        "supply-python-path-dep": supply("pass", ["python"], **{"osv-scanner": ("ran", 0), "pip-audit": ("ran", 0)}),
         "supply-ts-vulnerable": supply("fail", ["js"], **{"osv-scanner": ("ran", ID["lodash"])}),
         "supply-ts-clean": supply("pass", ["js"], **{"osv-scanner": ("ran", 0)}),
         "supply-go-vulnerable": supply("fail", ["go"], **{"osv-scanner": ("ran", ID["go"]), "govulncheck": ("ran", ID["go"])}),

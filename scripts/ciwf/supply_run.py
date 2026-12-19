@@ -11,8 +11,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
+import tomllib
 
 from ciwf import gha
 from ciwf.cargo import cargo_metadata, cargo_workspaces
@@ -29,6 +31,44 @@ def valid_sarif(path: str) -> bool:
     except (OSError, json.JSONDecodeError):
         return False
     return isinstance(data, dict) and data.get("version") == "2.1.0" and isinstance(data.get("runs"), list)
+
+
+PACKAGE_SOURCES = ("directory", "archive", "vcs")
+TABLE_HEADER = re.compile(r"^\s*(\[\[?)\s*([A-Za-z0-9_.\"' -]+?)\s*\]\]?\s*(?:#.*)?$")
+
+
+def drop_unversioned_packages(path: str) -> list[str]:
+    """Remove the [[packages]] entries of a pylock file that pip-audit can't assess; return their names.
+
+    A local path (or archive or vcs) package carries no `version`, and pip-audit --locked then exits
+    with "<name>: no version specified" before it writes a report. There is nothing to look up for
+    such a package. osv-scanner still reads the original lock, which this run leaves untouched.
+    """
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    packages = tomllib.loads(text).get("packages", [])
+    unversioned = [p for p in packages if "version" not in p and any(k in p for k in PACKAGE_SOURCES)]
+    if not unversioned:
+        return []
+    # Split at the table headers. A [[packages]] entry runs up to the next header that is not one of
+    # its own sub-tables ([packages.directory] and the like).
+    blocks: list[list[str]] = [[]]
+    in_package = False
+    for line in text.splitlines(keepends=True):
+        m = TABLE_HEADER.match(line)
+        if m:
+            name = m.group(2).replace(" ", "")
+            if not (in_package and name.startswith("packages.")):
+                blocks.append([])
+                in_package = m.group(1) == "[[" and name == "packages"
+        blocks[-1].append(line)
+    entries = [b for b in blocks if b and TABLE_HEADER.match(b[0]) and b[0].replace(" ", "").startswith("[[packages]]")]
+    if len(entries) != len(packages):
+        raise CiwfError(f"{path}: cannot split the [[packages]] entries ({len(entries)} found, {len(packages)} parsed)")
+    drop = {id(b) for b, p in zip(entries, packages, strict=True) if p in unversioned}
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("".join("".join(b) for b in blocks if id(b) not in drop))
+    return [p.get("name", "?") for p in unversioned]
 
 
 class Runner:
@@ -121,6 +161,12 @@ class Runner:
                         continue
                 else:
                     shutil.copyfile(t["path"], lockdir)
+                for name in drop_unversioned_packages(lockdir):
+                    gha.annotate(
+                        "notice",
+                        f"pip-audit skips local package {name} (no version); osv-scanner still reads the lock",
+                        file=t["path"],
+                    )
                 rc = run(base + ["-o", report, "--locked", os.path.dirname(lockdir)])
             records.append({"target": t["path"], "kind": t["kind"], "rc": rc, "out": report})
         return records
