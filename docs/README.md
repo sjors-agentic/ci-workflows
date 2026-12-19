@@ -80,3 +80,24 @@ The release blocks have five more self-test files:
 - `self-test-homebrew.yml` calls `homebrew-tap-test.yml` on the tap in `fixtures/homebrew/tap`.
   It then renders a formula and a cask with `publish-homebrew` in dry-run, and compares them
   with the expected files.
+
+### Self-test path filters
+
+On a pull request, each block self-test (`self-test-blocks-e`, `-build`, `-contracts`, `-homebrew`,
+`-presets`, `-publish` and `-sign`) starts only when a file that block uses changes: its own
+workflow, the workflows and actions it calls, the `scripts/ciwf/` modules they import, its
+`scripts/selftest_*.py` runner and its fixtures. A change to a shared module such as
+`scripts/ciwf/gha.py` starts every block that imports it. A release-please PR changes
+`CHANGELOG.md` and `.release-please-manifest.json`, which every filter lists, so the full matrix
+runs before a release. `merge_group`, the daily schedule and `workflow_dispatch` are not
+filtered and always run the full matrix. The filter is best-effort: a skipped block on a pull
+request is not a pass, and the nightly run is the backstop.
+
+The required check `self-test` comes from `self-test.yml`, which has no path filter, so it
+reports on every pull request. The deliberate failing legs, such as `g-rust-fail` and
+`g-timeout` in `self-test-blocks-e.yml`, are unchanged: they run whenever their block runs.
+
+`tests/test_selftest_paths.py` guards the lists. It rebuilds each block's file set from its
+workflow, the actions and `scripts/ciwf/` imports it reaches, and fails when a listed `paths`
+pattern misses one. It also checks that a pull request touching one block starts that block
+and no other block outside the shared modules.

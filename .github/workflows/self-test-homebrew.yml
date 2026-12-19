@@ -17,7 +17,34 @@ name: self-test-homebrew
 
 on:
   pull_request:
+    # Best-effort path filter (docs/README.md#self-test-path-filters): only this block's files, or a release PR
+    # (CHANGELOG.md and the manifest change), run it. The full matrix runs on merge_group, nightly and
+    # dispatch. tests/test_selftest_paths.py keeps this list covering everything the block uses.
+    paths:
+      - ".github/workflows/homebrew-tap-test.yml"
+      - ".github/workflows/self-test-homebrew.yml"
+      - "actions/publish-homebrew/**"
+      - "scripts/ciwf-run"
+      - "scripts/ciwf/__init__.py"
+      - "scripts/ciwf/attest.py"
+      - "scripts/ciwf/candidate.py"
+      - "scripts/ciwf/certify.py"
+      - "scripts/ciwf/families.py"
+      - "scripts/ciwf/gha.py"
+      - "scripts/ciwf/ghapi.py"
+      - "scripts/ciwf/globs.py"
+      - "scripts/ciwf/homebrew.py"
+      - "scripts/ciwf/homebrew_tap.py"
+      - "scripts/ciwf/jsonpath.py"
+      - "scripts/ciwf/publish.py"
+      - "scripts/ciwf/registry.py"
+      - "scripts/ciwf/t2.py"
+      - "fixtures/homebrew/**"
+      - "CHANGELOG.md"
+      - ".release-please-manifest.json"
   merge_group:
+  schedule:
+    - cron: "19 4 * * *"
   workflow_dispatch:
 
 permissions: {}
