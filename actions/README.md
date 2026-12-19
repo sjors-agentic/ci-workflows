@@ -12,6 +12,7 @@ actions/
 | Action | Purpose | Doc |
 |---|---|---|
 | `setup-ci` | tools through mise, the project install, and caches that only trusted runs save | [README](setup-ci/README.md) |
+| `contracts` | the contract gates per kind: TypeSpec, JSON Schema, OpenAPI, protobuf, JSON-RPC and CEL | [README](contracts/README.md) |
 | `validate-config` | yamllint, schema validation of YAML, JSON and TOML config, and the `CARGO_TARGET_DIR` rule | [README](validate-config/README.md) |
 
 A caller pins one the same way as a workflow:

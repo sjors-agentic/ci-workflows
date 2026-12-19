@@ -1,0 +1,6 @@
+contracts:
+  kinds:
+    jsonschema:
+      paths:
+        - "**/*.schema.json"
+        - packages/schemas/events.json

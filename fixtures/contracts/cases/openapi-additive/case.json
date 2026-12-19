@@ -1,0 +1,23 @@
+{
+  "description": "the raw TypeSpec OpenAPI passes gates 4-8, and every HTTP mutation fails them",
+  "inputs": {
+    "openapi-docs": "docs/{stem}.html"
+  },
+  "expect": {
+    "verdict": "pass",
+    "problems": [],
+    "kinds": {
+      "openapi": {
+        "status": "pass",
+        "gates": {
+          "redocly": "pass",
+          "status-keys": "pass",
+          "pattern-lint": "pass",
+          "build-docs": "pass",
+          "compat": "pass",
+          "mutations": "pass"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "description": "a rename the allow-file does not map counts as a removal plus an addition",
+  "inputs": {},
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "jsonschema": {
+        "status": "fail",
+        "rules": [
+          "schema-removed"
+        ],
+        "message": "schemas/a.schema.json"
+      }
+    }
+  }
+}

@@ -1,4 +1,4 @@
-"""Vendor the third-party JSON Schemas that actions/validate-config uses (presets/schemas/).
+"""Vendor the third-party JSON Schemas that actions/validate-config and actions/contracts use (presets/schemas/).
 
 Each schema is fetched from a pinned commit or tag and checked against its sha256. The files are
 vendored as published and never edited (quality-code-policy: third-party schemas are not
@@ -24,6 +24,9 @@ SCHEMASTORE = (
 COMPOSE_GO = "https://raw.githubusercontent.com/compose-spec/compose-go/v2.18.0/schema"
 RELEASE_PLEASE = "https://raw.githubusercontent.com/googleapis/release-please/v17.13.1/schemas"
 MISE = "https://raw.githubusercontent.com/jdx/mise/v2026.12.12/schema"
+# actions/contracts (jsonrpc kind): the released OpenRPC meta-schema and the meta-schema it declares.
+OPENRPC = "https://github.com/open-rpc/meta-schema/releases/download/1.14.9"
+JSON_SCHEMA_TOOLS = "https://raw.githubusercontent.com/json-schema-tools/meta-schema/1.8.3/src"
 
 # file name -> (URL, sha256)
 SOURCES: dict[str, tuple[str, str]] = {
@@ -82,6 +85,14 @@ SOURCES: dict[str, tuple[str, str]] = {
         "721bc363c2e56d2385ee3b2b5357f4ec4efcf2bc1580a89be0eaaf33d9866ccf",
     ),
     "mise.json": (f"{MISE}/mise.json", "e36cea2617af32897ef343efa1c3d626d63fe811e6fc7013a94843714e2e7fe0"),
+    "openrpc-meta-schema.json": (
+        f"{OPENRPC}/open-rpc-meta-schema.json",
+        "e5f534fb0dd9dd3598d26414e278a8c96e923ee7b54bef7009c499f4c71d0f82",
+    ),
+    "json-schema-tools-meta-schema.json": (
+        f"{JSON_SCHEMA_TOOLS}/schema.json",
+        "c60549433ca5726bb3ff8959bbcdb3013b6b17fd8c3f99ae0c9604088c714738",
+    ),
 }
 
 

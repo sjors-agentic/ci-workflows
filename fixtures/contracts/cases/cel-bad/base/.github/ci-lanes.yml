@@ -1,0 +1,8 @@
+contracts:
+  kinds:
+    cel:
+      paths:
+        - rules/**
+      engines:
+        - python
+        - go

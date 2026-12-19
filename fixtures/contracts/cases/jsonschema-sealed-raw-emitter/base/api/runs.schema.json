@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "runs.schema.json",
+  "$defs": {
+    "RunRequest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "RunRequest.json",
+      "type": "object",
+      "properties": {
+        "repo": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "description": "The repository, as owner/name"
+        },
+        "shards": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16,
+          "description": "How many shards to run"
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "description": "Free-form labels"
+        }
+      },
+      "required": [
+        "repo"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "A request to start a run"
+    },
+    "Run": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "Run.json",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The run id"
+        },
+        "state": {
+          "$ref": "State.json",
+          "description": "The current state"
+        }
+      },
+      "required": [
+        "id",
+        "state"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "A run"
+    },
+    "State": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "State.json",
+      "type": "string",
+      "enum": [
+        "queued",
+        "running",
+        "done"
+      ],
+      "description": "The state of a run"
+    },
+    "Problem": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "Problem.json",
+      "type": "object",
+      "properties": {
+        "_": {
+          "type": "number",
+          "const": 400
+        },
+        "title": {
+          "type": "string",
+          "description": "What went wrong"
+        }
+      },
+      "required": [
+        "_",
+        "title"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "A problem report"
+    }
+  }
+}

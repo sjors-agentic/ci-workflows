@@ -1,0 +1,6 @@
+allow:
+  - schema: schemas/a.schema.json
+    rule: property-removed
+    reason: kind moved to the v2 schema
+    version: 2.0.0
+    expires: 2999-01-01

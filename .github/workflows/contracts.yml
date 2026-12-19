@@ -1,0 +1,395 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# contracts.yml: the contracts check (docs/contracts.md, design §15). One `contracts` job runs
+# actions/contracts for every selected kind; when CEL is present, a `cel-engines` matrix runs the
+# supported-profile suite with one cell per engine, so a missing engine shows as a failed job.
+#
+# Each job checks out the caller at head-sha, resolves the base (plan's base-sha; else the PR or
+# merge-group base; else the last stable vX.Y.Z tag, read through the API so private repositories
+# work without persisted credentials), checks the base out into .ciwf-base at depth 1, fetches it
+# from there and removes the directory. It checks out this repository at job.workflow_sha into
+# .ci-workflows/ (hidden through .git/info/exclude), runs setup-ci with the `setup` JSON (TypeSpec
+# needs the repository's node_modules), then the composite. The callee fails required-not-run
+# itself, so ci-gate can accept the contracts skip only when plan says contracts-skippable.
+#
+# Routing is best-effort: `runs-on` is the plan's JSON (runs-on-light for most repositories).
+name: contracts
+
+on:
+  workflow_call:
+    inputs:
+      kinds:
+        description: "auto: the kinds present at the base or the head, plus required. Or a JSON list."
+        type: string
+        default: auto
+      required:
+        description: plan's contracts-required (JSON list). A required kind that did not run fails required-not-run.
+        type: string
+        default: "[]"
+      base-sha:
+        description: plan's base-sha. Empty resolves it here (the PR or merge-group base, else the last stable tag).
+        type: string
+        default: ""
+      head-sha:
+        description: plan's head-sha. Empty uses the commit the event checks out.
+        type: string
+        default: ""
+      plan-digest:
+        description: plan's contracts-plan-digest. A different recomputed digest fails plan-mismatch.
+        type: string
+        default: ""
+      lanes-file:
+        description: The lane file whose contracts section is the manifest.
+        type: string
+        default: .github/ci-lanes.yml
+      exclude:
+        description: JSON list of globs no kind reads. Empty uses the manifest, else the defaults (actions/contracts).
+        type: string
+        default: ""
+      allow-file:
+        description: The allow-file for intentional breaks.
+        type: string
+        default: contracts/breaking-allow.yml
+      typespec-projects:
+        description: JSON list of TypeSpec project directories.
+        type: string
+        default: ""
+      generated-dirs:
+        description: JSON list of the TypeSpec generated directories (gate 3).
+        type: string
+        default: ""
+      generate-command:
+        description: JSON map of kind to its regenerate command (gate 3).
+        type: string
+        default: ""
+      conformance-command:
+        description: Gate 10, the labeled corpus harness (required for TypeSpec).
+        type: string
+        default: ""
+      docs-output:
+        description: Gate 9, the generated reference docs of a published JSON Schema.
+        type: string
+        default: ""
+      typespec-version:
+        description: The @typespec/compiler version tsp --version must print.
+        type: string
+        default: 1.18.0
+      jsonschema-paths:
+        description: JSON list of globs of owned, published JSON Schemas.
+        type: string
+        default: ""
+      jsonschema-meta-only:
+        description: JSON list of globs checked by gate 7 only.
+        type: string
+        default: ""
+      jsonschema-lint-exclude:
+        description: JSON list of Sourcemeta lint rules to skip.
+        type: string
+        default: ""
+      openapi-paths:
+        description: JSON list of OpenAPI globs.
+        type: string
+        default: ""
+      redocly-config:
+        description: The committed redocly.yaml (gate 4).
+        type: string
+        default: ""
+      oasdiff-severity:
+        description: The oasdiff severity file (gate 6).
+        type: string
+        default: ""
+      openapi-docs:
+        description: Gate 5 output, required for every HTTP contract; {stem} is the document's name.
+        type: string
+        default: ""
+      buf-modules:
+        description: JSON list of buf module directories.
+        type: string
+        default: ""
+      buf-generated-dirs:
+        description: JSON list of the directories buf generate writes.
+        type: string
+        default: ""
+      openrpc-paths:
+        description: JSON list of OpenRPC document globs.
+        type: string
+        default: ""
+      mcp-snapshots:
+        description: JSON list of committed MCP tools/list snapshot globs.
+        type: string
+        default: ""
+      jsonrpc-test-command:
+        description: The scripted-peer test over the committed frame corpus.
+        type: string
+        default: ""
+      cel-recipes:
+        description: JSON map from CEL step to just recipe (business-rules-ci names by default).
+        type: string
+        default: ""
+      cel-engines:
+        description: JSON list of CEL engines. Empty uses the manifest's engines.
+        type: string
+        default: ""
+      cel-expr-version:
+        description: The cel-expr release for the cli-tests step. The workflow verifies it first.
+        type: string
+        default: ""
+      mutations:
+        description: Apply ciwf's schema and HTTP mutations to the head documents; each must fail.
+        type: boolean
+        default: true
+      setup:
+        description: 'JSON object of setup-ci inputs (tools, install, install-dirs, ...), or "none" to skip setup-ci.'
+        type: string
+        default: "{}"
+      enforce:
+        description: false reports the verdict but never fails the job.
+        type: boolean
+        default: true
+      dry-run:
+        description: Same as enforce false.
+        type: boolean
+        default: false
+      runs-on:
+        description: JSON runs-on, normally plan.yml's runs-on-light.
+        type: string
+        default: '"ubuntu-latest"'
+      timeout-minutes:
+        description: Job timeout on hosted runners.
+        type: number
+        default: 20
+      pool-timeout-minutes:
+        description: Job timeout when runs-on is a pool runner; it includes the wait for a slot (design §20.7).
+        type: number
+        default: 35
+    outputs:
+      verdict:
+        description: pass or fail.
+        value: ${{ jobs.contracts.outputs.verdict }}
+      results:
+        description: JSON per kind (actions/contracts results).
+        value: ${{ jobs.contracts.outputs.results }}
+      required:
+        description: The required kinds, as JSON.
+        value: ${{ jobs.contracts.outputs.required }}
+      ran:
+        description: JSON list of the kinds that ran.
+        value: ${{ jobs.contracts.outputs.ran }}
+      problems:
+        description: JSON list of run-level failures (plan-mismatch, required-not-run, allow-file errors).
+        value: ${{ jobs.contracts.outputs.problems }}
+      cel-engines:
+        description: JSON list of the CEL engines the cel-engines matrix ran.
+        value: ${{ jobs.contracts.outputs.cel-engines }}
+
+permissions: {}
+
+jobs:
+  contracts:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: ${{ contains(inputs.runs-on, 'self-hosted') && inputs.pool-timeout-minutes || inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    outputs:
+      verdict: ${{ steps.contracts.outputs.verdict }}
+      results: ${{ steps.contracts.outputs.results }}
+      required: ${{ steps.contracts.outputs.required }}
+      ran: ${{ steps.contracts.outputs.ran }}
+      problems: ${{ steps.contracts.outputs.problems }}
+      cel-engines: ${{ steps.contracts.outputs.cel-engines }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head-sha }}
+          persist-credentials: false
+      - name: Resolve the base
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ inputs.base-sha }}
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          MG_BASE: ${{ github.event.merge_group.base_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          why="the base-sha input"
+          if [ -z "$BASE" ]; then
+            case "$EVENT" in
+              pull_request | pull_request_target)
+                if [[ "$PR_HEAD_REF" != release-please--* ]]; then BASE=$PR_BASE; why="the PR base"; fi ;;
+              merge_group) BASE=$MG_BASE; why="the merge-group base" ;;
+              push)
+                if [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ]; then BASE=$PUSH_BEFORE; why="the commit before the push"; fi ;;
+            esac
+          fi
+          if [ -z "$BASE" ]; then
+            # A release-please PR, a schedule or a dispatch compares with the released baseline.
+            why="the last stable tag"
+            line=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" \
+              --jq '.[] | select(.ref | test("^refs/tags/v[0-9]+\\.[0-9]+\\.[0-9]+$")) | "\(.ref | ltrimstr("refs/tags/v")) \(.object.type) \(.object.sha)"' \
+              | sort -V | tail -n 1)
+            if [ -n "$line" ]; then
+              read -r _ type sha <<<"$line"
+              if [ "$type" = tag ]; then sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .object.sha); fi
+              BASE=$sha
+            fi
+          fi
+          echo "base: ${BASE:-none} ($why)"
+          echo "sha=$BASE" >> "$GITHUB_OUTPUT"
+      - name: Check out the base
+        if: ${{ steps.base.outputs.sha != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.base.outputs.sha }}
+          path: .ciwf-base
+          fetch-depth: 1
+          persist-credentials: false
+      # The commit, not the directory, is what the gates read; a leftover tree would put a second
+      # copy of every contract under the workspace.
+      - name: Fetch the base commit
+        if: ${{ steps.base.outputs.sha != '' }}
+        run: |
+          set -euo pipefail
+          git fetch -q --no-tags --depth=1 "file://$PWD/.ciwf-base" HEAD
+          rm -rf .ciwf-base
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            presets
+            scripts
+      - name: Hide the ci-workflows checkout
+        run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
+      - name: setup-ci
+        if: ${{ inputs.setup != 'none' }}
+        uses: ./.ci-workflows/actions/setup-ci # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          tools: ${{ fromJSON(inputs.setup).tools || '' }}
+          mise-toml: ${{ fromJSON(inputs.setup)['mise-toml'] || '' }}
+          install: ${{ fromJSON(inputs.setup).install || 'auto' }}
+          install-args: ${{ fromJSON(inputs.setup)['install-args'] || '' }}
+          install-dirs: ${{ fromJSON(inputs.setup)['install-dirs'] && toJSON(fromJSON(inputs.setup)['install-dirs']) || '["."]' }}
+          cache-key: ${{ fromJSON(inputs.setup)['cache-key'] || '' }}
+          cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}
+      - name: contracts
+        id: contracts
+        uses: ./.ci-workflows/actions/contracts # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          kinds: ${{ inputs.kinds }}
+          required: ${{ inputs.required }}
+          base-sha: ${{ steps.base.outputs.sha }}
+          head-sha: ${{ inputs.head-sha }}
+          plan-digest: ${{ inputs.plan-digest }}
+          lanes-file: ${{ inputs.lanes-file }}
+          exclude: ${{ inputs.exclude }}
+          allow-file: ${{ inputs.allow-file }}
+          typespec-projects: ${{ inputs.typespec-projects }}
+          generated-dirs: ${{ inputs.generated-dirs }}
+          generate-command: ${{ inputs.generate-command }}
+          conformance-command: ${{ inputs.conformance-command }}
+          docs-output: ${{ inputs.docs-output }}
+          typespec-version: ${{ inputs.typespec-version }}
+          jsonschema-paths: ${{ inputs.jsonschema-paths }}
+          jsonschema-meta-only: ${{ inputs.jsonschema-meta-only }}
+          jsonschema-lint-exclude: ${{ inputs.jsonschema-lint-exclude }}
+          openapi-paths: ${{ inputs.openapi-paths }}
+          redocly-config: ${{ inputs.redocly-config }}
+          oasdiff-severity: ${{ inputs.oasdiff-severity }}
+          openapi-docs: ${{ inputs.openapi-docs }}
+          buf-modules: ${{ inputs.buf-modules }}
+          buf-generated-dirs: ${{ inputs.buf-generated-dirs }}
+          openrpc-paths: ${{ inputs.openrpc-paths }}
+          mcp-snapshots: ${{ inputs.mcp-snapshots }}
+          jsonrpc-test-command: ${{ inputs.jsonrpc-test-command }}
+          cel-recipes: ${{ inputs.cel-recipes }}
+          cel-engines: ${{ inputs.cel-engines }}
+          cel-expr-version: ${{ inputs.cel-expr-version }}
+          mutations: ${{ inputs.mutations }}
+          enforce: "false"
+      - name: Verdict
+        env:
+          VERDICT: ${{ steps.contracts.outputs.verdict }}
+          ENFORCE: ${{ inputs.enforce && !inputs.dry-run }}
+        run: |
+          echo "contracts: $VERDICT"
+          if [ "$VERDICT" != pass ] && [ "$ENFORCE" = true ]; then exit 1; fi
+
+  # One cell per engine; a missing engine fails its cell (business-rules-ci, engines).
+  cel-engines:
+    needs: [contracts]
+    if: ${{ !cancelled() && needs.contracts.outputs.cel-engines != '' && needs.contracts.outputs.cel-engines != '[]' }}
+    name: cel-engines (${{ matrix.engine }})
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: ${{ contains(inputs.runs-on, 'self-hosted') && inputs.pool-timeout-minutes || inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: ${{ fromJSON(needs.contracts.outputs.cel-engines) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head-sha }}
+          persist-credentials: false
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            presets
+            scripts
+      - name: Hide the ci-workflows checkout
+        run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
+      - name: setup-ci
+        if: ${{ inputs.setup != 'none' }}
+        uses: ./.ci-workflows/actions/setup-ci # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          tools: ${{ fromJSON(inputs.setup).tools || '' }}
+          mise-toml: ${{ fromJSON(inputs.setup)['mise-toml'] || '' }}
+          install: ${{ fromJSON(inputs.setup).install || 'auto' }}
+          install-args: ${{ fromJSON(inputs.setup)['install-args'] || '' }}
+          install-dirs: ${{ fromJSON(inputs.setup)['install-dirs'] && toJSON(fromJSON(inputs.setup)['install-dirs']) || '["."]' }}
+          cache-key: ${{ fromJSON(inputs.setup)['cache-key'] || '' }}
+          cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}
+      # The suite needs no base: the base-sha is the head, so the plan has no pairs to cross-check.
+      - name: contracts (${{ matrix.engine }})
+        id: contracts
+        uses: ./.ci-workflows/actions/contracts # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          kinds: '["cel"]'
+          base-sha: ${{ inputs.head-sha || github.sha }}
+          head-sha: ${{ inputs.head-sha }}
+          lanes-file: ${{ inputs.lanes-file }}
+          exclude: ${{ inputs.exclude }}
+          cel-recipes: ${{ inputs.cel-recipes }}
+          cel-engine: ${{ matrix.engine }}
+          enforce: "false"
+      - name: Verdict
+        env:
+          ENGINE: ${{ matrix.engine }}
+          VERDICT: ${{ steps.contracts.outputs.verdict }}
+          ENFORCE: ${{ inputs.enforce && !inputs.dry-run }}
+        run: |
+          echo "cel-engines $ENGINE: $VERDICT"
+          if [ "$VERDICT" != pass ] && [ "$ENFORCE" = true ]; then exit 1; fi

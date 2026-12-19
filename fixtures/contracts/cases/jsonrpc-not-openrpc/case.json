@@ -1,0 +1,18 @@
+{
+  "description": "a document that is not OpenRPC fails the meta-schema check",
+  "inputs": {},
+  "setup": [
+    "chmod +x peer.sh"
+  ],
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "jsonrpc": {
+        "status": "fail",
+        "gates": {
+          "openrpc-meta": "fail"
+        }
+      }
+    }
+  }
+}

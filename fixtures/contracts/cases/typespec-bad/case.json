@@ -1,0 +1,49 @@
+{
+  "description": "an unformatted .tsp, generated output that is out of date and no conformance corpus fail gates 1, 3 and 10",
+  "inputs": {
+    "generated-dirs": [
+      "api/generated"
+    ],
+    "redocly-config": "api/redocly.yaml",
+    "openapi-docs": "docs/{stem}.html",
+    "jsonschema-lint-exclude": [
+      "empty_object_as_true",
+      "enum_with_type",
+      "const_with_type",
+      "orphan_definitions",
+      "top_level_title",
+      "top_level_description",
+      "top_level_examples"
+    ],
+    "required": [
+      "typespec"
+    ]
+  },
+  "copy": {
+    "api": "fixtures/contracts/typespec/ok"
+  },
+  "head-copy": {
+    "api/main.tsp": "fixtures/contracts/typespec/bad/main.tsp"
+  },
+  "setup": [
+    "cd api && mise exec node@24.24.0 -- npm ci --ignore-scripts --no-audit --no-fund"
+  ],
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "typespec": {
+        "status": "fail",
+        "gates": {
+          "format": "fail",
+          "drift": "fail",
+          "conformance": "fail"
+        },
+        "rules": [
+          "tsp-format",
+          "generated-drift",
+          "no-conformance"
+        ]
+      }
+    }
+  }
+}

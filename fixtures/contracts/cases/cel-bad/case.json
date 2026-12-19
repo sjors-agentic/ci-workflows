@@ -1,0 +1,24 @@
+{
+  "description": "a checker issue and no engines fail",
+  "inputs": {
+    "cel-recipes": {
+      "cli-tests": ""
+    }
+  },
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "cel": {
+        "status": "fail",
+        "gates": {
+          "check": "fail",
+          "engines": "fail"
+        },
+        "rules": [
+          "cel-check",
+          "no-engines"
+        ]
+      }
+    }
+  }
+}
