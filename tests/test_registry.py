@@ -253,6 +253,9 @@ def test_environment_none_needs_a_token_without_an_environment_claim(fams, out, 
     real_run(monkeypatch, {"environment": "pypi"})  # an RC job misplaced in `pypi`
     with pytest.raises(CiwfError, match="runs in environment 'pypi'"):
         registry.cmd_channel()
+    real_run(monkeypatch, {"environment": None})  # a present but null claim is not "no environment"
+    with pytest.raises(CiwfError, match="runs in environment 'None'"):
+        registry.cmd_channel()
 
 
 def test_environment_auto_needs_the_claim(fams, out, monkeypatch):
@@ -477,8 +480,14 @@ def test_pypi_verify_python_packages_names_an_sdist_only_package(dist, tmp_path,
 
 
 def test_declared_distributions_needs_the_pep440_version():
-    listed = ["a-1.2.3rc1-py3-none-any.whl", "a-1.2.3rc1.tar.gz", "a-9.9.9.tar.gz", "a-1.2.3rc1-x86_64.tar.gz"]
+    listed = ["a-1.2.3rc1-py3-none-any.whl", "a-1.2.3rc1.tar.gz", "a-1.2.3rc1-x86_64.tar.gz", "a-src.tar.gz"]
     assert registry.declared_distributions(listed, "1.2.3rc1", []) == ["a-1.2.3rc1-py3-none-any.whl", "a-1.2.3rc1.tar.gz"]
+
+
+def test_a_stale_sdist_of_a_known_package_is_an_error_not_skipped():
+    listed = ["a-1.2.3rc1-py3-none-any.whl", "a-9.9.9.tar.gz"]
+    with pytest.raises(CiwfError, match=r"sdist a-9\.9\.9\.tar\.gz for package a, but the tag's version is 1\.2\.3rc1"):
+        registry.declared_distributions(listed, "1.2.3rc1", [])
 
 
 def test_pypi_verify_refuses_a_channelless_rc(dist, monkeypatch):

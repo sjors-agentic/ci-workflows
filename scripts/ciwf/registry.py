@@ -187,7 +187,7 @@ def check_environment(target: Target, setting: str, dry_run: bool) -> None:
                 f"tag {target.parsed.tag} publishes to {target.registry} from environment '{target.environment}', "
                 f"but this job runs in '{claim or 'no environment'}'; set `environment: {target.environment}` on the caller's publish job"
             )
-    elif claim is not None:
+    elif "environment" in claims:
         raise CiwfError(
             f"environment is none (a repository without environments), but this job runs in environment '{claim}'; "
             f"tag {target.parsed.tag} needs '{target.environment}' there. Remove `environment:` from the job, or set the environment input to auto"
@@ -309,8 +309,14 @@ def declared_distributions(listed: list[str], pep: str, extra_packages: list[str
     sdists = []
     for n in listed:
         m = SDIST_NAME.match(n) if n.endswith(".tar.gz") else None
-        if m and m["version"] == pep and normalize(m["name"]) in packages:
-            sdists.append(n)
+        if not m or normalize(m["name"]) not in packages or not m["version"][:1].isdigit():
+            continue
+        if m["version"] != pep:
+            raise CiwfError(
+                f"the asset list has sdist {n} for package {m['name']}, but the tag's version is {pep}; "
+                "fix the asset list (use {pep440}) or the stamped version"
+            )
+        sdists.append(n)
     missing = sorted(p for p in map(normalize, extra_packages) if not any(normalize(dist_name(n)) == p for n in wheels + sdists))
     if missing:
         raise CiwfError(
