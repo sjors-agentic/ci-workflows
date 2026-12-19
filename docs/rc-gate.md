@@ -2,8 +2,9 @@
 
 Posts the `release/rc-gate` commit status on pull-request and merge-queue heads, and issues
 the release-candidate certificates that the status reads. It implements the state machine T8
-(design §6.11), with the certification evidence T3 (§6.9) as its guard. Render it only in a
-repository with a component that sets `require-rc: true` (§6.12).
+(design §6.11), with the certification evidence T3 (§6.9) as its guard. Render it in every
+repository that releases through a families file. The heavy tier blocks every release
+([test-tiers.md](test-tiers.md)), with `require-rc: true` and with `require-rc: false` alike.
 
 ```yaml
 # Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
@@ -14,7 +15,8 @@ on:
   merge_group:
     types: [checks_requested]
   workflow_run:
-    workflows: [release]
+    # release: the candidate runs. ci: the PR workflow that runs the heavy tier on a release PR.
+    workflows: [release, ci]
     types: [in_progress, completed]
   workflow_dispatch:
     inputs:
@@ -44,6 +46,9 @@ jobs:
 | `pr` | W1 | `pull_request_target` for a PR that is not a release PR | `release/rc-gate` on the PR head: V1, V2 or V3 |
 | `reconcile` | W2 | every other event, and `pull_request_target` for a release PR | certificates, then `release/rc-gate` on every open release-PR head and merge-queue head |
 
+A `workflow_run` event starts `reconcile` only for a run of `release-workflow`, or for a run on a
+branch that starts with `release-head-prefix`. Other runs of `ci` skip the job.
+
 A release PR has three properties:
 
 - its head is in the same repository;
@@ -66,6 +71,36 @@ failed attempt gets a `failure` revocation record.
 A certificate counts only for the latest attempt, and `reconcile` re-reads the tag and the
 asset digests every time it uses one.
 
+## The heavy tier
+
+The families file names the heavy tier's gate job:
+
+```yaml
+heavy:
+  job: "heavy / heavy-gate"            # default
+  workflow: .github/workflows/ci.yml    # default
+```
+
+- **`require-rc: true`:** `heavy.job` joins the required gates of each candidate. A candidate
+  gets a refused certificate when its heavy gate failed or ended `skipped` (T3 row 5), and when
+  the run has no such job (T3 row 6). The release manifest of a candidate lists the gate in
+  `required_gates`. The manifest of a stable tag does not, because the stable run has no heavy
+  tier.
+- **`require-rc: false`:** V5 also needs the heavy tier green on the head of the release PR.
+  The `reconcile` job reads the newest `pull_request` run of `heavy.workflow` on that head through the
+  Actions API. It then reads the job named `heavy.job` in the latest attempt of that run:
+  - no run yet, or the run's latest attempt still working on the job: V6, `pending`;
+  - the job's newest attempt did not succeed, or the completed run has no such job: V7, `failure`;
+  - the job succeeded: V5, with `heavy passed in run <id>`.
+
+  A same-named job from another workflow, event or commit does not count. An older attempt's
+  success does not count while a newer attempt runs.
+- **A queue head (V12):** the heavy run of the release PR's head counts only when that head's tree
+  equals the queue head's tree. Otherwise the head gets V7: wait for release-please to update the
+  release PR, which starts a new heavy run.
+- **No `heavy` key:** no heavy tier is required, as before. Declare it in every repository with
+  heavy-tier jobs.
+
 ## Verdicts
 
 | Row | Target | State | Description |
@@ -74,9 +109,9 @@ asset digests every time it uses one.
 | V2 | ordinary PR | `success` | `not a release PR` |
 | V3 | ordinary PR | `failure` | a release-owned field changes outside the release PR |
 | V4 | release PR | `failure` | `release PR changes no release-owned field` |
-| V5 | release PR | `success` | `certified <rc tag>`, or `require-rc false: <components>` |
-| V6 | release PR | `pending` | `candidate <rc tag> running` or `awaiting certification` |
-| V7 | release PR | `failure` | `cut a candidate for <components>` |
+| V5 | release PR | `success` | `certified <rc tag>`, or `require-rc false: <components>`, with `heavy passed in run <id>` when the families file declares `heavy` |
+| V6 | release PR | `pending` | `candidate <rc tag> running`, `awaiting certification`, `heavy: no <workflow> run on <sha> yet` or `heavy <job> running in run <id>` |
+| V7 | release PR | `failure` | `cut a candidate for <components>`, `heavy <job> <conclusion> in run <id>`, `heavy <job> did not run in run <id>`, or `heavy ran on <sha>, another tree` |
 | V8 | queue head | `failure` | `unresolved queue membership` |
 | V9 | queue head | `success` | `ordinary group` |
 | V10 | queue head | `failure` | a release-owned field changed outside a release PR |

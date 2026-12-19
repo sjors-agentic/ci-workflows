@@ -45,6 +45,44 @@ The tag message is a JSON record. Its fields are `component`, `version`, `releas
 check 2). The record must name the tagged commit as the release-PR head. An RC tag that a
 person created has no record, so `release-provenance` refuses it.
 
+## The heavy tier in the candidate run
+
+The heavy tier blocks every release ([test-tiers.md](test-tiers.md)). With `require-rc: true`,
+the candidate's `release.yml` run carries it.
+
+- Name the heavy gate in the families file with `heavy: {job, workflow}`
+  ([rc-gate.md](rc-gate.md#the-heavy-tier)). Certification then requires `heavy.job` on every
+  candidate, and the release manifest lists it in `required_gates`.
+- Call the repository's `heavy.yml` from a job with the id `heavy`, on candidate tags only. Its
+  gate job is then named `heavy / heavy-gate`, the default `heavy.job`.
+- Give the publish job `needs: heavy`, so a failed heavy job publishes nothing.
+
+```yaml
+jobs:
+  plan:
+    uses: srobroek/ci-workflows/.github/workflows/plan.yml@<sha> # vX.Y.Z
+    permissions:
+      contents: read
+    secrets:
+      RUNNER_SELECT_APP_KEY: ${{ secrets.RUNNER_SELECT_APP_KEY }}
+  heavy:
+    needs: [provenance, plan]
+    if: ${{ needs.provenance.outputs.prerelease == 'true' }}
+    uses: ./.github/workflows/heavy.yml
+    permissions:
+      contents: read
+    with:
+      runs-on: ${{ needs.plan.outputs.runs-on-heavy }}
+  publish:
+    needs: [provenance, gate, heavy]
+    if: ${{ needs.provenance.outputs.prerelease == 'true' }}
+```
+
+plan.yml turns the heavy tier on for a tag that matches `heavy-tags` (`**-rc.*`), so its heavy
+selector counts the heavy lanes. The stable tag runs no heavy tier: the certified candidate
+already passed it. The self-test fixture (`self-test-release-fixture.yml`) has a `heavy` job with
+this name, and its families file declares `heavy`, so every self-test candidate needs it.
+
 ## Channels in the families file
 
 A component names where its candidates publish with `channels` (design §8.5):

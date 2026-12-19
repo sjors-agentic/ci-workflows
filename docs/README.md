@@ -56,7 +56,9 @@ through lint and as a direct composite call. This repository's CodeQL and Scorec
 case runs with `dry-run`, so the run stays green and the `failed` output must be `true`. The
 sharded cases use 3 shards, and the JUnit artifacts must run every test once. Four ci-gate cases
 see a passing, a failed, a timed-out and a skipped lane. The failed and timed-out lanes are real
-failures, so they run on `workflow_dispatch` only. Its gate job is `self-test-blocks-e`.
+failures, so they run on `workflow_dispatch` only. Three `since-*` cases call `nightly-since.yml`
+against this repository's `nightly.yml` runs ([nightly-since.md](nightly-since.md#self-test)). Its
+gate job is `self-test-blocks-e`.
 release-please runs as the release App. Its release PR therefore triggers
 self-test like any other PR.
 

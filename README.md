@@ -19,7 +19,8 @@ against intentionally broken fixtures first (`self-test.yml`).
 | `lint.yml` | prek, then a just recipe or built-in checks per language (Biome and tsc for JS and TS); opt-in `typecheck` and `config` parts | any | `contents: read` | none | [doc](docs/lint.md) |
 | `contracts.yml` | contract gates per kind (TypeSpec, JSON Schema, OpenAPI, protobuf, JSON-RPC, CEL) against the base commit | pull_request, merge_group, schedule, dispatch | `contents: read` | none | [doc](docs/contracts.md) |
 | `select-runner.yml` | pool runner, or a hosted or Blacksmith fallback | any | none | `app-private-key` (optional) | [doc](docs/select-runner.md) |
-| `plan.yml` | lanes per event from a lane file, the job count per pool class, one hosted selector job per class, capabilities and the contracts plan | any | `contents: read` | `RUNNER_SELECT_APP_KEY` (optional) | [doc](docs/plan.md) |
+| `plan.yml` | lanes, test tiers and the heavy-tier switch per event, the job count per pool class, one hosted selector per class, capabilities, the contracts plan | any | `contents: read` | `RUNNER_SELECT_APP_KEY` (optional) | [doc](docs/plan.md) |
+| `nightly-since.yml` | skip the nightly heavy tier when the default branch has no commit since the last successful nightly | schedule | `contents: read, actions: read` | none | [doc](docs/nightly-since.md) |
 | `test.yml` | one test runner (nextest, pytest, vitest, bun, go, playwright, custom) over an `os` by shard matrix | any | `contents: read` | none | [doc](docs/test.md) |
 | `e2e.yml` | web (Playwright), desktop (Tauri WebDriver) or cli (golden) end-to-end tests against the built artifact | any | `contents: read` | none | [doc](docs/e2e.md) |
 | `codecov.yml` | send coverage artifacts to Codecov with OIDC from one hosted job | any | `contents: read, id-token: write` | none | [doc](docs/codecov.md) |
@@ -27,7 +28,7 @@ against intentionally broken fixtures first (`self-test.yml`).
 | `release-please.yml` | release PR and releases | push | `contents, pull-requests: write` | `app-private-key` (with `app-client-id`) | [doc](docs/release-please.md) |
 | `build.yml` | one build leg per target, version-stamped, then `SHA256SUMS` | `workflow_call` from `release.yml` | `contents: read` | none | [doc](docs/build.md) |
 | `release-candidate.yml` | tag the release PR head as the next RC | dispatch, `release:rc` label | `contents, pull-requests: read` | `app-private-key` (with `app-client-id`) | [doc](docs/release-candidate.md) |
-| `rc-gate.yml` | RC certificates and the `release/rc-gate` status (T8) | pull_request_target, merge_group, workflow_run, dispatch | `contents, pull-requests, actions, checks, statuses: read` | `app-private-key` (with `app-client-id`) | [doc](docs/rc-gate.md) |
+| `rc-gate.yml` | RC certificates, the heavy tier of release PRs, and the `release/rc-gate` status (T8) | pull_request_target, merge_group, workflow_run, dispatch | `contents, pull-requests, actions, checks, statuses: read` | `app-private-key` (with `app-client-id`) | [doc](docs/rc-gate.md) |
 | `homebrew-tap-test.yml` | `brew style`, `brew audit --online`, install and uninstall of a tap's changed files | pull_request | `contents: read` | none | [doc](docs/homebrew-tap-test.md) |
 | `pages-deploy.yml` | deploy a Pages artifact in the same repository | push | `pages: write, id-token: write` | none | [doc](docs/pages-deploy.md) |
 | `docs-publish.yml` | build a site and push it to another repository | push, pull_request (build only) | `contents: read` | `deploy-key` or `app-private-key` | [doc](docs/docs-publish.md) |
@@ -88,6 +89,15 @@ one, and `"!name"` excludes one. Excluding needs `"auto"` in the same array. A f
 with no files is an error. A workflow ignores a name it does not use, with a notice.
 supply-chain, lint and security take `languages`. secrets-scan takes no such input. It does not
 need one, because gitleaks reads every file.
+
+The tests of every repository fall into three tiers:
+
+- T1 runs on the PR;
+- T2 runs in the merge queue;
+- T3, the heavy tier, blocks every release.
+
+[docs/test-tiers.md](docs/test-tiers.md) has the triggers, the queue budget and the merge-queue
+settings.
 
 ## A full consumer
 
@@ -182,8 +192,18 @@ jobs:
       plan: ${{ needs.changes.outputs.plan }}
 ```
 
-`nightly.yml` runs on the default branch, so it also saves the caches that pull requests restore
-(a merge group's caches are invisible to them):
+### Nightly
+
+`nightly.yml` runs the heavy tier, T3 ([docs/test-tiers.md](docs/test-tiers.md)), and the audits.
+It runs on the default branch, so it also saves the caches that pull requests restore (a merge
+group's caches are invisible to them).
+
+- `since` calls [nightly-since.yml](docs/nightly-since.md). On a schedule with no commit since the
+  last successful scheduled run, plan turns the heavy tier off. Any failure of that check leaves
+  the heavy tier on.
+- `heavy` calls the repository's own `heavy.yml`. Routing is best-effort: the pool when a heavy
+  runner is idle, else the fallback.
+- The audit and cache-saving jobs do not need `since`, so they run every night.
 
 ```yaml
 # Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
@@ -194,6 +214,26 @@ on:
   workflow_dispatch:
 permissions: {}
 jobs:
+  since:
+    uses: srobroek/ci-workflows/.github/workflows/nightly-since.yml@<40-hex> # vX.Y.Z
+    permissions: {contents: read, actions: read}
+  plan:
+    needs: since
+    if: ${{ !cancelled() }}
+    uses: srobroek/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
+    permissions: {contents: read}
+    with:
+      nightly-changed: ${{ needs.since.outputs.changed }}
+      blacksmith-enabled: ${{ vars.BLACKSMITH_ENABLED }}
+    secrets:
+      RUNNER_SELECT_APP_KEY: ${{ secrets.RUNNER_SELECT_APP_KEY }}
+  heavy:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.heavy == 'true' }}
+    uses: ./.github/workflows/heavy.yml
+    permissions: {contents: read}
+    with:
+      runs-on: ${{ needs.plan.outputs.runs-on-heavy }}
   lint:
     uses: srobroek/ci-workflows/.github/workflows/lint.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}

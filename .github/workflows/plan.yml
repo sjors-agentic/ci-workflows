@@ -28,7 +28,7 @@ on:
         type: string
         default: ""
       heavy-events:
-        description: JSON list of events that run the heavy tier (T3). Listing merge_group adds it to the queue; without a merge queue, merge_group becomes pull_request.
+        description: JSON list of events that run T3. Without a merge queue, merge_group becomes pull_request.
         type: string
         default: '["schedule","workflow_dispatch"]'
       heavy-label:
