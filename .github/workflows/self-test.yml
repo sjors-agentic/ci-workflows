@@ -564,14 +564,16 @@ jobs:
       root: fixtures/setup/target-outside
       enforce: false
       toolchain: builtin
-      parts: '["lang","typecheck"]'
+      recipe: lint
+      parts: '["prek","lang","typecheck"]'
 
-  # typecheck-job: lint and typecheck in two legs; the verdict and results cover both.
+  # typecheck-job: lint and typecheck in two legs; the verdict and results cover both. The lint
+  # leg's clippy covers Rust, so the typecheck leg runs no cargo check.
   tc-typecheck-job:
     uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
-      root: fixtures/lint/ts/bad
+      root: fixtures/typecheck/split
       enforce: false
       toolchain: builtin
       parts: '["lang","typecheck"]'
@@ -656,8 +658,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # A caller package named ciwf must not shadow the action's own scripts.
-      - run: mkdir -p ciwf && touch ciwf/__init__.py && echo 'raise SystemExit("the caller ciwf package ran")' > ciwf/validate_config.py
+      # Caller modules named like the action's scripts and tools must not shadow them.
+      - run: |
+          mkdir -p ciwf yamllint
+          touch ciwf/__init__.py
+          for m in ciwf/validate_config.py yamllint/__main__.py validate_pyproject.py; do
+            echo 'raise SystemExit("a caller module ran instead of the tool")' > "$m"
+          done
+          cp yamllint/__main__.py yamllint/__init__.py
       # This repository's own config, with the default catalog and excludes; it must pass.
       - uses: ./actions/validate-config # zizmor: ignore[self-repository]
       - id: ok

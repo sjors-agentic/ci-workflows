@@ -173,7 +173,8 @@ def run_schemastore(paths: dict[str, str], entries: list[dict], workspace: str, 
 def run_validate_pyproject(path: str, workspace: str, run: Runner) -> list[str]:
     """pyproject.toml through validate-pyproject: its bundled PyPA schemas for [project] and
     [build-system], offline. -> [path] when it fails."""
-    rc, out = run([sys.executable, "-m", "validate_pyproject", path], workspace)
+    # -I: the caller's workspace is the working directory, and its modules must not shadow the tool.
+    rc, out = run([sys.executable, "-I", "-m", "validate_pyproject", path], workspace)
     if rc == 0:
         return []
     lines = out.strip().splitlines()
@@ -222,7 +223,7 @@ def run_taplo(paths: dict[str, str], entries: list[dict], workspace: str, run: R
 def run_yamllint(paths: list[str], config: str, workspace: str, run: Runner = capture) -> dict:
     if not paths:
         return summarize(0, [], 0)
-    rc, out = run([sys.executable, "-m", "yamllint", "-f", "github", "-c", config, "--", *paths], workspace)
+    rc, out = run([sys.executable, "-I", "-m", "yamllint", "-f", "github", "-c", config, "--", *paths], workspace)
     print(out, end="")
     if rc not in (0, 1, 2):
         gha.annotate("error", f"validate-config: yamllint could not run (exit {rc})")
@@ -235,15 +236,32 @@ def run_yamllint(paths: list[str], config: str, workspace: str, run: Runner = ca
     return summarize(len(paths), failed, 0)
 
 
+WINDOWS_ABSOLUTE = re.compile(r"^([A-Za-z]:|[\\/]{2})")
+
+
+def escapes(path: str) -> bool:
+    """Whether a relative path climbs out of its base, with `/` and `\\` both separators and `..`
+    compared as a whole component (`..cache` is a name), whatever OS runs this check."""
+    depth = 0
+    for part in re.split(r"[\\/]+", path):
+        if part == "..":
+            depth -= 1
+            if depth < 0:
+                return True
+        elif part not in ("", "."):
+            depth += 1
+    return False
+
+
 def bad_target(value: object) -> bool:
+    """A workflow CARGO_TARGET_DIR that leaves the workspace, judged for any runner OS."""
     if not isinstance(value, str) or not value:
         return False
     if WORKSPACE_REF.match(value):
-        rest = WORKSPACE_REF.sub("", value).lstrip("/")
-        return bool(rest) and os.path.normpath(rest).startswith("..")
-    if os.path.isabs(value) or value.startswith(("~", "$")):
+        return escapes(WORKSPACE_REF.sub("", value))
+    if value.startswith(("/", "\\", "~", "$", "%")) or WINDOWS_ABSOLUTE.match(value):
         return True
-    return os.path.normpath(value).startswith("..")
+    return escapes(value)
 
 
 def env_maps(doc: object) -> Iterable[dict]:

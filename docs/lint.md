@@ -38,8 +38,9 @@ listed in `.git/info/exclude`.
   - rust: `cargo check --workspace --all-targets --locked` per workspace. With `typecheck` or
     `config` in `parts`, a Cargo target guard step runs before the Rust cache restore and before
     clippy. It applies setup-ci's check to every Cargo build root under `root`. A target directory
-    outside the workspace makes the verdict `error`. The Rust cache steps, clippy and cargo check
-    then do not run, and `results` holds one `cargo-target-dir` entry instead. When the `lang` part ran clippy, the language is `covered` instead, because clippy
+    outside the workspace makes the verdict `error`. No repository command runs after that: no
+    prek hook, no recipe, no lang or typecheck check, and no Rust cache step. `results` holds one
+    `cargo-target-dir` entry. When the `lang` part ran clippy, the language is `covered` instead, because clippy
     type-checks every target;
   - go: `go build ./...` then `go vet ./...` per module, or `go build work` and `go vet work` in a
     `go.work` root;
@@ -60,7 +61,8 @@ is true.
 
 `typecheck-job: true` runs the typecheck part in a second leg of the lint job, in parallel. Use it
 when `tsc -b` takes most of the lint time, as in a large TypeScript monorepo. The legs are named
-`lint (lint)` and `lint (typecheck)`. Each leg fails on its own result when `enforce` is true. A
+`lint (lint)` and `lint (typecheck)`. Rust stays `covered` by the lint leg's clippy, unless a
+`recipe` replaces the built-in checks. Each leg fails on its own result when `enforce` is true. A
 `verdict` job merges the two legs into the `verdict` and `results` outputs. Without
 `typecheck-job`, the job keeps its v1 name, `lint`.
 

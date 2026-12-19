@@ -136,19 +136,41 @@ def test_the_lint_leg_leaves_type_checks_to_the_typecheck_leg(tmp_path):
     assert names == ["biome"]
 
 
-def test_a_blocked_rust_guard_replaces_the_rust_checks_with_one_error(tmp_path, monkeypatch, git_repo):
+def test_a_blocked_rust_guard_runs_no_repository_command(tmp_path, monkeypatch, git_repo):
     git_repo.write("Cargo.toml", '[package]\nname = "c"\nversion = "0.0.0"\n')
+    git_repo.write(".pre-commit-config.yaml", "repos: []\n")
+    git_repo.write("justfile", "lint:\n    cargo build\n")
     git_repo.commit()
+    monkeypatch.setattr(lint, "run", lambda *a, **k: pytest.fail(f"ran {a}"))
     out = tmp_path / "out"
     for k, v in {
         "GITHUB_OUTPUT": str(out),
         "CIWF_ROOT": ".",
         "CIWF_LANGUAGES_RESOLVED": '["rust"]',
-        "CIWF_PARTS": '["lang","typecheck"]',
+        "CIWF_PARTS": '["prek","lang","typecheck"]',
         "CIWF_RUST_BLOCKED": "true",
+        "CIWF_RECIPE": "lint",
     }.items():
         monkeypatch.setenv(k, v)
     assert lint.main() == 0
     text = out.read_text()
     assert 'results={"cargo-target-dir":{"status":"error","cwd":".","rc":null}}' in text
     assert 'languages=["rust"]' in text and "verdict=error" in text
+
+
+@pytest.mark.parametrize(
+    ("group", "recipe", "want"),
+    [("typecheck", "", "true"), ("typecheck", "lint", "false"), ("lint", "", "false"), ("all", "", "false")],
+)
+def test_the_typecheck_leg_counts_on_the_lint_legs_clippy(tmp_path, monkeypatch, group, recipe, want):
+    out = tmp_path / "out"
+    monkeypatch.setattr("sys.argv", ["lint", "parts"])
+    for k, v in {
+        "GITHUB_OUTPUT": str(out),
+        "CIWF_PARTS": '["lang","typecheck"]',
+        "CIWF_GROUP": group,
+        "CIWF_RECIPE": recipe,
+    }.items():
+        monkeypatch.setenv(k, v)
+    assert lint.main() == 0
+    assert f"clippy-elsewhere={want}" in out.read_text().splitlines()

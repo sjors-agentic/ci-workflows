@@ -34,6 +34,14 @@ def test_glob(pattern, path, want):
         ("${{ github.workspace }}/../x", True),
         ("$GITHUB_WORKSPACE/target", False),
         ("target/ci", False),
+        ("..cache", False),
+        ("a/../../x", True),
+        ("C:\\shared\\target", True),
+        ("C:/shared", True),
+        ("\\\\server\\share", True),
+        ("%TEMP%\\t", True),
+        ("..\\up", True),
+        ("${{ github.workspace }}\\..\\x", True),
         ("", False),
     ],
 )
@@ -154,5 +162,20 @@ def test_pyproject_goes_to_validate_pyproject(capsys):
         return 1, "validate_pyproject.error_reporting.ValidationError: `project.dependencies` must be array"
 
     r = validate_config.run_schemastore({"x/pyproject.toml": "pyproject.toml"}, entries, "/ws", run)
-    assert calls == [["-m", "validate_pyproject", "x/pyproject.toml"]] and r["failed"] == ["x/pyproject.toml"]
+    assert calls == [["-I", "-m", "validate_pyproject", "x/pyproject.toml"]] and r["failed"] == ["x/pyproject.toml"]
     assert "`project.dependencies` must be array" in capsys.readouterr().out
+
+
+def test_validators_run_isolated_from_the_caller_workspace():
+    calls = []
+
+    def run(cmd, cwd):
+        calls.append(cmd[1:3])
+        return 0, ""
+
+    validate_config.run_yamllint(["a.yml"], "cfg.yml", "/ws", run)
+    entries = [
+        {"files": ["pyproject.toml"], "exclude": [], "schema": "", "resolve": [], "format": "tool", "tool": "validate-pyproject"}
+    ]
+    validate_config.run_schemastore({"pyproject.toml": "pyproject.toml"}, entries, "/ws", run)
+    assert calls == [["-I", "-m"], ["-I", "-m"]]

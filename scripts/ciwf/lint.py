@@ -214,6 +214,9 @@ def main() -> int:
         out["parts"] = json.dumps(parts, separators=(",", ":"))
         out["v2"] = str(bool({"typecheck", "config"} & set(parts)) or elsewhere).lower()
         out["typecheck-elsewhere"] = str(elsewhere).lower()
+        # In the typecheck leg, the lint leg's built-in clippy covers Rust (no recipe replaces it).
+        group, full = gha.env("CIWF_GROUP", "all"), parse_parts(gha.env("CIWF_PARTS"))
+        out["clippy-elsewhere"] = str(group == "typecheck" and "lang" in full and not gha.env("CIWF_RECIPE")).lower()
         gha.write_outputs(out)
         return 0
     if sys.argv[1:] == ["verdict"]:
@@ -236,11 +239,12 @@ def main() -> int:
     files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
     results: dict[str, dict] = {}
     resolved = cfg["languages"]
-    if gha.env("CIWF_RUST_BLOCKED") == "true":
-        # The Cargo target guard failed: nothing may compile, so the Rust checks become one error.
-        cfg["languages"] = [lang for lang in cfg["languages"] if lang != "rust"]
+    blocked = gha.env("CIWF_RUST_BLOCKED") == "true"
+    if blocked:
+        # The Cargo target guard failed. A hook or a recipe could run Cargo as well, so no
+        # repository command runs; the one result is the guard's error.
         results["cargo-target-dir"] = {"status": "error", "cwd": root, "rc": None}
-    for c in plan_checks(cfg, files):
+    for c in [] if blocked else plan_checks(cfg, files):
         rc = run(c["cmd"], cwd=c["cwd"])
         status = "pass" if rc == 0 else ("error" if rc == 127 else "fail")
         # One entry per tool: the worst status over every directory it ran in.

@@ -112,12 +112,13 @@ EXPECT: dict[str, dict[str, dict]] = {
         "tc-rust-bad": tc("fail", rust="fail", checks={"cargo-check": "fail"}),
         "tc-rust-covered": tc("pass", rust="covered"),
         # The guard error replaces clippy and cargo check: no Rust check may appear in the results.
-        "tc-rust-guard": {
-            **tc("error", rust="fail", checks={"cargo-target-dir": "fail"}),
-            "lint": {"cargo-target-dir": "error"},
-            "absent": ["clippy", "cargo-fmt"],
+        # No repository command runs: not the prek hook, not the just recipe, not clippy.
+        "tc-rust-guard": {**tc("error"), "lint": {"cargo-target-dir": "error"}, "absent": ["prek", "just lint", "clippy"]},
+        "tc-typecheck-job": {
+            **tc("fail", ts="fail", rust="covered", checks={"tsc": "fail"}),
+            "lint": {"biome": "fail", "clippy": "pass"},
+            "absent": ["cargo-check"],
         },
-        "tc-typecheck-job": {**tc("fail", ts="fail", checks={"tsc": "fail"}), "lint": {"biome": "fail"}},
         "tc-go-ok": tc("pass", go="pass", checks={"go-build": "pass", "go-vet": "pass"}),
         "tc-go-bad": tc("fail", go="fail", checks={"go-build": "pass", "go-vet": "fail"}),
     },
@@ -290,7 +291,8 @@ def check_typecheck(out: dict, exp: dict) -> list[str]:
         for k, v in exp.get("lint", {}).items()
         if results.get(k, {}).get("status") != v
     ]
-    errs += [f"lint check {k} ran, expected it not to" for k in exp.get("absent", []) if k in results]
+    tc_checks = {k for lang in results.get("typecheck", {}).get("languages", {}).values() for k in lang.get("checks", {})}
+    errs += [f"check {k} ran, expected it not to" for k in exp.get("absent", []) if k in results or k in tc_checks]
     part = results.get("typecheck", {})
     langs = part.get("languages", {})
     got = {k: v.get("status") for k, v in langs.items()}
