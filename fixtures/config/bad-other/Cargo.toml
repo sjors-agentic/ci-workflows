@@ -1,0 +1,6 @@
+# Schema-invalid: [package] has no key named bogus.
+[package]
+name = "ciwf-config-bad"
+version = "0.0.0"
+edition = "2021"
+bogus = 1

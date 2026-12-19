@@ -1,0 +1,12 @@
+[project]
+name = "ciwf-typecheck-mypy-ok"
+version = "0.0.0"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.uv]
+package = false
+
+[tool.mypy]
+strict = true
+files = ["app.py"]

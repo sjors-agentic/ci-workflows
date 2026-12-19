@@ -1,0 +1,12 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# ciwf yamllint preset (design §4.5): yamllint's defaults with no line-length limit, and truthy
+# values limited to true and false. Keys are not checked, so GitHub Actions' `on:` key passes;
+# yamllint cannot exempt one key alone.
+extends: default
+
+rules:
+  line-length: disable
+  truthy:
+    allowed-values: ["true", "false"]
+    check-keys: false

@@ -5,6 +5,10 @@ runs save them. codeql applies the same rule to CodeQL's dependency and TRAP cac
 workflows takes a `cache` input (boolean, default `true`). `cache: false` disables every GitHub cache
 for that call.
 
+[actions/setup-ci](../actions/setup-ci/README.md) applies the v2 rule (table T4 of the v2
+design) to a caller's own jobs. It differs from the table below on `merge_group`: a hosted runner
+saves there only with `cache-save: trusted`, because no later run reads a merge group's cache.
+
 ## Who saves
 
 The `Cache plan` step (`scripts/snippets/cache-plan.yml`, copied into each workflow by

@@ -1,0 +1,7 @@
+---
+# Two documents; each is validated on its own. `name: yes` stays the string "yes".
+name: yes
+enabled: true
+---
+name: second
+enabled: false

@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# actionlint 1.7.12 does not know the job.workflow_* context that GitHub.com documents
+# (rhysd/actionlint#757). lint.yml reads it to check out this repository at the caller's pin.
+paths:
+  .github/workflows/lint.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'

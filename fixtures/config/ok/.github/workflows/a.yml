@@ -1,0 +1,14 @@
+---
+# The only trigger is `on: push`: a YAML 1.1 loader would turn the key into true.
+name: a
+on: push
+permissions: {}
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "$ANSWER $OTHER"
+        env:
+          ANSWER: yes
+          OTHER: no

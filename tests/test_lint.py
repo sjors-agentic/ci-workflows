@@ -1,4 +1,6 @@
+import pytest
 from ciwf import lint
+from ciwf.gha import CiwfError
 
 
 def cfg(root, languages, **over) -> dict:
@@ -73,3 +75,102 @@ def test_rust_cache_covers_every_nested_workspace_and_skips_a_failed_one(tmp_pat
 
     files = [*roots, "broken/Cargo.toml", "README.md"]
     assert lint.cache_workspaces(lint.rust_workspaces(".", files, metadata)) == "cli -> target\ncore -> target"
+
+
+def test_parts_default_to_v1_and_reject_unknown_names():
+    assert lint.parse_parts("") == ["prek", "lang"]
+    assert lint.parse_parts('["config", "typecheck"]') == ["typecheck", "config"]
+    with pytest.raises(CiwfError):
+        lint.parse_parts('["header"]')
+
+
+def test_the_typecheck_part_takes_tsc_pyright_and_go_vet_out_of_lang(tmp_path):
+    (tmp_path / "package-lock.json").write_text("{}")
+    (tmp_path / "pyproject.toml").write_text("[tool.pyright]\n")
+    (tmp_path / "uv.lock").write_text("")
+    files = ["package-lock.json", "tsconfig.json", "pyproject.toml", "go.mod"]
+    names = [c["name"] for c in lint.plan_checks(cfg(tmp_path, ["js", "python", "go"], parts=["lang", "typecheck"]), files)]
+    assert names == ["biome", "ruff-check", "ruff-format", "golangci-lint"]
+
+
+def test_without_the_lang_part_only_prek_runs(tmp_path):
+    (tmp_path / ".pre-commit-config.yaml").write_text("repos: []\n")
+    checks = lint.plan_checks(cfg(tmp_path, ["js"], parts=["prek", "typecheck"]), ["package.json"])
+    assert [c["name"] for c in checks] == ["prek"]
+
+
+@pytest.mark.parametrize(
+    ("lint_verdict", "parts", "want"),
+    [
+        ("empty", {"typecheck": "pass"}, "pass"),
+        ("empty", {"typecheck": "not-run"}, "empty"),
+        ("pass", {"typecheck": "fail", "config": "pass"}, "fail"),
+        ("fail", {"config": "error"}, "error"),
+    ],
+)
+def test_combine(lint_verdict, parts, want):
+    assert lint.combine(lint_verdict, parts) == want
+
+
+@pytest.mark.parametrize(
+    ("group", "want"),
+    [
+        ("all", (["prek", "lang", "typecheck"], False)),
+        ("lint", (["prek", "lang"], True)),
+        ("typecheck", (["typecheck"], False)),
+    ],
+)
+def test_typecheck_job_legs(group, want):
+    assert lint.leg_parts(["prek", "lang", "typecheck"], group) == want
+
+
+def test_typecheck_job_needs_the_typecheck_part():
+    with pytest.raises(CiwfError):
+        lint.leg_parts(["prek", "lang"], "lint")
+
+
+def test_the_lint_leg_leaves_type_checks_to_the_typecheck_leg(tmp_path):
+    (tmp_path / "package-lock.json").write_text("{}")
+    files = ["package-lock.json", "tsconfig.json"]
+    names = [c["name"] for c in lint.plan_checks(cfg(tmp_path, ["js"], parts=["lang"], typecheck_elsewhere=True), files)]
+    assert names == ["biome"]
+
+
+def test_a_blocked_rust_guard_runs_no_repository_command(tmp_path, monkeypatch, git_repo):
+    git_repo.write("Cargo.toml", '[package]\nname = "c"\nversion = "0.0.0"\n')
+    git_repo.write(".pre-commit-config.yaml", "repos: []\n")
+    git_repo.write("justfile", "lint:\n    cargo build\n")
+    git_repo.commit()
+    monkeypatch.setattr(lint, "run", lambda *a, **k: pytest.fail(f"ran {a}"))
+    out = tmp_path / "out"
+    for k, v in {
+        "GITHUB_OUTPUT": str(out),
+        "CIWF_ROOT": ".",
+        "CIWF_LANGUAGES_RESOLVED": '["rust"]',
+        "CIWF_PARTS": '["prek","lang","typecheck"]',
+        "CIWF_RUST_BLOCKED": "true",
+        "CIWF_RECIPE": "lint",
+    }.items():
+        monkeypatch.setenv(k, v)
+    assert lint.main() == 0
+    text = out.read_text()
+    assert 'results={"cargo-target-dir":{"status":"error","cwd":".","rc":null}}' in text
+    assert 'languages=["rust"]' in text and "verdict=error" in text
+
+
+@pytest.mark.parametrize(
+    ("group", "recipe", "want"),
+    [("typecheck", "", "true"), ("typecheck", "lint", "false"), ("lint", "", "false"), ("all", "", "false")],
+)
+def test_the_typecheck_leg_counts_on_the_lint_legs_clippy(tmp_path, monkeypatch, group, recipe, want):
+    out = tmp_path / "out"
+    monkeypatch.setattr("sys.argv", ["lint", "parts"])
+    for k, v in {
+        "GITHUB_OUTPUT": str(out),
+        "CIWF_PARTS": '["lang","typecheck"]',
+        "CIWF_GROUP": group,
+        "CIWF_RECIPE": recipe,
+    }.items():
+        monkeypatch.setenv(k, v)
+    assert lint.main() == 0
+    assert f"clippy-elsewhere={want}" in out.read_text().splitlines()

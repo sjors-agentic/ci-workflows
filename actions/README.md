@@ -1,13 +1,18 @@
-# Composite actions (v2)
+# Composite actions
 
-This directory is reserved for composite actions, one per directory:
+One composite action per directory:
 
 ```text
 actions/
   <name>/
     action.yml   # runs: using: composite
-    README.md    # inputs, outputs and a caller example
+    README.md    # what it does, a caller example, and the generated interface table
 ```
+
+| Action | Purpose | Doc |
+|---|---|---|
+| `setup-ci` | tools through mise, the project install, and caches that only trusted runs save | [README](setup-ci/README.md) |
+| `validate-config` | yamllint, schema validation of YAML, JSON and TOML config, and the `CARGO_TARGET_DIR` rule | [README](validate-config/README.md) |
 
 A caller pins one the same way as a workflow:
 
@@ -17,10 +22,10 @@ A caller pins one the same way as a workflow:
 
 The rules that hold for the workflows hold here too:
 
-- Shared logic stays in `scripts/ciwf/`, tested with pytest. An action can read its own files
-  through `${{ github.action_path }}`, so it does not need `scripts/embed.py`.
+- Shared logic stays in `scripts/ciwf/`, tested with pytest. An action runs it from its own tree,
+  `$GITHUB_ACTION_PATH/../../scripts`, so it does not need `scripts/embed.py`.
+- An action never uses another composite from this repository. A caller that needs several runs
+  `setup-ci` first, then the others.
 - Every external `uses:` is pinned to a commit SHA with the version in a comment.
 - No Docker actions: the self-hosted pool has no Docker.
-
-v1 ships no composite actions. The first candidates are the tool installers that several
-workflows repeat, such as the checksum-verified downloads in `security.yml`.
+- `scripts/gen_docs.py` writes the interface table in each README from `action.yml`.
