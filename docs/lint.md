@@ -39,8 +39,8 @@ listed in `.git/info/exclude`.
     `config` in `parts`, a Cargo target guard step runs before the Rust cache restore and before
     clippy. It applies setup-ci's check to every Cargo build root under `root`. A target directory
     outside the workspace makes the verdict `error`. No repository command runs after that: no
-    prek hook, no recipe, no lang or typecheck check, and no Rust cache step. `results` holds one
-    `cargo-target-dir` entry. When the `lang` part ran clippy, the language is `covered` instead, because clippy
+    prek hook, no recipe, no lang or typecheck check, and no Rust cache step. The `results` output
+    holds one `cargo-target-dir` entry. When the `lang` part ran clippy, the language is `covered` instead, because clippy
     type-checks every target;
   - go: `go build ./...` then `go vet ./...` per module, or `go build work` and `go vet work` in a
     `go.work` root;
