@@ -871,7 +871,8 @@ def main() -> int:
     )
     if "contracts" in lanes:
         lane = lanes["contracts"]
-        if (lane.events is None or ev.name in lane.events) and (lane.legacy or tiers.intersection(lane.tiers)):
+        legacy_on = lane.legacy and not nightly_skip
+        if (lane.events is None or ev.name in lane.events) and (legacy_on or tiers.intersection(lane.tiers)):
             sel.lanes["contracts"] = bool(contracts["required"])
             sel.why["contracts"] = f"required {','.join(contracts['required']) or 'none'}"
 

@@ -419,6 +419,22 @@ SCENARIOS = [
         env={"CIWF_LANES": json.dumps({"lanes": {"contracts": {"heavy": True}}}), "CIWF_CONTRACTS": "none"},
     ),
     Scenario(
+        "legacy-heavy-contracts-lane-unchanged-nightly",
+        "schedule",
+        {},
+        {"contracts-required": '["jsonschema"]', "lanes": json.dumps({"contracts": False}, separators=(",", ":"))},
+        env={
+            "CIWF_LANES": json.dumps(
+                {
+                    "lanes": {"contracts": {"heavy": True}},
+                    "force": {},
+                    "contracts": {"kinds": {"jsonschema": {"paths": ["schemas/**/*.json"]}}},
+                }
+            ),
+            "CIWF_NIGHTLY_CHANGED": "false",
+        },
+    ),
+    Scenario(
         "pull_request-heavy-label-any-case",
         "pull_request",
         {"docs/a.md": "# b\n"},
