@@ -2,6 +2,7 @@ import json
 import tomllib
 from pathlib import Path
 
+import pytest
 from ciwf import supply_run
 
 
@@ -99,7 +100,7 @@ hashes = { sha256 = "cc" }
 def test_drop_unversioned_packages_keeps_versioned_ones(tmp_path):
     lock = tmp_path / "pylock.toml"
     lock.write_text(PYLOCK)
-    assert supply_run.drop_unversioned_packages(str(lock)) == ["local-contracts", "from-git"]
+    assert supply_run.drop_unversioned_packages(str(lock)) == (["local-contracts", "from-git"], 2)
     out = tomllib.loads(lock.read_text())
     assert [p["name"] for p in out["packages"]] == ["jinja2", "markupsafe"]
     assert out["lock-version"] == "1.0"
@@ -111,7 +112,7 @@ def test_drop_unversioned_packages_leaves_a_clean_lock_alone(tmp_path):
     lock = tmp_path / "pylock.toml"
     text = PYLOCK.split('[[packages]]\nname = "jinja2"')[0].split("[[packages]]")[0] + '[[packages]]\nname = "a"\nversion = "1"\n'
     lock.write_text(text)
-    assert supply_run.drop_unversioned_packages(str(lock)) == []
+    assert supply_run.drop_unversioned_packages(str(lock)) == ([], 1)
     assert lock.read_text() == text
 
 
@@ -145,3 +146,42 @@ def test_pip_audit_failure_still_reports_its_exit_code(tmp_path, monkeypatch):
     )
     (rec,) = runner.pip_audit()
     assert rec["rc"] == 2
+
+
+INDENTED = """\
+lock-version = "1.0"
+
+  [[packages]]
+  name = "local-contracts"
+  directory = { path = "../contracts" }
+
+  [[packages]]
+  name = "jinja2"
+  version = "3.1.6"
+
+[[packages]]
+name = ""
+directory = { path = "../nameless" }
+
+  [tool.uv]
+  note = "kept"
+"""
+
+
+def test_drop_unversioned_packages_handles_indented_headers_and_keeps_tool_tables(tmp_path):
+    lock = tmp_path / "pylock.toml"
+    lock.write_text(INDENTED)
+    assert supply_run.drop_unversioned_packages(str(lock)) == (["local-contracts"], 2)
+    out = tomllib.loads(lock.read_text())
+    assert [p["name"] for p in out["packages"]] == ["jinja2", ""]  # a nameless entry stays for pip-audit to reject
+    assert out["tool"]["uv"]["note"] == "kept"
+
+
+def test_pip_audit_with_only_local_packages_writes_an_empty_report(tmp_path, monkeypatch):
+    (tmp_path / "pylock.toml").write_text(PYLOCK.split('[[packages]]\nname = "jinja2"')[0])
+    monkeypatch.setattr(supply_run, "run", lambda args, **kw: pytest.fail("pip-audit must not run on an empty lock"))
+    runner = supply_run.Runner(
+        plan(**{"pip-audit": [{"kind": "pylock", "path": str(tmp_path / "pylock.toml")}]}), str(tmp_path / "out"), ""
+    )
+    (rec,) = runner.pip_audit()
+    assert rec["rc"] == 0 and json.loads(Path(rec["out"]).read_text())["dependencies"] == []

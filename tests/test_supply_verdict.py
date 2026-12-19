@@ -121,6 +121,20 @@ def test_pip_audit_skip_reason_is_unassessed_error(tmp_path):
     assert r["status"] == "error" and "could not assess" in r["reason"]
 
 
+def test_pip_audit_crash_exit_is_an_error_even_with_a_report(tmp_path):
+    plan = selected(base_plan(), "pip-audit", targets=[{"kind": "uv", "path": "uv.lock"}])
+    out = write(tmp_path, "pa.json", {"dependencies": [{"name": "x", "version": "1", "vulns": []}]})
+    r = sv.evaluate(plan, {"pip-audit": [{"target": "uv.lock", "rc": 2, "out": out}]}, str(tmp_path), {})["pip-audit"]
+    assert r["status"] == "error"
+
+
+def test_pip_audit_missing_report_is_an_error(tmp_path):
+    plan = selected(base_plan(), "pip-audit", targets=[{"kind": "uv", "path": "uv.lock"}])
+    rec = {"target": "uv.lock", "rc": 0, "out": str(tmp_path / "missing.json")}
+    r = sv.evaluate(plan, {"pip-audit": [rec]}, str(tmp_path), {})["pip-audit"]
+    assert r["status"] == "error"
+
+
 def test_pip_audit_ids_include_aliases(tmp_path):
     plan = selected(base_plan(), "pip-audit")
     out = write(

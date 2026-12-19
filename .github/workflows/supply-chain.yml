@@ -2184,21 +2184,28 @@ jobs:
               return isinstance(data, dict) and data.get("version") == "2.1.0" and isinstance(data.get("runs"), list)
 
 
-          def drop_unversioned_packages(path: str) -> list[str]:
-              """Drop the pylock entries pip-audit can't assess (a directory, archive or vcs source, no version)."""
+          def drop_unversioned_packages(path: str) -> tuple[list[str], int]:
+              """Drop the named pylock entries pip-audit can't assess (an unversioned directory, archive or vcs source).
+
+              Returns the dropped names and the count of entries left.
+              """
               with open(path, encoding="utf-8") as f:
-                  blocks = re.split(r"(?m)^(?=(?!\[+\s*packages\.)\[)", f.read())  # a [[packages]] entry keeps its sub-tables
-              keep, dropped = [], []
+                  text = f.read()
+              blocks = re.split(r"(?m)^(?=(?![ \t]*\[+\s*packages\.)[ \t]*\[)", text)  # an entry keeps its sub-tables
+              keep, dropped, left = [], [], 0
               for b in blocks:
-                  pkg = tomllib.loads(b)["packages"][0] if b.startswith("[[packages]]") else {}
-                  if pkg and "version" not in pkg and {"directory", "archive", "vcs"} & pkg.keys():
-                      dropped.append(pkg.get("name", "?"))
+                  pkg = tomllib.loads(b)["packages"][0] if re.match(r"\s*\[\[\s*packages\s*\]\]", b) else None
+                  if pkg and pkg.get("name") and "version" not in pkg and {"directory", "archive", "vcs"} & pkg.keys():
+                      dropped.append(pkg["name"])
                   else:
                       keep.append(b)
+                      left += pkg is not None
+              if left + len(dropped) != len(tomllib.loads(text).get("packages", [])):
+                  raise CiwfError(f"{path}: cannot split the [[packages]] entries")
               if dropped:
                   with open(path, "w", encoding="utf-8") as f:
                       f.write("".join(keep))
-              return dropped
+              return dropped, left
 
 
           class Runner:
@@ -2291,13 +2298,19 @@ jobs:
                                   continue
                           else:
                               shutil.copyfile(t["path"], lockdir)
-                          for name in drop_unversioned_packages(lockdir):
+                          dropped, left = drop_unversioned_packages(lockdir)
+                          for name in dropped:
                               gha.annotate(
                                   "notice",
                                   f"pip-audit skips local package {name} (no version); osv-scanner still reads the lock",
                                   file=t["path"],
                               )
-                          rc = run(base + ["-o", report, "--locked", os.path.dirname(lockdir)])
+                          if dropped and not left:  # pip-audit rejects a lock without packages
+                              with open(report, "w", encoding="utf-8") as f:
+                                  json.dump({"dependencies": [], "fixes": []}, f)
+                              rc = 0
+                          else:
+                              rc = run(base + ["-o", report, "--locked", os.path.dirname(lockdir)])
                       records.append({"target": t["path"], "kind": t["kind"], "rc": rc, "out": report})
                   return records
 
