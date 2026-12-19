@@ -900,7 +900,7 @@ jobs:
     permissions: {}
     with:
       class: heavy
-      min-idle: 2
+      min-idle: 1
       blacksmith: ${{ 'true' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
 
   runner-override:

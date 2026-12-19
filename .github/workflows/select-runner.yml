@@ -4,13 +4,17 @@
 #
 # select-runner.yml: choose the runner for one class of the caller's jobs (docs/select-runner.md).
 #
-# One call per class: `light` (pool-x86, 2 CPU / 4 GB) or `heavy` (pool-x86-large, 4 CPU / 6 GB).
-# The pool is used when it has `min-idle` idle runners; set `min-idle` to the number of jobs in the
-# class. Otherwise the job falls back to `fallback` when set, else to Blacksmith when `blacksmith`
-# is 'true', the owner is an organization and the run number is odd, else to ubuntu-latest.
-# Routing is best-effort and applies on every event, the merge queue included. The output is
-# never empty. Caller use:
+# One call per heavy job, or one per class of light jobs: `light` (pool-x86, 2 CPU / 4 GB) or
+# `heavy` (pool-x86-large, 4 CPU / 6 GB). Keep `min-idle` at 1. The pool is used when the selector
+# sees `min-idle` idle runners. Otherwise the job falls back to `fallback` when set, else to
+# Blacksmith when `blacksmith` is 'true', the owner is an organization and the run number is odd,
+# else to ubuntu-latest. Calls that look at the same time can all see one idle runner; their jobs
+# then wait for a pool slot. Routing is best-effort and applies on every event, the merge queue
+# included. The output is never empty. Caller use:
 #   runs-on: ${{ fromJSON(needs.<selector>.outputs.runs-on || '"ubuntu-latest"') }}
+# A reusable workflow cannot skip itself, so the caller owns the POOL_FORCE switch: an
+# `if: vars.POOL_FORCE != 'true'` on the calling job, and the pool labels in the consumer's
+# runs-on (docs/select-runner.md, "POOL_FORCE").
 name: select-runner
 
 on:
@@ -21,7 +25,7 @@ on:
         type: string
         default: light
       min-idle:
-        description: Idle pool runners required before the pool is chosen. Set it to the number of jobs in this class.
+        description: Idle pool runners the selector must see before it chooses the pool. Keep it at 1, and call the selector once per heavy job.
         type: number
         default: 1
       fallback:
