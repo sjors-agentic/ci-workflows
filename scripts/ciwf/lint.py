@@ -235,6 +235,11 @@ def main() -> int:
     }
     files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
     results: dict[str, dict] = {}
+    resolved = cfg["languages"]
+    if gha.env("CIWF_RUST_BLOCKED") == "true":
+        # The Cargo target guard failed: nothing may compile, so the Rust checks become one error.
+        cfg["languages"] = [lang for lang in cfg["languages"] if lang != "rust"]
+        results["cargo-target-dir"] = {"status": "error", "cwd": root, "rc": None}
     for c in plan_checks(cfg, files):
         rc = run(c["cmd"], cwd=c["cwd"])
         status = "pass" if rc == 0 else ("error" if rc == 127 else "fail")
@@ -251,14 +256,14 @@ def main() -> int:
     gha.write_outputs(
         {
             "verdict": verdict,
-            "languages": json.dumps(cfg["languages"], separators=(",", ":")),
+            "languages": json.dumps(resolved, separators=(",", ":")),
             "results": json.dumps(results, separators=(",", ":")),
         }
     )
     lines = [
         f"### lint: {verdict}",
         "",
-        f"Root: `{root}`. Languages: `{json.dumps(cfg['languages'])}`.",
+        f"Root: `{root}`. Languages: `{json.dumps(resolved)}`.",
         "",
         "| Check | Status | Directory |",
         "|---|---|---|",

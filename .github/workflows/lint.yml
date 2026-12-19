@@ -994,6 +994,11 @@ jobs:
               }
               files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
               results: dict[str, dict] = {}
+              resolved = cfg["languages"]
+              if gha.env("CIWF_RUST_BLOCKED") == "true":
+                  # The Cargo target guard failed: nothing may compile, so the Rust checks become one error.
+                  cfg["languages"] = [lang for lang in cfg["languages"] if lang != "rust"]
+                  results["cargo-target-dir"] = {"status": "error", "cwd": root, "rc": None}
               for c in plan_checks(cfg, files):
                   rc = run(c["cmd"], cwd=c["cwd"])
                   status = "pass" if rc == 0 else ("error" if rc == 127 else "fail")
@@ -1010,14 +1015,14 @@ jobs:
               gha.write_outputs(
                   {
                       "verdict": verdict,
-                      "languages": json.dumps(cfg["languages"], separators=(",", ":")),
+                      "languages": json.dumps(resolved, separators=(",", ":")),
                       "results": json.dumps(results, separators=(",", ":")),
                   }
               )
               lines = [
                   f"### lint: {verdict}",
                   "",
-                  f"Root: `{root}`. Languages: `{json.dumps(cfg['languages'])}`.",
+                  f"Root: `{root}`. Languages: `{json.dumps(resolved)}`.",
                   "",
                   "| Check | Status | Directory |",
                   "|---|---|---|",
@@ -1271,8 +1276,10 @@ jobs:
           restore-keys: ciwf-go-lint-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.go }}-${{ env.GOLANGCI_LINT_VERSION }}-
 
       # §20.5, v2 parts only: before any Rust cache restore or compile, every Cargo build root must
-      # resolve its target directory inside the workspace. A failure stops the job.
+      # resolve its target directory inside the workspace. When one does not, the Rust cache steps,
+      # clippy and cargo check do not run, and the verdict is error.
       - name: Cargo target guard
+        id: guard
         if: ${{ steps.parts.outputs.v2 == 'true' && steps.langs.outputs.rust == 'true' }}
         env:
           CIWF_ROOT: ${{ inputs.root }}
@@ -1282,7 +1289,7 @@ jobs:
       # cache holds the registry; each target directory stays inside its workspace.
       - name: Find Cargo workspaces
         id: rust-ws
-        if: ${{ steps.cache.outputs.hosted == 'true' && steps.langs.outputs.rust == 'true' }}
+        if: ${{ steps.cache.outputs.hosted == 'true' && steps.langs.outputs.rust == 'true' && steps.guard.outputs.blocked != 'true' }}
         env:
           CIWF_ROOT: ${{ inputs.root }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint rust-workspaces
@@ -1297,7 +1304,7 @@ jobs:
           save-if: ${{ steps.cache.outputs.save }}
 
       - name: Install sccache
-        if: ${{ steps.cache.outputs.hosted == 'true' && steps.langs.outputs.rust == 'true' }}
+        if: ${{ steps.cache.outputs.hosted == 'true' && steps.langs.outputs.rust == 'true' && steps.guard.outputs.blocked != 'true' }}
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: ${{ env.SCCACHE_VERSION }}
@@ -1305,7 +1312,7 @@ jobs:
       # Hosted: the GitHub cache backend. Pool: the image's sccache and its SCCACHE_DIR, which this
       # step leaves alone. Either cache is read-only unless the run may save.
       - name: Configure sccache
-        if: ${{ steps.cache.outputs.enabled == 'true' && steps.langs.outputs.rust == 'true' }}
+        if: ${{ steps.cache.outputs.enabled == 'true' && steps.langs.outputs.rust == 'true' && steps.guard.outputs.blocked != 'true' }}
         env:
           HOSTED: ${{ steps.cache.outputs.hosted }}
           SAVE: ${{ steps.cache.outputs.save }}
@@ -1333,6 +1340,7 @@ jobs:
           CIWF_ENFORCE: ${{ inputs.enforce }}
           CIWF_PARTS: ${{ steps.parts.outputs.parts }}
           CIWF_TYPECHECK_ELSEWHERE: ${{ steps.parts.outputs.typecheck-elsewhere }}
+          CIWF_RUST_BLOCKED: ${{ steps.guard.outputs.blocked }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint
 
       - name: typecheck / ts

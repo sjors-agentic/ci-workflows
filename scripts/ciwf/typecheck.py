@@ -406,10 +406,16 @@ def main() -> int:
         print("\n".join(lines))
         return 0
     if arg == "guard":
-        # lint.yml runs this before any Rust cache restore or compile (§20.5); a failure stops the job.
+        # lint.yml runs this before any Rust cache restore or compile (§20.5).
         root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
         files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
-        target_guard([ws["target"] for ws in rust_workspaces(root, files) if "error" not in ws])
+        try:
+            target_guard([ws["target"] for ws in rust_workspaces(root, files) if "error" not in ws])
+        except CiwfError as exc:
+            gha.annotate("error", f"{exc}; the Rust cache, clippy and cargo check do not run")
+            gha.write_outputs({"blocked": "true"})
+            return 0
+        gha.write_outputs({"blocked": "false"})
         return 0
     if arg not in LANGS:
         raise CiwfError(f"usage: python -m ciwf.typecheck {{{','.join(LANGS)},merge,guard}}")

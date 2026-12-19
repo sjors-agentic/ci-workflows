@@ -38,7 +38,8 @@ listed in `.git/info/exclude`.
   - rust: `cargo check --workspace --all-targets --locked` per workspace. With `typecheck` or
     `config` in `parts`, a Cargo target guard step runs before the Rust cache restore and before
     clippy. It applies setup-ci's check to every Cargo build root under `root`. A target directory
-    outside the workspace stops the job, and nothing compiles. When the `lang` part ran clippy, the language is `covered` instead, because clippy
+    outside the workspace makes the verdict `error`. The Rust cache steps, clippy and cargo check
+    then do not run, and `results` holds one `cargo-target-dir` entry instead. When the `lang` part ran clippy, the language is `covered` instead, because clippy
     type-checks every target;
   - go: `go build ./...` then `go vet ./...` per module, or `go build work` and `go vet work` in a
     `go.work` root;

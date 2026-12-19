@@ -134,3 +134,21 @@ def test_the_lint_leg_leaves_type_checks_to_the_typecheck_leg(tmp_path):
     files = ["package-lock.json", "tsconfig.json"]
     names = [c["name"] for c in lint.plan_checks(cfg(tmp_path, ["js"], parts=["lang"], typecheck_elsewhere=True), files)]
     assert names == ["biome"]
+
+
+def test_a_blocked_rust_guard_replaces_the_rust_checks_with_one_error(tmp_path, monkeypatch, git_repo):
+    git_repo.write("Cargo.toml", '[package]\nname = "c"\nversion = "0.0.0"\n')
+    git_repo.commit()
+    out = tmp_path / "out"
+    for k, v in {
+        "GITHUB_OUTPUT": str(out),
+        "CIWF_ROOT": ".",
+        "CIWF_LANGUAGES_RESOLVED": '["rust"]',
+        "CIWF_PARTS": '["lang","typecheck"]',
+        "CIWF_RUST_BLOCKED": "true",
+    }.items():
+        monkeypatch.setenv(k, v)
+    assert lint.main() == 0
+    text = out.read_text()
+    assert 'results={"cargo-target-dir":{"status":"error","cwd":".","rc":null}}' in text
+    assert 'languages=["rust"]' in text and "verdict=error" in text

@@ -111,7 +111,12 @@ EXPECT: dict[str, dict[str, dict]] = {
         "tc-rust-ok": tc("pass", rust="pass", checks={"cargo-check": "pass"}),
         "tc-rust-bad": tc("fail", rust="fail", checks={"cargo-check": "fail"}),
         "tc-rust-covered": tc("pass", rust="covered"),
-        "tc-rust-guard": {"result": "failure"},
+        # The guard error replaces clippy and cargo check: no Rust check may appear in the results.
+        "tc-rust-guard": {
+            **tc("error", rust="fail", checks={"cargo-target-dir": "fail"}),
+            "lint": {"cargo-target-dir": "error"},
+            "absent": ["clippy", "cargo-fmt"],
+        },
         "tc-typecheck-job": {**tc("fail", ts="fail", checks={"tsc": "fail"}), "lint": {"biome": "fail"}},
         "tc-go-ok": tc("pass", go="pass", checks={"go-build": "pass", "go-vet": "pass"}),
         "tc-go-bad": tc("fail", go="fail", checks={"go-build": "pass", "go-vet": "fail"}),
@@ -285,6 +290,7 @@ def check_typecheck(out: dict, exp: dict) -> list[str]:
         for k, v in exp.get("lint", {}).items()
         if results.get(k, {}).get("status") != v
     ]
+    errs += [f"lint check {k} ran, expected it not to" for k in exp.get("absent", []) if k in results]
     part = results.get("typecheck", {})
     langs = part.get("languages", {})
     got = {k: v.get("status") for k, v in langs.items()}
