@@ -300,9 +300,9 @@ def apps_in(root: str) -> list[str]:
     """Every .app under `root`; an app's own contents are not searched."""
     found = []
     for base, dirs, _files in os.walk(root):
-        apps = sorted(d for d in dirs if d.endswith(".app"))
+        apps = sorted(d for d in dirs if d.lower().endswith(".app"))
         found += [os.path.join(base, d) for d in apps]
-        dirs[:] = sorted(d for d in dirs if not d.endswith(".app"))
+        dirs[:] = sorted(d for d in dirs if not d.lower().endswith(".app"))
     return found
 
 
@@ -316,7 +316,13 @@ def verify_dmg_apps(dmg: str, mode: str, identity: str, team_id: str, sha1: str,
     try:
         run(["hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mountpoint, dmg])
         try:
-            for app in apps_in(mountpoint):
+            apps = apps_in(mountpoint)
+            if not apps:
+                raise CiwfError(
+                    f"{dmg} holds no .app bundle: a DMG must hold the signed app; nothing to verify. "
+                    "Build the DMG from the signed app: sign the .app first, then run hdiutil create from it"
+                )
+            for app in apps:
                 name = os.path.relpath(app, mountpoint)
                 try:
                     verify_signed(mode, identity, team_id, app, run=run)
@@ -362,8 +368,23 @@ def cmd_sign() -> int:
     return 0
 
 
+MACHO_MAGIC = frozenset(bytes.fromhex(h) for h in ("feedface", "feedfacf", "cafebabe", "cefaedfe", "cffaedfe"))
+
+
+def needs_mode(path: str) -> bool:
+    """A regular file with an executable bit or a Mach-O header: upload-artifact would drop its mode."""
+    try:
+        if os.stat(path).st_mode & 0o111:
+            return True
+        with open(path, "rb") as f:
+            return f.read(4) in MACHO_MAGIC
+    except OSError as exc:
+        raise CiwfError(f"cannot read {path}: {exc}") from None
+
+
 def check_upload(directory: str) -> None:
-    """upload-artifact stores files only: it drops modes and symbolic links, which breaks a bundle's signature."""
+    """upload-artifact stores files only: it drops modes and symbolic links, which breaks a bundle's signature
+    and makes a signed binary non-executable."""
     if not os.path.isdir(directory):
         raise CiwfError(f"dir {directory} does not exist; download the artifact into it first (download-artifact)")
     found = sorted(
@@ -378,6 +399,18 @@ def check_upload(directory: str) -> None:
             "Leave upload-artifact empty, sign the bundle here, then package it in a later step (hdiutil create a .dmg, "
             "or ditto -c -k --keepParent App.app App.zip) and upload the package. A .dmg can be signed here: "
             "sign the .app first, build the .dmg from it, then sign the .dmg in a second run"
+        )
+    binaries = sorted(
+        os.path.relpath(full, directory).replace(os.sep, "/")
+        for full in (os.path.join(base, f) for base, _dirs, files in os.walk(directory) for f in files)
+        if os.path.isfile(full) and not os.path.islink(full) and needs_mode(full)
+    )
+    if binaries:
+        raise CiwfError(
+            f"dir {directory} holds the executable {binaries[0]}{' and others' if len(binaries) > 1 else ''}, "
+            "and upload-artifact would drop its executable bit, so the downloaded file would not run. "
+            "Leave upload-artifact empty, then package the signed file in a later step with a mode-preserving "
+            "archive (tar -czf or ditto -c -k) and upload that archive"
         )
 
 

@@ -47,7 +47,11 @@ The runner needs Python 3.11 or later with PyYAML, uv or mise (`ciwf-run`).
 6. `rebuild dir` replaces the whole of `dir` with the files SignPath returned. Every file that was
    submitted must come back, or the step fails and names the missing files. A file that may stay
    unsigned (a side file the artifact configuration leaves out) is listed in `unsigned-files`, as
-   space-separated globs inside `dir`; it keeps its bytes. No other unsigned file survives.
+   space-separated globs inside `dir`; it keeps its bytes. A file that comes back with the bytes
+   that were submitted is not signed and fails the step, unless `unsigned-files` lists it. The
+   expected set is what step 4 uploads: hidden files (a name part that starts with `.`) are not
+   sent and not expected. A symbolic link in `dir` or in the signed output fails the step. The
+   new `dir` is built in a fresh directory beside it and then moved in.
 7. `upload` stores `dir` as `upload-artifact` for 3 days.
 
 The job needs `actions: read` beside `contents: read`, because the SignPath action reads the

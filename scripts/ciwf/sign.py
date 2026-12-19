@@ -384,17 +384,38 @@ def cmd_minisign() -> int:
 # --- sign-windows --------------------------------------------------------------------------------
 
 
+def refuse_links(root: str, what: str) -> None:
+    """Refuse a symbolic link (to a file or a directory) anywhere under `root`, and `root` itself."""
+    if os.path.islink(root):
+        raise CiwfError(f"{what} is a symbolic link; use the real directory")
+    for base, dirs, files in os.walk(root):
+        for name in (*dirs, *files):
+            full = os.path.join(base, name)
+            if os.path.islink(full):
+                rel = os.path.relpath(full, root).replace(os.sep, "/")
+                raise CiwfError(f"{rel} in {what} is a symbolic link; sign the file it points to, and never link out of dir")
+
+
 def list_files(root: str, what: str) -> list[str]:
     """Relative paths of every file under `root`; a symbolic link is refused."""
+    refuse_links(root, what)
     names = []
     for base, _dirs, files in os.walk(root):
         for name in files:
-            full = os.path.join(base, name)
-            rel = os.path.relpath(full, root).replace(os.sep, "/")
-            if os.path.islink(full):
-                raise CiwfError(f"{rel} in {what} is a symbolic link; sign the file it points to")
-            names.append(rel)
+            names.append(os.path.relpath(os.path.join(base, name), root).replace(os.sep, "/"))
     return sorted(names)
+
+
+def is_hidden(rel: str) -> bool:
+    """upload-artifact leaves out a file with a dot-name part unless include-hidden-files is set."""
+    return any(part.startswith(".") for part in rel.split("/"))
+
+
+def uploaded_files(directory: str) -> set[str]:
+    """The files sign-windows sends to SignPath: what upload-artifact takes from `dir`.
+
+    Its path is `dir` minus `dir/BUILD-SHA256SUMS`, and hidden files are skipped by default."""
+    return {n for n in list_files(directory, f"dir {directory}") if n != "BUILD-SHA256SUMS" and not is_hidden(n)}
 
 
 def match_unsigned(directory: str, patterns: str, submitted: set[str]) -> set[str]:
@@ -410,13 +431,15 @@ def match_unsigned(directory: str, patterns: str, submitted: set[str]) -> set[st
     return found
 
 
-def merge(src: str, dest: str, unsigned: str = "") -> list[str]:
-    """Rebuild `dest` from the files SignPath returned in `src`; return the names it now holds.
+def merge_signed(src: str, dest: str, unsigned: str = "") -> tuple[list[str], set[str]]:
+    """Rebuild `dest` from the files SignPath returned in `src`; return (names now in dest, names that were signed).
 
-    Every file that was submitted (all of `dest`, bar BUILD-SHA256SUMS, which is not uploaded) must
-    come back signed, unless `unsigned` (space-separated globs) names it. A listed file that did
-    not come back keeps its bytes. Nothing else of the old `dest` survives, so no unsigned file
-    sits among the signed ones by accident. Nothing changes when a check fails."""
+    Every file that was submitted (see uploaded_files) must come back with other bytes, unless
+    `unsigned` (space-separated globs) names it. A returned file with the bytes of the submitted
+    one was not signed. A listed file that did not come back keeps its bytes. Nothing else of the
+    old `dest` survives, so no unsigned file sits among the signed ones by accident. The result is
+    built in a fresh directory beside `dest` and then moved in; a link is refused and never
+    written through. Nothing changes when a check fails."""
     if not os.path.isdir(src):
         raise CiwfError(f"signed directory {src} does not exist; the signing request returned nothing")
     if not os.path.isdir(dest):
@@ -424,7 +447,7 @@ def merge(src: str, dest: str, unsigned: str = "") -> list[str]:
     returned = list_files(src, "the signed output")
     if not returned:
         raise CiwfError(f"signed directory {src} holds no file; the signing request returned nothing")
-    submitted = {n for n in list_files(dest, f"dir {dest}") if n != "BUILD-SHA256SUMS"}
+    submitted = uploaded_files(dest)
     allowed = match_unsigned(dest, unsigned, submitted)
     missing = sorted(submitted - set(returned) - allowed)
     if missing:
@@ -432,34 +455,53 @@ def merge(src: str, dest: str, unsigned: str = "") -> list[str]:
             f"SignPath returned no signed copy of {', '.join(missing)}. Nothing is uploaded. Make the artifact configuration "
             "sign (or pass through) every file in dir, or list the files that may stay unsigned in unsigned-files"
         )
+    same = sorted(
+        n
+        for n in submitted & set(returned)
+        if n not in allowed and sha256_file(os.path.join(src, n)) == sha256_file(os.path.join(dest, n))
+    )
+    if same:
+        raise CiwfError(
+            f"SignPath returned {', '.join(same)} with the bytes that were submitted, so it is not signed. "
+            "Nothing is uploaded. Make the artifact configuration sign it, or list it in unsigned-files"
+        )
     keep = allowed - set(returned)
-    for base, dirs, files in os.walk(dest, topdown=False):
-        for name in files:
-            full = os.path.join(base, name)
-            if os.path.relpath(full, dest).replace(os.sep, "/") not in keep:
-                try:
-                    os.unlink(full)
-                except OSError as exc:
-                    raise CiwfError(f"cannot remove the unsigned {full}: {exc}") from None
-        for name in dirs:
+    signed = {n for n in returned if n not in allowed}
+    dest_abs = os.path.abspath(dest)
+    stage = tempfile.mkdtemp(prefix=".ciwf-merge-", dir=os.path.dirname(dest_abs))
+    try:
+        for rel, origin in [(n, src) for n in returned] + [(n, dest) for n in sorted(keep)]:
+            target = os.path.join(stage, rel)
+            make_dirs(os.path.dirname(target))
             try:
-                os.rmdir(os.path.join(base, name))
-            except OSError:
-                pass  # still holds a file that stays unsigned
-    for rel in returned:
-        target = os.path.join(dest, rel)
-        make_dirs(os.path.dirname(target))
-        try:
-            shutil.copyfile(os.path.join(src, rel), target)
-        except OSError as exc:
-            raise CiwfError(f"cannot copy {rel} to {target}: {exc}") from None
-    return sorted(set(returned) | keep)
+                shutil.copy2(os.path.join(origin, rel), target)
+            except OSError as exc:
+                raise CiwfError(f"cannot copy {rel} to {target}: {exc}") from None
+        for entry in os.scandir(dest_abs):
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.path)
+                else:
+                    os.unlink(entry.path)
+            except OSError as exc:
+                raise CiwfError(f"cannot remove the unsigned {entry.path}: {exc}") from None
+        for name in sorted(os.listdir(stage)):
+            try:
+                os.replace(os.path.join(stage, name), os.path.join(dest_abs, name))
+            except OSError as exc:
+                raise CiwfError(f"cannot move {name} into {dest}: {exc}") from None
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    return sorted(set(returned) | keep), signed
+
+
+def merge(src: str, dest: str, unsigned: str = "") -> list[str]:
+    """The names `dest` holds after merge_signed."""
+    return merge_signed(src, dest, unsigned)[0]
 
 
 def cmd_merge() -> int:
-    src = gha.env("CIWF_SRC")
-    names = merge(src, gha.env("CIWF_DIR", "dist"), gha.env("CIWF_UNSIGNED"))
-    signed = set(list_files(src, "the signed output"))
+    names, signed = merge_signed(gha.env("CIWF_SRC"), gha.env("CIWF_DIR", "dist"), gha.env("CIWF_UNSIGNED"))
     gha.write_outputs({"signed-files": json.dumps(sorted(signed))})
     gha.write_summary(
         "\n".join(

@@ -39,6 +39,12 @@ A bundle (`.app`) cannot go through `upload-artifact`: the upload keeps no file 
 links, which breaks the signature. With `upload-artifact` set, a `dir` that holds any directory
 fails. Leave `upload-artifact` empty and build the `.app` in the job. Sign it. Build the `.dmg` from
 the signed app, then sign the `.dmg` in a second run of this action. Upload the package afterwards.
+A `.dmg` must hold at least one `.app`, and each app inside must carry the imported identity.
+
+A signed binary cannot go through `upload-artifact` either: the upload drops the executable bit.
+With `upload-artifact` set, a `dir` that holds a file with an executable bit or a Mach-O header
+fails. Leave `upload-artifact` empty, then package the signed file in a later step with a
+mode-preserving archive (`tar -czf` or `ditto -c -k`) and upload that archive.
 
 ## Steps
 
@@ -110,7 +116,7 @@ app fails, and so does an upload of a bundle.
 | `tag` | string | `${{ github.ref_name }}` | Tag being released. Read only when enabled is false, to tell a candidate from a stable release. |
 | `families-file` | string | `.github/release-families.yml` | Path of release-families.yml. Read only when enabled is false. |
 | `download-artifact` | string | `""` | Name of the artifact to download into dir first, for example build-rust-<target>. Empty uses the files already in dir. |
-| `upload-artifact` | string | `""` | Name to upload dir as, for example final-<component>-<target>. Empty uploads nothing. Uploads only a flat dir: any subdirectory is refused. |
+| `upload-artifact` | string | `""` | Name to upload dir as, for example final-<component>-<target>. Empty uploads nothing. Uploads only a flat dir of plain files: a subdirectory or an executable file is refused. |
 
 #### Outputs
 

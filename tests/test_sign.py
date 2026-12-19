@@ -197,6 +197,99 @@ def test_merge_leaves_no_unsigned_file_beside_the_signed_ones(tmp_path):
     assert tree(dest2)["gone/x.txt"] == b"x"
 
 
+def test_merge_fails_a_file_that_came_back_with_the_submitted_bytes(tmp_path):
+    dest = Path(make_dist(tmp_path, names=("a.exe", "b.exe", "notes.txt")))
+    before = tree(dest)
+    src = make_signed(tmp_path, {"a.exe": b"signed-a", "b.exe": b"b.exe", "notes.txt": b"notes.txt"})
+    with pytest.raises(CiwfError, match=r"b\.exe.*bytes that were submitted.*not signed"):
+        sign.merge(str(src), str(dest), "notes.txt")
+    assert tree(dest) == before
+    # a listed file may come back unchanged, but it does not count as signed
+    names, signed = sign.merge_signed(str(src), str(dest), "notes.txt b.exe")
+    assert names == ["a.exe", "b.exe", "notes.txt"]
+    assert signed == {"a.exe"}
+
+
+def test_cmd_merge_reports_only_changed_files_as_signed(tmp_path, monkeypatch):
+    dest = Path(make_dist(tmp_path, names=("a.exe", "notes.txt")))
+    src = make_signed(tmp_path, {"a.exe": b"signed-a", "notes.txt": b"notes.txt"})
+    for k, v in {
+        "CIWF_SRC": str(src),
+        "CIWF_DIR": str(dest),
+        "CIWF_UNSIGNED": "notes.txt",
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    }.items():
+        monkeypatch.setenv(k, v)
+    assert sign.cmd_merge() == 0
+    assert (tmp_path / "out").read_text() == 'signed-files=["a.exe"]\n'
+    assert "`notes.txt`: unsigned (unsigned-files)" in (tmp_path / "summary").read_text()
+
+
+def test_merge_refuses_a_symbolic_link_in_dir_or_in_the_output_before_changing_anything(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret").write_bytes(b"keep")
+    for where in ("dest-file", "dest-dir", "src-file", "src-dir"):
+        base = tmp_path / where
+        base.mkdir()
+        dest = Path(make_dist(base, names=("a.exe",)))
+        src = make_signed(base, {"a.exe": b"signed-a"})
+        before = tree(dest)
+        link_parent = dest if where.startswith("dest") else src
+        if where.endswith("file"):
+            os.symlink(outside / "secret", link_parent / "link.exe")
+        else:
+            os.symlink(outside, link_parent / "linkdir")
+        with pytest.raises(CiwfError, match=r"link(dir)?(\.exe)? in .*symbolic link"):
+            sign.merge(str(src), str(dest))
+        assert {k: v for k, v in tree(dest).items() if not k.startswith("link")} == before
+        assert (outside / "secret").read_bytes() == b"keep"
+    assert sorted(p.name for p in outside.iterdir()) == ["secret"]
+
+
+def test_merge_refuses_dir_that_is_itself_a_link(tmp_path):
+    real = Path(make_dist(tmp_path, names=("a.exe",)))
+    src = make_signed(tmp_path, {"a.exe": b"signed-a"})
+    os.symlink(real, tmp_path / "linked")
+    with pytest.raises(CiwfError, match="symbolic link"):
+        sign.merge(str(src), str(tmp_path / "linked"))
+    assert tree(real) == {"a.exe": b"a.exe"}
+
+
+def test_merge_builds_in_a_fresh_directory_beside_dir_and_leaves_nothing_behind(tmp_path, monkeypatch):
+    dest = Path(make_dist(tmp_path, names=("a.exe", "sub/c.dll")))
+    src = make_signed(tmp_path, {"a.exe": b"signed-a", "sub/c.dll": b"signed-c"})
+    seen = []
+    real_mkdtemp = sign.tempfile.mkdtemp
+
+    def spy(**kw):
+        path = real_mkdtemp(**kw)
+        seen.append((path, kw.get("dir")))
+        return path
+
+    monkeypatch.setattr(sign.tempfile, "mkdtemp", spy)
+    sign.merge(str(src), str(dest))
+    assert [d for _p, d in seen] == [str(dest.parent)]
+    assert not os.path.exists(seen[0][0])
+    assert sorted(p.name for p in dest.parent.iterdir()) == ["dist", "signed"]
+
+
+def test_merge_expects_what_upload_artifact_uploads_and_leaves_out_hidden_files(tmp_path):
+    dest = Path(make_dist(tmp_path, names=("a.exe", ".hidden.exe", ".cache/x.dll", "BUILD-SHA256SUMS")))
+    src = make_signed(tmp_path, {"a.exe": b"signed-a"})
+    assert sign.uploaded_files(str(dest)) == {"a.exe"}
+    # SignPath never saw the hidden files, so it cannot be blamed for not returning them
+    assert sign.merge(str(src), str(dest)) == ["a.exe"]
+    assert tree(dest) == {"a.exe": b"signed-a"}
+
+
+def test_the_unsigned_upload_and_the_expected_set_use_the_same_selection():
+    step = next(s for s in action_steps("sign-windows") if s["name"] == "sign-windows / upload the unsigned files")
+    assert "include-hidden-files" not in step["with"]
+    assert "!${{ inputs.dir }}/BUILD-SHA256SUMS" in step["with"]["path"]
+
+
 def test_merge_refuses_an_empty_or_missing_output(tmp_path):
     (tmp_path / "empty").mkdir()
     with pytest.raises(CiwfError, match="holds no file"):
@@ -807,6 +900,37 @@ def test_cmd_sign_checks_the_apps_of_a_dmg_after_signing_it_and_only_of_a_dmg(tm
 def test_upload_of_a_bundle_is_refused_with_the_fix(tmp_path):
     (tmp_path / "Demo.app" / "Contents").mkdir(parents=True)
     with pytest.raises(CiwfError, match=r"Demo\.app.*file modes and symbolic links.*hdiutil create.*ditto -c -k --keepParent"):
+        sign_macos.check_upload(str(tmp_path))
+
+
+def test_a_dmg_with_no_app_fails_and_still_detaches():
+    run = Dmg({})
+    with pytest.raises(CiwfError, match=r"holds no \.app bundle.*must hold the signed app; nothing to verify"):
+        sign_macos.verify_dmg_apps("dist/demo.dmg", "self-signed", "Demo ID", "", LEAF, run=run)
+    assert ["hdiutil", "detach", run.mountpoint] in run.calls
+
+
+def test_an_app_is_found_whatever_the_case_of_its_suffix(tmp_path):
+    (tmp_path / "Demo.APP" / "Contents" / "Helper.app").mkdir(parents=True)
+    (tmp_path / "dir" / "b.App").mkdir(parents=True)
+    assert sign_macos.apps_in(str(tmp_path)) == [str(tmp_path / "Demo.APP"), str(tmp_path / "dir" / "b.App")]
+    run = Dmg({"Demo.APP": ""})
+    with pytest.raises(CiwfError, match=r"holds Demo\.APP"):
+        sign_macos.verify_dmg_apps("dist/demo.dmg", "self-signed", "Demo ID", "", LEAF, run=run)
+
+
+@pytest.mark.parametrize("magic", ["feedface", "feedfacf", "cafebabe", "cefaedfe", "cffaedfe"])
+def test_upload_of_a_mach_o_file_is_refused_with_the_fix(tmp_path, magic):
+    (tmp_path / "tool").write_bytes(bytes.fromhex(magic) + b"rest")
+    with pytest.raises(CiwfError, match=r"executable tool.*executable bit.*upload-artifact empty.*tar -czf or ditto -c -k"):
+        sign_macos.check_upload(str(tmp_path))
+
+
+def test_upload_of_a_file_with_an_executable_bit_is_refused(tmp_path):
+    (tmp_path / "script").write_bytes(b"#!/bin/sh\n")
+    (tmp_path / "script").chmod(0o755)
+    (tmp_path / "note.txt").write_bytes(b"x")
+    with pytest.raises(CiwfError, match=r"executable script\b.*mode-preserving"):
         sign_macos.check_upload(str(tmp_path))
 
 
