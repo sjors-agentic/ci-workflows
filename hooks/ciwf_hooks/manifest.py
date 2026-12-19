@@ -98,13 +98,17 @@ def is_contained(root: Path, rel: str) -> bool:
 
 
 def _node(node: yaml.Node):
-    """A composed YAML node as plain data. A scalar becomes [resolved tag, source text], so both
-    its type (`false` against `"false"`) and its spelling (`on` against `yes`) count."""
+    """A composed YAML node as plain data. A scalar becomes [plain or str, source text].
+
+    A quoted or block scalar is a string under every YAML resolver. A plain scalar's type depends on
+    the resolver, and PyYAML's differs from the Actions runner's (`0e0` is a number there, a string
+    here), so the hash keeps a plain scalar's exact text instead of a resolved type: `false` against
+    `"false"`, `0e0` against `"0e0"` and `on` against `yes` all differ."""
     if isinstance(node, yaml.MappingNode):
         return {str(k.value) if isinstance(k, yaml.ScalarNode) else json.dumps(_node(k)): _node(v) for k, v in node.value}
     if isinstance(node, yaml.SequenceNode):
         return [_node(v) for v in node.value]
-    return [node.tag, node.value]
+    return ["plain" if node.style is None else "str", node.value]
 
 
 def _strip_with(doc):

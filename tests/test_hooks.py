@@ -141,9 +141,12 @@ def test_shape_keeps_a_job_named_with_and_scalar_spelling(tmp_path):
 
 def test_shape_keeps_scalar_types(tmp_path):
     matrix = "jobs:\n  a:\n    strategy: {{matrix: {{enabled: [{}]}}}}\n    steps:\n      - if: matrix.enabled\n"
-    assert mf.shape(write(tmp_path, "a.yml", matrix.format("false"))) != mf.shape(
-        write(tmp_path, "b.yml", matrix.format('"false"'))
-    )
+    for plain, quoted in (("false", '"false"'), ("0e0", '"0e0"'), ("1", "'1'")):
+        assert mf.shape(write(tmp_path, "a.yml", matrix.format(plain))) != mf.shape(
+            write(tmp_path, "b.yml", matrix.format(quoted))
+        ), plain
+    # Two quoting styles of one string are the same value.
+    assert mf.shape(write(tmp_path, "c.yml", matrix.format('"x"'))) == mf.shape(write(tmp_path, "d.yml", matrix.format("'x'")))
 
 
 def test_shape_ignores_step_inputs_only(tmp_path):
