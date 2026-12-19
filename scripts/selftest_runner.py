@@ -6,7 +6,8 @@ GITHUB_API_URL at a local server that answers the merge queue query with a fixtu
 or a body that is not JSON, or at a closed port. The cases:
 
 - POOL_FORCE on a trusted pull request gives the pool labels, with no query;
-- POOL_FORCE never reaches a fork pull request, a Dependabot run or a push to a merge queue branch;
+- POOL_FORCE never reaches a fork pull request, a Dependabot run, a push to a merge queue branch
+  or a dispatch off the default branch;
 - POOL_FORCE reads its value without case, as Actions compares strings;
 - a merge group whose PRs are all from this repository may use the pool, in both modes;
 - a fork in the group, or an entry ahead of it missing from the answer, gives the fallback, in
@@ -85,6 +86,15 @@ CASES = [
     Case("force-pr-target", "pull_request_target", {"mode": "fallback"}, force="true", head_repo=OWNER_REPO),
     Case("force-mixed-case", "push", {"mode": "force", "pool-json": HEAVY}, force="True"),
     Case("force-padded", "push", {"mode": "select"}, force=" true"),
+    Case("force-dispatch-main", "workflow_dispatch", {"mode": "force", "pool-json": HEAVY}, force="true"),
+    Case(
+        "force-dispatch-branch",
+        "workflow_dispatch",
+        {"mode": "fallback"},
+        force="true",
+        ref="refs/heads/staging",
+        reason="other than the default branch",
+    ),
     Case("force-queue-branch-push", "push", {"mode": "fallback"}, force="true", ref=HEAD_REF, reason="merge queue branch"),
     Case("group-trusted-auto", "merge_group", {"mode": "select"}, answer=SAME_REPO, reason="#5, #7", queries=1),
     Case("group-trusted-force", "merge_group", {"mode": "force", "pool-json": HEAVY}, force="true", answer=SAME_REPO, queries=1),
@@ -171,6 +181,7 @@ def run(case: Case, tmp: Path) -> list[str]:
         "CIWF_ACTOR": case.actor,
         "CIWF_REPOSITORY": OWNER_REPO,
         "CIWF_REF": case.ref or (HEAD_REF if case.event == "merge_group" else "refs/heads/main"),
+        "CIWF_DEFAULT_BRANCH": "main",
         "CIWF_HEAD_REPO": case.head_repo,
         "CIWF_MG_BASE_REF": "main" if case.event == "merge_group" else "",
         "CIWF_MG_HEAD_REF": HEAD_REF if case.event == "merge_group" else "",

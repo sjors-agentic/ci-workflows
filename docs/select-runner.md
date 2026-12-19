@@ -97,6 +97,10 @@ repository's default grant, which can include write scopes. Set the two read sco
 call. This workflow leaves the optional `token` input of the pinned `meabed/select-runner` step
 unset. Version 3.0.0 declares no default for it, so the step gets no `GITHUB_TOKEN`.
 
+A workflow that calls the selector and is itself called with `workflow_call` passes the grant on.
+Its own caller must grant `pull-requests: read` to the job that calls it. Otherwise the selector
+calls ask for more than the chain allows, and the whole run fails to start.
+
 ## Trust
 
 The selector checks trust before anything else, in both routing modes. These runs always get the
@@ -105,7 +109,9 @@ fallback, with no selector call:
 - a run whose actor is `dependabot[bot]`;
 - a `pull_request_target` run;
 - a `pull_request*` event whose head is another repository, a deleted fork, or missing from the
-  payload.
+  payload;
+- a `workflow_dispatch` run on a ref other than the default branch. A maintainer can dispatch a
+  run on any branch, and that branch can hold changes staged from a fork.
 
 A merge queue branch (`gh-readonly-queue/*`) can hold fork code. Any event on such a branch other
 than `merge_group`, such as a push, gets the fallback.
@@ -137,9 +143,10 @@ gh variable set POOL_FORCE --body true -R <owner>/<repo>
 ```
 
 The selector compares the value as Actions expressions compare strings: case does not matter,
-whitespace does. So `True` turns the switch on, and ` true` does not. With the switch on, the selector skips the idle check. A trusted run then gets the
-class's pool labels, with or without the App key. The trust rules above still apply. A fork, a
-Dependabot run and a `pull_request_target` run keep the fallback. A merge group still reads the
+whitespace does. So `True` turns the switch on, and ` true` does not. With the switch on, the
+selector skips the idle check. A trusted run then gets the class's pool labels, with or without
+the App key. The trust rules above still apply. A fork, a Dependabot run, a `pull_request_target`
+run and a dispatch off the default branch keep the fallback. A merge group still reads the
 queue, and an untrusted group keeps the fallback. Each forced job waits for a pool slot, because
 nothing checks for idle runners. Any other value, or no variable, restores selector routing. Delete the
 variable with `gh variable delete POOL_FORCE -R <owner>/<repo>`.
@@ -160,6 +167,8 @@ name the pool labels in each consumer:
    runs-on: >-
      ${{ vars.POOL_FORCE == 'true' && github.event_name != 'merge_group'
      && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
+     && (github.event_name != 'workflow_dispatch'
+     || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
      && github.actor != 'dependabot[bot]'
      && github.event_name != 'pull_request_target'
      && (!startsWith(github.event_name, 'pull_request')

@@ -65,8 +65,11 @@ the notice `pool-cap: <class> needs <n>, <cap> registered per org`. A merge grou
 run on a `gh-readonly-queue/*` branch, gets the notice
 `merge-queue: <class> runs hosted; plan checks no queue trust`. A queue commit can hold a fork
 PR, and plan does not read the queue. To route merge groups to the pool, call
-[select-runner.yml](select-runner.md), which checks the queue. Untrusted runs are `pull_request_target`
-runs, fork PRs, and runs whose actor or PR author is `dependabot[bot]`.
+[select-runner.yml](select-runner.md), which checks the queue. Untrusted runs are these:
+
+- `pull_request_target` runs and fork PRs;
+- runs whose actor or PR author is `dependabot[bot]`;
+- `workflow_dispatch` runs on a ref other than the default branch.
 
 ## Base and head
 
