@@ -96,9 +96,11 @@ lanes:
     paths: ["src/**", "Cargo.*", "!docs/**"]
     class: heavy               # light (default), heavy or hosted
     jobs: 3                    # pool jobs when selected; a map per event works too: {merge_group: 3, default: 1}
+  integration:
+    tier: queue                # pr, queue or heavy, or a list; default [pr, queue] (docs/test-tiers.md)
   fuzz:
     class: heavy
-    heavy: true                # only on heavy events, or when forced
+    tier: heavy                # only when the heavy tier runs; takes no paths
   image:
     requires: [docker]         # hosted only: docker, sudo, secrets, id-token, attestations, packages, contents-write, signing, publishing
   contracts: {}                # selected when a contract kind is required (below)
@@ -115,22 +117,63 @@ contracts:
 - A lane that `requires` a hosted-only capability is `hosted`. Naming `light` or `heavy` for it
   fails with `lane <l> needs a hosted runner (<reason>); remove the pool override`.
 - Lane names are the caller's job ids, so `lanes` is the `plan` input of ci-gate.yml.
+- `tier` names the tiers a lane belongs to. A lane with `heavy: true` and another tier fails.
+  `heavy: true` together with `tier: heavy` is the same as `tier: heavy`.
+- A `tier: heavy` lane with `paths` fails with `a heavy-tier lane takes no paths`.
+- A `heavy: true` lane without `tier` keeps the rules from before tiers. Its callers see the same
+  selection as before:
+  1. the release-PR lanes;
+  2. `force`;
+  3. the event in `heavy-events`;
+  4. its `paths`.
+
+  The label, release-PR and RC-tag triggers apply to `tier: heavy` lanes only.
+- The `contracts` lane follows its `events` and `tier`. Within them, the contracts plan decides
+  whether it runs.
+
+## Tiers and the heavy tier
+
+Each run covers a set of tiers, written to the `tiers` output ([test-tiers.md](test-tiers.md)):
+
+| Event | Tiers |
+|---|---|
+| `pull_request` | `pr`, plus `queue` in a repository without a merge queue |
+| `merge_group` | `queue` |
+| any other event | `pr` and `queue` |
+
+`heavy` joins the set when the `heavy` output is true. That happens on these runs, checked in
+this order:
+
+1. A `schedule` run, when `schedule` is in `heavy-events`. `nightly-changed: false` turns the
+   heavy tier off. `true` or empty keeps it on. A failed or skipped `nightly-since.yml` job
+   therefore runs the heavy tier.
+2. An event listed in `heavy-events` (`schedule`, `workflow_dispatch`). Add `merge_group` to run
+   the heavy tier in the queue too. Without a merge queue, a listed `merge_group` becomes
+   `pull_request`.
+3. A PR with the `heavy-label` label (`ci:heavy`). The caller's `pull_request` trigger needs the
+   `labeled` type.
+4. A release-please PR (branch `release-pr-head-ref`, author `bot-login`), unless
+   `release-pr-heavy` is false. Pass `bot-login`: without it, no PR counts as a release PR.
+5. A tag push whose tag matches `heavy-tags` (`**-rc.*`, release candidates). With the default
+   inputs, a stable tag runs no heavy tier. A caller that lists `push` in `heavy-events` turns it
+   on for every push, tags included.
+
+`heavy-reason` says which rule decided.
 
 ## Which lanes run
 
 For each lane, in this order:
 
 1. A lane with `events` that does not list this event is off.
-2. On a release-please PR that changed only `release-pr-files`, only `release-pr-lanes` (`lint`)
-   run. A release PR's branch starts with `release-please--`, and its author is `bot-login`.
-   With `bot-login` empty, no PR counts as a release PR. An unknown lane in `release-pr-lanes`
-   fails the plan.
-3. A lane in this event's `force` entry runs.
-4. A `heavy: true` lane runs only on `heavy-events` (`merge_group`, `schedule`,
-   `workflow_dispatch`). Without a merge queue, `pull_request` takes the place of `merge_group`:
-   `merge-queue: auto` assumes a queue in public organization repositories only, and `false` or
-   `true` states it.
-5. A lane without `paths` runs. A lane with `paths` runs when a changed path at the base or the
+2. A lane outside this run's tiers is off. `merge-queue: auto` assumes a
+   merge queue in public organization repositories only. `false` or `true` states it.
+3. A heavy-tier lane without `paths` runs when the heavy tier is on.
+4. On a release-please PR that changed only `release-pr-files`, only `release-pr-lanes` (`lint`)
+   run, with the heavy-tier lanes of rule 3. A release PR's branch matches
+   `release-pr-head-ref` (`release-please--*`), and its author is `bot-login`. With `bot-login` empty, no PR counts as a
+   release PR. An unknown lane in `release-pr-lanes` fails the plan.
+5. A lane in this event's `force` entry runs. `force` overrides paths, never tiers.
+6. A lane without `paths` runs. A lane with `paths` runs when a changed path at the base or the
    head matches, or when there is no diff.
 
 `n-light` and `n-heavy` sum the `jobs` of the selected light and heavy lanes.
@@ -184,6 +227,11 @@ both selectors run, fail, and fall back. A consumer job then runs on the decoded
 `merge_group`, `push` and `schedule`, and these cases:
 
 - path selection and a deleted schema;
+- the heavy tier per event:
+  - a dispatch, and a schedule with and without new commits;
+  - the label, and release PRs with `release-pr-heavy` on and off;
+  - RC and stable tags, and a listed `merge_group`;
+- the tiers of a PR, a merge group and a forced schedule, and the refused tier settings;
 - release PRs, with the right and the wrong author;
 - forks, Dependabot and a repository without a merge queue;
 - Blacksmith on odd and even runs, and a personal owner;
@@ -198,10 +246,15 @@ both selectors run, fail, and fall back. A consumer job then runs on the decoded
 |---|---|---|---|
 | `lanes-file` | string | `.github/ci-lanes.yml` | Lane file (YAML or JSON) read at the head and the base commit. |
 | `lanes` | string | `""` | Inline lane file as JSON, instead of lanes-file (read at the head only). |
-| `heavy-events` | string | `["merge_group","schedule","workflow_dispatch"]` | JSON list of events that run heavy lanes. Without a merge queue, merge_group becomes pull_request. |
+| `heavy-events` | string | `["schedule","workflow_dispatch"]` | JSON list of events that run T3. Without a merge queue, merge_group becomes pull_request. |
+| `heavy-label` | string | `ci:heavy` | A PR with this label runs the heavy tier. Add `labeled` to the caller's pull_request types. |
+| `heavy-tags` | string | `["**-rc.*"]` | JSON list of tag globs whose push runs the heavy tier. The default matches release candidates only. |
+| `release-pr-heavy` | boolean | `true` | A release-please PR runs the heavy tier. Set false when every component has require-rc true, so the RC run alone carries it. |
+| `nightly-changed` | string | `""` | The changed output of nightly-since.yml. On a schedule, false skips the heavy tier; empty (the job failed or was skipped) runs it. |
 | `merge-queue` | string | `auto` | auto: assume a queue in public organization repositories only. true or false: state it. |
 | `release-pr-lanes` | string | `["lint"]` | JSON list of the lanes a release-please PR runs when it changes only release-pr-files. |
 | `release-pr-files` | string | `["CHANGELOG.md","**/CHANGELOG.md",".release-please-manifest.json"]` | JSON list of globs a release-please PR may change and still run only release-pr-lanes. |
+| `release-pr-head-ref` | string | `release-please--*` | Glob of a release PR's head branch, as the families file's release-pr.head-ref. |
 | `bot-login` | string | `""` | The release App's login; a release PR must be authored by it. Callers pass vars.RELEASE_APP_BOT_LOGIN. |
 | `contracts` | string | `auto` | auto: the lane file's contracts section, or the default kind globs. none: no contracts. |
 | `github-plan` | string | `free` | free, team or enterprise. GITHUB_TOKEN cannot read the account plan. |
@@ -217,7 +270,9 @@ both selectors run, fail, and fall back. A consumer job then runs on the decoded
 |---|---|
 | `lanes` | JSON object, one boolean per lane. Pass it to ci-gate.yml as plan. |
 | `lane-class` | JSON object, lane to light, heavy or hosted. |
-| `heavy` | true on a heavy event. |
+| `heavy` | true when the heavy tier (T3) runs: dispatch, a schedule with new commits, the heavy label, a release PR, an RC tag. |
+| `heavy-reason` | Why heavy is true or false. |
+| `tiers` | JSON list of the tiers this run covers, of pr, queue and heavy. Gate a job with contains(fromJSON(needs.plan.outputs.tiers), 'queue'). |
 | `release-pr` | true on a release-please PR that changed only release files. |
 | `runs-on-light` | JSON runs-on for light lanes. |
 | `runs-on-heavy` | JSON runs-on for heavy lanes. |

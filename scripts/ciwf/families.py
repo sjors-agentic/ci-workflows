@@ -11,7 +11,6 @@ release-candidate, release-provenance, rc-gate) goes through `Families.classify`
 
 from __future__ import annotations
 
-import fnmatch
 import json
 import re
 import sys
@@ -23,6 +22,7 @@ import yaml
 
 from ciwf import gha
 from ciwf.gha import CiwfError
+from ciwf.globs import glob_match
 
 N = r"(?:0|[1-9][0-9]*)"
 RC_N = r"[1-9][0-9]*"
@@ -129,6 +129,20 @@ class Parsed:
 
 
 @dataclass(frozen=True)
+class Heavy:
+    """The repository's heavy tier, T3 (docs/test-tiers.md): `job` is the name of its gate job, as
+    the Actions jobs API lists it in release.yml and in `workflow`, the PR workflow that runs the
+    heavy tier on a release PR."""
+
+    job: str
+    workflow: str
+
+    @property
+    def gate(self) -> Gate:
+        return Gate(id="heavy", name=self.job, evidence=False)
+
+
+@dataclass(frozen=True)
 class Families:
     base_branch: str
     release_workflow: str
@@ -138,6 +152,15 @@ class Families:
     immutable_releases: bool
     components: tuple[Component, ...]
     legacy: tuple[str, ...]
+    heavy: Heavy | None = None
+
+    def required_gates(self, comp: Component, prerelease: bool) -> tuple[Gate, ...]:
+        """The gates a candidate run must pass (T3 rows 5-6): the component's own, and on a
+        release candidate the heavy tier's gate, so a failed heavy job means no certificate."""
+        gates = comp.required_gates
+        if prerelease and self.heavy and all(g.name != self.heavy.job for g in gates):
+            gates = (*gates, self.heavy.gate)
+        return gates
 
     def component(self, name: str) -> Component:
         for c in self.components:
@@ -330,7 +353,27 @@ def parse(text: str, source: str = "release-families.yml") -> Families:
         immutable_releases=data.get("immutable-releases", True) is not False,
         components=tuple(comps),
         legacy=tuple(str(x) for x in data.get("legacy") or []),
+        heavy=_heavy(data["heavy"], source, comps) if "heavy" in data else None,
     )
+
+
+def _heavy(raw: Any, source: str, comps: list[Component]) -> Heavy | None:
+    """`heavy: {job, workflow}` (docs/test-tiers.md); `{}` takes both defaults. Without the key the
+    repository has no heavy tier. An empty `heavy:` is refused, so it never turns the gate off."""
+    if not isinstance(raw, dict):
+        raise CiwfError(f"{source}: heavy must be a mapping with job and workflow, or {{}} for the defaults")
+    unknown = sorted(set(raw) - {"job", "workflow"})
+    if unknown:
+        raise CiwfError(f"{source}: heavy: unknown keys {', '.join(unknown)}; known: job, workflow")
+    job = str(raw.get("job") or "heavy / heavy-gate")
+    workflow = str(raw.get("workflow") or ".github/workflows/ci.yml")
+    if not workflow.startswith(".github/workflows/") or not workflow.endswith((".yml", ".yaml")):
+        raise CiwfError(f"{source}: heavy.workflow must be a file under .github/workflows/, not '{workflow}'")
+    for c in comps:
+        clash = [g for g in c.required_gates + c.optional_gates if g.id == "heavy" and g.name != job]
+        if clash:
+            raise CiwfError(f"{source}: component {c.name} has a gate id heavy named '{clash[0].name}'; heavy.job is '{job}'")
+    return Heavy(job=job, workflow=workflow)
 
 
 def load(path: str) -> Families:
@@ -341,34 +384,6 @@ def load(path: str) -> Families:
 
 
 # --- patterns --------------------------------------------------------------------------------
-
-
-def glob_match(pattern: str, name: str) -> bool:
-    """fnmatch with FNM_PATHNAME, as rulesets and environment policies evaluate: `*` never crosses `/`."""
-    regex = []
-    i = 0
-    while i < len(pattern):
-        ch = pattern[i]
-        if ch == "*":
-            if pattern[i : i + 2] == "**":
-                regex.append(".*")
-                i += 2
-                continue
-            regex.append("[^/]*")
-        elif ch == "?":
-            regex.append("[^/]")
-        elif ch == "[":
-            end = pattern.find("]", i + 1)
-            if end < 0:
-                regex.append(re.escape(ch))
-            else:
-                regex.append(fnmatch.translate(pattern[i : end + 1])[4:-3])
-                i = end + 1
-                continue
-        else:
-            regex.append(re.escape(ch))
-        i += 1
-    return re.fullmatch("".join(regex), name) is not None
 
 
 def check(fams: Families) -> list[str]:

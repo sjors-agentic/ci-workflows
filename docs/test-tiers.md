@@ -1,0 +1,219 @@
+# Test tiers
+
+The shared standard splits the tests of each repository into three tiers. Each tier has its
+own triggers and its own time budget. The heavy tier blocks every release. The design record is
+[design-notes.md](design-notes.md).
+
+| Tier | Runs on | Holds | Blocks |
+|---|---|---|---|
+| T1, PR | `pull_request` | lint and format, type-check, build, unit tests | the PR (`ci-gate`) |
+| T2, queue | `merge_group` | build, type-check, unit and integration tests on Linux x64, and the quick supply-chain, security and contract checks | the merge (`ci-gate`) |
+| T3, heavy | the triggers below | the suites below | every release, and the `ci-gate` of a PR with the label |
+
+The heavy tier holds these suites:
+
+- suites that need real external environments: CAD kernels, real filesystems or devices,
+  hardware toolchains;
+- cross-OS legs;
+- long fuzz or property runs;
+- slow end-to-end tests.
+
+It runs on these triggers:
+
+- `workflow_dispatch`;
+- a PR with the `ci:heavy` label;
+- the nightly schedule, when the default branch has a commit since the last successful nightly;
+- a release-please PR;
+- the `release.yml` run of a release candidate.
+
+Rules for all three tiers:
+
+- Lint and format run on PRs only. A merge group runs build, type-check and the tests again, but
+  not lint.
+- A repository without a merge queue runs T1 and T2 together on `pull_request`.
+- The heavy tier runs in full: `plan.yml` refuses a heavy-tier lane with `paths`.
+- The owner accepts that the default branch can break between two nightlies. The nightly run
+  names the commit range since the last green nightly. Find the culprit in that range. Fix it or
+  revert it.
+
+## Marking jobs
+
+`plan.yml` computes the tiers of each run ([plan.md](plan.md)). A caller marks its jobs in the
+lane file or with the outputs.
+
+- **In the lane file:** give a lane `tier: pr`, `tier: queue` or `tier: heavy`, or a list. A lane
+  without `tier` runs in T1 and T2. A `heavy: true` lane without `tier` keeps its old selection
+  rules ([plan.md](plan.md#the-lane-file)), so use `tier: heavy` for the triggers on this page.
+
+  ```yaml
+  lanes:
+    lint: {tier: pr}
+    unit: {}                    # T1 and T2
+    integration: {tier: queue}
+    fuzz: {tier: heavy, class: heavy}
+  ```
+
+- **With the outputs:** gate a job on `needs.plan.outputs.heavy == 'true'`, or on
+  `contains(fromJSON(needs.plan.outputs.tiers), 'queue')`.
+
+`force` in the lane file overrides path filters, never tiers. A forced schedule therefore skips a
+heavy lane when the nightly found no new commits. The skip also applies to a `heavy: true` lane.
+
+## One heavy workflow, three callers
+
+Each repository owns one reusable workflow, `.github/workflows/heavy.yml`. It holds every T3 job
+and a gate job called `heavy-gate`. Three workflows call it, each from a job with the id `heavy`.
+GitHub therefore names the gate job `heavy / heavy-gate` in every run.
+
+```yaml
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+name: heavy
+on:
+  workflow_call:
+    inputs:
+      runs-on: {type: string, default: '"ubuntu-latest"'}
+permissions: {}
+jobs:
+  cad-kernel:
+    # Routing is best-effort: the pool when idle, else the fallback.
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 60
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # On a PR, test the head commit: rc-gate compares the head's tree, not the merge commit's.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: just test-heavy
+  heavy-gate:
+    if: ${{ always() }}
+    needs: [cad-kernel]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -e 'to_entries | all(.value.result == "success")' <<<"$NEEDS"
+```
+
+- `heavy-gate` is a plain job, not a call to `ci-gate.yml`. A nested call would add its own job
+  name, `heavy / heavy-gate / verdict`, and rc-gate would not find `heavy / heavy-gate`.
+- The gate fails unless every job it needs succeeded, so a skipped heavy job fails it too.
+- On a PR, the heavy jobs check out the PR head. The rc-gate verdict judges the tree of the head,
+  and a queue head must have the same tree.
+- In a repository without a merge queue, require an up-to-date branch before a merge. A base that
+  moved after the heavy run then cannot merge on the old result.
+
+| Caller | When it calls `heavy.yml` |
+|---|---|
+| `ci.yml` | with `if: ${{ !cancelled() && fromJSON(needs.plan.outputs.lanes).heavy }}`, on the `ci:heavy` label, a release-please PR and a dispatch |
+| `nightly.yml` | on the schedule when `nightly-since.yml` found new commits, and on every dispatch ([README](../README.md#nightly)) |
+| `release.yml` | on a release-candidate tag. The publish job `needs: heavy`, so a failed heavy job publishes nothing |
+
+In `ci.yml`, the lane file holds a lane `heavy: {tier: heavy, class: heavy, jobs: <n>}`. With it,
+plan counts the heavy pool jobs, and `ci-gate` accepts the skipped `heavy` job on other runs.
+
+`ci.yml` needs `labeled` among its `pull_request` types for the label to start a run:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  merge_group:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+```
+
+release-please updates the release PR each time the default branch moves. The heavy tier then
+runs again on the new head, and the concurrency group above cancels the run on the old head.
+
+## The heavy tier blocks every release
+
+The families file names the heavy gate ([rc-gate.md](rc-gate.md#the-heavy-tier)):
+
+```yaml
+heavy:
+  job: "heavy / heavy-gate"            # the gate job's name in release.yml and in ci.yml
+  workflow: .github/workflows/ci.yml    # the PR workflow that runs it on a release PR
+```
+
+- **`require-rc: true`:** the RC run of `release.yml` calls `heavy.yml`.
+  Certification needs `heavy / heavy-gate` to pass, as any gate (T3 rows 5 and 6). After a
+  failed heavy job, the candidate gets no certificate. Its `release/rc-gate` stays `failure` or
+  `pending`, so the release PR cannot merge.
+- **`require-rc: false`:** `ci.yml` runs the heavy tier on the release PR. The `rc-gate`
+  reconcile job reads the `heavy / heavy-gate` job of the newest `pull_request` run of
+  `heavy.workflow` on the head of the release PR. V5 needs that job green. V6 waits while it
+  runs. V7 fails when the job failed, did not run, or ended `skipped`. The heavy run tests the
+  tree of the release PR head. The queue head of the release PR must have that tree (V12), so
+  the tested code is the code that ships.
+- **`require-rc: false` callers:** `ci.yml` passes `bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}`
+  to plan, because plan treats a PR as a release PR only with it. The caller of `rc-gate.yml`
+  lists `ci` in `workflow_run.workflows` next to `release`
+  ([rc-gate.md](rc-gate.md)). The status then turns green when the heavy run ends.
+- **Both settings:** the stable tag runs the heavy tier no second time. The one heavy run of a
+  release is in the RC run, or on the release PR.
+- When every component has `require-rc: true`, set plan's `release-pr-heavy: false`. The release
+  PR then skips the heavy tier, and the RC run carries it.
+
+## The nightly run
+
+`nightly.yml` runs on a schedule and on dispatch. Its first job calls
+[`nightly-since.yml`](nightly-since.md):
+
+- the job reads the last successful scheduled run of `nightly.yml` on the default branch;
+- when the head commit of that run equals the current head, `changed` is `false`, and plan skips
+  the heavy tier;
+- otherwise `changed` is `true`, and the heavy tier runs. A read failure also gives `true`;
+- the step summary links the commit range since that run and lists its commits.
+
+`nightly-since.yml` counts scheduled runs only, because a manual run can skip the heavy tier.
+The audits and the cache-saving calls in `nightly.yml` run every night, whatever `changed` says.
+New advisories appear without a commit ([caching.md](caching.md#who-saves)).
+
+## The merge-queue budget
+
+The budget of a merge group is about 10 minutes of wall time, from `checks_requested` to the last
+required check.
+
+- Read the wall time from the `merge_group` runs of `ci.yml` (run duration in the Actions tab, or
+  `gh run list --event merge_group --json createdAt,updatedAt`).
+- A T2 job is a heavy-tier candidate when its p95 over the last 20 groups keeps a group above
+  10 minutes.
+- When sharding brings the job under the budget, shard it (test.yml `shards`) and keep it in T2.
+- Otherwise, move the job, or its slow part, to `tier: heavy`. When a fast subset exists, keep that
+  subset in T2.
+- Record the move and its reason in the repository's `docs/engineering.md`.
+
+## Merge-queue settings
+
+Set these in the default branch's ruleset (`merge_queue` rule parameters):
+
+| Parameter | Setting | Why |
+|---|---|---|
+| `merge_method` | `SQUASH` | |
+| `max_entries_to_merge` | 5 | above 1, so a busy queue merges its passing PRs in batches |
+| `min_entries_to_merge` | 1 | a lone PR never waits for company |
+| `min_entries_to_merge_wait_minutes` | 0 | the queue starts at once |
+| `max_entries_to_build` | `max(1, min(5, floor(16 / n)))`, where n is the job count of one merge-group run. A run above 16 jobs is over the budget | build concurrency. Each building entry starts a full T2 run, and seven organizations share the pool |
+| `grouping_strategy` | `ALLGREEN` | below |
+| `check_response_timeout_minutes` | about twice the slowest T2 run, and at least 60 in a repository that requires `release/rc-gate` | rc-gate's deadline L2 ([rc-gate.md](rc-gate.md)) |
+
+`grouping_strategy` decides which commits must pass.
+
+- **`ALLGREEN`:** the merge commit of each PR in a group must pass every required check. Every
+  commit on the default branch then has a green T2 result, which keeps bisecting simple. A
+  failure removes that PR and rebuilds the entries behind it.
+- **`HEADGREEN`:** only the commit at the head of the group must pass. Earlier PRs of the group
+  merge on the head's result, even when their own commit failed or never finished. Groups merge
+  sooner and a flaky failure ejects less, but the default branch can hold commits whose own T2
+  run never passed.
+
+Choose `HEADGREEN` only for a repository whose T2 run is near the budget and whose flakes eject
+PRs often. Record that choice in `docs/engineering.md`.
+
+A release-please PR must sit in the queue alone (`release/rc-gate` V11), so batching never mixes
+a release with other changes.

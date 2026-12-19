@@ -406,9 +406,37 @@ jobs:
       - name: Plan every event against built histories
         run: python3 scripts/selftest_plan.py
 
+  # --- nightly-since.yml: the real API on this repository's nightly.yml, a workflow with no runs
+  # (fails closed to run), and the default on a non-schedule event (no read).
+  since-live:
+    uses: ./.github/workflows/nightly-since.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+      actions: read
+    with:
+      workflow: nightly.yml
+      branch: main
+      always-check: true
+
+  since-missing:
+    uses: ./.github/workflows/nightly-since.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+      actions: read
+    with:
+      workflow: does-not-exist.yml
+      branch: main
+      always-check: true
+
+  since-event:
+    uses: ./.github/workflows/nightly-since.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+      actions: read
+
   # --- assertions and the gate.
   assert-blocks-e:
-    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events]
+    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events, since-live, since-missing, since-event]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -426,6 +454,7 @@ jobs:
       - env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
+          HEAVY_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:heavy') }}
           REF: ${{ github.ref }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           ARTIFACTS: ${{ runner.temp }}/st

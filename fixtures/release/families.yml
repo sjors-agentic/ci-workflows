@@ -12,6 +12,11 @@ release-please-config: fixtures/release/config.json
 release-please-manifest: fixtures/release/manifest.json
 release-pr:
   head-ref: "ciwf-selftest/rp-*"
+# The heavy tier (docs/test-tiers.md): the fixture's release run has a job
+# named heavy.job, and certification requires it on every candidate.
+heavy:
+  job: "heavy / heavy-gate"
+  workflow: .github/workflows/self-test.yml
 components:
   - name: selftest
     path: fixtures/release/pkg

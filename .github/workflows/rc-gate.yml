@@ -11,6 +11,8 @@
 #              completed), merge_group and workflow_dispatch (run-id). Issues and revokes RC
 #              certificates, then posts release/rc-gate on every release-PR and merge-queue head.
 #              One repository-wide group, rc-reconcile, never cancelled, queue: max (T5, F6).
+#              A pull_request run of the PR workflow that carries the heavy tier
+#              (docs/test-tiers.md) starts it only for a release-PR branch; other PR runs skip it.
 #
 # Neither job checks out the caller: on pull_request_target the PR's code is untrusted. The
 # families file and the release-please config are read through the API at the default branch.
@@ -121,8 +123,12 @@ jobs:
   reconcile:
     name: rc-gate / reconcile
     if: >-
-      github.event_name != 'pull_request_target' ||
-      (github.event.pull_request.user.login == inputs.bot-login &&
+      (github.event_name != 'pull_request_target' && github.event_name != 'workflow_run') ||
+      (github.event_name == 'workflow_run' &&
+       (github.event.workflow_run.event != 'pull_request' ||
+        startsWith(github.event.workflow_run.head_branch, inputs.release-head-prefix))) ||
+      (github.event_name == 'pull_request_target' &&
+       github.event.pull_request.user.login == inputs.bot-login &&
        github.event.pull_request.head.repo.full_name == github.repository &&
        startsWith(github.event.pull_request.head.ref, inputs.release-head-prefix))
     runs-on: ubuntu-latest

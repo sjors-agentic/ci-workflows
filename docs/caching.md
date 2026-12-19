@@ -43,6 +43,11 @@ save helps only later jobs and reruns of that group. The default branch's caches
 default branch saves the caches that pull requests restore. In that nightly workflow, call each
 caching workflow once. The `nightly.yml` example in the README calls lint, supply-chain and security.
 
+The nightly workflow also runs the heavy tier ([test-tiers.md](test-tiers.md)).
+[nightly-since.yml](nightly-since.md) turns the heavy tier off on a schedule with no new commit.
+Keep the caching calls free of `needs: since`, so they save every night. A cache that no run reads
+for 7 days is evicted (below), and a quiet week would otherwise lose it.
+
 ## What is cached
 
 Keys hold the OS, the arch, the tool version and the lockfile hash under `root`. Each

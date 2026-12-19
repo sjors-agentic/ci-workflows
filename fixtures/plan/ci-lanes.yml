@@ -10,7 +10,7 @@ lanes:
     paths: ["docs/**"]
   fuzz:
     class: heavy
-    heavy: true
+    tier: heavy
   image:
     paths: ["Dockerfile"]
     requires: [docker]

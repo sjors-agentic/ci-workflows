@@ -229,6 +229,11 @@ class Gate:
         asset = next((a for a in release.get("assets", []) if a["name"] == "release-manifest.json"), None)
         if not asset or asset_sha256(self.ro, asset) != record.get("manifest_sha256"):
             return "release-manifest.json changed since certification"
+        if self.fams.heavy:
+            # A certificate issued before the families file declared the heavy tier lacks its gate.
+            gates = {g.get("name"): g.get("conclusion") for g in record.get("gates") or []}
+            if gates.get(self.fams.heavy.job) != "success":
+                return f"the certificate records no passed {self.fams.heavy.job}; cut a new candidate"
         return asset_problem(self.ro, release, record.get("manifest", {}))
 
     # -- T3: issue and revoke (B7 step 1) --
@@ -284,7 +289,8 @@ class Gate:
         jobs = list(self.ro.paginate(f"/repos/{{repo}}/actions/runs/{rid}/jobs", {"filter": "all"}, key="jobs"))
         comp = self.fams.component(cand.component)
         gates = []
-        for gate, required in [(g, True) for g in comp.required_gates] + [(g, False) for g in comp.optional_gates]:
+        required_gates = self.fams.required_gates(comp, prerelease=True)
+        for gate, required in [(g, True) for g in required_gates] + [(g, False) for g in comp.optional_gates]:
             job = effective_job(jobs, gate.name, att)
             if job is None:
                 if required:
@@ -378,6 +384,57 @@ class Gate:
             raise
 
     # -- RC tags of a version (B7 step 1b) --
+
+    def heavy_result(self, sha: str, pull: dict[str, Any]) -> tuple[str, str]:
+        """The heavy tier on a release-PR head, for a require-rc false component (V5-V7): the gate
+        job `heavy.job` in the newest `pull_request` run of `heavy.workflow` for that PR on `sha`,
+        read from the Actions API. A same-named job of another workflow, event, commit, branch or
+        PR never counts. Returns (success|pending|failure, description)."""
+        h = self.fams.heavy
+        if h is None:
+            return "success", ""
+        wf = h.workflow.rsplit("/", 1)[-1]
+        head_ref = (pull.get("head") or {}).get("ref", "")
+        listed = self.ro.paginate(
+            f"/repos/{{repo}}/actions/workflows/{wf}/runs",
+            {"head_sha": sha, "event": "pull_request", "branch": head_ref},
+            key="workflow_runs",
+        )
+        # Runs of this workflow, commit and branch; each names this PR, another PR, or none.
+        same = [r for r in listed if self._heavy_run_of(r, sha, head_ref)]
+        mine = [r for r in same if pull.get("number") in [p.get("number") for p in r.get("pull_requests") or []]]
+        if not mine:
+            return "pending", f"heavy: no {wf} run for #{pull.get('number')} on {sha[:12]} yet"
+        rid = max(r["id"] for r in mine)
+        if any(r["id"] > rid and not r.get("pull_requests") for r in same):
+            # A newer run that names no PR may be this PR's; an older result never stands in for it.
+            return "pending", f"heavy: a newer {wf} run on {sha[:12]} names no pull request"
+        live = self.ro.get(f"/repos/{{repo}}/actions/runs/{rid}")
+        latest = live["run_attempt"]
+        jobs = list(self.ro.paginate(f"/repos/{{repo}}/actions/runs/{rid}/jobs", {"filter": "all"}, key="jobs"))
+        job = effective_job(jobs, h.job, latest)
+        if live["status"] != "completed":
+            # An older attempt's result never stands in while a newer attempt may rerun the job.
+            if not job or job.get("run_attempt") != latest or job.get("status") != "completed":
+                return "pending", f"heavy {h.job} running in run {rid}"
+        elif job is None:
+            return "failure", f"heavy {h.job} did not run in run {rid}; the release PR must run the heavy tier"
+        if job.get("conclusion") != "success":
+            return "failure", f"heavy {h.job} {job.get('conclusion')} in run {rid}"
+        return "success", f"heavy passed in run {rid}"
+
+    def _heavy_run_of(self, run: dict[str, Any], sha: str, head_ref: str) -> bool:
+        """A pull_request run of heavy.workflow on the release PR's commit and same-repo branch.
+        heavy_result then requires the run to name the PR, and waits when a newer run names none."""
+        h = self.fams.heavy
+        return (
+            h is not None
+            and run.get("path") == h.workflow
+            and run.get("event") == "pull_request"
+            and run.get("head_sha") == sha
+            and run.get("head_branch") == head_ref
+            and (run.get("head_repository") or {}).get("full_name") == self.repo_name
+        )
 
     def candidates_for(self, comp: Component, version: str, tree: str) -> list[Candidate]:
         out = []
@@ -508,7 +565,7 @@ class Judge:
                     return Verdict("success", "not a release PR", "V2")
                 labels = next(iter(changed.values()))
                 return Verdict("failure", _desc(f"release-owned field {labels[0]} changes only through the release PR"), "V3")
-            return self.release(before, after)
+            return self.release(before, after, t.pr)
         members = self.members(t)
         if members is None:
             return Verdict("failure", "unresolved queue membership", "V8")
@@ -519,10 +576,12 @@ class Judge:
             return Verdict("success", "ordinary group", "V9")
         if len(members) > 1:
             return Verdict("failure", "queue the release PR alone", "V11")
-        v = self.release(t.base_sha, t.head_sha)
+        v = self.release(t.base_sha, t.head_sha, members[0]["pullRequest"]["number"])
         return Verdict(v.state, v.description, f"V12/{v.row}")
 
-    def release(self, before: str, after: str) -> Verdict:
+    def release(self, before: str, after: str, pr: int) -> Verdict:
+        """V4-V7 for the pair. pr is the release PR whose heavy run counts: the target's own PR, or
+        the queue head's one member, whose head tree must equal tree(after)."""
         changed = self.affected(before, after)
         if not changed:
             return Verdict("failure", "release PR changes no release-owned field", "V4")
@@ -547,11 +606,27 @@ class Judge:
                 waiting.append(f"candidate {c.tag} " + ("running" if c.state == A1 else "awaiting certification"))
             else:
                 missing.append(name)
-        if missing:
-            return Verdict("failure", _desc(f"cut a candidate for {', '.join(missing)}"), "V7")
+        failures = [f"cut a candidate for {', '.join(missing)}"] if missing else []
+        heavy_note = ""
+        if free and self.g.fams.heavy:
+            # require-rc false: the heavy tier on the release PR's head stands in for the RC run.
+            pull = self.pull(pr)
+            sha = pull["head"]["sha"]
+            if self.g.repo.tree(sha) != tree:
+                state, heavy_note = "failure", f"heavy ran on {sha[:12]}, another tree; wait for the release PR to update"
+            else:
+                state, heavy_note = self.g.heavy_result(sha, pull)
+            if state == "failure":
+                failures.append(heavy_note)
+            elif state == "pending":
+                waiting.append(heavy_note)
+        if failures:
+            return Verdict("failure", _desc("; ".join(failures)), "V7")
         if waiting:
             return Verdict("pending", _desc("; ".join(waiting)), "V6")
         parts = [f"certified {t}" for t in ok] + ([f"require-rc false: {', '.join(free)}"] if free else [])
+        if heavy_note:
+            parts.append(heavy_note)
         return Verdict("success", _desc("; ".join(parts)), "V5")
 
 
@@ -701,6 +776,9 @@ def run_reconcile(g: Gate, event_name: str, event: dict[str, Any], run_id: str =
         event_runs.append(event["workflow_run"])
     elif run_id:
         event_runs.append(g.ro.get(f"/repos/{{repo}}/actions/runs/{run_id}"))
+    # Only a push run of the release workflow is a candidate run; a run of another workflow (the
+    # PR workflow that carries the heavy tier) only asks for the verdicts to be recomputed.
+    event_runs = [r for r in event_runs if r.get("path") == g.fams.release_workflow and r.get("event") == "push"]
     for run in event_runs:
         try:
             cand = g.candidate(run.get("head_branch", ""), g.ro.get(f"/repos/{{repo}}/actions/runs/{run['id']}"))
@@ -723,8 +801,10 @@ def run_reconcile(g: Gate, event_name: str, event: dict[str, Any], run_id: str =
         except (ApiError, Unresolved, CiwfError) as exc:
             # The verdict below reports the same read failure as V1.
             errors.append(f"{t.kind} {t.head_sha[:12]}: {exc}")
-    # Steps 3-5: verdict, re-read, post.
+    # Steps 3-5: verdict, re-read, post. The status is per SHA, so targets that share a head get
+    # one combined verdict: a failure or a pending verdict of one of them is never overwritten.
     rows = []
+    kept: dict[str, list[tuple[Target, Verdict]]] = {}
     for t in targets:
         v = judge.verdict(t)
         keep, why = reread(g, t)
@@ -733,10 +813,14 @@ def run_reconcile(g: Gate, event_name: str, event: dict[str, Any], run_id: str =
         elif not keep:
             rows.append(f"| {t.kind} | #{t.pr} | `{t.head_sha[:12]}` | {v.row} | discarded: {why} |")
             continue
-        posted = post(g, t.head_sha, v)
-        rows.append(
-            f"| {t.kind} | #{t.pr} | `{t.head_sha[:12]}` | {v.row} {v.state} | {v.description}{'' if posted else ' (unchanged)'} |"
-        )
+        kept.setdefault(t.head_sha, []).append((t, v))
+    for sha, pairs in kept.items():
+        v = combine([v for _, v in pairs])
+        posted = post(g, sha, v)
+        for t, own in pairs:
+            rows.append(
+                f"| {t.kind} | #{t.pr} | `{sha[:12]}` | {own.row} {own.state} | {own.description}{'' if posted else ' (unchanged)'} |"
+            )
     summary = ["### rc-gate reconcile", "", f"Event: `{event_name}`.", ""]
     if rows:
         summary += ["| Target | PR | Head | Verdict | Result |", "|---|---|---|---|---|", *rows, ""]
@@ -745,6 +829,16 @@ def run_reconcile(g: Gate, event_name: str, event: dict[str, Any], run_id: str =
     summary += g.summary + [f"- read error: {e}" for e in errors]
     gha.write_summary("\n".join(summary))
     return 0
+
+
+def combine(verdicts: list[Verdict]) -> Verdict:
+    """One status for the targets that share a SHA: the first failure, else the first pending
+    verdict, else the first success."""
+    for state in ("failure", "pending"):
+        hit = next((v for v in verdicts if v.state == state), None)
+        if hit:
+            return hit
+    return verdicts[0]
 
 
 def reread(g: Gate, t: Target) -> tuple[bool | None, str]:

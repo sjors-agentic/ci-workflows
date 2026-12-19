@@ -27,6 +27,9 @@ paths:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'
       - 'property "result" is not defined in object type \{outputs: \{'
+  .github/workflows/nightly-since.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
   .github/workflows/plan.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'

@@ -266,6 +266,8 @@ class FakeApi(Api):
             yield from ({"ref": f"refs/tags/{t}"} for t in sorted(f.tags) if t.startswith(m[1]))
         elif m := re.fullmatch(r"/commits/(\w+)/check-runs", p):
             yield from (c for c in f.checks if c["head_sha"] == m[1] and c["name"] == params.get("check_name"))
+        elif re.fullmatch(r"/actions/workflows/([^/]+)/runs", p):
+            yield from self.get(path, params)["workflow_runs"]
         elif m := re.fullmatch(r"/actions/runs/(\d+)/jobs", p):
             yield from f.jobs.get(int(m[1]), [])
         elif p == "/pulls":
