@@ -21,6 +21,13 @@ actions/
 | `release-provenance` | classify a tag, then check its version, ancestry and certified RC | [README](release-provenance/README.md) |
 | `release-publish` | stage, verify and publish the App-authored GitHub release | [README](release-publish/README.md) |
 | `release-certify` | the T8 certifier and gate that `rc-gate.yml` runs | [README](release-certify/README.md) |
+| `sign-minisign` | minisign signatures, checked against the committed public key | [README](sign-minisign/README.md) |
+| `sign-macos` | codesign with a Developer ID or self-signed identity, then notarisation | [README](sign-macos/README.md) |
+| `sign-windows` | SignPath signing of Windows artifacts | [README](sign-windows/README.md) |
+| `publish-pypi` | PyPI trusted publishing, after a metadata check | [README](publish-pypi/README.md) |
+| `publish-npm` | npm trusted publishing to the tag's dist-tag | [README](publish-npm/README.md) |
+| `publish-crates` | crates.io trusted publishing in dependency order | [README](publish-crates/README.md) |
+| `publish-homebrew` | render a formula or cask and open a tap PR | [README](publish-homebrew/README.md) |
 
 A caller pins one the same way as a workflow:
 

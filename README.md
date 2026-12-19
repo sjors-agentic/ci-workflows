@@ -23,6 +23,7 @@ against intentionally broken fixtures first (`self-test.yml`).
 | `build.yml` | one build leg per target, version-stamped, then `SHA256SUMS` | `workflow_call` from `release.yml` | `contents: read` | none | [doc](docs/build.md) |
 | `release-candidate.yml` | tag the release PR head as the next RC | dispatch, `release:rc` label | `contents, pull-requests: read` | `app-private-key` (with `app-client-id`) | [doc](docs/release-candidate.md) |
 | `rc-gate.yml` | RC certificates and the `release/rc-gate` status (T8) | pull_request_target, merge_group, workflow_run, dispatch | `contents, pull-requests, actions, checks, statuses: read` | `app-private-key` (with `app-client-id`) | [doc](docs/rc-gate.md) |
+| `homebrew-tap-test.yml` | `brew style`, `brew audit --online`, install and uninstall of a tap's changed files | pull_request | `contents: read` | none | [doc](docs/homebrew-tap-test.md) |
 | `pages-deploy.yml` | deploy a Pages artifact in the same repository | push | `pages: write, id-token: write` | none | [doc](docs/pages-deploy.md) |
 | `docs-publish.yml` | build a site and push it to another repository | push, pull_request (build only) | `contents: read` | `deploy-key` or `app-private-key` | [doc](docs/docs-publish.md) |
 
@@ -42,6 +43,13 @@ Composite actions, for a caller's own job steps ([actions/README.md](actions/REA
 | `actions/release-provenance` | classify a tag, then check its version, ancestry and certified RC | [README](actions/release-provenance/README.md) |
 | `actions/release-publish` | stage, verify and publish the App-authored GitHub release | [README](actions/release-publish/README.md) |
 | `actions/release-certify` | the T8 certifier and gate that `rc-gate.yml` runs | [README](actions/release-certify/README.md) |
+| `actions/sign-minisign` | minisign signatures, checked against the committed public key | [README](actions/sign-minisign/README.md) |
+| `actions/sign-macos` | codesign with a Developer ID or self-signed identity, then notarisation | [README](actions/sign-macos/README.md) |
+| `actions/sign-windows` | SignPath signing of Windows artifacts | [README](actions/sign-windows/README.md) |
+| `actions/publish-pypi` | PyPI trusted publishing, after a metadata check | [README](actions/publish-pypi/README.md) |
+| `actions/publish-npm` | npm trusted publishing to the tag's dist-tag | [README](actions/publish-npm/README.md) |
+| `actions/publish-crates` | crates.io trusted publishing in dependency order | [README](actions/publish-crates/README.md) |
+| `actions/publish-homebrew` | render a formula or cask and open a tap PR | [README](actions/publish-homebrew/README.md) |
 
 lint, security, supply-chain, docs-publish and codeql cache their dependencies and tools. Every
 run restores; only `merge_group` runs and default-branch `push` or `schedule` runs save. Pass

@@ -52,7 +52,7 @@ through lint and as a direct composite call. This repository's CodeQL and Scorec
 release-please runs as the release App. Its release PR therefore triggers
 self-test like any other PR.
 
-The release blocks have two more self-test files:
+The release blocks have five more self-test files:
 
 - `self-test-build.yml` calls `build.yml` for Rust, Python and JS fixtures in `fixtures/build/`
   and checks the artifacts with `scripts/selftest_build.py`.
@@ -62,3 +62,11 @@ The release blocks have two more self-test files:
   stable run stages an unpublished release. It deletes every branch, tag and release it made.
   `self-test-release-fixture.yml` is the fixture's `release.yml`. It starts only on
   `ciwf-selftest-v*` tags.
+- `self-test-sign.yml` signs `fixtures/sign/` with throwaway minisign keys and a throwaway
+  self-signed macOS identity. It also checks the unsigned policy on RC and stable tags
+  (`scripts/selftest_sign.py`).
+- `self-test-publish.yml` runs `publish-pypi`, `publish-npm` and `publish-crates` in dry-run
+  on `fixtures/publish/`, including their refusals. It publishes nothing.
+- `self-test-homebrew.yml` calls `homebrew-tap-test.yml` on the tap in `fixtures/homebrew/tap`.
+  It then renders a formula and a cask with `publish-homebrew` in dry-run, and compares them
+  with the expected files.
