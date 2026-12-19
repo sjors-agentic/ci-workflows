@@ -1,7 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
 # actionlint 1.7.12 does not know the job.workflow_* context that GitHub.com documents
-# (rhysd/actionlint#757). lint.yml reads it to check out this repository at the caller's pin.
+# (rhysd/actionlint#757). The v2 workflows read it to check out this repository at the caller's pin.
+# It also types jobs.<id> in workflow_call outputs as outputs only, while GitHub documents
+# jobs.<id>.result there too.
 paths:
   .github/workflows/lint.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/test.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
+      - 'property "result" is not defined in object type \{outputs: \{\}\}'
+  .github/workflows/e2e.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
+      - 'property "result" is not defined in object type \{outputs: \{\}\}'
+  .github/workflows/plan.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/self-test-blocks-e.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'

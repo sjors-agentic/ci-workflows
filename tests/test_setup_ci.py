@@ -229,3 +229,18 @@ def test_cache_key_also_namespaces_the_mise_cache():
         s for s in yaml.safe_load(ACTION.read_text())["runs"]["steps"] if s.get("uses", "").startswith("jdx/mise-action@")
     )
     assert "inputs.cache-key" in mise["with"]["cache_key_prefix"]
+
+
+def test_pool_sccache_env(monkeypatch):
+    monkeypatch.setattr(setup_ci.shutil, "which", lambda name: "/usr/bin/sccache")
+    assert setup_ci.pool_sccache_env(pool=False, rust=True, save=False, environ={}) == {}
+    assert setup_ci.pool_sccache_env(pool=True, rust=False, save=False, environ={}) == {}
+    assert setup_ci.pool_sccache_env(pool=True, rust=True, save=True, environ={}) == {"RUSTC_WRAPPER": "sccache"}
+    assert setup_ci.pool_sccache_env(pool=True, rust=True, save=False, environ={}) == {
+        "RUSTC_WRAPPER": "sccache",
+        "SCCACHE_LOCAL_RW_MODE": "READ_ONLY",
+    }
+    kept = setup_ci.pool_sccache_env(pool=True, rust=True, save=False, environ={"RUSTC_WRAPPER": "/opt/sccache"})
+    assert kept == {"SCCACHE_LOCAL_RW_MODE": "READ_ONLY"}
+    monkeypatch.setattr(setup_ci.shutil, "which", lambda name: None)
+    assert setup_ci.pool_sccache_env(pool=True, rust=True, save=True, environ={}) == {}
