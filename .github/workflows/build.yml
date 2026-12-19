@@ -106,14 +106,6 @@ jobs:
           mkdir -p "$CIWF_LIB/ciwf"
           : > "$CIWF_LIB/ciwf/__init__.py"
           cat > "$CIWF_LIB/ciwf/build_matrix.py" <<'CIWF_PY'
-          """Expand build.yml's `targets` input into a job matrix (design §2.2, "build.yml"; §6.5).
-
-              python -P -m ciwf.build_matrix expand
-
-          Reads CIWF_KIND, CIWF_TARGETS, CIWF_RUNS_ON, CIWF_TIMEOUT and CIWF_POOL_TIMEOUT. Writes `matrix`
-          (a JSON object for `strategy.matrix`) and `legs` (the number of legs).
-          """
-
           from __future__ import annotations
 
           import json
@@ -222,8 +214,6 @@ jobs:
               gha.run_main(main)
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/gha.py" <<'CIWF_PY'
-          """GitHub Actions I/O shared by the ciwf scripts: annotations, step outputs, the summary, git paths and tool runs."""
-
           from __future__ import annotations
 
           import contextlib

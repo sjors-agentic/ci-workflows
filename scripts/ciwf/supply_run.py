@@ -36,7 +36,7 @@ def valid_sarif(path: str) -> bool:
 def drop_unversioned_packages(path: str) -> list[str]:
     """Drop the pylock entries pip-audit can't assess (a directory, archive or vcs source, no version)."""
     with open(path, encoding="utf-8") as f:
-        blocks = re.split(r"(?m)^(?=\[(?!packages\.))", f.read())  # a [[packages]] entry keeps its sub-tables
+        blocks = re.split(r"(?m)^(?=(?!\[+\s*packages\.)\[)", f.read())  # a [[packages]] entry keeps its sub-tables
     keep, dropped = [], []
     for b in blocks:
         pkg = tomllib.loads(b)["packages"][0] if b.startswith("[[packages]]") else {}

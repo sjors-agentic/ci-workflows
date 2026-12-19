@@ -241,14 +241,6 @@ jobs:
           mkdir -p "$CIWF_LIB/ciwf"
           : > "$CIWF_LIB/ciwf/__init__.py"
           cat > "$CIWF_LIB/ciwf/ecosystems.py" <<'CIWF_PY'
-          """The single table of file kinds that ci-workflows reads.
-
-          Every pattern uses GitHub's `paths:` filter syntax (`**/` for any directory depth including
-          none, `*` for any characters except `/`, `[...]` classes), relative to the audited root. The
-          planner matches paths with `glob_match`, and `gen_paths.py` copies `SUPPLY_CHAIN_PATHS` into a
-          caller's trigger, so the trigger and the planner cannot disagree about what a lockfile is.
-          """
-
           from __future__ import annotations
 
           import functools
@@ -418,8 +410,6 @@ jobs:
               return any(seg in VENDORED_DIRS for seg in path.split("/")[:-1])
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/gha.py" <<'CIWF_PY'
-          """GitHub Actions I/O shared by the ciwf scripts: annotations, step outputs, the summary, git paths and tool runs."""
-
           from __future__ import annotations
 
           import contextlib
@@ -534,14 +524,6 @@ jobs:
               return rc
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/languages.py" <<'CIWF_PY'
-          """The `languages` input: grammar, detection and resolution, shared by supply-chain, lint and security.
-
-          Grammar: `auto`, or a JSON array whose elements are `"auto"` (detect), `"<name>"` (force) or
-          `"!<name>"` (exclude). An array containing `auto` means detected + forced - excluded; an array
-          without it means exactly the forced names. Unknown names are an error. A name the calling
-          workflow does not use is dropped with a notice, so one list can be passed to all three.
-          """
-
           from __future__ import annotations
 
           import fnmatch
@@ -693,8 +675,6 @@ jobs:
               gha.run_main(main)
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/results.py" <<'CIWF_PY'
-          """Result helpers shared by supply-chain and security: findings, zizmor SARIF and the verdict rule."""
-
           from __future__ import annotations
 
           import json
@@ -787,12 +767,6 @@ jobs:
               return dropped
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/supply_plan.py" <<'CIWF_PY'
-          """supply-chain.yml planner: validate inputs, find each auditor's inputs, decide what runs.
-
-          Writes $CIWF_OUT/plan.json (read by supply_run and supply_verdict) and the step outputs the
-          workflow's `if:` conditions use. Paths in the plan are repository-relative.
-          """
-
           from __future__ import annotations
 
           import datetime
@@ -1244,14 +1218,6 @@ jobs:
               gha.run_main(main)
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/supply_verdict.py" <<'CIWF_PY'
-          """supply-chain.yml verdict: parse every auditor's output, apply waivers and the threshold, decide.
-
-          Statuses per auditor: ran | empty | skipped | error. The verdict is `error` when any auditor
-          errored, `fail` when one that is not report-only counted a finding, `pass` when something ran,
-          and `empty` when nothing had inputs. Outputs are written before the final exit, so a caller's
-          `if: failure()` job can read the finding IDs.
-          """
-
           from __future__ import annotations
 
           import json
@@ -1592,14 +1558,6 @@ jobs:
           mkdir -p "$CIWF_LIB/ciwf"
           : > "$CIWF_LIB/ciwf/__init__.py"
           cat > "$CIWF_LIB/ciwf/cache.py" <<'CIWF_PY'
-          """The cache report of lint.yml, security.yml and supply-chain.yml (docs/caching.md).
-
-          CIWF_PLAN holds the cache plan step's outputs as JSON. CIWF_CACHES maps each cache to
-          {"on": bool, "hit": the restore step's cache-hit output, "matched": its matched restore key}.
-          The `cache` output is {"enabled", "save", "pool", "caches": {name: hit|partial|miss|off}}:
-          hit is the exact key, partial a restore-keys match, miss nothing restored, off a skipped step.
-          """
-
           from __future__ import annotations
 
           import json
@@ -1638,8 +1596,6 @@ jobs:
               gha.run_main(main)
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/cargo.py" <<'CIWF_PY'
-          """Cargo workspace discovery shared by supply-chain (cargo-deny) and lint (fmt, clippy)."""
-
           from __future__ import annotations
 
           import json
@@ -1675,14 +1631,6 @@ jobs:
               return json.loads(out)
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/ecosystems.py" <<'CIWF_PY'
-          """The single table of file kinds that ci-workflows reads.
-
-          Every pattern uses GitHub's `paths:` filter syntax (`**/` for any directory depth including
-          none, `*` for any characters except `/`, `[...]` classes), relative to the audited root. The
-          planner matches paths with `glob_match`, and `gen_paths.py` copies `SUPPLY_CHAIN_PATHS` into a
-          caller's trigger, so the trigger and the planner cannot disagree about what a lockfile is.
-          """
-
           from __future__ import annotations
 
           import functools
@@ -1852,8 +1800,6 @@ jobs:
               return any(seg in VENDORED_DIRS for seg in path.split("/")[:-1])
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/gha.py" <<'CIWF_PY'
-          """GitHub Actions I/O shared by the ciwf scripts: annotations, step outputs, the summary, git paths and tool runs."""
-
           from __future__ import annotations
 
           import contextlib
@@ -1968,14 +1914,6 @@ jobs:
               return rc
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/languages.py" <<'CIWF_PY'
-          """The `languages` input: grammar, detection and resolution, shared by supply-chain, lint and security.
-
-          Grammar: `auto`, or a JSON array whose elements are `"auto"` (detect), `"<name>"` (force) or
-          `"!<name>"` (exclude). An array containing `auto` means detected + forced - excluded; an array
-          without it means exactly the forced names. Unknown names are an error. A name the calling
-          workflow does not use is dropped with a notice, so one list can be passed to all three.
-          """
-
           from __future__ import annotations
 
           import fnmatch
@@ -2127,8 +2065,6 @@ jobs:
               gha.run_main(main)
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/results.py" <<'CIWF_PY'
-          """Result helpers shared by supply-chain and security: findings, zizmor SARIF and the verdict rule."""
-
           from __future__ import annotations
 
           import json
@@ -2221,14 +2157,6 @@ jobs:
               return dropped
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/supply_run.py" <<'CIWF_PY'
-          """supply-chain.yml auditor runner: `python -m ciwf.supply_run <auditor>`.
-
-          Runs one auditor over the targets in plan.json and records, per target, the exit code and the
-          path of its machine-readable output in $CIWF_OUT/runs/<auditor>.json. It never judges results:
-          supply_verdict does. SARIF goes to $CIWF_SARIF_DIR/<tool>-<workspace-slug>.sarif, written only by
-          a run that succeeded in this job.
-          """
-
           from __future__ import annotations
 
           import hashlib
@@ -2259,7 +2187,7 @@ jobs:
           def drop_unversioned_packages(path: str) -> list[str]:
               """Drop the pylock entries pip-audit can't assess (a directory, archive or vcs source, no version)."""
               with open(path, encoding="utf-8") as f:
-                  blocks = re.split(r"(?m)^(?=\[(?!packages\.))", f.read())  # a [[packages]] entry keeps its sub-tables
+                  blocks = re.split(r"(?m)^(?=(?!\[+\s*packages\.)\[)", f.read())  # a [[packages]] entry keeps its sub-tables
               keep, dropped = [], []
               for b in blocks:
                   pkg = tomllib.loads(b)["packages"][0] if b.startswith("[[packages]]") else {}

@@ -85,6 +85,14 @@ commit-id = "abc"
 [[packages]]
 name = "markupsafe"
 version = "3.0.4"
+
+[[packages.wheels]]
+url = "https://example.test/markupsafe.whl"
+hashes = { sha256 = "bb" }
+
+[[packages.wheels]]
+url = "https://example.test/markupsafe2.whl"
+hashes = { sha256 = "cc" }
 """
 
 
@@ -96,6 +104,7 @@ def test_drop_unversioned_packages_keeps_versioned_ones(tmp_path):
     assert [p["name"] for p in out["packages"]] == ["jinja2", "markupsafe"]
     assert out["lock-version"] == "1.0"
     assert "wheels" in out["packages"][0]
+    assert len(out["packages"][1]["wheels"]) == 2
 
 
 def test_drop_unversioned_packages_leaves_a_clean_lock_alone(tmp_path):

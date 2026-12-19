@@ -73,8 +73,6 @@ jobs:
           mkdir -p "$CIWF_LIB/ciwf"
           : > "$CIWF_LIB/ciwf/__init__.py"
           cat > "$CIWF_LIB/ciwf/gha.py" <<'CIWF_PY'
-          """GitHub Actions I/O shared by the ciwf scripts: annotations, step outputs, the summary, git paths and tool runs."""
-
           from __future__ import annotations
 
           import contextlib
@@ -189,12 +187,6 @@ jobs:
               return rc
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/pr_title.py" <<'CIWF_PY'
-          """pr-title.yml: check a PR title against Conventional Commits, `type(scope)!: subject`.
-
-          The scope may not contain whitespace or parentheses (benchhand-next pr-title.yml:30-35); the
-          scope pattern narrows it further.
-          """
-
           from __future__ import annotations
 
           import re
