@@ -100,10 +100,30 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     outputs:
-      certify: ${{ steps.app.outcome == 'success' }}
+      certify: ${{ steps.app1.outcome == 'success' || steps.app2.outcome == 'success' }}
     steps:
+      # A control mint that must work: a failure here is indeterminate and fails the job.
+      - name: Mint a contents token (control)
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: read
       - name: Mint a checks and statuses token
-        id: app
+        id: app1
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-checks: write
+          permission-statuses: write
+      - name: Wait before the retry
+        if: ${{ steps.app1.outcome != 'success' }}
+        run: sleep 15
+      - name: Mint a checks and statuses token (retry)
+        id: app2
+        if: ${{ steps.app1.outcome != 'success' }}
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -112,8 +132,8 @@ jobs:
           permission-checks: write
           permission-statuses: write
       - name: Report
-        if: ${{ steps.app.outcome != 'success' }}
-        run: echo "::warning::the release App has no checks write or statuses write grant; certification is not exercised (design §17, owner action)"
+        if: ${{ steps.app1.outcome != 'success' && steps.app2.outcome != 'success' }}
+        run: echo "::warning::the release App mints contents tokens but not checks write or statuses write; certification is not exercised (design §17, owner action)"
 
   before:
     name: release e2e / gate before any RC
@@ -260,11 +280,15 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     steps:
       - *checkout
       - *uv
+      - *app
       - env:
           CIWF_TOKEN: ${{ github.token }}
+          # Unpublished releases are visible only to a contents: write token.
+          CIWF_APP_TOKEN: ${{ steps.app.outputs.token }}
           CIWF_TAG: ${{ needs.promote.outputs.tag }}
           # Without a certificate, provenance must refuse the stable tag (§6.3 rule 5).
           CIWF_EXPECT: ${{ needs.probe.outputs.certify == 'true' && 'success' || 'provenance-refusal' }}

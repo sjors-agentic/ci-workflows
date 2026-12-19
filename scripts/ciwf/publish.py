@@ -25,7 +25,7 @@ import urllib.request
 from typing import Any
 
 from ciwf import gha
-from ciwf.attest import SIDE, ensure_dir, parse_json, read_bytes, sha256_file, write_bytes, write_text
+from ciwf.attest import SBOM_TYPES, SIDE, SLSA, ensure_dir, parse_json, read_bytes, sha256_file, write_bytes, write_text
 from ciwf.candidate import load as load_families
 from ciwf.candidate import read_record
 from ciwf.certify import canonical
@@ -75,25 +75,43 @@ def local_assets(dist: str) -> list[str]:
     return sorted(n for n in entries if os.path.isfile(os.path.join(dist, n)) and n not in LOCAL_ONLY)
 
 
-def is_side(name: str) -> bool:
-    """SBOMs, checksums and signatures: files that describe a subject, not subjects."""
-    return name.endswith(SIDE) or name == "SHA256SUMS"
+def is_side(name: str, checksums: str = "SHA256SUMS") -> bool:
+    """SBOMs, the checksums file and signatures: files that describe a subject, not subjects."""
+    return name.endswith(SIDE) or name == checksums
 
 
-def load_record(dist: str, local: list[str], attested: bool) -> dict[str, dict[str, Any]]:
-    """attest-record.json by subject. With attestations on, every subject needs an entry with its
-    predicate types, so verify cannot pass an asset that was never attested."""
+def required_types(entry: dict[str, Any]) -> list[str]:
+    """The predicates a subject must carry: SLSA provenance, and the SBOM predicate of its
+    recorded SBOM format. A subject with an SBOM path but no format is refused."""
+    fmt = entry.get("sbom_format") or ""
+    if entry.get("sbom_path") and fmt not in SBOM_TYPES:
+        raise CiwfError(f"{entry.get('subject') or entry.get('name')}: SBOM {entry['sbom_path']} has no known format ({fmt!r})")
+    return [SLSA] + ([SBOM_TYPES[fmt]] if fmt else [])
+
+
+def missing_types(entry: dict[str, Any]) -> list[str]:
+    have = set(entry.get("predicate_types") or [])
+    return [t for t in required_types(entry) if t not in have]
+
+
+def load_record(dist: str, local: list[str], attested: bool) -> tuple[dict[str, dict[str, Any]], str]:
+    """attest-record.json by subject, and the checksums file name it records. With attestations
+    on, every subject needs its SLSA predicate and the predicate of its SBOM format, so verify
+    cannot pass an asset that was never attested."""
     path = os.path.join(dist, "attest-record.json")
     if not os.path.isfile(path):
         if attested:
             raise CiwfError(f"{path} is missing; run actions/attest on dist-dir first, or pass attestations: false")
-        return {}
-    record = {s["subject"]: s for s in parse_json(read_bytes(path), path)["subjects"]}
+        return {}, "SHA256SUMS"
+    data = parse_json(read_bytes(path), path)
+    record = {s["subject"]: s for s in data["subjects"]}
+    checksums = str(data.get("checksums") or "SHA256SUMS")
     if attested:
-        missing = [n for n in local if not is_side(n) and not record.get(n, {}).get("predicate_types")]
+        missing = {n: missing_types(record.get(n, {"subject": n})) for n in local if not is_side(n, checksums)}
+        missing = {n: m for n, m in missing.items() if m}
         if missing:
-            raise CiwfError(f"attest-record.json has no attestation for {missing}; attest every subject before staging")
-    return record
+            raise CiwfError(f"attest-record.json lacks attestations {missing}; attest every subject before staging")
+    return record, checksums
 
 
 def find_release(api: Api, tag: str) -> dict[str, Any] | None:
@@ -202,7 +220,7 @@ def cmd_stage() -> int:
             f"asset-manifest: missing {sorted(set(want) - set(local))}, extra {sorted(set(local) - set(want))} (against {assets_file})"
         )
     rel = _release_for_stage(c, sha)
-    record = load_record(c.dist, local, gha.env_bool("CIWF_ATTESTATIONS", True))
+    record, checksums = load_record(c.dist, local, gha.env_bool("CIWF_ATTESTATIONS", True))
     digests = {n: sha256_file(os.path.join(c.dist, n)) for n in local}
     existing = {a["name"]: a for a in rel.get("assets", [])}
     if not rel.get("draft"):
@@ -238,6 +256,7 @@ def cmd_stage() -> int:
         "workflow_ref": gha.env("GITHUB_WORKFLOW_REF"),
         "run_id": run_id,
         "staged_attempt": attempt,
+        "checksums": checksums,
         "assets": [
             {
                 "name": n,
@@ -287,7 +306,7 @@ def _job_id(api: Api) -> int:
 def verify_attestations(c: Ctx, path: str, entry: dict[str, Any], sbom_dir: str) -> list[str]:
     problems = []
     signer = f"{c.repo}/{c.fams.release_workflow}"
-    for ptype in entry.get("predicate_types", []):
+    for ptype in required_types(entry):
         cmd = [
             "gh",
             "attestation",
@@ -329,11 +348,17 @@ def verify_attestations(c: Ctx, path: str, entry: dict[str, Any], sbom_dir: str)
 def check_attestations(c: Ctx, manifest: dict[str, Any], files_dir: str) -> list[str]:
     """Every subject in the manifest has predicate types, and each verifies on these bytes."""
     problems = []
+    checksums = str(manifest.get("checksums") or "SHA256SUMS")
     for entry in manifest["assets"]:
-        if is_side(entry["name"]):
+        if is_side(entry["name"], checksums):
             continue
-        if not entry.get("predicate_types"):
-            problems.append(f"{entry['name']}: the manifest records no attestation")
+        try:
+            missing = missing_types(entry)
+        except CiwfError as exc:
+            problems.append(str(exc))
+            continue
+        if missing:
+            problems.append(f"{entry['name']}: the manifest records no {missing} attestation")
             continue
         problems += verify_attestations(c, os.path.join(files_dir, entry["name"]), entry, files_dir)
     return problems

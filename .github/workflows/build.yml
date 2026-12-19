@@ -95,6 +95,7 @@ jobs:
     permissions: {}
     outputs:
       matrix: ${{ steps.expand.outputs.matrix }}
+      legs: ${{ steps.expand.outputs.legs }}
       artifact-name: ${{ format('build-{0}-', inputs.kind) }}
     steps:
       - name: Unpack ciwf scripts
@@ -500,18 +501,25 @@ jobs:
         id: sums
         env:
           CIWF_COMPONENT: ${{ inputs.component }}
+          CIWF_LEGS: ${{ needs.matrix.outputs.legs }}
         run: |
           set -euo pipefail
           mkdir -p out
           : > out/SHA256SUMS
           # Each leg's own BUILD-SHA256SUMS must still hold after the transfer. download-artifact
-          # unpacks a single matching artifact straight into legs/, so find the sums files.
-          found=0
-          while IFS= read -r leg; do
-            found=1
+          # unpacks a single matching artifact straight into legs/, and several into legs/<name>/.
+          if [ "$CIWF_LEGS" = 1 ]; then
+            dirs=(legs)
+          else
+            mapfile -t dirs < <(find legs -mindepth 1 -maxdepth 1 -type d | sort)
+            loose=$(find legs -mindepth 1 -maxdepth 1 -type f)
+            if [ -n "$loose" ]; then echo "::error::files outside a leg directory: $loose"; exit 1; fi
+          fi
+          if [ "${#dirs[@]}" != "$CIWF_LEGS" ]; then echo "::error::downloaded ${#dirs[@]} legs, the matrix has $CIWF_LEGS; re-run the build"; exit 1; fi
+          for leg in "${dirs[@]}"; do
+            [ -f "$leg/BUILD-SHA256SUMS" ] || { echo "::error::$leg has no BUILD-SHA256SUMS; check its build job"; exit 1; }
             (cd "$leg" && sha256sum --check --quiet BUILD-SHA256SUMS) || { echo "::error::$leg changed between the build and the download; re-run the build"; exit 1; }
-          done < <(find legs -name BUILD-SHA256SUMS -printf '%h\n' | sort)
-          if [ "$found" = 0 ]; then echo "::error::no leg holds a BUILD-SHA256SUMS; check the build jobs"; exit 1; fi
+          done
           dups=$(find legs -type f ! -name BUILD-SHA256SUMS -printf '%f\n' | sort | uniq -d)
           if [ -n "$dups" ]; then echo "::error::two legs produced the same file name ($dups); give each target a distinct archive name"; exit 1; fi
           while IFS= read -r f; do

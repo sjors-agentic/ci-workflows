@@ -94,7 +94,7 @@ def check_rust(art: Path) -> None:
                 out = subprocess.run([str(binary)], capture_output=True, text=True, check=False).stdout.strip()
                 check(out == f"hello {VERSION}", f"the Linux binary printed '{out}', expected 'hello {VERSION}'")
                 binary.unlink()
-    wheel = only(linux, "hello_bin-*-x86_64.whl")
+    wheel = only(linux, "hello_bin-*x86_64.whl")
     if wheel:
         check(wheel.name.startswith(f"hello_bin-{PEP440}-"), f"wheel name {wheel.name} should carry {PEP440}")
         check(wheel_version(wheel) == PEP440, f"wheel METADATA Version is {wheel_version(wheel)}, expected {PEP440}")

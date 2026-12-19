@@ -33,6 +33,7 @@ FIX = "fixtures/release"
 PKG = f"{FIX}/pkg"
 PREFIX = "ciwf-selftest-"
 FIXTURE_WORKFLOW = "self-test-release-fixture.yml"
+REFUSAL = "no certified candidate of selftest"
 
 
 def names() -> dict[str, str]:
@@ -141,13 +142,27 @@ def cmd_wait() -> int:
 def expect_refusal(a: Api, run: dict, tag: str) -> int:
     """The run on a stable tag with no certified candidate must fail in provenance, before any
     job that holds a secret, and stage nothing."""
-    jobs = {j["name"]: j["conclusion"] for j in a.paginate(f"/repos/{{repo}}/actions/runs/{run['id']}/jobs", key="jobs")}
+    jobs = {j["name"]: j for j in a.paginate(f"/repos/{{repo}}/actions/runs/{run['id']}/jobs", key="jobs")}
     problems: list[str] = []
     expect(run["conclusion"] == "failure", f"the stable run ended {run['conclusion']}", problems)
-    expect(jobs.get("fixture / provenance") == "failure", f"fixture / provenance is {jobs.get('fixture / provenance')}", problems)
-    expect(jobs.get("fixture / stage") in (None, "skipped"), f"fixture / stage is {jobs.get('fixture / stage')}", problems)
+    prov = jobs.get("fixture / provenance") or {}
+    expect(prov.get("conclusion") == "failure", f"fixture / provenance is {prov.get('conclusion')}", problems)
+    if prov.get("id"):
+        # The refusal must be the missing certificate, not any other failure of the job.
+        notes = a.get(f"/repos/{{repo}}/check-runs/{prov['id']}/annotations")
+        reasons = [n.get("message", "") for n in notes if n.get("annotation_level") == "failure"]
+        expect(
+            any(r.startswith(REFUSAL) for r in reasons),
+            f"provenance refused with '{REFUSAL}...' (annotations: {reasons})",
+            problems,
+        )
+    stage = (jobs.get("fixture / stage") or {}).get("conclusion")
+    expect(stage in (None, "skipped"), f"fixture / stage is {stage}", problems)
+    drafts_api = api("CIWF_APP_TOKEN") if gha.env("CIWF_APP_TOKEN") else a
     expect(
-        not [r for r in a.paginate("/repos/{repo}/releases") if r["tag_name"] == tag], f"no release exists for {tag}", problems
+        not [r for r in drafts_api.paginate("/repos/{repo}/releases") if r["tag_name"] == tag],
+        f"no release, draft or published, exists for {tag}",
+        problems,
     )
     return finish(problems)
 

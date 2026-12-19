@@ -165,14 +165,54 @@ def test_stage_needs_an_attestation_record_when_attestations_are_on(tmp_path):
     (tmp_path / "a.tar.gz").write_bytes(b"x")
     with pytest.raises(CiwfError, match="attest-record.json is missing"):
         publish.load_record(str(tmp_path), ["a.tar.gz"], True)
-    assert publish.load_record(str(tmp_path), ["a.tar.gz"], False) == {}
+    assert publish.load_record(str(tmp_path), ["a.tar.gz"], False) == ({}, "SHA256SUMS")
+
+
+SPDX = attest.SBOM_TYPES["spdx"]
+
+
+def write_record(tmp_path, subjects, checksums="SHA256SUMS"):
+    (tmp_path / "attest-record.json").write_text(json.dumps({"subjects": subjects, "checksums": checksums}))
 
 
 def test_stage_refuses_a_subject_without_an_attestation(tmp_path):
-    rec = {"subjects": [{"subject": "a.tar.gz", "predicate_types": ["p"]}, {"subject": "b.whl", "predicate_types": []}]}
-    (tmp_path / "attest-record.json").write_text(json.dumps(rec))
-    with pytest.raises(CiwfError, match=r"no attestation for \['b.whl'\]"):
+    write_record(
+        tmp_path,
+        [
+            {
+                "subject": "a.tar.gz",
+                "sbom_path": "a.tar.gz.spdx.json",
+                "sbom_format": "spdx",
+                "predicate_types": [attest.SLSA, SPDX],
+            },
+            {"subject": "b.whl", "predicate_types": []},
+        ],
+    )
+    with pytest.raises(CiwfError, match=r"'b.whl': \['https://slsa.dev/provenance/v1'\]"):
         publish.load_record(str(tmp_path), ["a.tar.gz", "a.tar.gz.spdx.json", "SHA256SUMS", "b.whl"], True)
+
+
+def test_stage_refuses_a_subject_missing_only_its_sbom_predicate(tmp_path):
+    write_record(
+        tmp_path,
+        [{"subject": "a.tar.gz", "sbom_path": "a.tar.gz.spdx.json", "sbom_format": "spdx", "predicate_types": [attest.SLSA]}],
+    )
+    with pytest.raises(CiwfError, match="spdx.dev"):
+        publish.load_record(str(tmp_path), ["a.tar.gz", "a.tar.gz.spdx.json", "SHA256SUMS"], True)
+
+
+def test_a_named_checksums_file_is_not_a_subject(tmp_path):
+    write_record(
+        tmp_path, [{"subject": "a.tar.gz", "sbom_path": "", "sbom_format": "", "predicate_types": [attest.SLSA]}], "CHECKSUMS.txt"
+    )
+    assert publish.load_record(str(tmp_path), ["a.tar.gz", "CHECKSUMS.txt"], True)[1] == "CHECKSUMS.txt"
+
+
+def test_verify_requires_the_sbom_predicate_from_the_manifest():
+    entry = {"name": "a.tar.gz", "sbom_path": "a.tar.gz.cdx.json", "sbom_format": "cyclonedx", "predicate_types": [attest.SLSA]}
+    assert publish.missing_types(entry) == [attest.SBOM_TYPES["cyclonedx"]]
+    with pytest.raises(CiwfError, match="no known format"):
+        publish.required_types({"name": "x", "sbom_path": "x.json", "sbom_format": ""})
 
 
 def test_a_require_rc_false_component_needs_no_candidate():
