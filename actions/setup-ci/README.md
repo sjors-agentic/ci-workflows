@@ -117,7 +117,14 @@ There, setup-ci:
 
 - runs no GitHub cache step;
 - skips rust-cache;
-- exports `UV_LINK_MODE=copy`.
+- exports `UV_LINK_MODE=copy`;
+- in a job with a `Cargo.toml` and `rust-cache` other than `none`, exports `RUSTC_WRAPPER=sccache`
+  when the image has sccache and `RUSTC_WRAPPER` is unset. It never changes the image's
+  `SCCACHE_DIR`. When `may-save` is false it also exports `SCCACHE_LOCAL_RW_MODE=READ_ONLY`.
+  The job then reads the host cache and adds nothing to it. actions/test writes `sccache --show-stats`
+  to the step summary after the tests.
+
+A Rust caller therefore keeps no cache-plan, rust-cache or sccache steps of its own.
 
 `pool-class` is the image's `CIWF_POOL_CLASS` when set. Otherwise the container's CPU quota
 decides: 4 CPUs or more is `heavy`, fewer is `light`. A runner cannot read the labels of its job,

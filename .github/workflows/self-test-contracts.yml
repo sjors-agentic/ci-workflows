@@ -1,0 +1,262 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# self-test-contracts.yml: the contracts check (v2 block B, docs/contracts.md#self-test).
+#
+#   case       one cell per fixtures/contracts/cases/<case>: scripts/selftest_contracts.py builds a
+#              two-commit repository (base and head trees), actions/contracts runs on it with the
+#              case's inputs, and the case's `expect` is asserted. Every kind has a case that
+#              passes and one that fails; breaking checks compare with the base commit.
+#   workflow-* contracts.yml called on this repository: a passing run, and a required kind that
+#              did not run (required-not-run), asserted from the workflow outputs.
+#
+# A separate file from self-test.yml, so the v2 blocks that edit self-test.yml merge without
+# conflicts; `self-test-contracts` is the gate job.
+name: self-test-contracts
+
+on:
+  pull_request:
+  merge_group:
+  schedule:
+    - cron: "23 5 * * 3"
+  workflow_dispatch:
+
+permissions: {}
+
+# Only PR runs share a group (design §20.7, T5): a shared group replaces a pending run even
+# without cancel-in-progress, so merge_group, schedule and dispatch runs each get their own.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('self-test-contracts-pr-{0}', github.event.pull_request.number) || format('self-test-contracts-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  cases-list:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      cases: ${{ steps.list.outputs.cases }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: list
+        run: echo "cases=$(python3 scripts/selftest_contracts.py list)" >> "$GITHUB_OUTPUT"
+
+  # The case cells stay hosted: there are more of them than the light class's registered runners
+  # per org (presets/pool/capacity.yml, table T7), so the selector would fall back anyway.
+  case:
+    needs: [cases-list]
+    name: case (${{ matrix.case }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        case: ${{ fromJSON(needs.cases-list.outputs.cases) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # mise for the case setup (npm ci with a pinned Node, the corpus harness); the composite
+      # would install it too. Tool downloads only, no cache (docs/caching.md).
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          # renovate: datasource=github-releases depName=jdx/mise extractVersion=^v(?<version>.+)$
+          version: 2026.12.12
+          install: false
+          cache: false
+      - name: Build the case repository
+        id: build
+        env:
+          CASE: ${{ matrix.case }}
+          MISE_LOCKED: "0"
+        run: mise exec uv@0.13.16 -- uv run --no-project --python ">=3.11" --with pyyaml==6.0.4 python scripts/selftest_contracts.py build "$CASE"
+      - name: contracts
+        id: contracts
+        uses: ./actions/contracts # zizmor: ignore[self-repository]
+        with:
+          working-directory: ${{ steps.build.outputs.dir }}
+          enforce: "false"
+          kinds: ${{ fromJSON(steps.build.outputs.inputs)['kinds'] || 'auto' }}
+          required: ${{ fromJSON(steps.build.outputs.inputs)['required'] || '[]' }}
+          base-sha: ${{ fromJSON(steps.build.outputs.inputs)['base-sha'] || 'auto' }}
+          head-sha: ${{ fromJSON(steps.build.outputs.inputs)['head-sha'] || '' }}
+          plan-digest: ${{ fromJSON(steps.build.outputs.inputs)['plan-digest'] || '' }}
+          lanes-file: ${{ fromJSON(steps.build.outputs.inputs)['lanes-file'] || '.github/ci-lanes.yml' }}
+          exclude: ${{ fromJSON(steps.build.outputs.inputs)['exclude'] || '' }}
+          allow-file: ${{ fromJSON(steps.build.outputs.inputs)['allow-file'] || 'contracts/breaking-allow.yml' }}
+          typespec-projects: ${{ fromJSON(steps.build.outputs.inputs)['typespec-projects'] || '' }}
+          generated-dirs: ${{ fromJSON(steps.build.outputs.inputs)['generated-dirs'] || '' }}
+          generate-command: ${{ fromJSON(steps.build.outputs.inputs)['generate-command'] || '' }}
+          conformance-command: ${{ fromJSON(steps.build.outputs.inputs)['conformance-command'] || '' }}
+          docs-output: ${{ fromJSON(steps.build.outputs.inputs)['docs-output'] || '' }}
+          typespec-version: ${{ fromJSON(steps.build.outputs.inputs)['typespec-version'] || '1.18.0' }}
+          jsonschema-paths: ${{ fromJSON(steps.build.outputs.inputs)['jsonschema-paths'] || '' }}
+          jsonschema-meta-only: ${{ fromJSON(steps.build.outputs.inputs)['jsonschema-meta-only'] || '' }}
+          jsonschema-lint-exclude: ${{ fromJSON(steps.build.outputs.inputs)['jsonschema-lint-exclude'] || '' }}
+          openapi-paths: ${{ fromJSON(steps.build.outputs.inputs)['openapi-paths'] || '' }}
+          redocly-config: ${{ fromJSON(steps.build.outputs.inputs)['redocly-config'] || '' }}
+          oasdiff-severity: ${{ fromJSON(steps.build.outputs.inputs)['oasdiff-severity'] || '' }}
+          openapi-docs: ${{ fromJSON(steps.build.outputs.inputs)['openapi-docs'] || '' }}
+          buf-modules: ${{ fromJSON(steps.build.outputs.inputs)['buf-modules'] || '' }}
+          buf-generated-dirs: ${{ fromJSON(steps.build.outputs.inputs)['buf-generated-dirs'] || '' }}
+          openrpc-paths: ${{ fromJSON(steps.build.outputs.inputs)['openrpc-paths'] || '' }}
+          mcp-snapshots: ${{ fromJSON(steps.build.outputs.inputs)['mcp-snapshots'] || '' }}
+          jsonrpc-test-command: ${{ fromJSON(steps.build.outputs.inputs)['jsonrpc-test-command'] || '' }}
+          cel-recipes: ${{ fromJSON(steps.build.outputs.inputs)['cel-recipes'] || '' }}
+          cel-engines: ${{ fromJSON(steps.build.outputs.inputs)['cel-engines'] || '' }}
+          cel-engine: ${{ fromJSON(steps.build.outputs.inputs)['cel-engine'] || '' }}
+          cel-expr-version: ${{ fromJSON(steps.build.outputs.inputs)['cel-expr-version'] || '' }}
+          mutations: ${{ fromJSON(steps.build.outputs.inputs)['mutations'] || 'true' }}
+      - name: Assert
+        env:
+          CASE: ${{ matrix.case }}
+          VERDICT: ${{ steps.contracts.outputs.verdict }}
+          RESULTS: ${{ steps.contracts.outputs.results }}
+          PROBLEMS: ${{ steps.contracts.outputs.problems }}
+        run: python3 scripts/selftest_contracts.py assert "$CASE"
+
+  # Best-effort routing of the two contracts.yml calls to the light pool class. Without the App
+  # key, or when the pool has no idle runner, they run on ubuntu-latest. This repository is
+  # user-owned, so there is no Blacksmith fallback.
+  select-light:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on }}
+    steps:
+      - name: Select a runner
+        id: select
+        continue-on-error: true
+        uses: meabed/select-runner@3ca913ac6067da12e02b01cf4b522178f258bf29 # v3.0.0
+        with:
+          labels: self-hosted, linux, x64, pool-x86
+          min-idle: 2
+          fallback: ubuntu-latest
+          app-client-id: Iv23liL0O77mmlrJuQgw
+          app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
+
+  workflow-pass:
+    needs: [select-light]
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/contracts.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      kinds: '["jsonschema"]'
+      required: '["jsonschema"]'
+      jsonschema-paths: '["fixtures/contracts/workflow/*.schema.json"]'
+      exclude: '["archive/**"]'
+      setup: none
+      runs-on: ${{ needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
+
+  workflow-required-not-run:
+    needs: [select-light]
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/contracts.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      kinds: '["jsonschema"]'
+      required: '["jsonschema", "proto"]'
+      jsonschema-paths: '["fixtures/contracts/workflow/*.schema.json"]'
+      exclude: '["archive/**"]'
+      setup: none
+      enforce: false
+      runs-on: ${{ needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
+
+  # The cel-engines matrix: a bundle built in CI (never committed) must reach each cell, and the
+  # exported verdict must fail when one engine fails, also in report-only mode.
+  workflow-cel:
+    needs: [select-light]
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/contracts.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      kinds: '["cel"]'
+      required: '["cel"]'
+      lanes-file: fixtures/contracts/workflow/ci-lanes.yml
+      exclude: '["archive/**"]'
+      setup: none
+      enforce: false
+      runs-on: ${{ needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
+
+  # A second CEL call in the same run: its artifacts must not collide with workflow-cel's.
+  workflow-cel-second:
+    needs: [select-light]
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/contracts.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      kinds: '["cel"]'
+      required: '["cel"]'
+      lanes-file: fixtures/contracts/workflow/ci-lanes.yml
+      exclude: '["archive/**"]'
+      cel-engines: '["python"]'
+      setup: none
+      runs-on: ${{ needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
+
+  workflow-assert:
+    needs: [workflow-pass, workflow-required-not-run, workflow-cel, workflow-cel-second]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          PASS_RESULT: ${{ needs.workflow-pass.result }}
+          PASS_VERDICT: ${{ needs.workflow-pass.outputs.verdict }}
+          PASS_RAN: ${{ needs.workflow-pass.outputs.ran }}
+          RNR_RESULT: ${{ needs.workflow-required-not-run.result }}
+          RNR_VERDICT: ${{ needs.workflow-required-not-run.outputs.verdict }}
+          RNR_PROBLEMS: ${{ needs.workflow-required-not-run.outputs.problems }}
+          CEL_RESULT: ${{ needs.workflow-cel.result }}
+          CEL_VERDICT: ${{ needs.workflow-cel.outputs.verdict }}
+          CEL_ENGINES: ${{ needs.workflow-cel.outputs.cel-engines }}
+          CEL_RESULTS: ${{ needs.workflow-cel.outputs.results }}
+          CEL2_RESULT: ${{ needs.workflow-cel-second.result }}
+          CEL2_VERDICT: ${{ needs.workflow-cel-second.outputs.verdict }}
+        run: |
+          set -euo pipefail
+          fail=0
+          check() { if [ "$2" != "$3" ]; then echo "::error::$1: got '$2', expected '$3'"; fail=1; fi; }
+          check "workflow-pass result" "$PASS_RESULT" success
+          check "workflow-pass verdict" "$PASS_VERDICT" pass
+          check "workflow-pass ran" "$PASS_RAN" '["jsonschema"]'
+          check "workflow-required-not-run result" "$RNR_RESULT" success
+          check "workflow-required-not-run verdict" "$RNR_VERDICT" fail
+          case "$RNR_PROBLEMS" in *"required-not-run: proto"*) ;; *) echo "::error::no required-not-run: proto in $RNR_PROBLEMS"; fail=1 ;; esac
+          check "workflow-cel result" "$CEL_RESULT" success
+          check "workflow-cel engines" "$(jq -c . <<<"$CEL_ENGINES")" '["python","ruby"]'
+          check "workflow-cel contracts job" "$(jq -r '.cel.status' <<<"$CEL_RESULTS")" pass
+          # ruby fails its cell, so the exported verdict fails although the contracts job passed.
+          check "workflow-cel verdict" "$CEL_VERDICT" fail
+          check "workflow-cel-second result" "$CEL2_RESULT" success
+          check "workflow-cel-second verdict" "$CEL2_VERDICT" pass
+          exit "$fail"
+
+  self-test-contracts:
+    needs: [case, workflow-assert]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          CASES: ${{ needs.case.result }}
+          WORKFLOW: ${{ needs.workflow-assert.result }}
+        run: |
+          fail=0
+          if [ "$CASES" != success ]; then echo "::error::case: $CASES"; fail=1; fi
+          if [ "$WORKFLOW" != success ]; then echo "::error::workflow-assert: $WORKFLOW"; fail=1; fi
+          [ "$fail" = 0 ] && echo "contracts self-test passed"
+          exit "$fail"

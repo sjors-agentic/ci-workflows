@@ -1,0 +1,236 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# test.yml: the os x shard matrix around actions/setup-ci and actions/test (docs/test.md, design §5).
+#
+# Each leg checks out the caller, checks out this repository at job.workflow_sha into
+# .ci-workflows/ (hidden through .git/info/exclude), runs setup-ci with the `setup` JSON, optionally
+# downloads a build artifact (a nextest archive: build once, run many), and runs one shard.
+# setup-ci owns every cache: rust-cache on hosted runners, the host's sccache on the pool, saves only
+# under table T4. Routing is best-effort: `runs-on` is the plan's JSON for the Linux legs; other OS
+# legs run on that OS's hosted image. Codecov needs id-token: write, so it is the separate
+# codecov.yml, fed by the coverage artifacts the legs upload.
+name: test
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: nextest, pytest, vitest, bun, go, playwright or custom.
+        type: string
+        required: true
+      command:
+        description: Replaces the runner's default command (custom - the whole command, with {k} and {n}).
+        type: string
+        default: ""
+      args:
+        description: Extra arguments for the runner.
+        type: string
+        default: ""
+      os:
+        description: JSON list of runner images. ubuntu-latest legs use runs-on instead.
+        type: string
+        default: '["ubuntu-latest"]'
+      shards:
+        description: Number of shards, 1 to 16. Set it from a measurement (design §5.1).
+        type: number
+        default: 1
+      shard-strategy:
+        description: native or hash (actions/test).
+        type: string
+        default: native
+      setup:
+        description: 'JSON object of actions/setup-ci inputs, for example {"install-dirs": [".", "ui"], "tools": "rust"}. cargo-nextest (and cargo-llvm-cov with coverage) are added for runner nextest.'
+        type: string
+        default: "{}"
+      junit:
+        description: summary, artifact or off.
+        type: string
+        default: summary
+      coverage:
+        description: off, lcov or cobertura.
+        type: string
+        default: "off"
+      coverage-upload:
+        description: "artifact: each leg uploads coverage-<id>. codecov: the same artifacts, for a codecov.yml job (it needs id-token: write, which this workflow never requests)."
+        type: string
+        default: artifact
+      doctests:
+        description: nextest only - also run cargo test --doc on shard 1.
+        type: boolean
+        default: false
+      features:
+        description: nextest only - all-features, or a comma list of Cargo features.
+        type: string
+        default: ""
+      artifact:
+        description: Name of a build artifact to download before testing, for example a nextest archive.
+        type: string
+        default: ""
+      archive:
+        description: nextest with artifact - the archive's file name inside the artifact.
+        type: string
+        default: nextest-archive.tar.zst
+      working-directory:
+        description: Directory to test in, relative to the repository root.
+        type: string
+        default: .
+      name:
+        description: Artifact name prefix (actions/test name). Set it when a caller calls test.yml twice with one runner.
+        type: string
+        default: ""
+      runs-on:
+        description: JSON runs-on for the Linux legs, normally plan.yml's runs-on-heavy or runs-on-light.
+        type: string
+        default: '"ubuntu-latest"'
+      timeout-minutes:
+        description: Job timeout on hosted runners.
+        type: number
+        default: 30
+      dry-run:
+        description: Self-test only. A failing test step does not fail the leg; the failed output still reports it.
+        type: boolean
+        default: false
+      pool-timeout-minutes:
+        description: Job timeout when runs-on is a pool runner; it includes the wait for a slot (design §20.7).
+        type: number
+        default: 45
+    outputs:
+      failed:
+        description: true unless every leg succeeded (with dry-run, when a test step failed).
+        value: ${{ jobs.test.result != 'success' || jobs.test.outputs.outcome == 'failure' }}
+
+permissions: {}
+
+jobs:
+  test:
+    name: ${{ inputs.runner }} ${{ matrix.os }} ${{ matrix.shard }}/${{ inputs.shards }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && fromJSON(inputs.runs-on) || matrix.os }}
+    timeout-minutes: ${{ (matrix.os == 'ubuntu-latest' && contains(inputs.runs-on, 'self-hosted')) && inputs.pool-timeout-minutes || inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    outputs:
+      outcome: ${{ steps.test-dry.outcome }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+        # Index n of this list is 1..n: workflow expressions have no range or arithmetic.
+        shard: ${{ fromJSON('[[],[1],[1,2],[1,2,3],[1,2,3,4],[1,2,3,4,5],[1,2,3,4,5,6],[1,2,3,4,5,6,7],[1,2,3,4,5,6,7,8],[1,2,3,4,5,6,7,8,9],[1,2,3,4,5,6,7,8,9,10],[1,2,3,4,5,6,7,8,9,10,11],[1,2,3,4,5,6,7,8,9,10,11,12],[1,2,3,4,5,6,7,8,9,10,11,12,13],[1,2,3,4,5,6,7,8,9,10,11,12,13,14],[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]]')[inputs.shards] }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            scripts
+      - name: Hide the ci-workflows checkout
+        run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
+
+      - name: Plan the setup
+        id: prep
+        env:
+          SETUP: ${{ inputs.setup }}
+          RUNNER: ${{ inputs.runner }}
+          COVERAGE: ${{ inputs.coverage }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          SHARDS: ${{ inputs.shards }}
+          OS: ${{ inputs.os }}
+        run: |
+          set -euo pipefail
+          # A matrix job keeps one leg's outputs, so dry-run reports a failure only with one leg.
+          if [ "$DRY_RUN" = true ] && { [ "$SHARDS" != 1 ] || [ "$(jq length <<<"$OS")" != 1 ]; }; then echo "::error::dry-run needs one leg: shards 1 and one os"; exit 1; fi
+          # The setup JSON must be an object; its cargo-tools gain what the runner needs.
+          jq -e 'type == "object"' <<<"$SETUP" >/dev/null || { echo "::error::setup must be a JSON object, not $SETUP"; exit 1; }
+          tools=$(jq -r '."cargo-tools" // ""' <<<"$SETUP")
+          if [ "$RUNNER" = nextest ]; then
+            tools="${tools:+$tools,}cargo-nextest"
+            if [ "$COVERAGE" != off ]; then tools="$tools,cargo-llvm-cov"; fi
+          fi
+          dirs=$(jq -c '."install-dirs" // ["."] | if type == "string" then fromjson else . end' <<<"$SETUP")
+          { echo "cargo-tools=$tools"; echo "install-dirs=$dirs"; } >> "$GITHUB_OUTPUT"
+
+      - name: setup-ci
+        id: setup
+        uses: ./.ci-workflows/actions/setup-ci # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          tools: ${{ fromJSON(inputs.setup).tools || '' }}
+          mise-toml: ${{ fromJSON(inputs.setup)['mise-toml'] || '' }}
+          install: ${{ fromJSON(inputs.setup).install || 'auto' }}
+          install-args: ${{ fromJSON(inputs.setup)['install-args'] || '' }}
+          install-dirs: ${{ steps.prep.outputs.install-dirs }}
+          cargo-tools: ${{ steps.prep.outputs.cargo-tools }}
+          rust-cache: ${{ fromJSON(inputs.setup)['rust-cache'] || 'auto' }}
+          cache-key: ${{ fromJSON(inputs.setup)['cache-key'] || '' }}
+          cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}
+          system-packages: ${{ fromJSON(inputs.setup)['system-packages'] || '' }}
+          playwright: ${{ fromJSON(inputs.setup).playwright || '' }}
+
+      - name: Download the build artifact
+        if: ${{ inputs.artifact != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/ciwf-artifact
+
+      - name: test
+        id: test
+        if: ${{ !inputs.dry-run }}
+        uses: ./.ci-workflows/actions/test # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          runner: ${{ inputs.runner }}
+          command: ${{ inputs.command }}
+          args: ${{ inputs.args }}
+          shard: ${{ matrix.shard }}/${{ inputs.shards }}
+          shard-strategy: ${{ inputs.shard-strategy }}
+          junit: ${{ inputs.junit }}
+          coverage: ${{ inputs.coverage }}
+          coverage-upload: artifact
+          working-directory: ${{ inputs.working-directory }}
+          doctests: ${{ inputs.doctests }}
+          features: ${{ inputs.features }}
+          archive: ${{ (inputs.artifact != '' && inputs.runner == 'nextest') && format('{0}/ciwf-artifact/{1}', runner.temp, inputs.archive) || '' }}
+          name: ${{ inputs.name }}
+
+      # dry-run: a literal continue-on-error, because the runner evaluates an expression there in
+      # the composite's context, where inputs.dry-run is empty.
+      - name: test (dry-run)
+        id: test-dry
+        if: ${{ inputs.dry-run }}
+        continue-on-error: true
+        uses: ./.ci-workflows/actions/test # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          runner: ${{ inputs.runner }}
+          command: ${{ inputs.command }}
+          args: ${{ inputs.args }}
+          shard: ${{ matrix.shard }}/${{ inputs.shards }}
+          shard-strategy: ${{ inputs.shard-strategy }}
+          junit: ${{ inputs.junit }}
+          coverage: ${{ inputs.coverage }}
+          coverage-upload: artifact
+          working-directory: ${{ inputs.working-directory }}
+          doctests: ${{ inputs.doctests }}
+          features: ${{ inputs.features }}
+          archive: ${{ (inputs.artifact != '' && inputs.runner == 'nextest') && format('{0}/ciwf-artifact/{1}', runner.temp, inputs.archive) || '' }}
+          name: ${{ inputs.name }}
+
+      # setup-ci restores the Go build cache; a composite has no post step, so the caller saves it
+      # after the build, on the same T4 gate (actions/setup-ci/README.md, "Go build cache").
+      - name: Save the Go build cache
+        if: ${{ success() && steps.setup.outputs.may-save == 'true' && steps.setup.outputs.go-build-key != '' && steps.setup.outputs.go-build-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.go-build-path }}
+          key: ${{ steps.setup.outputs.go-build-key }}

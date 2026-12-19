@@ -1,0 +1,12 @@
+{
+  "name": "ciwf-contracts-typespec-fixture",
+  "private": true,
+  "version": "0.0.0",
+  "devDependencies": {
+    "@typespec/compiler": "1.18.0",
+    "@typespec/http": "1.18.0",
+    "@typespec/json-schema": "1.18.0",
+    "@typespec/openapi": "1.18.0",
+    "@typespec/openapi3": "1.18.0"
+  }
+}

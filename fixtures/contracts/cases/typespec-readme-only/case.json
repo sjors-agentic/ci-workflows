@@ -1,0 +1,65 @@
+{
+  "description": "a README-only PR in a TypeSpec repository runs every TypeSpec gate and its emitted kinds",
+  "inputs": {
+    "generated-dirs": [
+      "api/generated"
+    ],
+    "redocly-config": "api/redocly.yaml",
+    "openapi-docs": "docs/{stem}.html",
+    "docs-output": "api/generated/docs/runs.md",
+    "generate-command": {
+      "typespec": "cd api && python3 docs.py"
+    },
+    "conformance-command": "cd api && ./conformance.sh",
+    "jsonschema-lint-exclude": [
+      "empty_object_as_true",
+      "enum_with_type",
+      "const_with_type",
+      "orphan_definitions",
+      "top_level_title",
+      "top_level_description",
+      "top_level_examples"
+    ],
+    "required": [
+      "typespec"
+    ]
+  },
+  "copy": {
+    "api": "fixtures/contracts/typespec/ok"
+  },
+  "setup": [
+    "cd api && mise exec node@24.24.0 -- npm ci --ignore-scripts --no-audit --no-fund"
+  ],
+  "expect": {
+    "verdict": "pass",
+    "problems": [],
+    "kinds": {
+      "typespec": {
+        "status": "pass",
+        "gates": {
+          "format": "pass",
+          "compile": "pass",
+          "drift": "pass",
+          "conformance": "pass",
+          "docs": "pass"
+        }
+      },
+      "jsonschema": {
+        "status": "pass",
+        "gates": {
+          "mutation:sealed-add-optional": "pass"
+        }
+      },
+      "openapi": {
+        "status": "pass",
+        "gates": {
+          "mutation:new-required-request-property": "pass",
+          "mutation:request-property-max-decreased": "pass",
+          "mutation:response-property-enum-value-added": "pass",
+          "mutation:request-property-removed": "pass",
+          "mutation:sealed-add-optional": "pass"
+        }
+      }
+    }
+  }
+}

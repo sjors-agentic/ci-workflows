@@ -1,0 +1,19 @@
+{
+  "description": "a required jsonrpc kind that selects only a script, with no test command, checks nothing: required-not-run",
+  "inputs": {
+    "required": [
+      "jsonrpc"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "problems": [
+      "required-not-run: jsonrpc"
+    ],
+    "kinds": {
+      "jsonrpc": {
+        "status": "not run"
+      }
+    }
+  }
+}

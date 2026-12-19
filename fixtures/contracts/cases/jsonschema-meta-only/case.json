@@ -1,0 +1,24 @@
+{
+  "description": "a meta-only schema that also matches the published glob gets gate 7 only, never gate 8",
+  "inputs": {
+    "jsonschema-meta-only": [
+      "skills/**/*.schema.json"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "problems": [],
+    "kinds": {
+      "jsonschema": {
+        "status": "pass",
+        "gates": {
+          "metaschema": "pass",
+          "lint": "pass"
+        },
+        "head_paths": [
+          "skills/x/ref.schema.json"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "description": "a removed request property fails oasdiff through the shipped severity file",
+  "inputs": {
+    "openapi-docs": "docs/{stem}.html",
+    "jsonschema-lint-exclude": [
+      "empty_object_as_true",
+      "enum_with_type",
+      "const_with_type"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "openapi": {
+        "status": "fail",
+        "gates": {
+          "oasdiff": "fail",
+          "compat": "fail"
+        },
+        "rules": [
+          "request-property-removed",
+          "property-removed"
+        ]
+      }
+    }
+  }
+}

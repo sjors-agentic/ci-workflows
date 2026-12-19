@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# Lane file for the live plan.yml call in self-test-blocks-e.yml.
+lanes:
+  lint: {}
+  build:
+    paths: ["**"]
+    class: heavy
+  never:
+    paths: ["does-not-exist/**"]
+force: {}

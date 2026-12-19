@@ -1,0 +1,11 @@
+contracts:
+  kinds:
+    jsonrpc:
+      paths:
+        - rpc/**
+        - mcp/**
+      openrpc:
+        - rpc/*.json
+      mcp:
+        - mcp/tools.json
+      test: ./peer.sh

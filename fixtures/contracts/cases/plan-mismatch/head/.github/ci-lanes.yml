@@ -1,0 +1,7 @@
+contracts:
+  kinds:
+    jsonschema:
+      paths:
+        - "**/*.schema.json"
+  exclude:
+    - archive/**

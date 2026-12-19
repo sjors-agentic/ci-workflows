@@ -1,0 +1,29 @@
+{
+  "description": "deleting a nonstandard schema and its glob selects the kind from the base manifest and fails gate 8 by name",
+  "inputs": {},
+  "plan-digest": "match",
+  "expect": {
+    "verdict": "fail",
+    "problems": [],
+    "kinds": {
+      "jsonschema": {
+        "status": "fail",
+        "gates": {
+          "metaschema": "pass",
+          "compat": "fail"
+        },
+        "rules": [
+          "schema-removed"
+        ],
+        "message": "packages/schemas/events.json",
+        "head_paths": [
+          "a.schema.json"
+        ],
+        "base_paths": [
+          "a.schema.json",
+          "packages/schemas/events.json"
+        ]
+      }
+    }
+  }
+}

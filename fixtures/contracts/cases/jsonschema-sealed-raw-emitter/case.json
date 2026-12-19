@@ -1,0 +1,28 @@
+{
+  "description": "an optional property added to a sealed model in the raw TypeSpec bundle fails gate 8",
+  "inputs": {
+    "jsonschema-lint-exclude": [
+      "empty_object_as_true",
+      "enum_with_type",
+      "const_with_type",
+      "orphan_definitions",
+      "top_level_title",
+      "top_level_description",
+      "top_level_examples"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "jsonschema": {
+        "status": "fail",
+        "gates": {
+          "lint": "pass"
+        },
+        "rules": [
+          "sealed-property-added"
+        ]
+      }
+    }
+  }
+}

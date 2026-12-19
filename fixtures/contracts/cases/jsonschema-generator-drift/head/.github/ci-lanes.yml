@@ -1,0 +1,10 @@
+contracts:
+  kinds:
+    jsonschema:
+      paths:
+        - "**/*.schema.json"
+      inputs:
+        - gen.py
+      generate: python3 gen.py
+      generated:
+        - schemas

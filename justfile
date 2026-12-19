@@ -39,3 +39,30 @@ renovate:
 # The hook cases install the hooks from HEAD, so commit first.
 presets *cases:
     uv run --frozen scripts/preset_selftest.py {{cases}}
+
+# Stand-ins for the business-rules-ci recipes, for self-test-contracts.yml's workflow-cel job.
+# The bundle is built in CI and never committed, so each cel-engines cell must receive it.
+[private]
+selftest-cel-drift:
+    test -f fixtures/contracts/workflow/rules/a.cel
+
+[private]
+selftest-cel-check:
+    ! grep -rn BAD fixtures/contracts/workflow/rules
+
+[private]
+selftest-cel-bundle:
+    mkdir -p .ciwf-cel-bundle && sha256sum fixtures/contracts/workflow/rules/a.cel > .ciwf-cel-bundle/sources.txt
+
+[private]
+selftest-cel-suite engine:
+    test -s .ciwf-cel-bundle/sources.txt
+    case "{{engine}}" in python) echo "suite on {{engine}}" ;; *) echo "no {{engine}} engine"; exit 2 ;; esac
+
+[private]
+selftest-cel-conformance:
+    true
+
+[private]
+selftest-cel-cli-tests:
+    command -v cel-expr

@@ -1,0 +1,5 @@
+contracts:
+  kinds:
+    jsonschema:
+      paths:
+        - current.json

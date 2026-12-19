@@ -1,0 +1,6 @@
+extends:
+  - recommended
+rules:
+  operation-description: error
+  operation-tag-defined: error
+  info-contact: error

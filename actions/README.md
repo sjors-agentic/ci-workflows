@@ -12,6 +12,7 @@ actions/
 | Action | Purpose | Doc |
 |---|---|---|
 | `setup-ci` | tools through mise, the project install, and caches that only trusted runs save | [README](setup-ci/README.md) |
+| `contracts` | the contract gates per kind: TypeSpec, JSON Schema, OpenAPI, protobuf, JSON-RPC and CEL | [README](contracts/README.md) |
 | `validate-config` | yamllint, schema validation of YAML, JSON and TOML config, and the `CARGO_TARGET_DIR` rule | [README](validate-config/README.md) |
 | `version-stamp` | write the release version into the checkout, with no commit | [README](version-stamp/README.md) |
 | `build-rust` | cargo, cross or cargo-dist build of one target, archives and maturin wheels | [README](build-rust/README.md) |
@@ -21,6 +22,10 @@ actions/
 | `release-provenance` | classify a tag, then check its version, ancestry and certified RC | [README](release-provenance/README.md) |
 | `release-publish` | stage, verify and publish the App-authored GitHub release | [README](release-publish/README.md) |
 | `release-certify` | the T8 certifier and gate that `rc-gate.yml` runs | [README](release-certify/README.md) |
+| `test` | one test runner on one shard, failed tests in the summary, JUnit and coverage artifacts | [README](test/README.md) |
+| `e2e-web` | Playwright against a served web app | [README](e2e-web/README.md) |
+| `e2e-cli` | golden and scripted tests of a built CLI, installed in isolation | [README](e2e-cli/README.md) |
+| `e2e-desktop` | Tauri WebDriver tests through nextest, under xvfb on Linux | [README](e2e-desktop/README.md) |
 | `sign-minisign` | minisign signatures, checked against the committed public key | [README](sign-minisign/README.md) |
 | `sign-macos` | codesign with a Developer ID or self-signed identity, then notarisation | [README](sign-macos/README.md) |
 | `sign-windows` | SignPath signing of Windows artifacts | [README](sign-windows/README.md) |

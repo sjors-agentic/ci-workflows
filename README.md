@@ -17,7 +17,12 @@ against intentionally broken fixtures first (`self-test.yml`).
 | `codeql.yml` | CodeQL per language | schedule, dispatch | `contents: read, security-events: write, actions: read` | none | [doc](docs/codeql.md) |
 | `ci-gate.yml` | the single required check | any | none | none | [doc](docs/ci-gate.md) |
 | `lint.yml` | prek, then a just recipe or built-in checks per language (Biome and tsc for JS and TS); opt-in `typecheck` and `config` parts | any | `contents: read` | none | [doc](docs/lint.md) |
+| `contracts.yml` | contract gates per kind (TypeSpec, JSON Schema, OpenAPI, protobuf, JSON-RPC, CEL) against the base commit | pull_request, merge_group, schedule, dispatch | `contents: read` | none | [doc](docs/contracts.md) |
 | `select-runner.yml` | pool runner, or a hosted or Blacksmith fallback | any | none | `app-private-key` (optional) | [doc](docs/select-runner.md) |
+| `plan.yml` | lanes per event from a lane file, the job count per pool class, one hosted selector job per class, capabilities and the contracts plan | any | `contents: read` | `RUNNER_SELECT_APP_KEY` (optional) | [doc](docs/plan.md) |
+| `test.yml` | one test runner (nextest, pytest, vitest, bun, go, playwright, custom) over an `os` by shard matrix | any | `contents: read` | none | [doc](docs/test.md) |
+| `e2e.yml` | web (Playwright), desktop (Tauri WebDriver) or cli (golden) end-to-end tests against the built artifact | any | `contents: read` | none | [doc](docs/e2e.md) |
+| `codecov.yml` | send coverage artifacts to Codecov with OIDC from one hosted job | any | `contents: read, id-token: write` | none | [doc](docs/codecov.md) |
 | `pr-title.yml` | Conventional Commits title check | pull_request, merge_group | none | none | [doc](docs/pr-title.md) |
 | `release-please.yml` | release PR and releases | push | `contents, pull-requests: write` | `app-private-key` (with `app-client-id`) | [doc](docs/release-please.md) |
 | `build.yml` | one build leg per target, version-stamped, then `SHA256SUMS` | `workflow_call` from `release.yml` | `contents: read` | none | [doc](docs/build.md) |
@@ -34,6 +39,7 @@ Composite actions, for a caller's own job steps ([actions/README.md](actions/REA
 | Action | Purpose | Doc |
 |---|---|---|
 | `actions/setup-ci` | tools through mise, the project install from its lockfiles, and caches that only trusted runs save | [README](actions/setup-ci/README.md) |
+| `actions/contracts` | the contract gates per kind, with breaking checks against the base commit | [README](actions/contracts/README.md) |
 | `actions/validate-config` | yamllint, schema validation of YAML, JSON and TOML config, and the `CARGO_TARGET_DIR` rule | [README](actions/validate-config/README.md) |
 | `actions/version-stamp` | write the release version into the checkout, with no commit | [README](actions/version-stamp/README.md) |
 | `actions/build-rust` | cargo, cross or cargo-dist build of one target, archives and maturin wheels | [README](actions/build-rust/README.md) |
@@ -43,6 +49,10 @@ Composite actions, for a caller's own job steps ([actions/README.md](actions/REA
 | `actions/release-provenance` | classify a tag, then check its version, ancestry and certified RC | [README](actions/release-provenance/README.md) |
 | `actions/release-publish` | stage, verify and publish the App-authored GitHub release | [README](actions/release-publish/README.md) |
 | `actions/release-certify` | the T8 certifier and gate that `rc-gate.yml` runs | [README](actions/release-certify/README.md) |
+| `actions/test` | one test runner on one shard, failed tests in the summary, JUnit and coverage artifacts | [README](actions/test/README.md) |
+| `actions/e2e-web` | Playwright against a served web app | [README](actions/e2e-web/README.md) |
+| `actions/e2e-cli` | golden and scripted tests of a built CLI, installed in isolation | [README](actions/e2e-cli/README.md) |
+| `actions/e2e-desktop` | Tauri WebDriver tests through nextest, under xvfb on Linux | [README](actions/e2e-desktop/README.md) |
 | `actions/sign-minisign` | minisign signatures, checked against the committed public key | [README](actions/sign-minisign/README.md) |
 | `actions/sign-macos` | codesign with a Developer ID or self-signed identity, then notarisation | [README](actions/sign-macos/README.md) |
 | `actions/sign-windows` | SignPath signing of Windows artifacts | [README](actions/sign-windows/README.md) |

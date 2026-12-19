@@ -1,0 +1,26 @@
+{
+  "description": "an optional property on an open model passes every gate",
+  "inputs": {},
+  "expect": {
+    "verdict": "pass",
+    "problems": [],
+    "kinds": {
+      "jsonschema": {
+        "status": "pass",
+        "gates": {
+          "metaschema": "pass",
+          "lint": "pass",
+          "pattern-lint": "pass",
+          "compat": "pass",
+          "mutation:remove-property": "pass",
+          "mutation:narrow-type": "pass",
+          "mutation:add-required": "pass",
+          "mutation:sealed-add-optional": "n/a"
+        },
+        "head_paths": [
+          "schemas/a.schema.json"
+        ]
+      }
+    }
+  }
+}

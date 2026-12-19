@@ -1,0 +1,22 @@
+{
+  "description": "a bad status key, a relative jsonSchemaDialect, a shorthand pattern and no docs output fail gates 4, 5 and 7",
+  "inputs": {},
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "openapi": {
+        "status": "fail",
+        "gates": {
+          "status-keys": "fail",
+          "pattern-lint": "fail",
+          "build-docs": "fail"
+        },
+        "rules": [
+          "status-key",
+          "pattern-dialect",
+          "no-docs-output"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "description": "every CEL step passes, with a cel-expr whose checksum, cosign bundle and SLSA provenance are verified",
+  "inputs": {
+    "cel-expr-version": "0.4.0"
+  },
+  "expect": {
+    "verdict": "pass",
+    "problems": [],
+    "kinds": {
+      "cel": {
+        "status": "pass",
+        "gates": {
+          "drift": "pass",
+          "check": "pass",
+          "bundle": "pass",
+          "conformance": "pass",
+          "cli-tests": "pass"
+        }
+      }
+    }
+  }
+}

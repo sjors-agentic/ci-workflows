@@ -1,0 +1,253 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# e2e.yml: the os x shard matrix around actions/setup-ci and one e2e composite (docs/e2e.md,
+# design §5.3). `type` picks actions/e2e-web, e2e-cli or e2e-desktop; `config` carries that
+# composite's inputs as JSON. `build-artifact` downloads the build to $RUNNER_TEMP/ciwf-artifact
+# first, so the tests run against the built artifact. e2e-service is specified in the design but
+# not built until a repository needs it. Routing is best-effort: web and desktop need hosted
+# runners (apt, xvfb); cli may take the plan's runs-on.
+name: e2e
+
+on:
+  workflow_call:
+    inputs:
+      type:
+        description: web, desktop or cli (service is not built yet).
+        type: string
+        required: true
+      config:
+        description: 'JSON object of the composite''s inputs, for example {"install": "wheel", "artifact": "*.whl"}. cli artifact globs default to the downloaded build-artifact.'
+        type: string
+        default: "{}"
+      build-artifact:
+        description: Name of the build artifact to download before testing.
+        type: string
+        default: ""
+      setup:
+        description: JSON object of actions/setup-ci inputs.
+        type: string
+        default: "{}"
+      os:
+        description: JSON list of runner images. ubuntu-latest legs use runs-on instead.
+        type: string
+        default: '["ubuntu-latest"]'
+      shards:
+        description: Number of shards, 1 to 16 (web only; Playwright --shard).
+        type: number
+        default: 1
+      runs-on:
+        description: JSON runs-on for the ubuntu-latest legs of type cli. web and desktop always run on the hosted image.
+        type: string
+        default: '"ubuntu-latest"'
+      timeout-minutes:
+        description: Job timeout.
+        type: number
+        default: 30
+      dry-run:
+        description: Self-test only. A failing type check or e2e step does not fail the leg; the failed output still reports it.
+        type: boolean
+        default: false
+    outputs:
+      failed:
+        description: true unless every leg succeeded (with dry-run, when the type check or the e2e step failed).
+        value: ${{ jobs.e2e.result != 'success' || jobs.e2e.outputs.outcome == 'failure' }}
+
+permissions: {}
+
+jobs:
+  e2e:
+    name: e2e ${{ inputs.type }} ${{ matrix.os }} ${{ matrix.shard }}/${{ inputs.shards }}
+    # web and desktop need apt (Playwright --with-deps, webkit2gtk, xvfb), so only cli takes the route.
+    # Their legs run on a listed GitHub-hosted image only: any other os entry runs on ubuntu-latest,
+    # where the type check fails it before any other step.
+    runs-on: ${{ (matrix.os == 'ubuntu-latest' && inputs.type == 'cli') && fromJSON(inputs.runs-on) || ((inputs.type == 'cli' || contains(fromJSON('["ubuntu-latest","ubuntu-24.04","ubuntu-22.04","ubuntu-24.04-arm","ubuntu-22.04-arm","windows-latest","windows-2025","windows-2022","windows-11-arm","macos-latest","macos-26","macos-15","macos-14","macos-15-intel"]'), matrix.os)) && matrix.os || 'ubuntu-latest') }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    outputs:
+      outcome: ${{ (steps.type.outcome == 'failure' || steps.web-dry.outcome == 'failure' || steps.cli-dry.outcome == 'failure' || steps.desktop-dry.outcome == 'failure') && 'failure' || 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+        # Index n of this list is 1..n: workflow expressions have no range or arithmetic.
+        shard: ${{ fromJSON('[[],[1],[1,2],[1,2,3],[1,2,3,4],[1,2,3,4,5],[1,2,3,4,5,6],[1,2,3,4,5,6,7],[1,2,3,4,5,6,7,8],[1,2,3,4,5,6,7,8,9],[1,2,3,4,5,6,7,8,9,10],[1,2,3,4,5,6,7,8,9,10,11],[1,2,3,4,5,6,7,8,9,10,11,12],[1,2,3,4,5,6,7,8,9,10,11,12,13],[1,2,3,4,5,6,7,8,9,10,11,12,13,14],[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]]')[inputs.shards] }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check the type
+        id: type
+        continue-on-error: ${{ inputs.dry-run }}
+        env:
+          TYPE: ${{ inputs.type }}
+          CONFIG: ${{ inputs.config }}
+          SETUP: ${{ inputs.setup }}
+          SHARDS: ${{ inputs.shards }}
+          OS: ${{ inputs.os }}
+          LEG_OS: ${{ matrix.os }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          set -euo pipefail
+          case "$TYPE" in
+            web | desktop | cli) ;;
+            service) echo "::error::e2e type service is specified (design §5.3) but not built; no repository needs it yet"; exit 1 ;;
+            *) echo "::error::type must be web, desktop or cli, not '$TYPE'"; exit 1 ;;
+          esac
+          for j in "$CONFIG" "$SETUP"; do jq -e 'type == "object"' <<<"$j" >/dev/null || { echo "::error::config and setup must be JSON objects"; exit 1; }; done
+          # The same list as runs-on above, matched as whole elements.
+          hosted='["ubuntu-latest","ubuntu-24.04","ubuntu-22.04","ubuntu-24.04-arm","ubuntu-22.04-arm","windows-latest","windows-2025","windows-2022","windows-11-arm","macos-latest","macos-26","macos-15","macos-14","macos-15-intel"]'
+          if [ "$TYPE" != cli ] && ! jq -e --arg os "$LEG_OS" 'index($os) != null' <<<"$hosted" >/dev/null; then
+            echo "::error::type $TYPE runs on GitHub-hosted images only, not '$LEG_OS'"; exit 1
+          fi
+          if [ "$TYPE" != web ] && [ "$SHARDS" != 1 ]; then echo "::error::shards is for type web (Playwright --shard)"; exit 1; fi
+          # A matrix job keeps one leg's outputs, so dry-run reports a failure only with one leg.
+          if [ "$DRY_RUN" = true ] && { [ "$SHARDS" != 1 ] || [ "$(jq length <<<"$OS")" != 1 ]; }; then echo "::error::dry-run needs one leg: shards 1 and one os"; exit 1; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ steps.type.outcome == 'success' }}
+        with:
+          persist-credentials: false
+      - name: Check out ci-workflows
+        if: ${{ steps.type.outcome == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            scripts
+      - name: Hide the ci-workflows checkout
+        if: ${{ steps.type.outcome == 'success' }}
+        run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
+
+      - name: setup-ci
+        id: setup
+        if: ${{ steps.type.outcome == 'success' }}
+        uses: ./.ci-workflows/actions/setup-ci # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          tools: ${{ fromJSON(inputs.setup).tools || '' }}
+          mise-toml: ${{ fromJSON(inputs.setup)['mise-toml'] || '' }}
+          install: ${{ fromJSON(inputs.setup).install || 'auto' }}
+          install-args: ${{ fromJSON(inputs.setup)['install-args'] || '' }}
+          install-dirs: ${{ fromJSON(inputs.setup)['install-dirs'] && toJSON(fromJSON(inputs.setup)['install-dirs']) || '["."]' }}
+          cargo-tools: ${{ fromJSON(inputs.setup)['cargo-tools'] || '' }}
+          rust-cache: ${{ fromJSON(inputs.setup)['rust-cache'] || 'auto' }}
+          cache-key: ${{ fromJSON(inputs.setup)['cache-key'] || '' }}
+          cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}
+          system-packages: ${{ fromJSON(inputs.setup)['system-packages'] || '' }}
+          playwright: ${{ fromJSON(inputs.setup).playwright || (inputs.type == 'web' && (fromJSON(inputs.config).browsers || 'chromium') || '') }}
+
+      - name: Download the build artifact
+        if: ${{ steps.type.outcome == 'success' && inputs.build-artifact != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.build-artifact }}
+          path: ${{ runner.temp }}/ciwf-artifact
+      - name: Download the app artifact
+        if: ${{ steps.type.outcome == 'success' && inputs.type == 'desktop' && fromJSON(inputs.config)['app-artifact'] }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ fromJSON(inputs.config)['app-artifact'] }}
+          path: ${{ runner.temp }}/ciwf-app
+
+      - name: e2e-web
+        id: web
+        if: ${{ steps.type.outcome == 'success' && inputs.type == 'web' && !inputs.dry-run }}
+        uses: ./.ci-workflows/actions/e2e-web # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          serve: ${{ fromJSON(inputs.config).serve || '' }}
+          url: ${{ fromJSON(inputs.config).url || '' }}
+          project: ${{ fromJSON(inputs.config).project || '' }}
+          shard: ${{ matrix.shard }}/${{ inputs.shards }}
+          browsers: ${{ fromJSON(inputs.config).browsers || 'chromium' }}
+          config: ${{ fromJSON(inputs.config).config || 'playwright.config.ts' }}
+          trace: ${{ fromJSON(inputs.config).trace || 'on-first-retry' }}
+          args: ${{ fromJSON(inputs.config).args || '' }}
+          wait-seconds: ${{ fromJSON(inputs.config)['wait-seconds'] || '60' }}
+          working-directory: ${{ fromJSON(inputs.config)['working-directory'] || '.' }}
+          name: ${{ fromJSON(inputs.config).name || 'e2e-web' }}
+
+      - name: e2e-web (dry-run)
+        id: web-dry
+        if: ${{ steps.type.outcome == 'success' && inputs.type == 'web' && inputs.dry-run }}
+        continue-on-error: true
+        uses: ./.ci-workflows/actions/e2e-web # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          serve: ${{ fromJSON(inputs.config).serve || '' }}
+          url: ${{ fromJSON(inputs.config).url || '' }}
+          project: ${{ fromJSON(inputs.config).project || '' }}
+          shard: ${{ matrix.shard }}/${{ inputs.shards }}
+          browsers: ${{ fromJSON(inputs.config).browsers || 'chromium' }}
+          config: ${{ fromJSON(inputs.config).config || 'playwright.config.ts' }}
+          trace: ${{ fromJSON(inputs.config).trace || 'on-first-retry' }}
+          args: ${{ fromJSON(inputs.config).args || '' }}
+          wait-seconds: ${{ fromJSON(inputs.config)['wait-seconds'] || '60' }}
+          working-directory: ${{ fromJSON(inputs.config)['working-directory'] || '.' }}
+          name: ${{ fromJSON(inputs.config).name || 'e2e-web' }}
+
+      - name: e2e-cli
+        id: cli
+        if: ${{ steps.type.outcome == 'success' && inputs.type == 'cli' && !inputs.dry-run }}
+        uses: ./.ci-workflows/actions/e2e-cli # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          install: ${{ fromJSON(inputs.config).install || 'none' }}
+          artifact: ${{ fromJSON(inputs.config).artifact && (inputs.build-artifact != '' && format('{0}/ciwf-artifact/{1}', runner.temp, fromJSON(inputs.config).artifact) || fromJSON(inputs.config).artifact) || (inputs.build-artifact != '' && format('{0}/ciwf-artifact/*', runner.temp) || '') }}
+          golden-dir: ${{ fromJSON(inputs.config)['golden-dir'] || 'tests/golden' }}
+          update-command: ${{ fromJSON(inputs.config)['update-command'] || '' }}
+          script: ${{ fromJSON(inputs.config).script || '' }}
+          isolate: ${{ toJSON(fromJSON(inputs.config).isolate) == 'false' && 'false' || 'true' }}
+
+      - name: e2e-cli (dry-run)
+        id: cli-dry
+        if: ${{ steps.type.outcome == 'success' && inputs.type == 'cli' && inputs.dry-run }}
+        continue-on-error: true
+        uses: ./.ci-workflows/actions/e2e-cli # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          install: ${{ fromJSON(inputs.config).install || 'none' }}
+          artifact: ${{ fromJSON(inputs.config).artifact && (inputs.build-artifact != '' && format('{0}/ciwf-artifact/{1}', runner.temp, fromJSON(inputs.config).artifact) || fromJSON(inputs.config).artifact) || (inputs.build-artifact != '' && format('{0}/ciwf-artifact/*', runner.temp) || '') }}
+          golden-dir: ${{ fromJSON(inputs.config)['golden-dir'] || 'tests/golden' }}
+          update-command: ${{ fromJSON(inputs.config)['update-command'] || '' }}
+          script: ${{ fromJSON(inputs.config).script || '' }}
+          isolate: ${{ toJSON(fromJSON(inputs.config).isolate) == 'false' && 'false' || 'true' }}
+
+      - name: e2e-desktop
+        id: desktop
+        if: ${{ steps.type.outcome == 'success' && inputs.type == 'desktop' && !inputs.dry-run }}
+        uses: ./.ci-workflows/actions/e2e-desktop # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          driver: ${{ fromJSON(inputs.config).driver || 'tauri-plugin-webdriver' }}
+          driver-version: ${{ fromJSON(inputs.config)['driver-version'] || '' }}
+          features: ${{ fromJSON(inputs.config).features || 'e2e' }}
+          archive: ${{ fromJSON(inputs.config).archive && (inputs.build-artifact != '' && format('{0}/ciwf-artifact/{1}', runner.temp, fromJSON(inputs.config).archive) || fromJSON(inputs.config).archive) || '' }}
+          app-artifact: ${{ fromJSON(inputs.config)['app-artifact'] || '' }}
+          app-path: ${{ fromJSON(inputs.config)['app-path'] && (fromJSON(inputs.config)['app-artifact'] && format('{0}/ciwf-app/{1}', runner.temp, fromJSON(inputs.config)['app-path']) || (inputs.build-artifact != '' && format('{0}/ciwf-artifact/{1}', runner.temp, fromJSON(inputs.config)['app-path']) || fromJSON(inputs.config)['app-path'])) || '' }}
+          app-env: ${{ fromJSON(inputs.config)['app-env'] || 'E2E_APP_BIN' }}
+          nextest-profile: ${{ fromJSON(inputs.config)['nextest-profile'] || 'e2e' }}
+          filter: ${{ fromJSON(inputs.config).filter && (startsWith(toJSON(fromJSON(inputs.config).filter), '{') && toJSON(fromJSON(inputs.config).filter) || fromJSON(inputs.config).filter) || '' }}
+          args: ${{ fromJSON(inputs.config).args || '' }}
+          display: ${{ fromJSON(inputs.config).display || 'xvfb' }}
+          window-manager: ${{ fromJSON(inputs.config)['window-manager'] || '' }}
+
+      - name: e2e-desktop (dry-run)
+        id: desktop-dry
+        if: ${{ steps.type.outcome == 'success' && inputs.type == 'desktop' && inputs.dry-run }}
+        continue-on-error: true
+        uses: ./.ci-workflows/actions/e2e-desktop # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          driver: ${{ fromJSON(inputs.config).driver || 'tauri-plugin-webdriver' }}
+          driver-version: ${{ fromJSON(inputs.config)['driver-version'] || '' }}
+          features: ${{ fromJSON(inputs.config).features || 'e2e' }}
+          archive: ${{ fromJSON(inputs.config).archive && (inputs.build-artifact != '' && format('{0}/ciwf-artifact/{1}', runner.temp, fromJSON(inputs.config).archive) || fromJSON(inputs.config).archive) || '' }}
+          app-artifact: ${{ fromJSON(inputs.config)['app-artifact'] || '' }}
+          app-path: ${{ fromJSON(inputs.config)['app-path'] && (fromJSON(inputs.config)['app-artifact'] && format('{0}/ciwf-app/{1}', runner.temp, fromJSON(inputs.config)['app-path']) || (inputs.build-artifact != '' && format('{0}/ciwf-artifact/{1}', runner.temp, fromJSON(inputs.config)['app-path']) || fromJSON(inputs.config)['app-path'])) || '' }}
+          app-env: ${{ fromJSON(inputs.config)['app-env'] || 'E2E_APP_BIN' }}
+          nextest-profile: ${{ fromJSON(inputs.config)['nextest-profile'] || 'e2e' }}
+          filter: ${{ fromJSON(inputs.config).filter && (startsWith(toJSON(fromJSON(inputs.config).filter), '{') && toJSON(fromJSON(inputs.config).filter) || fromJSON(inputs.config).filter) || '' }}
+          args: ${{ fromJSON(inputs.config).args || '' }}
+          display: ${{ fromJSON(inputs.config).display || 'xvfb' }}
+          window-manager: ${{ fromJSON(inputs.config)['window-manager'] || '' }}

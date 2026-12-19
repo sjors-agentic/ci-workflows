@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/e2e-cli: golden and scripted CLI tests against the built artifact (README.md beside this
+# file, docs/e2e.md, design §5.3). It installs a wheel into a clean venv, extracts an archive to a
+# temporary PATH directory, or cargo-installs into a temporary root, never the source tree. With
+# isolate, HOME is empty and golden cases run in an empty working directory. Pool-safe.
+name: e2e-cli
+description: Install the built CLI in isolation and run golden cases and a script against it.
+
+inputs:
+  install:
+    description: wheel (uv venv + uv pip install), archive (.tar.gz, .zip, .tar.xz, .tar.zst), cargo-install (artifact is the crate path) or none (the CLI is already on PATH).
+    default: none
+  artifact:
+    description: Space-separated globs of the built files, relative to the workspace or absolute.
+    default: ""
+  golden-dir:
+    description: "Golden cases: <case>.cmd (a bash command), <case>.out (expected stdout), optional <case>.code (expected exit code)."
+    default: tests/golden
+  update-command:
+    description: The command that rewrites the golden files, shown when a case differs.
+    default: ""
+  script:
+    description: A bash script run after the golden cases, from the workspace, with the installed CLI first on PATH.
+    default: ""
+  isolate:
+    description: Empty HOME and XDG directories; golden cases run in an empty working directory.
+    default: "true"
+
+outputs:
+  verdict:
+    description: pass or fail.
+    value: ${{ steps.run.outputs.verdict }}
+  path:
+    description: The directories put first on PATH.
+    value: ${{ steps.run.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - name: e2e-cli / run
+      id: run
+      shell: bash
+      env:
+        CIWF_ACTION: ${{ github.action_path }}
+        CIWF_INSTALL: ${{ inputs.install }}
+        CIWF_ARTIFACT: ${{ inputs.artifact }}
+        CIWF_GOLDEN_DIR: ${{ inputs.golden-dir }}
+        CIWF_UPDATE_COMMAND: ${{ inputs.update-command }}
+        CIWF_SCRIPT: ${{ inputs.script }}
+        CIWF_ISOLATE: ${{ inputs.isolate }}
+      run: |
+        set -euo pipefail
+        py="${CIWF_SETUP_PYTHON:-}"
+        if [ -z "$py" ]; then
+          for c in python3 python; do
+            if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+          done
+        fi
+        if [ -z "$py" ] && command -v uv >/dev/null; then py=$(uv python find '>=3.11' 2>/dev/null || true); fi
+        if [ -z "$py" ]; then echo "::error::actions/e2e-cli needs Python 3.11+ or uv on the runner"; exit 1; fi
+        lib=$(cd "$CIWF_ACTION/../../scripts" && { pwd -W 2>/dev/null || pwd; })
+        PYTHONPATH="$lib" "$py" -P -m ciwf.e2e cli

@@ -1,0 +1,6 @@
+allow:
+  - schema: foo.schema.json
+    rule: schema-removed
+    reason: retired; kept under archive/
+    version: 2.0.0
+    expires: 2999-01-01

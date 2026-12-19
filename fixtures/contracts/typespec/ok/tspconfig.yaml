@@ -1,0 +1,15 @@
+emit:
+  - "@typespec/openapi3"
+  - "@typespec/json-schema"
+output-dir: "{project-root}/generated"
+options:
+  "@typespec/openapi3":
+    emitter-output-dir: "{output-dir}/openapi"
+    openapi-versions: ["3.2.0"]
+    file-type: json
+    seal-object-schemas: true
+  "@typespec/json-schema":
+    emitter-output-dir: "{output-dir}/schema"
+    bundleId: runs.schema.json
+    file-type: json
+    seal-object-schemas: true

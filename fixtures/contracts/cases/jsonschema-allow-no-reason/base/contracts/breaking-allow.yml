@@ -1,0 +1,4 @@
+allow:
+  - schema: schemas/a.schema.json
+    rule: property-removed
+    version: 2.0.0

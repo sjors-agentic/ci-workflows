@@ -1,0 +1,13 @@
+{
+  "description": "a head-manifest edit plus a schema change: given another base-sha, the executor's digest differs from plan's",
+  "inputs": {
+    "base-sha": "head"
+  },
+  "plan-digest": "match",
+  "expect": {
+    "verdict": "fail",
+    "problems": [
+      "plan-mismatch"
+    ]
+  }
+}

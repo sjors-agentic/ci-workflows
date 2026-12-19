@@ -1,0 +1,20 @@
+# The contracts manifest that self-test-contracts.yml passes as lanes-file
+# in its workflow-cel job.
+contracts:
+  exclude:
+    - archive/**
+  kinds:
+    cel:
+      paths:
+        - fixtures/contracts/workflow/rules/**
+      engines:
+        - python
+        - ruby
+      bundle: .ciwf-cel-bundle
+      recipes:
+        drift: selftest-cel-drift
+        check: selftest-cel-check
+        bundle: selftest-cel-bundle
+        suite: selftest-cel-suite
+        conformance: selftest-cel-conformance
+        cli-tests: selftest-cel-cli-tests

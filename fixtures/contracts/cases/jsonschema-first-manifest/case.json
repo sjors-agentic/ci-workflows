@@ -1,0 +1,17 @@
+{
+  "description": "adding the first manifest keeps the base defaults: deleting a default-selected schema still fails",
+  "inputs": {},
+  "plan-digest": "match",
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "jsonschema": {
+        "status": "fail",
+        "rules": [
+          "schema-removed"
+        ],
+        "message": "retired.schema.json"
+      }
+    }
+  }
+}
