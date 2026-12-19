@@ -612,7 +612,9 @@ jobs:
                       head_ref=gha.env("CIWF_MG_HEAD_REF"),
                       head_sha=gha.env("CIWF_MG_HEAD_SHA"),
                   )
-              mode, mode_why = decide(untrusted_why=untrusted_why, group=group, force=os.environ.get("CIWF_POOL_FORCE", ""), off=off)
+              mode, mode_why = decide(
+                  untrusted_why=untrusted_why, group=group, force=os.environ.get("CIWF_POOL_FORCE", ""), off=off
+              )
               gha.write_outputs(
                   {
                       "labels": pool_labels(cls),
