@@ -66,7 +66,7 @@ inputs:
     description: Name of the artifact to download into dir first, for example build-rust-<target>. Empty uses the files already in dir.
     default: ""
   upload-artifact:
-    description: "Name to upload dir as, for example final-<component>-<target>. Empty uploads nothing. Uploads only a flat dir of plain files: a subdirectory or an executable file is refused."
+    description: "Name to upload dir as, for example final-<component>-<target>. Empty uploads nothing. Only a flat dir of plain files is uploaded. A subdirectory or an executable file is refused."
     default: ""
 
 outputs:
