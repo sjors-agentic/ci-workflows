@@ -86,14 +86,18 @@ def test_routes_follow_t7(n, trusted, want, note):
     assert bool(notes) is note
 
 
-@pytest.mark.parametrize("label", ["x64", "self-hosted", "linux", "pool-x86-large", '["ubuntu-latest"]', "ubuntu-latest,x64"])
+@pytest.mark.parametrize(
+    "label",
+    ["x64", "self-hosted", "linux", "pool-x86-large", '["ubuntu-latest"]', "ubuntu-latest,x64", "ubuntu-private", "macos-big"],
+)
 def test_fallback_refuses_non_hosted_labels(label):
     with pytest.raises(CiwfError, match="not one hosted runner label"):
         plan.fallbacks(blacksmith=False, run_number=1, override=label)
 
 
-def test_fallback_accepts_hosted_labels():
-    assert plan.fallbacks(blacksmith=False, run_number=1, override="ubuntu-24.04")["heavy"] == "ubuntu-24.04"
+@pytest.mark.parametrize("label", ["ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025", "macos-15", "macos-latest"])
+def test_fallback_accepts_hosted_labels(label):
+    assert plan.fallbacks(blacksmith=False, run_number=1, override=label)["heavy"] == label
 
 
 def test_capabilities_private_free_and_personal():

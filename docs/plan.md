@@ -154,11 +154,14 @@ and `proto`. `contracts: none` turns detection off.
   `blacksmith-public`). Light gets `blacksmith-2vcpu-ubuntu-2404` and heavy gets
   `blacksmith-4vcpu-ubuntu-2404`. Otherwise the fallback is `ubuntu-latest`. An empty `blacksmith-enabled` counts as false, with a notice.
 - The fallback is one hosted label, because a skipped selector hands it to the job as is. A
-  `fallback` input other than one `ubuntu-*`, `windows-*`, `macos-*` or `blacksmith-*` label fails
-  the plan.
+  `fallback` input is a GitHub-hosted image name or a `blacksmith-<n>vcpu-ubuntu-<yymm>` label.
+  Image names include `ubuntu-24.04`, `windows-2025`, `macos-15`, and the `-latest` and `-arm`
+  forms. Anything else fails the plan.
 - A `fallback` input with a `blacksmith-*` label fails the plan while the rule is false. While
   the rule holds, it applies on odd run numbers only, like the computed label.
-- `min-idle` is always the class's job count (T7 rule V1). plan.yml takes no override.
+- The selector's `min-idle` is always the class's job count (T7 rule V1). `min-idle-light` and
+  `min-idle-heavy` only validate: a value above the cap, or another nonzero value that differs
+  from the count, fails the plan with the T7 message.
 
 ## Self-test
 
@@ -195,6 +198,8 @@ both selectors run, fail, and fall back. A consumer job then runs on the decoded
 | `blacksmith-enabled` | string | `""` | Callers pass vars.BLACKSMITH_ENABLED. Empty is false. |
 | `blacksmith-public` | boolean | `false` | Also use Blacksmith in a public organization repository. |
 | `fallback` | string | `""` | Fallback runner label for both classes. Empty computes it (design §17.1). |
+| `min-idle-light` | number | `0` | Validation only. A nonzero value must equal the light job count and stay within the T7 cap; the selector always gets the count. |
+| `min-idle-heavy` | number | `0` | Validation only. A nonzero value must equal the heavy job count and stay within the T7 cap; the selector always gets the count. |
 
 #### Outputs
 

@@ -27,8 +27,9 @@ jobs:
 | `service` | not built | hosted (Docker) | the design specifies `e2e-service`; the type fails with a notice until a repository needs it |
 
 - `shards` above 1 is accepted for `web` only.
-- `runs-on` routes the `ubuntu-latest` legs of type `cli` only. `web` and `desktop` legs always
-  run on the hosted image they name.
+- `runs-on` routes the `ubuntu-latest` legs of type `cli` only. A `web` or `desktop` leg runs on
+  its `os` only when that is a listed GitHub-hosted image. Any other entry runs on
+  `ubuntu-latest`, where the type check fails the leg.
 - For `desktop`, `config.app-artifact` names a second artifact, downloaded to
   `$RUNNER_TEMP/ciwf-app`. `app-path` resolves inside it, and `archive` inside `build-artifact`.
 - `dry-run` (self-test only) needs one leg: `shards: 1` and one `os`.

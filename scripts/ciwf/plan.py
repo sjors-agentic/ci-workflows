@@ -38,7 +38,13 @@ HOSTED_ONLY = ("docker", "sudo", "secrets", "id-token", "attestations", "package
 BLACKSMITH = {"light": "blacksmith-2vcpu-ubuntu-2404", "heavy": "blacksmith-4vcpu-ubuntu-2404"}
 HOSTED = "ubuntu-latest"
 # The only labels a fallback may name: GitHub-hosted images and Blacksmith (never a pool label such as x64).
-HOSTED_LABEL = re.compile(r"^(ubuntu|windows|macos)-[A-Za-z0-9.-]+$|^blacksmith-[0-9]+vcpu-[a-z0-9-]+$")
+# Exact GitHub-hosted image names and the Blacksmith label shape, so no free-form label (ubuntu-private) passes.
+HOSTED_LABEL = re.compile(
+    r"^(ubuntu-(latest|slim|2[0-9]\.04(-arm)?)"
+    r"|windows-(latest|20[0-9]{2}|11-arm)"
+    r"|macos-(latest|[0-9]{2}(-intel|-large|-xlarge)?)"
+    r"|blacksmith-[0-9]+vcpu-ubuntu-[0-9]{4}(-arm)?)$"
+)
 DEFAULT_CAPS = {"light": 6, "heavy": 6}
 CONTRACT_EXCLUDE = ["specs/**", ".specify/**", "research/**", "archive/**", "**/fixtures/**", "**/node_modules/**"]
 # Detection without a contracts manifest (contracts: auto and no `contracts` section).
@@ -445,12 +451,20 @@ def counts(lanes: dict[str, Lane], sel: Selection, event: str) -> dict[str, int]
     return n
 
 
-def routes(n: dict[str, int], caps: dict[str, int], is_trusted: bool) -> tuple[dict, list[str]]:
-    """(route per class, notices). Rule V1 (T7): min-idle = n and n <= cap. min-idle is always the
-    job count; there is no override, so n jobs never route to fewer idle runners."""
+def routes(
+    n: dict[str, int], caps: dict[str, int], is_trusted: bool, min_idle: dict[str, int] | None = None
+) -> tuple[dict, list[str]]:
+    """(route per class, notices). Rule V1 (T7): min-idle = n and n <= cap. The selector always gets
+    the job count; a nonzero min-idle override is validated only: above the cap, or unequal to n,
+    it fails, so n jobs never route to fewer idle runners."""
     route, notes = {}, []
     for cls in ("light", "heavy"):
         cap = caps[cls]
+        want = (min_idle or {}).get(cls, 0)
+        if want > cap:
+            raise CiwfError(f"min-idle {want} exceeds the {cap} registered {cls} runners per org (presets/pool/capacity.yml)")
+        if want and want != n[cls]:
+            raise CiwfError(f"min-idle {want} differs from the {n[cls]} {cls} jobs this run; T7 requires min-idle = n")
         if n[cls] == 0 or not is_trusted:
             route[cls] = "hosted"
         elif n[cls] > cap:
@@ -567,6 +581,13 @@ def json_list(raw: str, name: str, default: list[str]) -> list[str]:
     return str_list(value, name) if value else []
 
 
+def int_input(name: str) -> int:
+    raw = gha.env("CIWF_" + name.upper().replace("-", "_"), "0") or "0"
+    if not raw.isdigit():
+        raise CiwfError(f"{name} must be a whole number, not '{raw}'")
+    return int(raw)
+
+
 def read_event() -> Event:
     path = gha.env("GITHUB_EVENT_PATH")
     payload = {}
@@ -659,7 +680,7 @@ def main() -> int:
     is_trusted, trust_why = trusted(ev)
     n = counts(lanes, sel, ev.name)
     caps = load_caps(gha.env("CIWF_CAPACITY_FILE"))
-    route, notes = routes(n, caps, is_trusted)
+    route, notes = routes(n, caps, is_trusted, {"light": int_input("min-idle-light"), "heavy": int_input("min-idle-heavy")})
     for note in notes:
         gha.annotate("notice", note)
 
