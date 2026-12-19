@@ -920,7 +920,7 @@ jobs:
     with:
       class: heavy
 
-  # POOL_FORCE, fork pull requests, Dependabot and merge-group trust, against a stand-in queue API.
+  # POOL_FORCE, POOL_OFF, fork pull requests, Dependabot and merge-group trust, against a stand-in queue API.
   runner-modes:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1128,6 +1128,7 @@ jobs:
           REPO: ${{ github.repository }}
           ACTOR: ${{ github.actor }}
           POOL_FORCE: ${{ vars.POOL_FORCE }}
+          POOL_OFF: ${{ vars.POOL_OFF }}
           REF: ${{ github.ref }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: python3 scripts/selftest_assert.py runner

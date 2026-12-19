@@ -8,10 +8,11 @@ are spent about evenly; in every other case it is ubuntu-latest.
 
 The mode says what the workflow does next:
 
-- `fallback`: the run may not use the pool. Dependabot, `pull_request_target` and a pull request
-  event whose head is not this repository never do. A merge group may use the pool only when its
-  own PR and every PR queued ahead of it come from this repository; any error reading the queue
-  counts as a fork.
+- `fallback`: the run may not use the pool. The caller's POOL_OFF variable is 'true' (the kill
+  switch: no API call, no queue read and no idle check; it wins over POOL_FORCE). Dependabot,
+  `pull_request_target` and a pull request event whose head is not this repository never use the
+  pool. A merge group may use the pool only when its own PR and every PR queued ahead of it come
+  from this repository; any error reading the queue counts as a fork.
 - `force`: the caller's POOL_FORCE variable is 'true'. The output is the pool labels, with no API
   call and no idle check.
 - `select`: ask the pinned selector for an idle runner.
@@ -52,6 +53,7 @@ query($owner: String!, $name: String!, $branch: String!) {
 """
 QUEUE_REF = re.compile(r"gh-readonly-queue/(?P<base>.+)/pr-(?P<number>\d+)-[0-9a-f]{40}")
 SHA = re.compile(r"[0-9a-f]{40}")
+OFF_WHY = "pool off (POOL_OFF)"
 
 
 def check_class(cls: str) -> str:
@@ -146,16 +148,22 @@ def merge_group_trust(
         return False, f"the merge queue check failed ({type(exc).__name__})"
 
 
-def decide(*, untrusted_why: str | None, group: tuple[bool, str] | None, force: str) -> tuple[str, str]:
-    """(mode, why): fallback, force or select. Trust comes first, so POOL_FORCE never sends an
-    untrusted run or merge group to the pool."""
+def is_on(value: str) -> bool:
+    """Actions compares strings without case but with whitespace, so a caller-side
+    `vars.POOL_FORCE == 'true'` agrees."""
+    return value.lower() == "true"
+
+
+def decide(*, untrusted_why: str | None, group: tuple[bool, str] | None, force: str, off: str = "") -> tuple[str, str]:
+    """(mode, why): fallback, force or select. POOL_OFF comes first and beats POOL_FORCE. Then trust
+    comes, so POOL_FORCE never sends an untrusted run or merge group to the pool."""
+    if is_on(off):
+        return "fallback", OFF_WHY
     if untrusted_why:
         return "fallback", f"{untrusted_why} never uses the pool"
     if group is not None and not group[0]:
         return "fallback", f"merge group: {group[1]}"
-    # Actions compares strings without case but with whitespace, so a caller-side
-    # `vars.POOL_FORCE == 'true'` agrees.
-    if force.lower() == "true":
+    if is_on(force):
         return "force", "POOL_FORCE is 'true': the pool labels, with no idle check"
     return "select", group[1] if group else "trusted run"
 
@@ -188,8 +196,10 @@ def main() -> int:
         ref=os.environ.get("CIWF_REF", ""),
         default_branch=os.environ.get("CIWF_DEFAULT_BRANCH", ""),
     )
+    off = os.environ.get("CIWF_POOL_OFF", "")
     group = None
-    if event == "merge_group" and not untrusted_why:
+    # POOL_OFF skips the queue read: the fallback is certain, so it needs no API call.
+    if event == "merge_group" and not untrusted_why and not is_on(off):
         api = Api(gha.env("GH_TOKEN"), repository, base=gha.env("GITHUB_API_URL") or API, tries=2, delay=5.0)
         group = merge_group_trust(
             api.graphql,
@@ -198,7 +208,9 @@ def main() -> int:
             head_ref=gha.env("CIWF_MG_HEAD_REF"),
             head_sha=gha.env("CIWF_MG_HEAD_SHA"),
         )
-    mode, mode_why = decide(untrusted_why=untrusted_why, group=group, force=os.environ.get("CIWF_POOL_FORCE", ""))
+    mode, mode_why = decide(
+        untrusted_why=untrusted_why, group=group, force=os.environ.get("CIWF_POOL_FORCE", ""), off=off
+    )
     gha.write_outputs(
         {
             "labels": pool_labels(cls),
@@ -211,6 +223,8 @@ def main() -> int:
         }
     )
     print(f"class {cls}: pool '{pool_labels(cls)}', fallback {label} ({why}); mode {mode}: {mode_why}")
+    if is_on(off):
+        gha.write_summary(f"select-runner: {OFF_WHY}: the fallback {label} ({why}); routing is best-effort.")
     if mode == "fallback":
         gha.annotate("notice", f"select-runner: the fallback, because {mode_why}")
     return 0

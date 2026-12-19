@@ -160,8 +160,9 @@ it too, and so does every job that needs it. A caller can then skip the selector
 name the pool labels in each consumer:
 
 1. The calling job gets this condition:
-   `if: vars.POOL_FORCE != 'true' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'`.
-   A merge group still runs the selector, because only the selector checks the queue's trust. A
+   `if: vars.POOL_FORCE != 'true' || vars.POOL_OFF == 'true' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'`.
+   With `POOL_OFF` on, the selector runs and returns the fallback, so the switch still works. A
+   merge group still runs the selector, because only the selector checks the queue's trust. A
    dispatch still runs it too: only the selector compares the ref with the default branch
    exactly, and Actions expressions compare strings without case.
 2. Each consumer names the pool labels of its class when the switch is on, outside a merge group
@@ -170,7 +171,7 @@ name the pool labels in each consumer:
 
    ```yaml
    runs-on: >-
-     ${{ vars.POOL_FORCE == 'true' && github.event_name != 'merge_group'
+     ${{ vars.POOL_FORCE == 'true' && vars.POOL_OFF != 'true' && github.event_name != 'merge_group'
      && github.event_name != 'workflow_dispatch'
      && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
      && github.actor != 'dependabot[bot]'
@@ -185,6 +186,50 @@ The `github.actor`, `github.event_name` and `github.event.pull_request` terms re
 rules above. A skipped selector leaves its output empty, so an untrusted run reads
 `ubuntu-latest`, not Blacksmith. The consumer keeps `!cancelled()` in its `if:`: when a job in
 `needs` skips, Actions skips the consumer too, unless its `if:` calls a status function.
+
+## POOL_OFF
+
+`POOL_OFF` is the kill switch, the opposite of `POOL_FORCE`. Use it in a pool incident. An example
+is a host defect that fails jobs, such as an overlay-filesystem error. A caller of the shared
+workflow needs no code change beyond the new pin. A caller that copied the shortcut in "Skip the
+selector jobs" must also update both expressions there. Set the variable on a repository, or on an
+organization:
+
+```sh
+gh variable set POOL_OFF --body true -R <owner>/<repo>
+gh variable set POOL_OFF --body true --org <org> --visibility all
+```
+
+With the switch on, the selector returns the fallback on every event, the merge queue included.
+The fallback is the hosted runner, or the Blacksmith round-robin where the caller enabled it. The
+selector makes no API call, reads no merge queue and checks for no idle runner. It needs no App
+key. `POOL_OFF` wins over `POOL_FORCE` when both are set. The `reason` output and the step summary
+say "pool off (POOL_OFF)".
+
+The value compares as `POOL_FORCE` does: case does not matter, whitespace does. Any other value, or
+no variable, restores normal routing. Delete the variable to restore routing:
+`gh variable delete POOL_OFF -R <owner>/<repo>`, or `--org <org>` for an organization variable. A repository variable named `POOL_OFF` overrides the
+organization one, so remove or update such a repository variable before you rely on an org-wide
+shutdown. A job
+that already runs on the pool keeps its runner. A re-run of only that job reuses the selector's old
+answer. Cancel the run and start a new workflow run, so the selector reads `POOL_OFF` again.
+
+### Caller-side form
+
+A repository with an inline selector (the `meabed/select-runner` step in its own workflow, not this
+reusable workflow) adds the same switch in two places:
+
+1. The select step gets `if: ${{ vars.POOL_OFF != 'true' }}`, so no API call happens.
+2. The consumer reads the step output with a hosted fallback, as the routing contract requires. A
+   skipped step leaves its output empty:
+
+   ```yaml
+   runs-on: ${{ fromJSON(needs.select-test.outputs.runs-on || '"ubuntu-latest"') }}
+   ```
+
+The Blacksmith round-robin belongs to the selector's own fallback output. A skipped step therefore
+falls to `ubuntu-latest`. To keep the round-robin under `POOL_OFF`, compute the fallback label in an
+earlier step. Use that label in the consumer's expression. Routing stays best-effort.
 
 ## Fallback
 
@@ -204,7 +249,8 @@ variable.
 
 Routing applies on every event, the merge queue included. Without the secret, or when the
 selector step fails, the output is the fallback, never empty. The one exception is a trusted run
-with POOL_FORCE on: it gets the pool labels without the secret. Jobs that need Docker, secrets or
+with POOL_FORCE on: it gets the pool labels without the secret. With POOL_OFF on, every run gets the
+fallback. Jobs that need Docker, secrets or
 write grants stay on hosted runners: don't route them.
 
 The pool image runs jobs as root today, with mise, uv, Node with pnpm through corepack, rustup,
@@ -213,10 +259,12 @@ Go, just, prek, sccache and gh. It has no Docker.
 ## Self-test
 
 The `self-test.yml` workflow calls the selector without an App key. Each call takes its computed
-fallback, unless POOL_FORCE is on: a trusted call then gets the pool labels. The `runner-trust` call passes the documented grant and checks the trust part
+fallback, unless POOL_FORCE is on: a trusted call then gets the pool labels. POOL_OFF beats both:
+every call then takes its fallback. The `runner-trust` call passes the documented grant and checks the trust part
 of `reason`. The `runner-modes` job runs
 [scripts/selftest_runner.py](../scripts/selftest_runner.py) with the env the workflow sets. Its
-cases cover POOL_FORCE on trusted and untrusted runs. They also cover merge groups against a
+cases cover POOL_FORCE on trusted and untrusted runs, and POOL_OFF alone and with POOL_FORCE, with no
+API call. They also cover merge groups against a
 local stand-in for the queue API. The stand-in answers with one of these:
 
 - PRs from this repository;
