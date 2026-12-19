@@ -1,0 +1,5 @@
+# Schema-invalid: project.dependencies must be an array.
+[project]
+name = "ciwf-config-bad"
+version = "0.0.0"
+dependencies = "idna"

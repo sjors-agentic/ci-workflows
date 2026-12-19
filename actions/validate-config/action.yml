@@ -91,6 +91,8 @@ runs:
         CIWF_TAPLO_VERSION: 0.10.0
         # renovate: datasource=pypi depName=yamllint
         CIWF_YAMLLINT_VERSION: 1.38.0
+        # renovate: datasource=pypi depName=validate-pyproject
+        CIWF_VALIDATE_PYPROJECT_VERSION: "0.27"
         # The repository's mise.lock does not list these tools.
         MISE_LOCKED: "0"
         UV_NO_PROGRESS: "1"
@@ -102,4 +104,4 @@ runs:
         mise exec "uv@$CIWF_UV_VERSION" "aqua:sourcemeta/jsonschema@$CIWF_JSONSCHEMA_VERSION" "aqua:tamasfe/taplo@$CIWF_TAPLO_VERSION" -- sh -c '
           test "$(jsonschema --version)" = "$CIWF_JSONSCHEMA_VERSION" || { echo "::error::jsonschema $(jsonschema --version), expected $CIWF_JSONSCHEMA_VERSION"; exit 1; }
           taplo --version | grep -qx "taplo $CIWF_TAPLO_VERSION" || { echo "::error::$(taplo --version), expected taplo $CIWF_TAPLO_VERSION"; exit 1; }
-          exec uv run --no-project --python ">=3.11" --with "yamllint==$CIWF_YAMLLINT_VERSION" python -P -m ciwf.validate_config'
+          exec uv run --no-project --python ">=3.11" --with "yamllint==$CIWF_YAMLLINT_VERSION" --with "validate-pyproject[all]==$CIWF_VALIDATE_PYPROJECT_VERSION" python -P -m ciwf.validate_config'

@@ -35,9 +35,10 @@ listed in `.git/info/exclude`.
     `.mypy.ini` or a `setup.cfg` `[mypy]` section exists. A checker in `uv.lock` runs from the
     lock (`uv run --locked pyright`). Otherwise the pinned version runs (`PYRIGHT_VERSION`,
     `MYPY_VERSION`). mypy gets `.` unless its config names `files`;
-  - rust: `cargo check --workspace --all-targets --locked` per workspace. The setup-ci target
-    guard runs first: a target directory outside the workspace fails the language, and nothing
-    compiles. When the `lang` part ran clippy, the language is `covered` instead, because clippy
+  - rust: `cargo check --workspace --all-targets --locked` per workspace. With `typecheck` or
+    `config` in `parts`, a Cargo target guard step runs before the Rust cache restore and before
+    clippy. It applies setup-ci's check to every Cargo build root under `root`. A target directory
+    outside the workspace stops the job, and nothing compiles. When the `lang` part ran clippy, the language is `covered` instead, because clippy
     type-checks every target;
   - go: `go build ./...` then `go vet ./...` per module, or `go build work` and `go vet work` in a
     `go.work` root;
@@ -56,9 +57,11 @@ listed in `.git/info/exclude`.
 With either part on, the verdict covers every part, and the job fails at the end when `enforce`
 is true.
 
-A TypeScript monorepo where `tsc -b` takes most of the lint time can give the type check a job of
-its own. Call lint.yml twice, once with `parts: '["prek","lang"]'` and once with
-`parts: '["typecheck"]'`.
+`typecheck-job: true` runs the typecheck part in a second leg of the lint job, in parallel. Use it
+when `tsc -b` takes most of the lint time, as in a large TypeScript monorepo. The legs are named
+`lint (lint)` and `lint (typecheck)`. Each leg fails on its own result when `enforce` is true. A
+`verdict` job merges the two legs into the `verdict` and `results` outputs. Without
+`typecheck-job`, the job keeps its v1 name, `lint`.
 
 With `toolchain: auto`, a `mise.toml` under `root` installs the tools through mise. Otherwise
 the tools come from pinned and checksummed installs.
@@ -92,6 +95,7 @@ rust-cache restores under `root` is not linted.
 | `cache` | boolean | `true` | Restore the dependency and tool caches. Only trusted runs save them (docs/caching.md). false disables every GitHub cache. |
 | `parts` | string | `""` | JSON array of prek, lang, typecheck and config. Empty means v1: ["prek","lang"]. |
 | `typecheck-required` | boolean | `false` | Fail when a detected language has no configured type checker (not run). false reports it as not run. |
+| `typecheck-job` | boolean | `false` | true runs the typecheck part in a parallel leg, lint (typecheck). The verdict and results outputs cover both legs. |
 | `config` | string | `{}` | JSON object of actions/validate-config inputs for the config part: extra, exclude, yamllint-config, and the yamllint, schemastore, taplo and cargo-target-dir switches. |
 
 #### Outputs

@@ -79,9 +79,10 @@ def load_catalog(path: str, extra: str, workspace: str) -> list[dict]:
         {
             "files": e["files"],
             "exclude": e.get("exclude", []),
-            "schema": os.path.join(base, e["schema"]),
+            "schema": os.path.join(base, e["schema"]) if e.get("schema") else "",
             "resolve": [os.path.join(base, r) for r in e.get("resolve", [])],
             "format": e.get("format", "yaml"),
+            "tool": e.get("tool", ""),
         }
         for e in catalog["entries"]
     ]
@@ -143,6 +144,9 @@ def run_schemastore(paths: dict[str, str], entries: list[dict], workspace: str, 
             if not selects(e, rel, toml=False):
                 continue
             checked += 1
+            if e.get("tool") == "validate-pyproject":
+                failed += run_validate_pyproject(path, workspace, run)
+                continue
             instance = path
             if e["format"] == "toml-json":
                 instance = toml_as_json(os.path.join(workspace, path), tmp)
@@ -164,6 +168,18 @@ def run_schemastore(paths: dict[str, str], entries: list[dict], workspace: str, 
             failed.append(path)
     shutil.rmtree(tmp, ignore_errors=True)
     return summarize(checked, failed, errors)
+
+
+def run_validate_pyproject(path: str, workspace: str, run: Runner) -> list[str]:
+    """pyproject.toml through validate-pyproject: its bundled PyPA schemas for [project] and
+    [build-system], offline. -> [path] when it fails."""
+    rc, out = run([sys.executable, "-m", "validate_pyproject", path], workspace)
+    if rc == 0:
+        return []
+    lines = out.strip().splitlines()
+    msg = next((ln.split("ValidationError:", 1)[1].strip() for ln in lines if "ValidationError:" in ln), "")
+    gha.annotate("error", f"validate-pyproject: {msg or (lines[-1] if lines else f'exit {rc}')}", file=path)
+    return [path]
 
 
 def toml_as_json(path: str, tmp: str) -> str | None:

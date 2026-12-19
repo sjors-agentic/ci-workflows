@@ -54,6 +54,7 @@ schema to a commit or tag and checks its sha256. The vendored files are never ed
 | `.pre-commit-config.{yml,yaml}` | SchemaStore `pre-commit-config.json` |
 | `**/.pre-commit-hooks.{yml,yaml}` | SchemaStore `pre-commit-hooks.json` |
 | `Cargo.toml`, in any directory | SchemaStore `cargo.json`, with the 5 schemas it references |
+| `pyproject.toml`, in any directory | validate-pyproject 0.27 and its bundled schemas |
 | `release-please-config.json` | release-please v17.13.1 `config.json` |
 | `.yamllint.{yml,yaml}` | SchemaStore `yamllint.json` |
 | `mise.toml`, `.mise.toml`, `mise.*.toml`, `.mise.*.toml`, `.config/mise.toml`, `.config/mise/config.toml`, `**/.mise/config.toml` | mise v2026.12.12 `mise.json` |
@@ -65,9 +66,14 @@ network. So the action parses each `Cargo.toml` with Python's `tomllib` and vali
 with Sourcemeta, which loads the vendored copies with `--resolve`. Those annotations name the
 file but no line.
 
-`pyproject.toml` is not in the catalog. Its SchemaStore schema references 37 others. One of them,
-`maturin.json`, uses `$defs`, a JSON Schema 2019-09 keyword, in a JSON Schema 7 schema.
-Sourcemeta rejects it. uv validates `pyproject.toml` when it runs. The catalog also leaves out `biome.json`, `tspconfig.yaml`,
+`pyproject.toml` goes to validate-pyproject 0.27 (with its `all` extra), not to Sourcemeta. It
+checks `[project]` and `[build-system]` against the PyPA schemas it bundles, offline, plus the
+`[tool.setuptools]` and `[tool.distutils]` sections. It does not check other `[tool.*]` sections.
+The SchemaStore schema does not work here. It references 37 schemas, and one of them,
+`maturin.json`, uses the JSON Schema 2019-09 keyword `$defs` in a JSON Schema 7 schema.
+Sourcemeta rejects that schema.
+
+The catalog also leaves out `biome.json`, `tspconfig.yaml`,
 `buf.yaml` and `redocly.yaml`, because each tool validates its own config.
 
 ## Tools

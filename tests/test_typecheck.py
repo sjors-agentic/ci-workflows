@@ -48,7 +48,13 @@ def test_the_package_typecheck_script_wins_with_its_package_manager(tmp_path):
 
 @pytest.mark.parametrize(
     ("script", "refused"),
-    [("tsc --noEmit", True), ("tsc --noEmit -p tsconfig.json", True), ("tsc -b", False), ("tsc --noEmit -p app", False)],
+    [
+        ("tsc --noEmit", True),
+        ("tsc --noEmit -p tsconfig.json", True),
+        ('tsc --noEmit -p "tsconfig.json"', True),
+        ("tsc -b", False),
+        ("tsc --noEmit -p app", False),
+    ],
 )
 def test_tsc_noemit_on_a_solution_config_is_refused(tmp_path, script, refused):
     files = write(
@@ -181,6 +187,9 @@ def test_framework_checkers_run_beside_a_script_that_does_not_call_them(tmp_path
     )
     names = [c["name"] for c in typecheck.plan_ts(str(tmp_path), files)[0]]
     assert names == ["js-install", "typecheck-script", "vue-tsc", "astro-check"]
+    (tmp_path / "package.json").write_text(json.dumps({"scripts": {"typecheck": "astro sync && tsc --noEmit"}}))
+    names = [c["name"] for c in typecheck.plan_ts(str(tmp_path), files)[0]]
+    assert names == ["js-install", "typecheck-script", "vue-tsc", "astro-check"]  # astro sync checks nothing
     (tmp_path / "package.json").write_text(json.dumps({"scripts": {"typecheck": "vue-tsc --noEmit && astro check"}}))
     names = [c["name"] for c in typecheck.plan_ts(str(tmp_path), files)[0]]
     assert names == ["js-install", "typecheck-script"]

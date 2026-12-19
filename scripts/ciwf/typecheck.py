@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 from collections.abc import Callable
@@ -117,10 +118,18 @@ def project_config(at: str, words: list[str]) -> dict:
     return jsonc(_read(path))
 
 
+def script_words(script: str) -> list[str]:
+    """A package script split as the shell splits it, so a quoted `-p "tsconfig.json"` is one word."""
+    try:
+        return shlex.split(script)
+    except ValueError:
+        return script.split()
+
+
 def vacuous_script(script: str, at: str) -> bool:
     """`tsc --noEmit` on a solution config (`"files": []` plus references) checks nothing, with or
     without `-p`. `tsc -b` builds the references and is not vacuous."""
-    words = script.split()
+    words = script_words(script)
     if "tsc" not in words or "--noEmit" not in words or {"-b", "--build"} & set(words):
         return False
     return solution(project_config(at, words))
@@ -142,12 +151,13 @@ def ts_project(d: str, at: str, files: list[str], pm: str) -> list[dict]:
     else:
         tsc = ["-b"] if cfg.get("references") else ["--noEmit", "-p", "tsconfig.json"]
         checks = [check("tsc", ["npx", "--no-install", "tsc", *tsc], at)]
-    words = script.split() if isinstance(script, str) else []
+    words = script_words(script) if isinstance(script, str) else []
     prefix = "" if d == "." else d + "/"
     if "vue-tsc" not in words and any(p.startswith(prefix) and p.endswith(".vue") for p in files):
         checks.append(check("vue-tsc", ["npx", "--no-install", "vue-tsc", "--noEmit"], at))
     astro = any((os.path.dirname(p) or ".") == d and os.path.basename(p).startswith("astro.config.") for p in files)
-    if astro and "astro" not in words:
+    # `astro sync` only generates types; only `astro check` checks the templates.
+    if astro and "astro check" not in " ".join(words):
         checks.append(check("astro-check", ["npx", "--no-install", "astro", "check"], at))
     return checks
 
@@ -395,8 +405,14 @@ def main() -> int:
         gha.write_summary("\n".join(lines))
         print("\n".join(lines))
         return 0
+    if arg == "guard":
+        # lint.yml runs this before any Rust cache restore or compile (§20.5); a failure stops the job.
+        root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
+        files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
+        target_guard([ws["target"] for ws in rust_workspaces(root, files) if "error" not in ws])
+        return 0
     if arg not in LANGS:
-        raise CiwfError(f"usage: python -m ciwf.typecheck {{{','.join(LANGS)},merge}}")
+        raise CiwfError(f"usage: python -m ciwf.typecheck {{{','.join(LANGS)},merge,guard}}")
     root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
     files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
     covered = arg == "rust" and gha.env("CIWF_CLIPPY_RAN") == "true"

@@ -70,11 +70,24 @@ def parse_parts(text: str) -> list[str]:
     return [p for p in PARTS if p in parts]
 
 
+def leg_parts(parts: list[str], group: str) -> tuple[list[str], bool]:
+    """typecheck-job splits the job in two matrix legs: `lint` runs every part but typecheck (and
+    leaves tsc, pyright and go vet to the other leg), `typecheck` runs typecheck alone. `all` is the
+    one-job form. -> (this leg's parts, whether the typecheck part runs in the other leg)."""
+    if group == "all":
+        return parts, False
+    if "typecheck" not in parts:
+        raise CiwfError('typecheck-job is true, but parts has no "typecheck"')
+    if group == "typecheck":
+        return ["typecheck"], False
+    return [p for p in parts if p != "typecheck"], True
+
+
 def plan_checks(cfg: dict, files: list[str], metadata: Callable[[str], dict] = cargo_metadata) -> list[dict]:
     """-> [{name, cmd, cwd}] in run order. Paths in `files` are root-relative."""
     parts = cfg.get("parts", V1_PARTS)
     checks = plan_v1_checks(cfg, files, metadata, prek="prek" in parts, lang="lang" in parts)
-    if "typecheck" in parts:
+    if "typecheck" in parts or cfg.get("typecheck_elsewhere"):
         checks = [c for c in checks if c["name"] not in TYPECHECK_MOVES]
     return checks
 
@@ -196,10 +209,11 @@ def main() -> int:
         gha.write_outputs({"workspaces": cache_workspaces(rust_workspaces(root, files))})
         return 0
     if sys.argv[1:] == ["parts"]:
-        parts = parse_parts(gha.env("CIWF_PARTS"))
+        parts, elsewhere = leg_parts(parse_parts(gha.env("CIWF_PARTS")), gha.env("CIWF_GROUP", "all"))
         out = {p: str(p in parts).lower() for p in PARTS}
         out["parts"] = json.dumps(parts, separators=(",", ":"))
-        out["v2"] = str(bool({"typecheck", "config"} & set(parts))).lower()
+        out["v2"] = str(bool({"typecheck", "config"} & set(parts)) or elsewhere).lower()
+        out["typecheck-elsewhere"] = str(elsewhere).lower()
         gha.write_outputs(out)
         return 0
     if sys.argv[1:] == ["verdict"]:
@@ -217,6 +231,7 @@ def main() -> int:
         "ruff_version": gha.env("RUFF_VERSION"),
         "pyright_version": gha.env("PYRIGHT_VERSION"),
         "parts": parse_parts(gha.env("CIWF_PARTS")),
+        "typecheck_elsewhere": gha.env("CIWF_TYPECHECK_ELSEWHERE") == "true",
     }
     files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
     results: dict[str, dict] = {}
@@ -231,7 +246,8 @@ def main() -> int:
             gha.annotate("error", f"{c['name']} {'failed' if status == 'fail' else 'could not run'} in {c['cwd']} (exit {rc})")
     verdict = outcome(results)
     # With the typecheck or config part on, the verdict step after them decides the exit code.
-    enforce = gha.env_bool("CIWF_ENFORCE", True) and not ({"typecheck", "config"} & set(cfg["parts"]))
+    v2 = {"typecheck", "config"} & set(cfg["parts"]) or cfg["typecheck_elsewhere"]
+    enforce = gha.env_bool("CIWF_ENFORCE", True) and not v2
     gha.write_outputs(
         {
             "verdict": verdict,

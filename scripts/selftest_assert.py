@@ -111,6 +111,8 @@ EXPECT: dict[str, dict[str, dict]] = {
         "tc-rust-ok": tc("pass", rust="pass", checks={"cargo-check": "pass"}),
         "tc-rust-bad": tc("fail", rust="fail", checks={"cargo-check": "fail"}),
         "tc-rust-covered": tc("pass", rust="covered"),
+        "tc-rust-guard": {"result": "failure"},
+        "tc-typecheck-job": {**tc("fail", ts="fail", checks={"tsc": "fail"}), "lint": {"biome": "fail"}},
         "tc-go-ok": tc("pass", go="pass", checks={"go-build": "pass", "go-vet": "pass"}),
         "tc-go-bad": tc("fail", go="fail", checks={"go-build": "pass", "go-vet": "fail"}),
     },
@@ -130,7 +132,11 @@ EXPECT: dict[str, dict[str, dict]] = {
                         "yamllint": ("fail", ["fixtures/config/bad-other/dup.yml"]),
                         "schemastore": (
                             "fail",
-                            ["fixtures/config/bad-other/Cargo.toml", "fixtures/config/bad-other/multi/two.yml"],
+                            [
+                                "fixtures/config/bad-other/Cargo.toml",
+                                "fixtures/config/bad-other/multi/two.yml",
+                                "fixtures/config/bad-other/pyproject.toml",
+                            ],
                         ),
                         "taplo": ("fail", ["fixtures/config/bad-other/mise.toml"]),
                         "cargo-target-dir": ("fail", ["fixtures/config/bad-other/.github/workflows/target.yml"]),
@@ -273,7 +279,13 @@ def check_config(verdict: str, results: dict, exp: dict) -> list[str]:
 
 def check_typecheck(out: dict, exp: dict) -> list[str]:
     errs = [] if out.get("verdict") == exp["verdict"] else [f"verdict {out.get('verdict')!r}, expected {exp['verdict']!r}"]
-    part = json.loads(out.get("results") or "{}").get("typecheck", {})
+    results = json.loads(out.get("results") or "{}")
+    errs += [
+        f"lint check {k}: {results.get(k, {}).get('status')!r}, expected {v!r}"
+        for k, v in exp.get("lint", {}).items()
+        if results.get(k, {}).get("status") != v
+    ]
+    part = results.get("typecheck", {})
     langs = part.get("languages", {})
     got = {k: v.get("status") for k, v in langs.items()}
     if got != exp["langs"]:
@@ -454,7 +466,12 @@ def main() -> int:
             print(f"::error::{job}: not in needs")
             failures += 1
             continue
-        errs = [f"job result {n['result']}"] if n["result"] != "success" else check(group, job, n.get("outputs", {}), exp)
+        if "result" in exp:  # a case that must fail its job, such as a guard that stops it
+            errs = [] if n["result"] == exp["result"] else [f"job result {n['result']}, expected {exp['result']}"]
+        elif n["result"] != "success":
+            errs = [f"job result {n['result']}"]
+        else:
+            errs = check(group, job, n.get("outputs", {}), exp)
         for e in errs:
             print(f"::error title={job}::{e}")
         print(f"{'FAIL' if errs else 'ok  '} {job}")

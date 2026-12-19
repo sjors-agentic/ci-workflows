@@ -134,3 +134,25 @@ def test_toml_as_json_parses_or_fails(tmp_path, capsys):
     assert out is not None and json.loads(Path(out).read_text()) == {"package": {"name": "x"}}
     assert validate_config.toml_as_json(str(bad), str(tmp_path)) is None
     assert "TOML parse error" in capsys.readouterr().out
+
+
+def test_pyproject_goes_to_validate_pyproject(capsys):
+    entries = [
+        {
+            "files": ["**/pyproject.toml"],
+            "exclude": [],
+            "schema": "",
+            "resolve": [],
+            "format": "tool",
+            "tool": "validate-pyproject",
+        }
+    ]
+    calls = []
+
+    def run(cmd, cwd):
+        calls.append(cmd[1:])
+        return 1, "validate_pyproject.error_reporting.ValidationError: `project.dependencies` must be array"
+
+    r = validate_config.run_schemastore({"x/pyproject.toml": "pyproject.toml"}, entries, "/ws", run)
+    assert calls == [["-m", "validate_pyproject", "x/pyproject.toml"]] and r["failed"] == ["x/pyproject.toml"]
+    assert "`project.dependencies` must be array" in capsys.readouterr().out

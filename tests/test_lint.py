@@ -110,3 +110,27 @@ def test_without_the_lang_part_only_prek_runs(tmp_path):
 )
 def test_combine(lint_verdict, parts, want):
     assert lint.combine(lint_verdict, parts) == want
+
+
+@pytest.mark.parametrize(
+    ("group", "want"),
+    [
+        ("all", (["prek", "lang", "typecheck"], False)),
+        ("lint", (["prek", "lang"], True)),
+        ("typecheck", (["typecheck"], False)),
+    ],
+)
+def test_typecheck_job_legs(group, want):
+    assert lint.leg_parts(["prek", "lang", "typecheck"], group) == want
+
+
+def test_typecheck_job_needs_the_typecheck_part():
+    with pytest.raises(CiwfError):
+        lint.leg_parts(["prek", "lang"], "lint")
+
+
+def test_the_lint_leg_leaves_type_checks_to_the_typecheck_leg(tmp_path):
+    (tmp_path / "package-lock.json").write_text("{}")
+    files = ["package-lock.json", "tsconfig.json"]
+    names = [c["name"] for c in lint.plan_checks(cfg(tmp_path, ["js"], parts=["lang"], typecheck_elsewhere=True), files)]
+    assert names == ["biome"]

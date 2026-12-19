@@ -555,6 +555,28 @@ jobs:
       toolchain: builtin
       parts: '["typecheck"]'
 
+  # lang and typecheck on a crate whose .cargo/config.toml sends the target outside the workspace:
+  # the Cargo target guard must stop the job before the Rust cache restore and clippy (§20.5).
+  tc-rust-guard:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/setup/target-outside
+      enforce: false
+      toolchain: builtin
+      parts: '["lang","typecheck"]'
+
+  # typecheck-job: lint and typecheck in two legs; the verdict and results cover both.
+  tc-typecheck-job:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/ts/bad
+      enforce: false
+      toolchain: builtin
+      parts: '["lang","typecheck"]'
+      typecheck-job: true
+
   tc-rust-covered:
     uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
@@ -1079,7 +1101,7 @@ jobs:
         run: python3 scripts/selftest_assert.py smoke
 
   assert-typecheck:
-    needs: [tc-ts-ok, tc-ts-bad, tc-py-pyright-ok, tc-py-pyright-bad, tc-py-mypy-ok, tc-py-mypy-bad, tc-rust-ok, tc-rust-bad, tc-go-ok, tc-go-bad, tc-rust-covered]
+    needs: [tc-ts-ok, tc-ts-bad, tc-py-pyright-ok, tc-py-pyright-bad, tc-py-mypy-ok, tc-py-mypy-bad, tc-rust-ok, tc-rust-bad, tc-go-ok, tc-go-bad, tc-rust-covered, tc-rust-guard, tc-typecheck-job]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -71,6 +71,10 @@ on:
         description: Fail when a detected language has no configured type checker (not run). false reports it as not run.
         type: boolean
         default: false
+      typecheck-job:
+        description: true runs the typecheck part in a parallel leg, lint (typecheck). The verdict and results outputs cover both legs.
+        type: boolean
+        default: false
       config:
         description: 'JSON object of actions/validate-config inputs for the config part: extra, exclude, yamllint-config, and the yamllint, schemastore, taplo and cargo-target-dir switches.'
         type: string
@@ -78,13 +82,13 @@ on:
     outputs:
       verdict:
         description: pass, fail, error or empty, over every part that ran.
-        value: ${{ jobs.lint.outputs.verdict }}
+        value: ${{ jobs.verdict.outputs.verdict || jobs.lint.outputs.verdict }}
       languages:
         description: The resolved languages, as a JSON array.
         value: ${{ jobs.lint.outputs.languages }}
       results:
         description: 'JSON: check -> {"status": pass|fail|error, "cwd", "rc"}. With the typecheck or config part, also "typecheck" ({"status", "languages"}) and "config" ({"status", "checks"}).'
-        value: ${{ jobs.lint.outputs.results }}
+        value: ${{ jobs.verdict.outputs.results || jobs.lint.outputs.results }}
       cache:
         description: 'JSON: {"enabled", "save", "pool", "caches": {name: hit|partial|miss|off}} (docs/caching.md).'
         value: ${{ jobs.lint.outputs.cache }}
@@ -123,16 +127,28 @@ env:
 
 jobs:
   lint:
-    name: lint
+    # One leg (all) by default. typecheck-job adds a parallel typecheck leg; the name keeps v1's
+    # check name for the one-leg form.
+    name: ${{ matrix.group == 'all' && 'lint' || format('lint ({0})', matrix.group) }}
     runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(inputs.typecheck-job && '["lint", "typecheck"]' || '["all"]') }}
     outputs:
       verdict: ${{ steps.verdict.outputs.verdict || steps.lint.outputs.verdict }}
       languages: ${{ steps.lint.outputs.languages }}
       results: ${{ steps.verdict.outputs.results || steps.lint.outputs.results }}
       cache: ${{ steps.cache-report.outputs.cache }}
+      # Per-leg outputs for the verdict job. A leg leaves the other leg's names empty, and an empty
+      # output does not replace a set one.
+      verdict-lint: ${{ matrix.group == 'lint' && (steps.verdict.outputs.verdict || steps.lint.outputs.verdict) || '' }}
+      results-lint: ${{ matrix.group == 'lint' && (steps.verdict.outputs.results || steps.lint.outputs.results) || '' }}
+      verdict-typecheck: ${{ matrix.group == 'typecheck' && steps.verdict.outputs.verdict || '' }}
+      results-typecheck: ${{ matrix.group == 'typecheck' && steps.verdict.outputs.results || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -813,11 +829,24 @@ jobs:
               return [p for p in PARTS if p in parts]
 
 
+          def leg_parts(parts: list[str], group: str) -> tuple[list[str], bool]:
+              """typecheck-job splits the job in two matrix legs: `lint` runs every part but typecheck (and
+              leaves tsc, pyright and go vet to the other leg), `typecheck` runs typecheck alone. `all` is the
+              one-job form. -> (this leg's parts, whether the typecheck part runs in the other leg)."""
+              if group == "all":
+                  return parts, False
+              if "typecheck" not in parts:
+                  raise CiwfError('typecheck-job is true, but parts has no "typecheck"')
+              if group == "typecheck":
+                  return ["typecheck"], False
+              return [p for p in parts if p != "typecheck"], True
+
+
           def plan_checks(cfg: dict, files: list[str], metadata: Callable[[str], dict] = cargo_metadata) -> list[dict]:
               """-> [{name, cmd, cwd}] in run order. Paths in `files` are root-relative."""
               parts = cfg.get("parts", V1_PARTS)
               checks = plan_v1_checks(cfg, files, metadata, prek="prek" in parts, lang="lang" in parts)
-              if "typecheck" in parts:
+              if "typecheck" in parts or cfg.get("typecheck_elsewhere"):
                   checks = [c for c in checks if c["name"] not in TYPECHECK_MOVES]
               return checks
 
@@ -939,10 +968,11 @@ jobs:
                   gha.write_outputs({"workspaces": cache_workspaces(rust_workspaces(root, files))})
                   return 0
               if sys.argv[1:] == ["parts"]:
-                  parts = parse_parts(gha.env("CIWF_PARTS"))
+                  parts, elsewhere = leg_parts(parse_parts(gha.env("CIWF_PARTS")), gha.env("CIWF_GROUP", "all"))
                   out = {p: str(p in parts).lower() for p in PARTS}
                   out["parts"] = json.dumps(parts, separators=(",", ":"))
-                  out["v2"] = str(bool({"typecheck", "config"} & set(parts))).lower()
+                  out["v2"] = str(bool({"typecheck", "config"} & set(parts)) or elsewhere).lower()
+                  out["typecheck-elsewhere"] = str(elsewhere).lower()
                   gha.write_outputs(out)
                   return 0
               if sys.argv[1:] == ["verdict"]:
@@ -960,6 +990,7 @@ jobs:
                   "ruff_version": gha.env("RUFF_VERSION"),
                   "pyright_version": gha.env("PYRIGHT_VERSION"),
                   "parts": parse_parts(gha.env("CIWF_PARTS")),
+                  "typecheck_elsewhere": gha.env("CIWF_TYPECHECK_ELSEWHERE") == "true",
               }
               files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
               results: dict[str, dict] = {}
@@ -974,7 +1005,8 @@ jobs:
                       gha.annotate("error", f"{c['name']} {'failed' if status == 'fail' else 'could not run'} in {c['cwd']} (exit {rc})")
               verdict = outcome(results)
               # With the typecheck or config part on, the verdict step after them decides the exit code.
-              enforce = gha.env_bool("CIWF_ENFORCE", True) and not ({"typecheck", "config"} & set(cfg["parts"]))
+              v2 = {"typecheck", "config"} & set(cfg["parts"]) or cfg["typecheck_elsewhere"]
+              enforce = gha.env_bool("CIWF_ENFORCE", True) and not v2
               gha.write_outputs(
                   {
                       "verdict": verdict,
@@ -1070,6 +1102,7 @@ jobs:
         id: parts
         env:
           CIWF_PARTS: ${{ inputs.parts }}
+          CIWF_GROUP: ${{ matrix.group }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint parts
 
       # The v2 parts run this repository's scripts and composites from the commit the caller
@@ -1237,6 +1270,14 @@ jobs:
           key: ciwf-go-lint-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.go }}-${{ env.GOLANGCI_LINT_VERSION }}-${{ hashFiles(format('{0}**/go.mod', steps.cache.outputs.glob), format('{0}**/go.sum', steps.cache.outputs.glob)) }}
           restore-keys: ciwf-go-lint-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.go }}-${{ env.GOLANGCI_LINT_VERSION }}-
 
+      # §20.5, v2 parts only: before any Rust cache restore or compile, every Cargo build root must
+      # resolve its target directory inside the workspace. A failure stops the job.
+      - name: Cargo target guard
+        if: ${{ steps.parts.outputs.v2 == 'true' && steps.langs.outputs.rust == 'true' }}
+        env:
+          CIWF_ROOT: ${{ inputs.root }}
+        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.typecheck guard
+
       # target/ and the registry for every workspace clippy builds. Skipped on the pool, whose host
       # cache holds the registry; each target directory stays inside its workspace.
       - name: Find Cargo workspaces
@@ -1291,6 +1332,7 @@ jobs:
           CIWF_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CIWF_ENFORCE: ${{ inputs.enforce }}
           CIWF_PARTS: ${{ steps.parts.outputs.parts }}
+          CIWF_TYPECHECK_ELSEWHERE: ${{ steps.parts.outputs.typecheck-elsewhere }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint
 
       - name: typecheck / ts
@@ -1414,3 +1456,33 @@ jobs:
             "rust": {"on": ${{ toJSON(steps.rust-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.rust-cache.outputs.cache-hit) }}, "matched": ""}
             }
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.cache
+
+  # typecheck-job only: one verdict and one results object over both legs. Each leg already fails
+  # itself when enforce is true; this job reports.
+  verdict:
+    needs: lint
+    if: ${{ !cancelled() && inputs.typecheck-job }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      verdict: ${{ steps.merge.outputs.verdict }}
+      results: ${{ steps.merge.outputs.results }}
+    steps:
+      - id: merge
+        env:
+          VERDICT_LINT: ${{ needs.lint.outputs.verdict-lint }}
+          RESULTS_LINT: ${{ needs.lint.outputs.results-lint }}
+          VERDICT_TYPECHECK: ${{ needs.lint.outputs.verdict-typecheck }}
+          RESULTS_TYPECHECK: ${{ needs.lint.outputs.results-typecheck }}
+        run: |
+          set -euo pipefail
+          rank() { case "$1" in error) echo 3 ;; fail) echo 2 ;; pass) echo 1 ;; *) echo 0 ;; esac; }
+          # A leg that left no verdict did not finish: report error, never pass.
+          v=empty
+          for x in "${VERDICT_LINT:-error}" "${VERDICT_TYPECHECK:-error}"; do
+            if [ "$(rank "$x")" -gt "$(rank "$v")" ]; then v=$x; fi
+          done
+          results=$(jq -cn --argjson l "${RESULTS_LINT:-{\}}" --argjson t "${RESULTS_TYPECHECK:-{\}}" '$l + {typecheck: $t.typecheck}')
+          { echo "verdict=$v"; echo "results=$results"; } >> "$GITHUB_OUTPUT"
+          echo "lint verdict over both legs: $v"
