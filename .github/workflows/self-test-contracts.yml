@@ -40,6 +40,7 @@ on:
       - "presets/schemas/openrpc-meta-schema.json"
       - "presets/schemas/json-schema-tools-meta-schema.json"
       - ".github/ci-lanes.yml"
+      - "contracts/breaking-allow.yml"
       - "CHANGELOG.md"
       - ".release-please-manifest.json"
   merge_group:

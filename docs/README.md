@@ -90,8 +90,9 @@ On a pull request, each block self-test (`self-test-blocks-e`, `-build`, `-contr
 - the workflows and actions it calls;
 - the `scripts/ciwf/` modules they import;
 - its fixtures and presets;
-- the root `pyproject.toml`, `uv.lock` and mise files, for a block that runs setup-ci on the root (blocks-e and build);
-- the default `.github/ci-lanes.yml`, for contracts.
+- the root manifests, lockfiles and mise files that setup-ci reads, for a block that runs it on the root (blocks-e and build);
+- the default `.github/ci-lanes.yml` and `contracts/breaking-allow.yml`, for contracts;
+- `.gitignore`, for presets, because Ruff reads it.
 
 A change to a shared module such as `scripts/ciwf/gha.py` starts every block that imports it.
 

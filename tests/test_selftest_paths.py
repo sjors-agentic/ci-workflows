@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from ciwf import setup_ci
 from ciwf.globs import glob_match
 
 REPO = Path(__file__).resolve().parent.parent
@@ -27,17 +28,21 @@ RELEASE_FILES = ("CHANGELOG.md", ".release-please-manifest.json")
 # blocks-e has no nightly run: its assert job (scripts/selftest_blocks_e.py) knows the plan outputs
 # of pull_request, merge_group and workflow_dispatch only, so a schedule would fail its gate.
 NO_NIGHTLY = {"blocks-e"}
-# Inputs a repository may add: setup-ci reads a root mise config, and the contracts plan reads the default
-# lanes file. No file exists yet, so the stale-pattern check allows them.
-OPTIONAL_PATHS = {
-    "mise.toml",
-    ".mise.toml",
-    "mise/config.toml",
-    ".config/mise.toml",
-    ".config/mise/config.toml",
+# What setup-ci reads at the repository root (scripts/ciwf/setup_ci.py): a block that runs it there starts
+# on any of these, present or not.
+SETUP_CI_ROOT = {
+    "pyproject.toml",
+    "uv.lock",
+    "go.mod",
+    "go.sum",
+    "Cargo.toml",
+    "Cargo.lock",
     "mise.lock",
-    ".github/ci-lanes.yml",
+    *setup_ci.MISE_CONFIGS,
+    *(lock for _, locks in setup_ci.JS_LOCKS for lock in locks),
 }
+# Inputs a repository may add later: the stale-pattern check allows them.
+OPTIONAL_PATHS = SETUP_CI_ROOT | {".github/ci-lanes.yml", "contracts/breaking-allow.yml"}
 SKIP_DIRS = {".git", ".venv", ".pytest_cache", "node_modules", "__pycache__", ".ruff_cache"}
 
 
@@ -231,6 +236,7 @@ def test_required_check_reports_on_every_pr() -> None:
     assert pr is None or not ({"paths", "paths-ignore", "branches", "branches-ignore", "types"} & set(pr))
     job = doc["jobs"]["self-test"]
     assert job["if"] == "${{ always() }}"
+    assert job.get("name", "self-test") == "self-test", "the required context is the job name"
     assert not [n for n in job["needs"] if n.startswith("self-test-")], "the gate must not wait on a filtered workflow"
 
 
@@ -249,7 +255,7 @@ def test_setup_ci_users_list_the_root_inputs(block: str) -> None:
     """These blocks run setup-ci on the repository root, which reads uv.lock and a root mise config.
     (contracts calls setup-ci with `setup: none`, so a root lockfile does not reach it.)"""
     assert "actions/setup-ci/action.yml" in block_files(block)
-    assert {"pyproject.toml", "uv.lock", "mise.toml", "mise.lock"} <= set(_paths(block))
+    assert SETUP_CI_ROOT <= set(_paths(block))
     assert "uv.lock" not in _paths("contracts")
 
 
@@ -302,6 +308,10 @@ def test_pr_touching_one_block_runs_that_block_only() -> None:
         ("pyproject.toml", {"blocks-e", "build", "presets"}),
         ("mise.toml", {"blocks-e", "build"}),
         ("mise.lock", {"blocks-e", "build"}),
+        ("Cargo.toml", {"blocks-e", "build"}),
+        ("pnpm-lock.yaml", {"blocks-e", "build"}),
+        ("contracts/breaking-allow.yml", {"contracts"}),
+        (".gitignore", {"presets"}),
         (".github/ci-lanes.yml", {"contracts"}),
         ("fixtures/plan/ci-lanes.yml", {"blocks-e"}),
         (".pre-commit-hooks.yaml", {"presets"}),
