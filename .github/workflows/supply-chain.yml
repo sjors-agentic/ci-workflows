@@ -2256,42 +2256,21 @@ jobs:
               return isinstance(data, dict) and data.get("version") == "2.1.0" and isinstance(data.get("runs"), list)
 
 
-          PACKAGE_SOURCES = ("directory", "archive", "vcs")
-          TABLE_HEADER = re.compile(r"^\s*(\[\[?)\s*([A-Za-z0-9_.\"' -]+?)\s*\]\]?\s*(?:#.*)?$")
-
-
           def drop_unversioned_packages(path: str) -> list[str]:
-              """Remove the [[packages]] entries of a pylock file that pip-audit can't assess; return their names.
-
-              A local path (or archive or vcs) package carries no `version`, and pip-audit --locked then exits
-              with "<name>: no version specified" before it writes a report. There is nothing to look up for
-              such a package. osv-scanner still reads the original lock, which this run leaves untouched.
-              """
+              """Drop the pylock entries pip-audit can't assess (a directory, archive or vcs source, no version)."""
               with open(path, encoding="utf-8") as f:
-                  text = f.read()
-              packages = tomllib.loads(text).get("packages", [])
-              unversioned = [p for p in packages if "version" not in p and any(k in p for k in PACKAGE_SOURCES)]
-              if not unversioned:
-                  return []
-              # Split at the table headers. A [[packages]] entry runs up to the next header that is not one of
-              # its own sub-tables ([packages.directory] and the like).
-              blocks: list[list[str]] = [[]]
-              in_package = False
-              for line in text.splitlines(keepends=True):
-                  m = TABLE_HEADER.match(line)
-                  if m:
-                      name = m.group(2).replace(" ", "")
-                      if not (in_package and name.startswith("packages.")):
-                          blocks.append([])
-                          in_package = m.group(1) == "[[" and name == "packages"
-                  blocks[-1].append(line)
-              entries = [b for b in blocks if b and TABLE_HEADER.match(b[0]) and b[0].replace(" ", "").startswith("[[packages]]")]
-              if len(entries) != len(packages):
-                  raise CiwfError(f"{path}: cannot split the [[packages]] entries ({len(entries)} found, {len(packages)} parsed)")
-              drop = {id(b) for b, p in zip(entries, packages, strict=True) if p in unversioned}
-              with open(path, "w", encoding="utf-8") as f:
-                  f.write("".join("".join(b) for b in blocks if id(b) not in drop))
-              return [p.get("name", "?") for p in unversioned]
+                  blocks = re.split(r"(?m)^(?=\[(?!packages\.))", f.read())  # a [[packages]] entry keeps its sub-tables
+              keep, dropped = [], []
+              for b in blocks:
+                  pkg = tomllib.loads(b)["packages"][0] if b.startswith("[[packages]]") else {}
+                  if pkg and "version" not in pkg and {"directory", "archive", "vcs"} & pkg.keys():
+                      dropped.append(pkg.get("name", "?"))
+                  else:
+                      keep.append(b)
+              if dropped:
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.write("".join(keep))
+              return dropped
 
 
           class Runner:
