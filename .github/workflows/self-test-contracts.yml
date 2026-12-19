@@ -218,7 +218,7 @@ jobs:
           check "workflow-required-not-run verdict" "$RNR_VERDICT" fail
           case "$RNR_PROBLEMS" in *"required-not-run: proto"*) ;; *) echo "::error::no required-not-run: proto in $RNR_PROBLEMS"; fail=1 ;; esac
           check "workflow-cel result" "$CEL_RESULT" success
-          check "workflow-cel engines" "$CEL_ENGINES" '["python","ruby"]'
+          check "workflow-cel engines" "$(jq -c . <<<"$CEL_ENGINES")" '["python","ruby"]'
           check "workflow-cel contracts job" "$(jq -r '.cel.status' <<<"$CEL_RESULTS")" pass
           # ruby fails its cell, so the exported verdict fails although the contracts job passed.
           check "workflow-cel verdict" "$CEL_VERDICT" fail
