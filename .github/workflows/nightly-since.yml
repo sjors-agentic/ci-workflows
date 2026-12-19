@@ -1,0 +1,82 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# nightly-since.yml: skip the nightly heavy tier when the default branch has not moved
+# (docs/test-tiers.md, docs/plan.md).
+#
+# One hosted job. On a schedule it reads the last successful scheduled run of the caller's
+# workflow on the default branch and compares its head commit with this run's. `changed` is false
+# only when they are equal; every read failure is true, so the heavy tier fails closed to run. Any
+# other event is true without a read. The step summary names the commit range since the last
+# green nightly and lists its commits. Pass `changed` to plan.yml as nightly-changed.
+name: nightly-since
+
+on:
+  workflow_call:
+    inputs:
+      workflow:
+        description: Workflow file whose scheduled runs count. Empty takes the caller's workflow from github.workflow_ref.
+        type: string
+        default: ""
+      branch:
+        description: Branch whose runs count. Empty is the default branch.
+        type: string
+        default: ""
+      always-check:
+        description: Read the runs on every event, not only on schedule. Self-tests set it.
+        type: boolean
+        default: false
+    outputs:
+      changed:
+        description: "false when the head equals the last successful scheduled run's head; true otherwise, and on any read failure."
+        value: ${{ jobs.since.outputs.changed }}
+      since-sha:
+        description: Head commit of the last successful scheduled run; empty when there is none.
+        value: ${{ jobs.since.outputs.since-sha }}
+      head-sha:
+        description: This run's head commit.
+        value: ${{ jobs.since.outputs.head-sha }}
+      range:
+        description: "<since-sha>..<head-sha>, or empty."
+        value: ${{ jobs.since.outputs.range }}
+      reason:
+        description: Why changed is true or false.
+        value: ${{ jobs.since.outputs.reason }}
+
+permissions: {}
+
+jobs:
+  since:
+    name: nightly-since
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      changed: ${{ steps.since.outputs.changed || 'true' }}
+      since-sha: ${{ steps.since.outputs.since-sha }}
+      head-sha: ${{ steps.since.outputs.head-sha }}
+      range: ${{ steps.since.outputs.range }}
+      reason: ${{ steps.since.outputs.reason || 'the check did not finish; the heavy tier runs' }}
+    steps:
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+      - name: since
+        id: since
+        env:
+          CIWF_READ_TOKEN: ${{ github.token }}
+          CIWF_WORKFLOW: ${{ inputs.workflow }}
+          CIWF_BRANCH: ${{ inputs.branch }}
+          CIWF_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CIWF_ALWAYS_CHECK: ${{ inputs.always-check }}
+        run: PYTHONPATH=.ci-workflows/scripts python3 -P -m ciwf.since
