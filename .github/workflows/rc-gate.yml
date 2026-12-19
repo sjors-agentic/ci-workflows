@@ -171,4 +171,3 @@ jobs:
           config-ref: ${{ inputs.config-ref }}
           base-branch: ${{ inputs.base-branch }}
           run-id: ${{ inputs.run-id }}
-
