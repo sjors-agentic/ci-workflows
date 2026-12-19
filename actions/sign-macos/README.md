@@ -116,7 +116,7 @@ app fails, and so does an upload of a bundle.
 | `tag` | string | `${{ github.ref_name }}` | Tag being released. Read only when enabled is false, to tell a candidate from a stable release. |
 | `families-file` | string | `.github/release-families.yml` | Path of release-families.yml. Read only when enabled is false. |
 | `download-artifact` | string | `""` | Name of the artifact to download into dir first, for example build-rust-<target>. Empty uses the files already in dir. |
-| `upload-artifact` | string | `""` | Name to upload dir as, for example final-<component>-<target>. Empty uploads nothing. Only a flat dir of plain files is uploaded. A subdirectory or an executable file is refused. |
+| `upload-artifact` | string | `""` | Artifact name for dir, such as final-<component>-<target>. Empty uploads nothing. A subdirectory or an executable file fails. |
 
 #### Outputs
 
