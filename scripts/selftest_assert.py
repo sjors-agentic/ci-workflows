@@ -473,6 +473,8 @@ def runner_expectations() -> None:
         untrusted = "a pull request from another repository"
     elif event != "merge_group" and ref.removeprefix("refs/heads/").startswith("gh-readonly-queue/"):
         untrusted = f"a {event} run on a merge queue branch"
+    elif event == "workflow_dispatch" and ref != f"refs/heads/{os.environ.get('DEFAULT_BRANCH', '')}":
+        untrusted = "a workflow_dispatch run on a branch other than the default branch"
     else:
         untrusted = ""
     no_key = "no app-private-key secret: fallback (blacksmith disabled)"

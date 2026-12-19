@@ -128,10 +128,13 @@ def main() -> int:
             problems.append(f"plan-live: lanes {got}, expected {want_lanes} on {event}")
     # A run on a merge queue branch (merge_group, or a dispatch there) routes hosted: plan reads no
     # merge queue, so it cannot rule out a fork PR.
-    queue = event == "merge_group" or os.environ.get("REF", "").removeprefix("refs/heads/").startswith("gh-readonly-queue/")
-    route = "hosted" if queue else "pool"
+    ref = os.environ.get("REF", "")
+    queue = event == "merge_group" or ref.removeprefix("refs/heads/").startswith("gh-readonly-queue/")
+    # A dispatch off the default branch is untrusted: the branch can hold changes staged from a fork.
+    off_default = event == "workflow_dispatch" and ref != f"refs/heads/{os.environ.get('DEFAULT_BRANCH', '')}"
+    route = "hosted" if queue or off_default else "pool"
     expect = {
-        "trusted": "true",
+        "trusted": "false" if off_default else "true",
         "route-heavy": route,
         "route-light": route,
         "n-heavy": "1",

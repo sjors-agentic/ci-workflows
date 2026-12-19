@@ -243,7 +243,8 @@ class Event:
 
 
 def trusted(ev: Event) -> tuple[bool, str]:
-    """Trusted runs may use the pool (T6 step 4): not pull_request_target, not a fork PR, not Dependabot."""
+    """Trusted runs may use the pool (T6 step 4): not pull_request_target, not a fork PR, not Dependabot, not a
+    workflow_dispatch off the default branch."""
     if ev.name == "pull_request_target":
         return False, "pull_request_target"
     head_repo = ((ev.pr.get("head") or {}).get("repo") or {}).get("full_name", "")
@@ -254,6 +255,10 @@ def trusted(ev: Event) -> tuple[bool, str]:
     author = (ev.pr.get("user") or {}).get("login", "")
     if "dependabot[bot]" in (ev.actor, author):
         return False, "Dependabot"
+    # A maintainer can dispatch a run on any branch, and that branch can hold changes staged from a fork.
+    default = ev.repo.get("default_branch") or ""
+    if ev.name == "workflow_dispatch" and (not default or ev.ref != f"refs/heads/{default}"):
+        return False, "workflow_dispatch off the default branch"
     return True, "trusted"
 
 
@@ -641,7 +646,9 @@ def read_event() -> Event:
         run_number=run_number,
         actor=gha.env("GITHUB_ACTOR"),
         sha=gha.env("GITHUB_SHA"),
-        ref=gha.env("GITHUB_REF") or str(payload.get("ref") or ""),
+        # Unstripped: git allows trailing Unicode whitespace in a branch name, so a trimmed ref could
+        # match the default branch it is not.
+        ref=os.environ.get("GITHUB_REF") or str(payload.get("ref") or ""),
     )
 
 

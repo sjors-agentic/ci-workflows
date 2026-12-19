@@ -82,11 +82,13 @@ def fallback_label(*, cls: str, override: str, blacksmith: bool, owner_type: str
     return BLACKSMITH[cls], "odd run number"
 
 
-def untrusted(*, event: str, actor: str, head_repo: str, repository: str, ref: str = "") -> str | None:
+def untrusted(*, event: str, actor: str, head_repo: str, repository: str, ref: str = "", default_branch: str = "") -> str | None:
     """Why this run may never use the pool, or None. Every pull_request* event needs a head in this
     repository; a missing head (an empty payload or a deleted fork) counts as another repository.
     A merge queue branch can hold fork code, so only a merge_group run there gets the queue check;
-    any other event on it (a push) is untrusted."""
+    any other event on it (a push) is untrusted. A maintainer can dispatch a run on any branch, and
+    that branch can hold changes staged from a fork, so a workflow_dispatch run may use the pool only
+    on the default branch; an unknown default branch counts as another branch."""
     if actor == "dependabot[bot]":
         return "a Dependabot run"
     if event == "pull_request_target":
@@ -95,6 +97,8 @@ def untrusted(*, event: str, actor: str, head_repo: str, repository: str, ref: s
         return f"a {event or 'unknown'} run on a merge queue branch"
     if event.startswith("pull_request") and (not head_repo or head_repo != repository):
         return "a pull request from another repository"
+    if event == "workflow_dispatch" and (not default_branch or ref != f"refs/heads/{default_branch}"):
+        return "a workflow_dispatch run on a branch other than the default branch"
     return None
 
 
@@ -179,7 +183,10 @@ def main() -> int:
         actor=gha.env("CIWF_ACTOR"),
         head_repo=gha.env("CIWF_HEAD_REPO"),
         repository=repository,
-        ref=gha.env("CIWF_REF"),
+        # Unstripped: git allows trailing Unicode whitespace in a branch name, so a trimmed ref could
+        # match the default branch it is not.
+        ref=os.environ.get("CIWF_REF", ""),
+        default_branch=os.environ.get("CIWF_DEFAULT_BRANCH", ""),
     )
     group = None
     if event == "merge_group" and not untrusted_why:

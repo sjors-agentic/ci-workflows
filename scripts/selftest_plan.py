@@ -157,6 +157,29 @@ SCENARIOS = [
         payload={"before": "@base", "ref": "refs/heads/main"},
     ),
     Scenario(
+        "dispatch-default-branch",
+        "workflow_dispatch",
+        {},
+        {"trusted": "true", "route-heavy": "pool"},
+        env={"GITHUB_REF": "refs/heads/main"},
+    ),
+    Scenario(
+        # A dispatch on another branch can carry changes staged from a fork.
+        "dispatch-other-branch",
+        "workflow_dispatch",
+        {},
+        {"trusted": "false", "route-heavy": "hosted", "route-light": "hosted"},
+        env={"GITHUB_REF": "refs/heads/staging"},
+    ),
+    Scenario(
+        # Git allows trailing Unicode whitespace in a branch name; it must not read as the default branch.
+        "dispatch-padded-ref",
+        "workflow_dispatch",
+        {},
+        {"trusted": "false", "route-heavy": "hosted", "route-light": "hosted"},
+        env={"GITHUB_REF": "refs/heads/main\u00a0"},
+    ),
+    Scenario(
         # A push to a merge queue branch carries the queue's commit, which can hold a fork PR.
         "push-queue-branch",
         "push",
