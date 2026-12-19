@@ -342,6 +342,18 @@ jobs:
       config: '{"url": "http://127.0.0.1:8765/"}'
       dry-run: true
 
+  # A well-formed but unlisted image, and two labels in one entry, must fail the type check too.
+  e-web-unlisted-os:
+    uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      type: web
+      os: '["ubuntu-latest ubuntu-24.04"]'
+      setup: '{"install": "none"}'
+      config: '{"url": "http://127.0.0.1:8765/"}'
+      dry-run: true
+
   e-desktop-macos:
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     permissions:
@@ -396,7 +408,7 @@ jobs:
 
   # --- assertions and the gate.
   assert-blocks-e:
-    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events]
+    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

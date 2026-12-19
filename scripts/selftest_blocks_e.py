@@ -38,6 +38,7 @@ RED = [
     "e-cli-wheel-bad",
     "e-web-bad",
     "e-web-pool-os",
+    "e-web-unlisted-os",
     "e-desktop-macos",
     "e-service",
 ]

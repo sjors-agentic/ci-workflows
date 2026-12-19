@@ -88,7 +88,20 @@ def test_routes_follow_t7(n, trusted, want, note):
 
 @pytest.mark.parametrize(
     "label",
-    ["x64", "self-hosted", "linux", "pool-x86-large", '["ubuntu-latest"]', "ubuntu-latest,x64", "ubuntu-private", "macos-big"],
+    [
+        "x64",
+        "self-hosted",
+        "linux",
+        "pool-x86-large",
+        '["ubuntu-latest"]',
+        "ubuntu-latest,x64",
+        "ubuntu-private",
+        "macos-big",
+        "windows-2099",
+        "macos-99",
+        "ubuntu-24.04 ubuntu-22.04",
+        "blacksmith-4vcpu-ubuntu-9999",
+    ],
 )
 def test_fallback_refuses_non_hosted_labels(label):
     with pytest.raises(CiwfError, match="not one hosted runner label"):

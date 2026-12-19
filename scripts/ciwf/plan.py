@@ -38,13 +38,27 @@ HOSTED_ONLY = ("docker", "sudo", "secrets", "id-token", "attestations", "package
 BLACKSMITH = {"light": "blacksmith-2vcpu-ubuntu-2404", "heavy": "blacksmith-4vcpu-ubuntu-2404"}
 HOSTED = "ubuntu-latest"
 # The only labels a fallback may name: GitHub-hosted images and Blacksmith (never a pool label such as x64).
-# Exact GitHub-hosted image names and the Blacksmith label shape, so no free-form label (ubuntu-private) passes.
-HOSTED_LABEL = re.compile(
-    r"^(ubuntu-(latest|slim|2[0-9]\.04(-arm)?)"
-    r"|windows-(latest|20[0-9]{2}|11-arm)"
-    r"|macos-(latest|[0-9]{2}(-intel|-large|-xlarge)?)"
-    r"|blacksmith-[0-9]+vcpu-ubuntu-[0-9]{4}(-arm)?)$"
+# The labels a fallback may name: the listed GitHub-hosted images (the same list as e2e.yml) and
+# Blacksmith's label shape. A free-form label such as ubuntu-private or windows-2099 never passes.
+HOSTED_IMAGES = frozenset(
+    [
+        "ubuntu-latest",
+        "ubuntu-24.04",
+        "ubuntu-22.04",
+        "ubuntu-24.04-arm",
+        "ubuntu-22.04-arm",
+        "windows-latest",
+        "windows-2025",
+        "windows-2022",
+        "windows-11-arm",
+        "macos-latest",
+        "macos-26",
+        "macos-15",
+        "macos-14",
+        "macos-15-intel",
+    ]
 )
+BLACKSMITH_LABEL = re.compile(r"^blacksmith-[0-9]+vcpu-ubuntu-(2204|2404)(-arm)?$")
 DEFAULT_CAPS = {"light": 6, "heavy": 6}
 CONTRACT_EXCLUDE = ["specs/**", ".specify/**", "research/**", "archive/**", "**/fixtures/**", "**/node_modules/**"]
 # Detection without a contracts manifest (contracts: auto and no `contracts` section).
@@ -283,7 +297,7 @@ def fallbacks(*, blacksmith: bool, run_number: int, override: str) -> dict[str, 
     skipped (an untrusted run), so the fallback must never reach the pool. An override must be one
     hosted label; a Blacksmith override follows the odd-run rule like the computed one, and
     check_blacksmith_labels refuses it when the rule is false."""
-    if override and not HOSTED_LABEL.match(override):
+    if override and override not in HOSTED_IMAGES and not BLACKSMITH_LABEL.match(override):
         raise CiwfError(
             f"fallback {override} is not one hosted runner label (ubuntu-*, windows-*, macos-* or blacksmith-*); "
             "the fallback must never reach the pool"

@@ -98,10 +98,11 @@ jobs:
             *) echo "::error::type must be web, desktop or cli, not '$TYPE'"; exit 1 ;;
           esac
           for j in "$CONFIG" "$SETUP"; do jq -e 'type == "object"' <<<"$j" >/dev/null || { echo "::error::config and setup must be JSON objects"; exit 1; }; done
-          case " ubuntu-latest ubuntu-24.04 ubuntu-22.04 ubuntu-24.04-arm ubuntu-22.04-arm windows-latest windows-2025 windows-2022 windows-11-arm macos-latest macos-26 macos-15 macos-14 macos-15-intel " in
-            *" $LEG_OS "*) ;;
-            *) if [ "$TYPE" != cli ]; then echo "::error::type $TYPE runs on GitHub-hosted images only, not '$LEG_OS'"; exit 1; fi ;;
-          esac
+          # The same list as runs-on above, matched as whole elements.
+          hosted='["ubuntu-latest","ubuntu-24.04","ubuntu-22.04","ubuntu-24.04-arm","ubuntu-22.04-arm","windows-latest","windows-2025","windows-2022","windows-11-arm","macos-latest","macos-26","macos-15","macos-14","macos-15-intel"]'
+          if [ "$TYPE" != cli ] && ! jq -e --arg os "$LEG_OS" 'index($os) != null' <<<"$hosted" >/dev/null; then
+            echo "::error::type $TYPE runs on GitHub-hosted images only, not '$LEG_OS'"; exit 1
+          fi
           if [ "$TYPE" != web ] && [ "$SHARDS" != 1 ]; then echo "::error::shards is for type web (Playwright --shard)"; exit 1; fi
           # A matrix job keeps one leg's outputs, so dry-run reports a failure only with one leg.
           if [ "$DRY_RUN" = true ] && { [ "$SHARDS" != 1 ] || [ "$(jq length <<<"$OS")" != 1 ]; }; then echo "::error::dry-run needs one leg: shards 1 and one os"; exit 1; fi
