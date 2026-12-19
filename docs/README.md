@@ -84,20 +84,31 @@ The release blocks have five more self-test files:
 ### Self-test path filters
 
 On a pull request, each block self-test (`self-test-blocks-e`, `-build`, `-contracts`, `-homebrew`,
-`-presets`, `-publish` and `-sign`) starts only when a file that block uses changes: its own
-workflow, the workflows and actions it calls, the `scripts/ciwf/` modules they import, its
-`scripts/selftest_*.py` runner and its fixtures. A change to a shared module such as
-`scripts/ciwf/gha.py` starts every block that imports it. A release-please PR changes
-`CHANGELOG.md` and `.release-please-manifest.json`, which every filter lists, so the full matrix
-runs before a release. `self-test-release.yml` already had a filter and lists the same two files. `merge_group`, the daily schedule and `workflow_dispatch` are not
-filtered and always run the full matrix. The filter is best-effort: a skipped block on a pull
-request is not a pass, and the nightly run is the backstop.
+`-presets`, `-publish` and `-sign`) starts only when a file that block uses changes. Those files are:
 
-The required check `self-test` comes from `self-test.yml`, which has no path filter, so it
-reports on every pull request. The deliberate failing legs, such as `g-rust-fail` and
-`g-timeout` in `self-test-blocks-e.yml`, are unchanged: they run whenever their block runs.
+- its own workflow and runner (`scripts/selftest_*.py`);
+- the workflows and actions it calls;
+- the `scripts/ciwf/` modules they import;
+- its fixtures and presets;
+- the root `pyproject.toml` and `uv.lock`, for a block that runs setup-ci on the root.
 
-`tests/test_selftest_paths.py` guards the lists. It rebuilds each block's file set from its
-workflow, the actions and `scripts/ciwf/` imports it reaches, and fails when a listed `paths`
-pattern misses one. It also checks that a pull request touching one block starts that block
-and no other block outside the shared modules.
+A change to a shared module such as `scripts/ciwf/gha.py` starts every block that imports it.
+
+A release-please PR changes `CHANGELOG.md` and `.release-please-manifest.json`. Every filter
+lists both, including the one in `self-test-release.yml`, so the full matrix runs before a
+release. `merge_group` and `workflow_dispatch` have no filter and run the full matrix. Every
+block except blocks-e also runs nightly. blocks-e has no schedule: `scripts/selftest_blocks_e.py`
+checks the plan outputs of a pull request, a merge queue and a dispatch, and a schedule would fail
+that gate. A skipped block on a pull request is not a pass, so the filter is best-effort and the
+nightly run is the backstop.
+
+The required check `self-test` comes from `self-test.yml`. It has no path filter, so it reports on
+every pull request. The deliberate failing legs `g-rust-fail` and `g-timeout` in
+`self-test-blocks-e.yml` have no change: they run on `workflow_dispatch` only, and a pull request,
+a merge queue or a schedule skips them.
+
+`tests/test_selftest_paths.py` guards the lists. It rebuilds each block's file set from the `uses`,
+`run` and `with` values of its workflows and from the imports of its Python scripts. It fails when
+a listed `paths` pattern misses a file, or matches no file. It also checks which blocks a given
+changed file starts, such as `scripts/ciwf/plan.py` (blocks-e only) and `justfile` (contracts only).
+Inputs built from path parts, such as `presets/schemas/*.json`, are listed by hand and checked there.

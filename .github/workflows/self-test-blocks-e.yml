@@ -33,7 +33,6 @@ on:
       - "actions/setup-ci/**"
       - "actions/test/**"
       - "scripts/ciwf/__init__.py"
-      - "scripts/ciwf/contracts_plan.py"
       - "scripts/ciwf/e2e.py"
       - "scripts/ciwf/gha.py"
       - "scripts/ciwf/ghapi.py"
@@ -48,11 +47,11 @@ on:
       - "fixtures/plan/**"
       - "fixtures/test/**"
       - "presets/pool/capacity.yml"
+      - "pyproject.toml"
+      - "uv.lock"
       - "CHANGELOG.md"
       - ".release-please-manifest.json"
   merge_group:
-  schedule:
-    - cron: "11 4 * * *"
   workflow_dispatch:
 
 permissions: {}

@@ -20,6 +20,7 @@ on:
     paths:
       - ".github/workflows/self-test-presets.yml"
       - "scripts/preset_selftest.py"
+      - "tests/test_hooks.py"
       - ".pre-commit-hooks.yaml"
       - "fixtures/presets/**"
       - "hooks/**"

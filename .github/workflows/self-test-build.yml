@@ -37,6 +37,8 @@ on:
       - "scripts/ciwf/stamp.py"
       - "scripts/selftest_build.py"
       - "fixtures/build/**"
+      - "pyproject.toml"
+      - "uv.lock"
       - "CHANGELOG.md"
       - ".release-please-manifest.json"
   merge_group:

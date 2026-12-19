@@ -24,6 +24,9 @@ MODULES = REPO / "scripts" / "ciwf"
 BLOCKS = ("blocks-e", "build", "contracts", "homebrew", "presets", "publish", "sign")
 # What a release-please PR changes: it must start every block.
 RELEASE_FILES = ("CHANGELOG.md", ".release-please-manifest.json")
+# blocks-e has no nightly run: its assert job (scripts/selftest_blocks_e.py) knows the plan outputs
+# of pull_request, merge_group and workflow_dispatch only, so a schedule would fail its gate.
+NO_NIGHTLY = {"blocks-e"}
 SKIP_DIRS = {".git", ".venv", ".pytest_cache", "node_modules", "__pycache__", ".ruff_cache"}
 
 
@@ -55,20 +58,84 @@ def _repo_files() -> list[str]:
 
 
 # --- the file set a block uses ---------------------------------------------------------------
+# The walk reads what runs: `uses`, `run` and other values of a workflow (a YAML comment never
+# reaches it), and the imports and string constants of a Python script (a docstring or comment
+# never does). Paths built from parts, such as PRESETS / "schemas", are listed in the filters by
+# hand and checked by test_changed_file_starts.
 
-_USES = re.compile(r"uses:\s*\./(?:\.ci-workflows/)?(\.github/workflows/[\w.-]+\.yml|actions/[\w-]+)")
+_USES = re.compile(r"^\./(?:\.ci-workflows/)?(\.github/workflows/[\w.-]+\.yml|actions/[\w-]+)$")
 _RUN = re.compile(r"""(?:ciwf-run|CIWF_RUN)["}]?\s+([a-z_][a-z_0-9]*)""")
 _PYMOD = re.compile(r"-m ciwf\.(\w+)|\bciwf/(\w+)\.py|\bciwf\.(\w+)")
-_DATA = re.compile(r"(?<![\w.-])((?:fixtures|presets)/[\w-]+(?:/[\w.-]+)*)")
+_FILE = re.compile(r"(?<![\w.-])((?:fixtures|presets|scripts|hooks|tests)/[\w./-]*[\w/-])")
+_SKIP_KEYS = {"description", "name"}
 
 
 def _module(name: str) -> str | None:
     return f"scripts/ciwf/{name}.py" if (MODULES / f"{name}.py").is_file() else None
 
 
-def _py_imports(text: str) -> set[str]:
-    found: set[str] = set()
-    for node in ast.walk(ast.parse(text)):
+def _recipes() -> set[str]:
+    text = (REPO / "justfile").read_text(encoding="utf-8")
+    return set(re.findall(r"^([a-z][\w-]*)[^\n:=]*:(?!=)", text, re.MULTILINE))
+
+
+def _names_recipe(path: str) -> bool:
+    text = (REPO / path).read_text(encoding="utf-8", errors="replace")
+    return any(re.search(rf"(?<![\w-]){re.escape(r)}(?![\w-])", text) for r in _recipes() if "-" in r)
+
+
+def _strings(node: object, key: str = "") -> list[tuple[str, str]]:
+    """Every (key, string) of a parsed workflow, except descriptions and names."""
+    if isinstance(node, dict):
+        # `on` holds the very path filters under test.
+        return [s for k, v in node.items() if k not in _SKIP_KEYS and k not in ("on", True) for s in _strings(v, str(k))]
+    if isinstance(node, list):
+        return [s for v in node for s in _strings(v, key)]
+    return [(key, node)] if isinstance(node, str) else []
+
+
+def _text_edges(text: str, out: set[str]) -> None:
+    for m in _RUN.finditer(text):
+        if mod := _module(m.group(1)):
+            out.update({mod, "scripts/ciwf-run"})
+    for m in _PYMOD.finditer(text):
+        if mod := _module(next(g for g in m.groups() if g)):
+            out.add(mod)
+    for m in _FILE.finditer(text):
+        ref = m.group(1).rstrip(".")
+        if (REPO / ref).is_file():
+            out.add(ref)
+        elif (REPO / ref).is_dir():
+            out.add(ref + "/")
+    if re.search(r"(?:^|[;&|(]\s*|\n\s*)just\s+[a-z]", text):
+        out.add("justfile")
+
+
+def _yaml_edges(path: str) -> set[str]:
+    out: set[str] = set()
+    for key, value in _strings(yaml.safe_load((REPO / path).read_text(encoding="utf-8"))):
+        if key == "uses" and (m := _USES.match(value.split(" #")[0].strip())):
+            out.add(m.group(1) if m.group(1).endswith(".yml") else m.group(1) + "/")
+            continue
+        if key == "run":
+            value = re.sub(r"(?m)^\s*#.*$", "", value)
+        _text_edges(value, out)
+    return out
+
+
+def _py_edges(path: str) -> set[str]:
+    tree = ast.parse((REPO / path).read_text(encoding="utf-8"))
+    docstrings = {
+        id(n.body[0].value)
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
+        and n.body
+        and isinstance(n.body[0], ast.Expr)
+        and isinstance(n.body[0].value, ast.Constant)
+    }
+    out: set[str] = set()
+    for node in ast.walk(tree):
+        names: list[str] = []
         if isinstance(node, ast.Import):
             names = [a.name.split(".")[1] for a in node.names if a.name.startswith("ciwf.")]
         elif isinstance(node, ast.ImportFrom):
@@ -78,38 +145,14 @@ def _py_imports(text: str) -> set[str]:
                 names = [a.name for a in node.names]
             elif node.module and node.module.startswith("ciwf."):
                 names = [node.module.split(".")[1]]
-            else:
-                names = []
-        else:
-            continue
-        found.update(m for n in names if (m := _module(n)))
-    return found
-
-
-def _edges(path: str) -> set[str]:
-    text = (REPO / path).read_text(encoding="utf-8", errors="replace")
-    out: set[str] = set()
-    for m in _USES.finditer(text):
-        target = m.group(1)
-        out.add(target if target.endswith(".yml") else target + "/")
-    for m in _RUN.finditer(text):
-        if mod := _module(m.group(1)):
-            out.add(mod)
-            out.add("scripts/ciwf-run")
-    for m in _PYMOD.finditer(text):
-        if mod := _module(next(g for g in m.groups() if g)):
-            out.add(mod)
-    if path.endswith(".py"):
-        out |= _py_imports(text)
-    for m in _DATA.finditer(text):
-        ref = m.group(1)
-        if (REPO / ref).exists():
-            out.add(ref if (REPO / ref).is_file() else ref + "/")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
+            _text_edges(node.value, out)
+        out.update(m for n in names if (m := _module(n)))
     return out
 
 
 @functools.cache
-def block_files(block: str) -> set[str]:
+def block_files(block: str) -> frozenset[str]:
     """Every workflow, action file, module, runner script, fixture and preset a block self-test reaches."""
     files = _repo_files()
     seen: set[str] = set()
@@ -121,9 +164,16 @@ def block_files(block: str) -> set[str]:
         seen.add(item)
         if item.endswith("/"):
             todo += [f for f in files if f.startswith(item)]
-        elif item.endswith((".yml", ".yaml", ".py")) and (REPO / item).is_file():
-            todo += sorted(_edges(item))
-    return {f for f in seen if not f.endswith("/") and (REPO / f).is_file()}
+        elif (REPO / item).is_file() and item.startswith((".github/workflows/", "actions/")) and item.endswith(".yml"):
+            todo += sorted(_yaml_edges(item))
+        elif (REPO / item).is_file() and item.endswith(".py"):
+            todo += sorted(_py_edges(item))
+    found = {f for f in seen if not f.endswith("/") and (REPO / f).is_file()}
+    if any(f.startswith("scripts/ciwf/") for f in found):
+        found.add("scripts/ciwf/__init__.py")
+    if any(_names_recipe(f) for f in found if f.startswith("fixtures/") and f.endswith((".yml", ".yaml", ".json", ".toml"))):
+        found.add("justfile")  # a fixture names a justfile recipe (the CEL stand-ins)
+    return frozenset(found)
 
 
 # --- tests -----------------------------------------------------------------------------------
@@ -138,8 +188,11 @@ def test_filter_shape(block: str) -> None:
     assert "merge_group" in on
     assert on["merge_group"] in (None, {})
     assert "workflow_dispatch" in on
-    assert len(on["schedule"]) == 1
-    assert re.fullmatch(r"\d+ \d+ \* \* \*", on["schedule"][0]["cron"]), "the schedule is nightly"
+    if block in NO_NIGHTLY:
+        assert "schedule" not in on
+    else:
+        assert len(on["schedule"]) == 1
+        assert re.fullmatch(r"\d+ \d+ \* \* \*", on["schedule"][0]["cron"]), "the schedule is nightly"
     assert f".github/workflows/self-test-{block}.yml" in _paths(block)
     for pattern in RELEASE_FILES:
         assert pattern in _paths(block), "a release PR must run the full matrix"
@@ -169,10 +222,32 @@ def test_required_check_reports_on_every_pr() -> None:
     assert not [n for n in job["needs"] if n.startswith("self-test-")], "the gate must not wait on a filtered workflow"
 
 
-def test_failing_legs_stay_in_blocks_e() -> None:
-    """The deliberate failing legs run whenever their block runs; a filter must not hide them."""
-    text = (WORKFLOWS / "self-test-blocks-e.yml").read_text(encoding="utf-8")
-    assert "g-rust-fail" in text and "g-timeout" in text
+def test_failing_legs_run_on_dispatch_only() -> None:
+    """g-rust-fail and g-timeout fail on purpose, so they run on workflow_dispatch only: skipped on a PR,
+    the merge queue and any schedule. A filter on the workflow does not change that."""
+    jobs = _load("self-test-blocks-e")["jobs"]
+    for job in ("g-rust-fail", "g-timeout"):
+        assert jobs[job]["if"] == "${{ github.event_name == 'workflow_dispatch' }}"
+    for gate in ("gate-rust-fail", "gate-timeout"):
+        assert gate in jobs
+
+
+@pytest.mark.parametrize("block", ["blocks-e", "build", "contracts"])
+def test_setup_ci_users_list_the_root_lockfiles(block: str) -> None:
+    """These blocks run setup-ci on the repository root, which detects and hashes uv.lock."""
+    assert "actions/setup-ci/action.yml" in block_files(block)
+    assert {"pyproject.toml", "uv.lock"} <= set(_paths(block))
+
+
+def test_the_walk_sees_runner_scripts_and_ignores_prose() -> None:
+    # The runner is a `run` step: removing it from a filter must be caught.
+    assert "scripts/selftest_build.py" in block_files("build")
+    assert "scripts/selftest_plan.py" in block_files("blocks-e")
+    assert "scripts/preset_selftest.py" in block_files("presets")
+    # contracts_plan.py is named only in a comment of plan.py and a docstring; no block reaches it through plan.
+    assert "scripts/ciwf/contracts_plan.py" not in block_files("blocks-e")
+    assert "scripts/ciwf/plan.py" not in block_files("contracts")
+    assert "justfile" in block_files("contracts")
 
 
 def test_pr_touching_one_block_runs_that_block_only() -> None:
@@ -202,6 +277,15 @@ def test_pr_touching_one_block_runs_that_block_only() -> None:
         ("fixtures/contracts/cases/x.yml", {"contracts"}),
         ("presets/ruff/ruff.toml", {"presets"}),
         ("fixtures/e2e/web/package.json", {"blocks-e"}),
+        ("scripts/ciwf/plan.py", {"blocks-e"}),
+        ("scripts/ciwf/contracts_plan.py", {"contracts"}),
+        ("justfile", {"contracts"}),
+        ("presets/schemas/openrpc-meta-schema.json", {"contracts", "presets"}),
+        ("presets/schemas/json-schema-tools-meta-schema.json", {"contracts", "presets"}),
+        ("tests/test_hooks.py", {"presets"}),
+        ("hooks/ciwf_hooks/cli.py", {"presets"}),
+        ("uv.lock", {"blocks-e", "build", "contracts", "presets"}),
+        ("scripts/selftest_build.py", {"build"}),
         ("scripts/ciwf/gha.py", {"blocks-e", "build", "contracts", "homebrew", "publish", "sign"}),
         ("scripts/ciwf/families.py", {"homebrew", "publish", "sign"}),
         ("actions/setup-ci/action.yml", {"blocks-e", "build", "contracts"}),
