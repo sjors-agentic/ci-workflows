@@ -70,7 +70,7 @@ describes.
 | `dist-tag` | string | `auto` | auto: latest for a stable tag, the component's npm channel (next) for a candidate. A candidate never publishes to latest. |
 | `access` | string | `public` | public or restricted. |
 | `provenance` | string | `false` | true passes --provenance. Pass the npm_provenance capability (design §17.4); false from a private repository, which gets none. |
-| `tag` | string | required | The release tag, such as ${{ github.ref_name }}. |
+| `tag` | string | required | The release tag, such as `github.ref_name` on a tag push. |
 | `component` | string | `""` | Component of the families file. Empty reads it from the tag. |
 | `families-file` | string | `.github/release-families.yml` | The tag-family table. |
 | `environment` | string | `auto` | auto: the job must run in environment npm, checked through its OIDC token. none: the repository has no environments (design §17.4). |

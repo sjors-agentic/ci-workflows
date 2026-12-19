@@ -17,7 +17,7 @@ inputs:
     description: "auto: the workspace crates under the component's path, without publish = false. Or crate names, one per line; each must be such a crate."
     default: auto
   tag:
-    description: The release tag, such as ${{ github.ref_name }}.
+    description: The release tag, such as `github.ref_name` on a tag push.
     required: true
   component:
     description: Component of the families file. Empty reads it from the tag.

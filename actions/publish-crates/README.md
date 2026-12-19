@@ -62,7 +62,7 @@ Register the trust entry for each crate as design §8.5 describes.
 | Input | Type | Default | Description |
 |---|---|---|---|
 | `packages` | string | `auto` | auto: the workspace crates under the component's path, without publish = false. Or crate names, one per line; each must be such a crate. |
-| `tag` | string | required | The release tag, such as ${{ github.ref_name }}. |
+| `tag` | string | required | The release tag, such as `github.ref_name` on a tag push. |
 | `component` | string | `""` | Component of the families file. Empty reads it from the tag. |
 | `families-file` | string | `.github/release-families.yml` | The tag-family table. |
 | `working-directory` | string | `.` | Directory of the cargo workspace, relative to the repository root. |

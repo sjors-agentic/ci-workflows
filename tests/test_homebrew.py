@@ -400,10 +400,13 @@ def test_dry_run_prints_the_file_and_calls_nothing(tmp_path, monkeypatch, capsys
         "CIWF_AUTO_MERGE": "true",
     }.items():
         monkeypatch.setenv(k, v)
+    outputs = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(outputs))
     monkeypatch.setattr(homebrew, "Api", lambda *a, **k: pytest.fail("dry-run must not build an API client"))
     assert homebrew.cmd_open_pr() == 0
     out = capsys.readouterr().out
-    assert "cask body" in out and "branch ciwf/app-1.2.3" in out and f"on {TAP}" in out and "pr-url=" in out
+    assert "cask body" in out and "branch ciwf/app-1.2.3" in out and f"on {TAP}" in out
+    assert "pr-url=" in outputs.read_text(encoding="utf-8")
 
 
 def test_open_pr_command_needs_a_token_and_a_tap(tmp_path, monkeypatch):

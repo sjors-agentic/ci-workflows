@@ -25,7 +25,7 @@ inputs:
     description: "true passes --provenance. Pass the npm_provenance capability (design §17.4); false from a private repository, which gets none."
     default: "false"
   tag:
-    description: The release tag, such as ${{ github.ref_name }}.
+    description: The release tag, such as `github.ref_name` on a tag push.
     required: true
   component:
     description: Component of the families file. Empty reads it from the tag.

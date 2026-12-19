@@ -321,6 +321,8 @@ jobs:
         if: ${{ steps.select.outputs.count != '0' }}
         env:
           TAP_DIR: ${{ steps.select.outputs.tap-dir }}
+          KIND: ${{ inputs.kind }}
+          NAMES: ${{ steps.select.outputs.names }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/ciwf-tap"
@@ -331,6 +333,11 @@ jobs:
           git -C "$work" add -A
           git -C "$work" -c user.name=ciwf -c user.email=ciwf@example.invalid -c commit.gpgsign=false commit -q -m "ciwf tap test"
           brew tap ciwf-test/tap "$work"
+          # Homebrew refuses to load from an untrusted tap (docs.brew.sh/Tap-Trust). Trust only the
+          # files under test: they are the caller's own tap, checked out at the PR head.
+          jq -r '.[]' <<<"$NAMES" | while IFS= read -r name; do
+            brew trust "--$KIND" "ciwf-test/tap/$name"
+          done
 
       - name: brew style
         if: ${{ steps.select.outputs.count != '0' }}

@@ -68,7 +68,7 @@ Register the trusted publisher for `release.yml` and the environment as design ย
 | `skip-existing` | string | `false` | true skips a file PyPI already has, so a re-run after a partial upload succeeds. |
 | `verify-metadata` | string | `true` | true requires dist-dir to hold exactly the .whl and .tar.gz files of the asset list, with matching metadata. |
 | `component` | string | `""` | Component of the families file. Empty reads it from the tag. |
-| `tag` | string | required | The release tag, such as ${{ github.ref_name }}. |
+| `tag` | string | required | The release tag, such as `github.ref_name` on a tag push. |
 | `families-file` | string | `.github/release-families.yml` | The tag-family table. |
 | `assets-file` | string | `""` | Asset list with {version}, {pep440} and {tag} placeholders. Empty uses the component's `assets`, default .github/release-assets/<component>.txt. |
 | `environment` | string | `auto` | auto: the job must run in the environment the tag needs (pypi, or pypi-rc for a candidate), checked through its OIDC token. none: the repository has no environments (design ยง17.4). |
