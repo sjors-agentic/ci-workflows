@@ -97,9 +97,11 @@ repository's default grant, which can include write scopes. Set the two read sco
 call. This workflow leaves the optional `token` input of the pinned `meabed/select-runner` step
 unset. Version 3.0.0 declares no default for it, so the step gets no `GITHUB_TOKEN`.
 
-A workflow that calls the selector and is itself called with `workflow_call` passes the grant on.
-Its own caller must grant `pull-requests: read` to the job that calls it. Otherwise the selector
-calls ask for more than the chain allows, and the whole run fails to start.
+A workflow that calls the selector can itself be called with `workflow_call`. When its selector
+calls request `pull-requests: read`, its own caller must grant that scope to the job that calls
+it. Otherwise the run fails to start, because a called workflow cannot ask for more than its
+caller grants. A chain that passes `permissions: {}` all the way down still starts, and its merge
+groups take the fallback.
 
 ## Trust
 
@@ -157,18 +159,20 @@ The selector job itself runs on `ubuntu-latest`. When the hosted queue is full, 
 it too, and so does every job that needs it. A caller can then skip the selector job as well, and
 name the pool labels in each consumer:
 
-1. The calling job gets `if: vars.POOL_FORCE != 'true' || github.event_name == 'merge_group'`.
-   A merge group still runs the selector, because only the selector checks the queue's trust.
-2. Each consumer names the pool labels of its class when the switch is on, outside a merge group.
-   Otherwise it reads the selector output. Use `pool-x86-large` for a heavy job and `pool-x86` for
+1. The calling job gets this condition:
+   `if: vars.POOL_FORCE != 'true' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'`.
+   A merge group still runs the selector, because only the selector checks the queue's trust. A
+   dispatch still runs it too: only the selector compares the ref with the default branch
+   exactly, and Actions expressions compare strings without case.
+2. Each consumer names the pool labels of its class when the switch is on, outside a merge group
+   and a dispatch. Otherwise it reads the selector output. Use `pool-x86-large` for a heavy job and `pool-x86` for
    a light one:
 
    ```yaml
    runs-on: >-
      ${{ vars.POOL_FORCE == 'true' && github.event_name != 'merge_group'
+     && github.event_name != 'workflow_dispatch'
      && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
-     && (github.event_name != 'workflow_dispatch'
-     || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
      && github.actor != 'dependabot[bot]'
      && github.event_name != 'pull_request_target'
      && (!startsWith(github.event_name, 'pull_request')

@@ -61,9 +61,10 @@ A selector job runs only under four conditions. Its class has jobs this run. The
 the cap of [presets/pool/capacity.yml](../presets/pool/capacity.yml) (table T7: 6 heavy and 6
 light runners registered per org). The run is trusted and not on a merge queue branch. Otherwise
 the job is skipped, needs no runner, and its class gets the fallback. A class above its cap gets
-the notice `pool-cap: <class> needs <n>, <cap> registered per org`. A merge group, and any other
-run on a `gh-readonly-queue/*` branch, gets the notice
-`merge-queue: <class> runs hosted; plan checks no queue trust`. A queue commit can hold a fork
+the notice `pool-cap: <class> needs <n>, <cap> registered per org`. A trusted merge group, and
+any other trusted run on a `gh-readonly-queue/*` branch, gets the notice
+`merge-queue: <class> runs hosted; plan checks no queue trust`. An untrusted run routes hosted
+before that check, with no notice. A queue commit can hold a fork
 PR, and plan does not read the queue. To route merge groups to the pool, call
 [select-runner.yml](select-runner.md), which checks the queue. Untrusted runs are these:
 
@@ -225,7 +226,7 @@ both selectors run, fail, and fall back. A consumer job then runs on the decoded
 | `route-reason` | Why each class was routed as it was. |
 | `n-light` | Light pool jobs this run. |
 | `n-heavy` | Heavy pool jobs this run. |
-| `trusted` | false for forks, Dependabot and pull_request_target; such runs never reach the pool. |
+| `trusted` | false for forks, Dependabot, pull_request_target and a workflow_dispatch off the default branch; such runs never reach the pool. |
 | `profile` | public or private-free. |
 | `capabilities` | JSON object of the capabilities in design §17.4. |
 | `blacksmith` | true when the Blacksmith rule holds (§17.1). |

@@ -87,6 +87,15 @@ CASES = [
     Case("force-mixed-case", "push", {"mode": "force", "pool-json": HEAVY}, force="True"),
     Case("force-padded", "push", {"mode": "select"}, force=" true"),
     Case("force-dispatch-main", "workflow_dispatch", {"mode": "force", "pool-json": HEAVY}, force="true"),
+    # Git allows trailing Unicode whitespace in a branch name; it must not read as the default branch.
+    Case(
+        "force-dispatch-padded-ref",
+        "workflow_dispatch",
+        {"mode": "fallback"},
+        force="true",
+        ref="refs/heads/main\u00a0",
+        reason="other than the default branch",
+    ),
     Case(
         "force-dispatch-branch",
         "workflow_dispatch",

@@ -183,8 +183,10 @@ def main() -> int:
         actor=gha.env("CIWF_ACTOR"),
         head_repo=gha.env("CIWF_HEAD_REPO"),
         repository=repository,
-        ref=gha.env("CIWF_REF"),
-        default_branch=gha.env("CIWF_DEFAULT_BRANCH"),
+        # Unstripped: git allows trailing Unicode whitespace in a branch name, so a trimmed ref could
+        # match the default branch it is not.
+        ref=os.environ.get("CIWF_REF", ""),
+        default_branch=os.environ.get("CIWF_DEFAULT_BRANCH", ""),
     )
     group = None
     if event == "merge_group" and not untrusted_why:

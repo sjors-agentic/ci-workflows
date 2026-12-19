@@ -646,7 +646,9 @@ def read_event() -> Event:
         run_number=run_number,
         actor=gha.env("GITHUB_ACTOR"),
         sha=gha.env("GITHUB_SHA"),
-        ref=gha.env("GITHUB_REF") or str(payload.get("ref") or ""),
+        # Unstripped: git allows trailing Unicode whitespace in a branch name, so a trimmed ref could
+        # match the default branch it is not.
+        ref=os.environ.get("GITHUB_REF") or str(payload.get("ref") or ""),
     )
 
 
