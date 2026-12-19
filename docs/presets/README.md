@@ -51,7 +51,7 @@ The remote prek hooks that check these files are in [hooks.md](hooks.md).
 | Mode | Check |
 | --- | --- |
 | `synced` | `sha256` of the file must match. |
-| `rendered` | `sha256` must match. A workflow can record `shape` instead. `shape` is the sha256 of the parsed YAML without the `jobs.<id>.with` and `jobs.<id>.steps[*].with` inputs. A changed input passes. A change to job logic fails, and scalars keep their spelling (`on` and `yes` differ). |
+| `rendered` | `sha256` must match. A workflow can record `shape` instead. `shape` is the sha256 of the parsed YAML without the `jobs.<id>.with` and `jobs.<id>.steps[*].with` inputs. A changed input passes. A change to job logic fails. A plain scalar counts by its exact text, so `on` and `yes` differ, and `false` and `"false"` differ. |
 | `verified` | The file must hold every key of `preset` with the preset's value, and every item of a preset list. Extra keys and items pass. TOML, JSON, YAML and `.editorconfig` presets can be verified. |
 | `local` | The repository owns the file. Nothing is checked. |
 

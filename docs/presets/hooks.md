@@ -36,7 +36,7 @@ Install the commit-msg hooks as well as the pre-commit ones:
 prek install --hook-type pre-commit --hook-type commit-msg
 ```
 
-Keep `rev` equal to the manifest's `ciwf` version. Renovate's pre-commit manager bumps it.
+Keep `rev` equal to the manifest's `ciwf` version. Renovate's `pre-commit` manager bumps it when the repository's Renovate config enables that manager, as the repo-template config does.
 
 A repository without `.config/ciwf/MANIFEST.json` has no managed files:
 
