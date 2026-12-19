@@ -1,0 +1,6 @@
+---
+name: first
+enabled: true
+---
+name: second
+enabled: "no"

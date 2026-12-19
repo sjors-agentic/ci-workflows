@@ -1,0 +1,20 @@
+{
+  "$comment": "Globs (relative to validate-config's root) -> vendored schemas. scripts/vendor_schemas.py pins each schema. resolve: schemas a $ref needs. exclude: globs the entry skips. tool validate-pyproject: the PyPA validator with its own bundled schemas (no schema). format toml-json: parsed with tomllib, then validated by Sourcemeta (taplo would fetch the referenced schemas over the network).",
+  "entries": [
+    {"files": [".github/workflows/*.{yml,yaml}"], "schema": "github-workflow.json"},
+    {"files": ["**/action.{yml,yaml}"], "schema": "github-action.json"},
+    {"files": [".github/ISSUE_TEMPLATE/*.{yml,yaml}"], "exclude": [".github/ISSUE_TEMPLATE/config.{yml,yaml}"], "schema": "github-issue-forms.json"},
+    {"files": [".github/ISSUE_TEMPLATE/config.{yml,yaml}"], "schema": "github-issue-config.json"},
+    {"files": [".github/dependabot.{yml,yaml}"], "schema": "dependabot-2.0.json"},
+    {"files": ["**/compose.{yml,yaml}", "**/compose.*.{yml,yaml}", "**/docker-compose.{yml,yaml}", "**/docker-compose.*.{yml,yaml}"], "schema": "compose-spec.json"},
+    {"files": [".pre-commit-config.{yml,yaml}"], "schema": "pre-commit-config.json", "resolve": ["pre-commit-hooks.json"]},
+    {"files": ["**/.pre-commit-hooks.{yml,yaml}"], "schema": "pre-commit-hooks.json"},
+    {"files": ["**/Cargo.toml"], "schema": "cargo.json", "format": "toml-json", "resolve": ["cargo-lints-cargo.json", "cargo-lints-clippy.json", "cargo-lints-rust.json", "cargo-lints-rustdoc.json", "quikrun.json"]},
+    {"files": ["**/pyproject.toml"], "format": "tool", "tool": "validate-pyproject"},
+    {"files": ["release-please-config.json"], "schema": "release-please-config.json", "format": "json"},
+    {"files": [".yamllint.{yml,yaml}"], "schema": "yamllint.json"},
+    {"files": ["mise.toml", ".mise.toml", "mise.*.toml", ".mise.*.toml", ".config/mise.toml", ".config/mise/config.toml", "**/.mise/config.toml"], "schema": "mise.json", "format": "toml"},
+    {"files": ["taplo.toml", ".taplo.toml"], "schema": "taplo.json", "format": "toml"},
+    {"files": ["gitleaks.toml", ".gitleaks.toml"], "schema": "gitleaks.json", "format": "toml"}
+  ]
+}

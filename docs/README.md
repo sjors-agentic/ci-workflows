@@ -44,6 +44,10 @@ major. Only the latest major gets fixes. The previous major gets security fixes 
 `self-test.yml` calls every workflow against `fixtures/` and checks the outputs with
 `scripts/selftest_assert.py`. Its Scorecard case runs only on the weekly schedule and on a
 manual dispatch. Its cache cases call lint and supply-chain twice on `fixtures/cache`
-([caching.md](caching.md#self-test)). This repository's CodeQL and Scorecard scans run every night in `nightly.yml`.
+([caching.md](caching.md#self-test)). The `setup-ci` matrix runs actions/setup-ci once per
+language set in `fixtures/setup/`, and once for each Cargo target-directory case it must refuse.
+The `tc-*` cases call lint with `parts: '["typecheck"]'` on a passing and a failing fixture per
+checker. The `cfg-*` and `config-direct` cases run actions/validate-config on `fixtures/config/`,
+through lint and as a direct composite call. This repository's CodeQL and Scorecard scans run every night in `nightly.yml`.
 release-please runs as the release App. Its release PR therefore triggers
 self-test like any other PR.

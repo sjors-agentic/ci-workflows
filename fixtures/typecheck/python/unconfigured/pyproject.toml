@@ -1,0 +1,9 @@
+[project]
+name = "ciwf-typecheck-unconfigured"
+version = "0.0.0"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.uv]
+package = false
+

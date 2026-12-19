@@ -1,0 +1,13 @@
+---
+# Schema-valid, but CARGO_TARGET_DIR points outside the workspace.
+name: target
+on: push
+permissions: {}
+env:
+  CARGO_TARGET_DIR: /tmp/shared-target
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: cargo build

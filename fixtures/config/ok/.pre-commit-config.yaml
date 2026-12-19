@@ -1,0 +1,9 @@
+---
+repos:
+  - repo: local
+    hooks:
+      - id: example
+        name: example
+        entry: "true"
+        language: system
+        types: [yaml]

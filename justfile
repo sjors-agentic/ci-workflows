@@ -20,6 +20,7 @@ generated:
     python3 scripts/embed.py --check
     python3 scripts/gen_paths.py --check
     uv run --frozen scripts/gen_docs.py --check
+    python3 scripts/vendor_schemas.py --check
 
 # actionlint, zizmor, ruff and pyright.
 lint:
