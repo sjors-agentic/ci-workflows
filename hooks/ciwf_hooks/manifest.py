@@ -108,7 +108,9 @@ def _node(node: yaml.Node):
         return {str(k.value) if isinstance(k, yaml.ScalarNode) else json.dumps(_node(k)): _node(v) for k, v in node.value}
     if isinstance(node, yaml.SequenceNode):
         return [_node(v) for v in node.value]
-    return ["plain" if node.style is None else "str", node.value]
+    if isinstance(node, yaml.ScalarNode):
+        return ["plain" if node.style is None else "str", node.value]
+    raise ManifestError(f"unexpected YAML node {node.tag}")
 
 
 def _strip_with(doc):
