@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/version-stamp: writes a release version into the checkout, with no commit (README.md
+# beside this file, design §6.4). It runs inside every job that builds, because a stamp in one job
+# never reaches another. The writers are in scripts/ciwf/stamp.py: minimal in-place text edits.
+name: version-stamp
+description: Write a release version into Cargo, Python, npm and Tauri files in the checkout, without a commit.
+
+inputs:
+  version:
+    description: Strict semver, X.Y.Z or X.Y.Z-rc.N (for example 1.2.3 or 1.2.3-rc.4).
+    required: true
+  files:
+    description: "auto: Cargo.toml and the local Cargo.lock entries, pyproject.toml, package.json and tauri.conf.json. none: only `extra` (or the stamp-command)."
+    default: auto
+  extra:
+    description: Newline list of <file>:<jsonpath> entries in release-please extra-files syntax, for .json, .toml and .yaml files.
+    default: ""
+  pep440:
+    description: "auto: pyproject.toml gets the PEP 440 form (1.2.3rc4). off: it gets the version as given."
+    default: auto
+  stamp-command:
+    description: A shell command that replaces the built-in writers. It runs in working-directory with CIWF_VERSION and CIWF_PEP440 set.
+    default: ""
+  working-directory:
+    description: Directory that holds the files, relative to the repository root.
+    default: .
+
+outputs:
+  version:
+    description: The version that was stamped.
+    value: ${{ steps.stamp.outputs.version }}
+  pep440:
+    description: The PEP 440 form of the version (1.2.3-rc.4 becomes 1.2.3rc4).
+    value: ${{ steps.stamp.outputs.pep440 }}
+  npm-dist-tag:
+    description: next for a prerelease, latest otherwise.
+    value: ${{ steps.stamp.outputs.npm-dist-tag }}
+  files:
+    description: JSON list of the files that changed, relative to working-directory.
+    value: ${{ steps.stamp.outputs.files }}
+
+runs:
+  using: composite
+  steps:
+    - name: version-stamp / stamp
+      id: stamp
+      shell: bash
+      env:
+        CIWF_ACTION: ${{ github.action_path }}
+        CIWF_VERSION: ${{ inputs.version }}
+        CIWF_FILES: ${{ inputs.files }}
+        CIWF_EXTRA: ${{ inputs.extra }}
+        CIWF_PEP440_MODE: ${{ inputs.pep440 }}
+        CIWF_STAMP_COMMAND: ${{ inputs.stamp-command }}
+        CIWF_WORKDIR: ${{ inputs.working-directory }}
+      run: |
+        set -euo pipefail
+        # ciwf needs Python 3.11+: the runner's, else uv's.
+        py=""
+        for c in python3 python; do
+          if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+        done
+        if [ -z "$py" ] && command -v uv >/dev/null; then py=$(uv python find '>=3.11' 2>/dev/null || true); fi
+        if [ -z "$py" ]; then echo "::error::version-stamp needs Python 3.11+ or uv on the runner; run setup-ci first"; exit 1; fi
+        # pwd -W gives a Windows path in Git Bash, which Windows Python needs in PYTHONPATH.
+        lib=$(cd "$CIWF_ACTION/../../scripts" && { pwd -W 2>/dev/null || pwd; })
+        PYTHONPATH="$lib" "$py" -P -m ciwf.stamp stamp
