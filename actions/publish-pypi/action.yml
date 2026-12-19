@@ -38,11 +38,14 @@ inputs:
   assets-file:
     description: Asset list with {version}, {pep440} and {tag} placeholders. Empty uses the component's `assets`, default .github/release-assets/<component>.txt.
     default: ""
+  python-packages:
+    description: "One name per line, for a package whose sdist <name>-{pep440}.tar.gz is in the asset list without a wheel."
+    default: ""
   environment:
-    description: "auto: the job must run in the environment the tag needs (pypi, or pypi-rc for a candidate), checked through its OIDC token. none: the repository has no environments (design §17.4)."
+    description: "Auto checks the job's OIDC token for pypi, or pypi-rc for a candidate. None is for a repository without environments (design §17.4)."
     default: auto
   dry-run:
-    description: "true runs every check and skips the upload and the environment claim check."
+    description: "Exactly true or false. true runs every check and skips the upload and the environment claim check."
     default: "false"
 
 outputs:
@@ -85,11 +88,12 @@ runs:
         CIWF_ASSETS_FILE: ${{ inputs.assets-file }}
         CIWF_REPOSITORY: ${{ inputs.repository }}
         CIWF_VERIFY: ${{ inputs.verify-metadata }}
+        CIWF_PYTHON_PACKAGES: ${{ inputs.python-packages }}
         CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
       run: bash "$CIWF_RUN" registry pypi-verify
 
     - name: publish-pypi / upload
-      if: ${{ inputs.dry-run != 'true' }}
+      if: ${{ steps.channel.outputs.dry-run == 'false' }}
       uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
       with:
         packages-dir: ${{ inputs.dist-dir }}

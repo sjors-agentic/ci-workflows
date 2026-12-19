@@ -6,25 +6,27 @@ as the publisher. The PyPA action writes PEP 740 attestations for every file.
 
 ```yaml
 publish-pypi:
-  needs: [attest]
+  needs: [classify, attest]  # every job whose outputs a step reads is listed here
+  if: ${{ needs.classify.outputs.pypi-environment != 'none' }}  # a candidate of a component without an RC channel skips
   runs-on: ubuntu-latest  # fixed here, never from plan: the PyPA action needs hosted Linux
   environment: ${{ needs.classify.outputs.pypi-environment }}  # pypi, or pypi-rc for a candidate
   permissions:
     contents: read
     id-token: write
   steps:
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with: {pattern: "final-*", path: dist, merge-multiple: true}
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with: {persist-credentials: false, sparse-checkout: .github}
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with: {name: final-mypkg-any, path: dist}  # only the Python distributions; mypkg is the Python component
     - uses: srobroek/ci-workflows/actions/publish-pypi@<sha> # vX.Y.Z
       with:
         tag: ${{ github.ref_name }}
 ```
 
-`dist-dir` holds only the wheels and sdist. The `.gitignore` that `uv build` writes does not
-count. Keep the SBOMs and `SHA256SUMS` out of it. For example, download the Python component's
-`final-*` artifacts into their own directory.
+Check out first: a checkout can empty the workspace, and with it `dist`. `dist-dir` holds only the
+wheels and sdists. The `.gitignore` that `uv build` writes does not count. Keep the SBOMs,
+`SHA256SUMS` and other release assets out of it. The example downloads the Python component's
+`final-<component>-any` artifact, which holds only those files.
 
 ## Steps
 
@@ -32,17 +34,26 @@ count. Keep the SBOMs and `SHA256SUMS` out of it. For example, download the Pyth
 2. `channel` reads the tag's family from the families file.
    - A stable or component tag uses environment `pypi`.
    - A candidate uses `pypi-rc`, and fails when the component's `channels.pypi` is `none`.
-   - Unless `dry-run` is true or `environment` is `none`, the step fetches an OIDC token. It
-     fails when the job's `environment` claim differs from the environment the tag needs. So a
-     candidate never runs in `pypi`.
-3. `verify-metadata` reads the expected `.whl` and `.tar.gz` names from
-   `.github/release-assets/<component>.txt`. The placeholders are `{version}`, `{pep440}` and
-   `{tag}`. It requires `dist-dir` to hold exactly those files, and then checks each one.
+   - `dry-run` must be exactly `true` or `false`. The step outputs the parsed value, and the
+     upload runs only when that output is `false`.
+   - On a real run the step needs the job's OIDC request credentials (`id-token: write`) and
+     fetches a token. With `environment: auto` the token's `environment` claim must equal the
+     environment the tag needs, so a candidate never runs in `pypi`. With `environment: none` the
+     token must carry no `environment` claim, so a job placed in an environment fails.
+3. `verify-metadata` reads `.github/release-assets/<component>.txt`. The placeholders are
+   `{version}`, `{pep440}` and `{tag}`. It picks the Python distributions out of the list:
+   - Every `.whl`.
+   - Every `<name>-<pep440>.tar.gz` whose name has a wheel in the list, or appears in
+     `python-packages` (for a package with an sdist only).
+
+   The list can name more than one package. The step ignores other assets, such as a Rust
+   archive or `SHA256SUMS`. They need not be in `dist-dir`. `dist-dir` must hold exactly the
+   Python distributions. The step checks each one.
    - A wheel's `METADATA` must carry the expected `Name` (PEP 503 normalized) and the tag's
      PEP 440 `Version`.
    - The tags in a wheel's `WHEEL` file must match its file name.
    - The sdist's `PKG-INFO` gets the same name and version check.
-4. `pypa/gh-action-pypi-publish` v1.14.3 uploads the files, unless `dry-run` is true.
+4. `pypa/gh-action-pypi-publish` v1.14.3 uploads the files when `dry-run` is `false`.
 
 Register the trusted publisher for `release.yml` and the environment as design ยง8.5 describes.
 
@@ -52,7 +63,8 @@ Register the trusted publisher for `release.yml` and the environment as design ย
 
 - the upload
 - the PyPI trusted-publisher entries (owner-managed)
-- the OIDC environment claim check, which needs a job in a real environment
+- the OIDC environment claim check, which needs a job in a real environment (the unit tests cover
+  the claim logic)
 
 ## Interface
 
@@ -71,8 +83,9 @@ Register the trusted publisher for `release.yml` and the environment as design ย
 | `tag` | string | required | The release tag, such as `github.ref_name` on a tag push. |
 | `families-file` | string | `.github/release-families.yml` | The tag-family table. |
 | `assets-file` | string | `""` | Asset list with {version}, {pep440} and {tag} placeholders. Empty uses the component's `assets`, default .github/release-assets/<component>.txt. |
-| `environment` | string | `auto` | auto: the job must run in the environment the tag needs (pypi, or pypi-rc for a candidate), checked through its OIDC token. none: the repository has no environments (design ยง17.4). |
-| `dry-run` | string | `false` | true runs every check and skips the upload and the environment claim check. |
+| `python-packages` | string | `""` | One name per line, for a package whose sdist <name>-{pep440}.tar.gz is in the asset list without a wheel. |
+| `environment` | string | `auto` | Auto checks the job's OIDC token for pypi, or pypi-rc for a candidate. None is for a repository without environments (design ยง17.4). |
+| `dry-run` | string | `false` | Exactly true or false. true runs every check and skips the upload and the environment claim check. |
 
 #### Outputs
 

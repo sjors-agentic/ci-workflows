@@ -9,7 +9,8 @@ later, and npm 11.5.1 and later.
 
 ```yaml
 publish-npm:
-  needs: [attest]
+  needs: [plan, classify, attest]  # every job whose outputs a step reads is listed here
+  if: ${{ needs.classify.outputs.npm-dist-tag != 'none' }}  # a candidate of a component without an RC channel skips
   runs-on: ubuntu-latest  # fixed here, never from plan: trusted publishing needs a hosted runner
   environment: npm
   permissions:
@@ -33,11 +34,15 @@ publish-npm:
 
 1. `guard` fails unless the runner is GitHub-hosted Linux.
 2. `channel` resolves the dist-tag: `latest` for a stable tag, and the component's `channels.npm`
-   for a candidate. It fails when that channel is `none`, and when `dist-tag` is `latest` on a
-   candidate. Unless `dry-run` is true or `environment` is `none`, it fails when the job's OIDC
-   `environment` claim is not `npm`.
+   for a candidate. It fails when that channel is `none`. `dist-tag` is `auto` or that channel
+   itself; any other value fails before npm runs.
+   - `dry-run` must be exactly `true` or `false`.
+   - On a real run the job needs `id-token: write`. With `environment: auto` the job's OIDC
+     `environment` claim must be `npm`. With `environment: none` the claim must be absent.
 3. `npm-check` requires npm 11.5.1 and later, and Node 22.14.0 and later.
-4. `npm publish <package> --access <access> --tag <dist-tag>` runs for each package.
+4. `npm publish <path> --access <access> --tag <dist-tag>` runs for each package.
+   - `<path>` is the absolute path of the checked directory or tarball. So npm never reads
+     `packages/web` as a git spec, or `pkgdir` as a registry name.
    - The package version must equal the tag's version, which `version-stamp` writes in an earlier
      step.
    - A version already on the registry gets a notice and no publish, so a re-run is safe.
@@ -67,14 +72,14 @@ describes.
 | Input | Type | Default | Description |
 |---|---|---|---|
 | `packages` | string | required | Package directories (with a package.json) or .tgz files, one per line. Each package version must equal the tag's version. |
-| `dist-tag` | string | `auto` | auto: latest for a stable tag, the component's npm channel (next) for a candidate. A candidate never publishes to latest. |
+| `dist-tag` | string | `auto` | auto, or the tag's channel itself: latest for a stable tag, the component's npm channel (next) for a candidate. Any other value fails. |
 | `access` | string | `public` | public or restricted. |
 | `provenance` | string | `false` | true passes --provenance. Pass the npm_provenance capability (design §17.4); false from a private repository, which gets none. |
 | `tag` | string | required | The release tag, such as `github.ref_name` on a tag push. |
 | `component` | string | `""` | Component of the families file. Empty reads it from the tag. |
 | `families-file` | string | `.github/release-families.yml` | The tag-family table. |
-| `environment` | string | `auto` | auto: the job must run in environment npm, checked through its OIDC token. none: the repository has no environments (design §17.4). |
-| `dry-run` | string | `false` | true adds npm's --dry-run and skips the environment claim check. |
+| `environment` | string | `auto` | Auto checks the job's OIDC token for environment npm. None is for a repository without environments (design §17.4). |
+| `dry-run` | string | `false` | Exactly true or false. true adds npm's --dry-run and skips the environment claim check. |
 
 #### Outputs
 

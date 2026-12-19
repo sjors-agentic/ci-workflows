@@ -52,7 +52,7 @@ inputs:
     description: "true enables auto-merge (squash) on the PR. A tap that does not allow it gets a warning."
     default: "false"
   dry-run:
-    description: "true renders the file and prints it with the branch and PR a real run would open. It mints no token and calls no API."
+    description: "true or false. true renders the file and prints the PR a real run would open. It mints no token and calls no API."
     default: "false"
 
 outputs:
@@ -88,12 +88,13 @@ runs:
         CIWF_FAMILIES_FILE: ${{ inputs.families-file }}
         CIWF_DRY_RUN: ${{ inputs.dry-run }}
         CIWF_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        CIWF_RUNNER_OS: ${{ runner.os }}
         CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
       run: bash "$CIWF_RUN" homebrew render
 
     - name: publish-homebrew / tap token
       id: token
-      if: ${{ inputs.dry-run != 'true' }}
+      if: ${{ steps.render.outputs.dry-run == 'false' }}
       uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       with:
         client-id: ${{ inputs.app-client-id }}
@@ -114,6 +115,6 @@ runs:
         CIWF_NAME: ${{ inputs.name }}
         CIWF_VERSION: ${{ steps.render.outputs.version }}
         CIWF_AUTO_MERGE: ${{ inputs.auto-merge }}
-        CIWF_DRY_RUN: ${{ inputs.dry-run }}
+        CIWF_DRY_RUN: ${{ steps.render.outputs.dry-run }}
         CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
       run: bash "$CIWF_RUN" homebrew open-pr

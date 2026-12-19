@@ -174,9 +174,19 @@ def test_dist_tag_rules(fams, out, monkeypatch):
     monkeypatch.setenv("CIWF_DIST_TAG", "1.2.3")
     with pytest.raises(CiwfError, match="not a valid npm tag"):
         registry.cmd_channel()
-    monkeypatch.setenv("CIWF_DIST_TAG", "beta")
+    monkeypatch.setenv("CIWF_DIST_TAG", "beta")  # not the component's channel
+    with pytest.raises(CiwfError, match="conflicts with the channel .* 'next'"):
+        registry.cmd_channel()
+    monkeypatch.setenv("CIWF_DIST_TAG", "next")
     registry.cmd_channel()
-    assert outputs(out)["dist-tag"] == "beta"
+    assert outputs(out)["dist-tag"] == "next"
+    monkeypatch.setenv("CIWF_TAG", STABLE)  # a stable tag goes to latest only
+    monkeypatch.setenv("CIWF_DIST_TAG", "next")
+    with pytest.raises(CiwfError, match="conflicts with the channel .* 'latest'"):
+        registry.cmd_channel()
+    monkeypatch.setenv("CIWF_DIST_TAG", "latest")
+    registry.cmd_channel()
+    assert outputs(out)["dist-tag"] == "latest"
 
 
 def test_environment_claim_is_checked_on_a_real_run(fams, out, monkeypatch):
@@ -198,20 +208,88 @@ def test_environment_claim_is_checked_on_a_real_run(fams, out, monkeypatch):
     assert registry.cmd_channel() == 0
 
 
-def test_environment_claim_skips(fams, out, monkeypatch):
+def real_run(monkeypatch, claims: dict | None):
+    """A real run with OIDC credentials whose token carries `claims`."""
+    monkeypatch.setenv("CIWF_REGISTRY", "pypi")
+    monkeypatch.setenv("CIWF_TAG", RC)
+    monkeypatch.setenv("CIWF_DRY_RUN", "false")
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://example.invalid/token")
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "x")
+    monkeypatch.setattr(registry, "fetch_id_token", lambda a: jwt(claims or {}))
+
+
+def test_environment_claim_is_skipped_on_a_dry_run(fams, out, monkeypatch):
     monkeypatch.setenv("CIWF_REGISTRY", "pypi")
     monkeypatch.setenv("CIWF_TAG", RC)
     monkeypatch.setattr(registry, "fetch_id_token", lambda a: pytest.fail("no token needed"))
     monkeypatch.setenv("CIWF_DRY_RUN", "true")
-    assert registry.cmd_channel() == 0  # dry-run
-    monkeypatch.setenv("CIWF_DRY_RUN", "false")
-    monkeypatch.setenv("CIWF_ENVIRONMENT", "none")
-    assert registry.cmd_channel() == 0  # no environments
-    monkeypatch.setenv("CIWF_ENVIRONMENT", "auto")
-    monkeypatch.delenv("ACTIONS_ID_TOKEN_REQUEST_URL", raising=False)
-    assert registry.cmd_channel() == 0  # no OIDC token available
+    for setting in ("auto", "none"):
+        monkeypatch.setenv("CIWF_ENVIRONMENT", setting)
+        assert registry.cmd_channel() == 0
+    assert outputs(out)["dry-run"] == "true"
     monkeypatch.setenv("CIWF_ENVIRONMENT", "prod")
     with pytest.raises(CiwfError, match="environment must be auto or none"):
+        registry.cmd_channel()
+
+
+def test_a_real_run_needs_the_oidc_request_credentials(fams, out, monkeypatch):
+    real_run(monkeypatch, {})
+    monkeypatch.delenv("ACTIONS_ID_TOKEN_REQUEST_URL")
+    for setting in ("auto", "none"):
+        monkeypatch.setenv("CIWF_ENVIRONMENT", setting)
+        with pytest.raises(CiwfError, match="id-token: write"):
+            registry.cmd_channel()
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://example.invalid/token")
+    monkeypatch.delenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+    with pytest.raises(CiwfError, match="id-token: write"):
+        registry.cmd_channel()
+
+
+def test_environment_none_needs_a_token_without_an_environment_claim(fams, out, monkeypatch):
+    real_run(monkeypatch, {"sub": "repo:o/r"})
+    monkeypatch.setenv("CIWF_ENVIRONMENT", "none")
+    assert registry.cmd_channel() == 0
+    assert outputs(out)["dry-run"] == "false"
+    real_run(monkeypatch, {"environment": "pypi"})  # an RC job misplaced in `pypi`
+    with pytest.raises(CiwfError, match="runs in environment 'pypi'"):
+        registry.cmd_channel()
+
+
+def test_environment_auto_needs_the_claim(fams, out, monkeypatch):
+    real_run(monkeypatch, {})  # no environment claim
+    monkeypatch.setenv("CIWF_ENVIRONMENT", "auto")
+    with pytest.raises(CiwfError, match="runs in 'no environment'"):
+        registry.cmd_channel()
+
+
+@pytest.mark.parametrize(("raw", "want"), [("true", True), ("true ", True), (" false\n", False), ("false", False)])
+def test_dry_run_is_parsed_after_trimming(monkeypatch, raw, want):
+    monkeypatch.setenv("CIWF_DRY_RUN", raw)
+    assert registry.parse_dry_run() is want
+
+
+@pytest.mark.parametrize("raw", ["", "True", "yes", "1", "truee"])
+def test_dry_run_is_strict(monkeypatch, raw):
+    monkeypatch.setenv("CIWF_DRY_RUN", raw)
+    with pytest.raises(CiwfError, match="exactly true or false"):
+        registry.parse_dry_run()
+
+
+def test_dry_run_is_false_when_unset(monkeypatch):
+    monkeypatch.delenv("CIWF_DRY_RUN", raising=False)
+    assert registry.parse_dry_run() is False
+
+
+def test_a_padded_dry_run_value_reaches_the_step_output_canonical(fams, out, monkeypatch):
+    """`true ` is a dry run for the check and for the output the upload step is gated on."""
+    monkeypatch.setenv("CIWF_REGISTRY", "pypi")
+    monkeypatch.setenv("CIWF_TAG", RC)
+    monkeypatch.setenv("CIWF_DRY_RUN", "true ")
+    monkeypatch.setattr(registry, "fetch_id_token", lambda a: pytest.fail("a dry run mints no token"))
+    assert registry.cmd_channel() == 0
+    assert outputs(out)["dry-run"] == "true"
+    monkeypatch.setenv("CIWF_DRY_RUN", "maybe")
+    with pytest.raises(CiwfError, match="exactly true or false"):
         registry.cmd_channel()
 
 
@@ -292,7 +370,7 @@ def test_pypi_verify_rejects_a_misnamed_wheel(dist, capsys):
     (dist / "ciwf_pubfix-1.2.3rc1-py3-none-any.whl").rename(dist / "ciwf_pubfix-1.2.3rc1-py3-none-manylinux_2_17_x86_64.whl")
     with pytest.raises(CiwfError):
         registry.cmd_pypi_verify()
-    assert "expects exactly" in capsys.readouterr().out
+    assert "are exactly" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -336,10 +414,71 @@ def test_pypi_verify_off_skips_the_checks(dist, out, monkeypatch):
     assert json.loads(outputs(out)["urls"]) == ["https://pypi.org/project/ciwf-pubfix/1.2.3rc1/"]
 
 
-def test_pypi_verify_needs_a_wheel_in_the_asset_list(dist, tmp_path):
-    (tmp_path / "assets.txt").write_text("SHA256SUMS\n")
-    with pytest.raises(CiwfError, match="lists no .whl or .tar.gz"):
+def test_pypi_verify_needs_a_distribution_in_the_asset_list(dist, tmp_path):
+    (tmp_path / "assets.txt").write_text("SHA256SUMS\nother-{version}-x86_64-unknown-linux-gnu.tar.gz\n")
+    with pytest.raises(CiwfError, match="lists no Python distribution"):
         registry.cmd_pypi_verify()
+
+
+MIXED = """\
+ciwf_pubfix-{pep440}-py3-none-any.whl
+ciwf_pubfix-{pep440}.tar.gz
+ciwf_pubfix-cli-{version}-x86_64-unknown-linux-gnu.tar.gz
+ciwf_pubfix-cli-{version}-aarch64-apple-darwin.tar.gz
+SHA256SUMS
+"""
+
+
+def test_pypi_verify_ignores_other_assets_of_the_release(dist, tmp_path, out):
+    """A Rust archive in the inventory is not an sdist, and need not be in dist-dir."""
+    (tmp_path / "assets.txt").write_text(MIXED)
+    assert registry.cmd_pypi_verify() == 0
+    assert json.loads(outputs(out)["urls"]) == ["https://pypi.org/project/ciwf-pubfix/1.2.3rc1/"]
+
+
+def test_pypi_verify_refuses_a_rust_archive_in_dist_dir(dist, tmp_path):
+    (tmp_path / "assets.txt").write_text(MIXED)
+    (dist / "ciwf_pubfix-cli-1.2.3-rc.1-x86_64-unknown-linux-gnu.tar.gz").write_bytes(b"")
+    with pytest.raises(CiwfError, match="verify-metadata failed"):
+        registry.cmd_pypi_verify()
+
+
+def test_pypi_verify_takes_several_packages(dist, tmp_path, out, capsys):
+    (tmp_path / "assets.txt").write_text(
+        "ciwf_pubfix-{pep440}-py3-none-any.whl\nciwf_pubfix-{pep440}.tar.gz\n"
+        "second_pkg-{pep440}-py3-none-any.whl\nsecond_pkg-{pep440}.tar.gz\nSHA256SUMS\n"
+    )
+    make_wheel(dist / "second_pkg-1.2.3rc1-py3-none-any.whl", name="second_pkg")
+    make_sdist(dist / "second_pkg-1.2.3rc1.tar.gz", name="second_pkg")
+    assert registry.cmd_pypi_verify() == 0
+    assert json.loads(outputs(out)["urls"]) == [
+        "https://pypi.org/project/ciwf-pubfix/1.2.3rc1/",
+        "https://pypi.org/project/second-pkg/1.2.3rc1/",
+    ]
+    make_sdist(dist / "second_pkg-1.2.3rc1.tar.gz", name="second_pkg", meta_version="9.9.9")  # each package is checked
+    with pytest.raises(CiwfError):
+        registry.cmd_pypi_verify()
+    assert "second_pkg-1.2.3rc1.tar.gz: metadata Version is '9.9.9'" in capsys.readouterr().out
+
+
+def test_pypi_verify_python_packages_names_an_sdist_only_package(dist, tmp_path, out, monkeypatch):
+    (tmp_path / "assets.txt").write_text("sdistonly-{pep440}.tar.gz\nSHA256SUMS\n")
+    for f in dist.iterdir():
+        f.unlink()
+    make_sdist(dist / "sdistonly-1.2.3rc1.tar.gz", name="sdistonly")
+    with pytest.raises(CiwfError, match="lists no Python distribution"):
+        registry.cmd_pypi_verify()
+    monkeypatch.setenv("CIWF_PYTHON_PACKAGES", "SdistOnly")
+    assert registry.cmd_pypi_verify() == 0
+    assert json.loads(outputs(out)["urls"]) == ["https://pypi.org/project/sdistonly/1.2.3rc1/"]
+    monkeypatch.setenv("CIWF_PYTHON_PACKAGES", "sdistonly\nabsent")
+    with pytest.raises(CiwfError, match=r"python-packages names \['absent'\]"):
+        registry.cmd_pypi_verify()
+
+
+def test_declared_distributions_needs_the_pep440_version():
+    listed = ["a-1.2.3rc1-py3-none-any.whl", "a-1.2.3rc1.tar.gz", "a-9.9.9.tar.gz", "a-1.2.3rc1-x86_64.tar.gz"]
+    assert registry.declared_distributions(listed, "1.2.3rc1", []) == ["a-1.2.3rc1-py3-none-any.whl", "a-1.2.3rc1.tar.gz"]
 
 
 def test_pypi_verify_refuses_a_channelless_rc(dist, monkeypatch):
@@ -364,9 +503,9 @@ def test_npm_check(monkeypatch, npm, node, ok):
             registry.cmd_npm_check()
 
 
-def npm_env(monkeypatch, tmp_path, version="1.2.3-rc.1", packages="pkgdir"):
-    d = tmp_path / "pkgdir"
-    d.mkdir(exist_ok=True)
+def npm_env(monkeypatch, tmp_path, version="1.2.3-rc.1", packages="pkgdir", rel="pkgdir"):
+    d = tmp_path / rel
+    d.mkdir(parents=True, exist_ok=True)
     (d / "package.json").write_text(json.dumps({"name": "demo", "version": version}))
     monkeypatch.setenv("CIWF_REGISTRY", "npm")
     monkeypatch.setenv("CIWF_TAG", RC)
@@ -381,7 +520,7 @@ def test_npm_publish_dry_run_on_a_candidate(fams, out, tmp_path, monkeypatch):
     monkeypatch.setattr(registry, "npm_has_version", lambda n, v: False)
     monkeypatch.setenv("CIWF_DRY_RUN", "true")
     assert registry.cmd_npm_publish() == 0
-    assert calls == [["npm", "publish", "pkgdir", "--access", "public", "--tag", "next", "--dry-run"]]
+    assert calls == [["npm", "publish", str(tmp_path / "pkgdir"), "--access", "public", "--tag", "next", "--dry-run"]]
     assert outputs(out)["published"] == "[]"  # a dry run publishes nothing
     assert json.loads(outputs(out)["planned"])[0]["dist-tag"] == "next"
 
@@ -391,7 +530,7 @@ def test_npm_publish_provenance_only_when_asked(fams, out, tmp_path, monkeypatch
     monkeypatch.setattr(registry, "npm_has_version", lambda n, v: False)
     monkeypatch.setenv("CIWF_PROVENANCE", "true")
     registry.cmd_npm_publish()
-    assert calls[0] == ["npm", "publish", "pkgdir", "--access", "public", "--tag", "next", "--provenance"]
+    assert calls[0] == ["npm", "publish", str(tmp_path / "pkgdir"), "--access", "public", "--tag", "next", "--provenance"]
     assert json.loads(outputs(out)["published"]) == json.loads(outputs(out)["planned"])
     assert len(json.loads(outputs(out)["published"])) == 1
 
@@ -419,7 +558,20 @@ def test_npm_publish_reads_a_tarball(fams, out, tmp_path, monkeypatch):
         t.add(src, arcname="package/package.json")
     monkeypatch.setattr(registry, "npm_has_version", lambda n, v: False)
     registry.cmd_npm_publish()
-    assert calls[0][2] == "demo.tgz"
+    assert calls[0][2] == str(tmp_path / "demo.tgz")
+
+
+@pytest.mark.parametrize(
+    ("spec", "rel"), [("packages/web", "packages/web"), ("pkgdir", "pkgdir"), ("./packages/web/", "packages/web")]
+)
+def test_npm_publish_passes_an_absolute_path(fams, out, tmp_path, monkeypatch, spec, rel):
+    """npm reads `packages/web` as a git spec and `pkgdir` as a registry name; an absolute path is a folder."""
+    calls = npm_env(monkeypatch, tmp_path, packages=spec, rel=rel)
+    monkeypatch.setattr(registry, "npm_has_version", lambda n, v: False)
+    registry.cmd_npm_publish()
+    assert calls[0][2] == str(tmp_path / rel)
+    assert Path(calls[0][2]).is_absolute()
+    assert json.loads(outputs(out)["planned"])[0]["path"] == spec
 
 
 def test_npm_publish_rejects_bad_input(fams, tmp_path, monkeypatch):
@@ -538,7 +690,30 @@ def test_crates_plan_takes_a_list(workspace, out, monkeypatch):
 
 def test_crates_plan_requires_the_tag_version(workspace, monkeypatch):
     monkeypatch.setenv("CIWF_TAG", "pkg-v2.0.0")
+    with pytest.raises(CiwfError, match="run version-stamp"):  # auto: no member is at 2.0.0
+        registry.cmd_crates_plan()
+    monkeypatch.setenv("CIWF_PACKAGES", "a")  # explicit stays strict
     with pytest.raises(CiwfError, match="run version-stamp"):
+        registry.cmd_crates_plan()
+
+
+def test_crates_plan_auto_keeps_the_members_at_the_tag_version(workspace, out, capsys, monkeypatch):
+    packages = [
+        pkg(workspace, "a", rel="crates/a"),
+        pkg(workspace, "b", deps=[("a", None)], rel="crates/b"),
+        pkg(workspace, "old", version="0.9.0", rel="crates/old"),
+        pkg(workspace, "private", publish=["my-registry"], rel="crates/private"),
+        pkg(workspace, "both", publish=["my-registry", "crates-io"], rel="crates/both"),
+    ]
+    monkeypatch.setattr(registry, "cargo_metadata", lambda: {"packages": packages})
+    registry.cmd_crates_plan()
+    assert json.loads(outputs(out)["plan"]) == ["a", "b", "both"]
+    assert "::notice::crate old is 0.9.0, not the tag's 1.2.3; skipped" in capsys.readouterr().out
+    monkeypatch.setenv("CIWF_PACKAGES", "a\nold")  # explicit: strict about versions
+    with pytest.raises(CiwfError, match="crate old is 0.9.0"):
+        registry.cmd_crates_plan()
+    monkeypatch.setenv("CIWF_PACKAGES", "private")  # and about the registry
+    with pytest.raises(CiwfError, match="not publishable workspace members"):
         registry.cmd_crates_plan()
 
 
@@ -567,7 +742,7 @@ def test_crates_publish_one_command_for_the_set(out, monkeypatch):
     monkeypatch.setenv("CIWF_PLAN", '["a", "b"]')
     monkeypatch.setenv("CIWF_DRY_RUN", "true")
     registry.cmd_crates_publish()
-    assert calls == [["cargo", "publish", "--locked", "-p", "a", "-p", "b", "--dry-run"]]
+    assert calls == [["cargo", "publish", "--locked", "--registry", "crates-io", "-p", "a", "-p", "b", "--dry-run"]]
     assert outputs(out)["published"] == "[]"
     assert json.loads(outputs(out)["planned"]) == ["a", "b"]
     monkeypatch.setenv("CIWF_DRY_RUN", "false")

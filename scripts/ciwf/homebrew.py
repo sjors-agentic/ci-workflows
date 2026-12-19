@@ -3,8 +3,8 @@
     python -m ciwf.homebrew render    # template or cargo-dist formula + SHA256SUMS -> the tap file
     python -m ciwf.homebrew open-pr   # branch ciwf/<name>-<version>, the file, and a PR on the tap
 
-Homebrew is stable only (§8.3): a prerelease tag is refused. `render` writes no secret and calls no
-API. `open-pr` uses the tap-scoped App token in CIWF_TOKEN and prints the plan only when
+Homebrew is stable only (§8.3): a prerelease tag is refused. `render` needs a GitHub-hosted Linux
+runner, writes no secret and calls no API. `open-pr` uses the tap-scoped App token in CIWF_TOKEN and prints the plan only when
 CIWF_DRY_RUN is true.
 """
 
@@ -22,6 +22,7 @@ from ciwf import families, gha
 from ciwf.families import SEMVER
 from ciwf.gha import CiwfError
 from ciwf.ghapi import Api, ApiError
+from ciwf.registry import parse_dry_run
 
 KINDS = {"formula": "Formula", "cask": "Casks"}
 NAME = re.compile(r"^[a-z0-9][a-z0-9@._+-]*$")
@@ -167,11 +168,11 @@ def render(
 
 
 def require_hosted() -> None:
-    """The App key and the tap token stay on GitHub-hosted runners (design §8.1)."""
-    env = gha.env("CIWF_RUNNER_ENVIRONMENT")
-    if env and env != "github-hosted":
+    """The App key and the tap token stay on GitHub-hosted Linux runners (design §8.1); fail closed."""
+    env, os_name = gha.env("CIWF_RUNNER_ENVIRONMENT"), gha.env("CIWF_RUNNER_OS")
+    if env != "github-hosted" or os_name != "Linux":
         raise CiwfError(
-            f"publish-homebrew mints a tap token and must run on a GitHub-hosted runner, not '{env}'; "
+            f"publish-homebrew must run on a GitHub-hosted Linux runner, this one is {env or 'unknown'} / {os_name or 'unknown'}; "
             "set runs-on: ubuntu-latest on this job"
         )
 
@@ -183,8 +184,8 @@ def cmd_render() -> int:
     tap = TAP.fullmatch(gha.env("CIWF_TAP"))
     if not tap:
         raise CiwfError(f"tap must be owner/repo, not '{gha.env('CIWF_TAP')}'")
-    if not gha.env_bool("CIWF_DRY_RUN"):
-        require_hosted()
+    require_hosted()
+    dry_run = parse_dry_run()
     text, tap_path, version = render(
         gha.env("CIWF_KIND"),
         gha.env("CIWF_NAME"),
@@ -206,7 +207,16 @@ def cmd_render() -> int:
     except OSError as exc:
         raise CiwfError(f"cannot write {path}: {exc}") from None
     print(f"rendered {tap_path} for version {version}")
-    gha.write_outputs({"file": path, "tap-path": tap_path, "version": version, "tap-owner": tap[1], "tap-repo": tap[2]})
+    gha.write_outputs(
+        {
+            "file": path,
+            "tap-path": tap_path,
+            "version": version,
+            "tap-owner": tap[1],
+            "tap-repo": tap[2],
+            "dry-run": str(dry_run).lower(),
+        }
+    )
     return 0
 
 
@@ -312,7 +322,7 @@ def cmd_open_pr() -> int:
     except OSError as exc:
         raise CiwfError(f"cannot read {path}: {exc}") from None
     branch = branch_for(name, version)
-    if gha.env_bool("CIWF_DRY_RUN"):
+    if parse_dry_run():
         print(content.decode("utf-8", "replace"), end="")
         print(
             f"dry-run: would open a PR '{name} {version}' on {tap}: branch {branch}, file {tap_path}, auto-merge {str(auto_merge).lower()}"

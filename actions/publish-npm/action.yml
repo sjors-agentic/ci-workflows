@@ -16,7 +16,7 @@ inputs:
     description: Package directories (with a package.json) or .tgz files, one per line. Each package version must equal the tag's version.
     required: true
   dist-tag:
-    description: "auto: latest for a stable tag, the component's npm channel (next) for a candidate. A candidate never publishes to latest."
+    description: "auto, or the tag's channel itself: latest for a stable tag, the component's npm channel (next) for a candidate. Any other value fails."
     default: auto
   access:
     description: public or restricted.
@@ -34,10 +34,10 @@ inputs:
     description: The tag-family table.
     default: .github/release-families.yml
   environment:
-    description: "auto: the job must run in environment npm, checked through its OIDC token. none: the repository has no environments (design §17.4)."
+    description: "Auto checks the job's OIDC token for environment npm. None is for a repository without environments (design §17.4)."
     default: auto
   dry-run:
-    description: "true adds npm's --dry-run and skips the environment claim check."
+    description: "Exactly true or false. true adds npm's --dry-run and skips the environment claim check."
     default: "false"
 
 outputs:
@@ -89,6 +89,6 @@ runs:
         CIWF_DIST_TAG: ${{ inputs.dist-tag }}
         CIWF_ACCESS: ${{ inputs.access }}
         CIWF_PROVENANCE: ${{ inputs.provenance }}
-        CIWF_DRY_RUN: ${{ inputs.dry-run }}
+        CIWF_DRY_RUN: ${{ steps.channel.outputs.dry-run }}
         CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
       run: bash "$CIWF_RUN" registry npm-publish

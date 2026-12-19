@@ -14,7 +14,7 @@ description: Publish a component's crates to crates.io with trusted publishing, 
 
 inputs:
   packages:
-    description: "auto: the workspace crates under the component's path, without publish = false. Or crate names, one per line; each must be such a crate."
+    description: "auto: the crates under the component's path that crates.io accepts, at the tag's version. The others get a notice. Or crate names, one per line."
     default: auto
   tag:
     description: The release tag, such as `github.ref_name` on a tag push.
@@ -29,10 +29,10 @@ inputs:
     description: Directory of the cargo workspace, relative to the repository root.
     default: .
   environment:
-    description: "auto: the job must run in environment crates, checked through its OIDC token. none: the repository has no environments (design §17.4)."
+    description: "Auto checks the job's OIDC token for environment crates. None is for a repository without environments (design §17.4)."
     default: auto
   dry-run:
-    description: "true runs cargo publish --dry-run and skips the token and the environment claim check."
+    description: "Exactly true or false. true runs cargo publish --dry-run and skips the token and the environment claim check."
     default: "false"
 
 outputs:
@@ -53,6 +53,7 @@ runs:
       run: bash "$CIWF_RUN" registry guard
 
     - name: publish-crates / channel
+      id: channel
       shell: bash
       env:
         CIWF_REGISTRY: crates
@@ -79,7 +80,7 @@ runs:
 
     - name: publish-crates / token
       id: auth
-      if: ${{ inputs.dry-run != 'true' && steps.plan.outputs.todo == 'true' }}
+      if: ${{ steps.channel.outputs.dry-run == 'false' && steps.plan.outputs.todo == 'true' }}
       uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
 
     - name: publish-crates / publish
@@ -88,7 +89,7 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         CIWF_PLAN: ${{ steps.plan.outputs.plan }}
-        CIWF_DRY_RUN: ${{ inputs.dry-run }}
+        CIWF_DRY_RUN: ${{ steps.channel.outputs.dry-run }}
         CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
       run: bash "$CIWF_RUN" registry crates-publish

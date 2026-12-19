@@ -11,10 +11,13 @@ publish-homebrew:
   permissions:
     contents: read
   steps:
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with: {pattern: "final-*", path: dist, merge-multiple: true}
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with: {persist-credentials: false, sparse-checkout: ".github packaging"}
+    - name: Fetch the checksums of the published release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ github.ref_name }}
+      run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS -D dist
     - uses: srobroek/ci-workflows/actions/publish-homebrew@<sha> # vX.Y.Z
       with:
         tap: platevault/homebrew-tap
@@ -26,14 +29,20 @@ publish-homebrew:
         app-private-key: ${{ secrets.HOMEBREW_APP_PRIVATE_KEY }}
 ```
 
+`SHA256SUMS` comes from the published release. `attest` writes it after signing, so the
+`final-*` artifacts do not hold it. `contents: read` is enough to download it.
+Use `dist/SHA256SUMS`, or set `checksums`.
+
 A formula that cargo-dist generated takes `kind: formula` and `formula-file: dist/<name>.rb`
 instead of `template`.
 
 ## Steps
 
 1. `render` reads the version from the tag. With a families file, it removes the family prefix.
-   Without one, it removes a leading `v`. A prerelease tag fails. On a real run, a runner that is
-   not GitHub-hosted also fails.
+   Without one, it removes a leading `v`. A prerelease tag fails.
+   - A runner that is not GitHub-hosted Linux fails, on a dry-run too. An unknown runner fails.
+   - `dry-run` must be exactly `true` or `false`. The step outputs the parsed value, and the
+     token and PR steps use it.
    - With `template`, it fills these placeholders:
      - `{{version}}` and `{{tag}}`
      - `{{url:<asset>}}`, which is `base-url/<asset>`
@@ -44,7 +53,7 @@ instead of `template`.
      and its `sha256` line agree with the tag and `SHA256SUMS`.
    - It writes `Formula/<name>.rb` or `Casks/<name>.rb`, and outputs the file and its tap path.
 2. `actions/create-github-app-token` mints a token for the tap repository only. The token has
-   `contents: write` and `pull-requests: write`. A dry-run skips this step.
+   `contents: write` and `pull-requests: write`. It runs only when the parsed `dry-run` output is `false`.
 3. `open-pr` reads the default branch of the tap and creates `ciwf/<name>-<version>`. It puts the
    file on that branch and opens a PR titled `<name> <version>`.
    - A re-run reuses the branch when its file has the same bytes. It returns the PR that is open.
@@ -85,7 +94,7 @@ The self-test (`self-test-homebrew.yml`) runs `dry-run: true` only. It does not 
 | `app-client-id` | string | `""` | Client ID of the GitHub App that is installed on the tap. |
 | `app-private-key` | string | `""` | Private key of that App. Not needed on a dry-run. |
 | `auto-merge` | string | `false` | true enables auto-merge (squash) on the PR. A tap that does not allow it gets a warning. |
-| `dry-run` | string | `false` | true renders the file and prints it with the branch and PR a real run would open. It mints no token and calls no API. |
+| `dry-run` | string | `false` | true or false. true renders the file and prints the PR a real run would open. It mints no token and calls no API. |
 
 #### Outputs
 

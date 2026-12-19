@@ -8,7 +8,8 @@ The caller installs Rust first. Cargo 1.90 and later publishes a set of crates i
 
 ```yaml
 publish-crates:
-  needs: [release]
+  needs: [classify, release]  # every job whose outputs a step reads is listed here
+  if: ${{ needs.classify.outputs.crates != 'none' }}  # a candidate tag never publishes to crates.io
   runs-on: ubuntu-latest  # fixed here, never from plan: trusted publishing needs a hosted runner
   environment: crates
   permissions:
@@ -27,17 +28,21 @@ publish-crates:
 ## Steps
 
 1. `guard` fails unless the runner is GitHub-hosted Linux.
-2. `channel` fails on a candidate tag. Unless `dry-run` is true or `environment` is `none`, it
-   fails when the job's OIDC `environment` claim is not `crates`.
+2. `channel` fails on a candidate tag. `dry-run` must be exactly `true` or `false`. On a real run
+   the job needs `id-token: write`. With `environment: auto` the job's OIDC `environment` claim
+   must be `crates`. With `environment: none` the claim must be absent. The token step runs only
+   when the parsed `dry-run` output is `false`.
 3. `plan` runs `cargo metadata --no-deps` and takes the workspace crates whose manifest sits at
-   or below the component's `path`. It leaves out `publish = false`.
-   - With `packages`, each name must be such a crate.
-   - Every crate's version must equal the tag's version.
+   or below the component's `path`. It leaves out crates that `publish` keeps from crates.io:
+   `publish = false`, or a list without `crates-io`.
+   - With `auto`, it keeps the crates whose version equals the tag's version and skips the rest
+     with a notice. It fails when none is left.
+   - With `packages`, each name must be such a crate, and its version must equal the tag's.
    - A crate follows the crates of the set that it depends on.
    - A crate whose version is in the crates.io sparse index drops out, so a re-run is safe.
 4. `rust-lang/crates-io-auth-action` v1.0.6 exchanges the OIDC token for a short-lived token.
    It does not run when `dry-run` is true or when nothing is left to publish.
-5. One `cargo publish --locked -p a -p b ...` publishes the rest, or adds `--dry-run` with
+5. One `cargo publish --locked --registry crates-io -p a -p b ...` publishes the rest, or adds `--dry-run` with
    `dry-run`.
 
 `working-directory` names the cargo workspace when it is not the repository root.
@@ -61,13 +66,13 @@ Register the trust entry for each crate as design §8.5 describes.
 
 | Input | Type | Default | Description |
 |---|---|---|---|
-| `packages` | string | `auto` | auto: the workspace crates under the component's path, without publish = false. Or crate names, one per line; each must be such a crate. |
+| `packages` | string | `auto` | auto: the crates under the component's path that crates.io accepts, at the tag's version. The others get a notice. Or crate names, one per line. |
 | `tag` | string | required | The release tag, such as `github.ref_name` on a tag push. |
 | `component` | string | `""` | Component of the families file. Empty reads it from the tag. |
 | `families-file` | string | `.github/release-families.yml` | The tag-family table. |
 | `working-directory` | string | `.` | Directory of the cargo workspace, relative to the repository root. |
-| `environment` | string | `auto` | auto: the job must run in environment crates, checked through its OIDC token. none: the repository has no environments (design §17.4). |
-| `dry-run` | string | `false` | true runs cargo publish --dry-run and skips the token and the environment claim check. |
+| `environment` | string | `auto` | Auto checks the job's OIDC token for environment crates. None is for a repository without environments (design §17.4). |
+| `dry-run` | string | `false` | Exactly true or false. true runs cargo publish --dry-run and skips the token and the environment claim check. |
 
 #### Outputs
 

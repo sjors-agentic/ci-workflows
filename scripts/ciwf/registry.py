@@ -2,7 +2,7 @@
 
     python -m ciwf.registry guard          # hosted Linux runner only (§8.1)
     python -m ciwf.registry channel        # tag + families file + registry -> channel, environment, dist-tag
-    python -m ciwf.registry pypi-verify    # dist-dir holds exactly the declared wheels and sdist, metadata matches
+    python -m ciwf.registry pypi-verify    # dist-dir holds exactly the declared wheels and sdists, metadata matches
     python -m ciwf.registry npm-check      # npm >= 11.5.1 and Node >= 22.14.0
     python -m ciwf.registry npm-publish    # npm publish per package, skipping a version already on the registry
     python -m ciwf.registry crates-plan    # tag -> workspace packages in dependency order, minus published ones
@@ -90,14 +90,30 @@ def load_target(registry: str) -> Target:
 
 
 def resolve_dist_tag(target: Target, requested: str) -> str:
-    """`auto` is the family's channel. An explicit tag never sends a candidate to `latest` (§8.3)."""
+    """`auto` is the family's channel. An explicit tag must be that channel itself (§8.3)."""
     if requested in ("", "auto"):
         return target.dist_tag
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]*", requested) or re.fullmatch(r"v?[0-9][0-9.]*", requested):
-        raise CiwfError(f"dist-tag '{requested}' is not a valid npm tag; use a word such as next, or auto")
+        raise CiwfError(f"dist-tag '{requested}' is not a valid npm tag; use auto, or {target.dist_tag}")
     if target.parsed.prerelease and requested == "latest":
         raise CiwfError(f"tag {target.parsed.tag} is a candidate; it never publishes to dist-tag latest (use next or auto)")
+    if requested != target.dist_tag:
+        raise CiwfError(
+            f"dist-tag '{requested}' conflicts with the channel of tag {target.parsed.tag}, which is '{target.dist_tag}'; "
+            f"use auto or {target.dist_tag}, and set channels.npm in the families file to change the channel"
+        )
     return requested
+
+
+def parse_dry_run() -> bool:
+    """CIWF_DRY_RUN is exactly `true` or `false` (after trimming). Unset means false."""
+    raw = os.environ.get("CIWF_DRY_RUN")
+    if raw is None:
+        return False
+    value = raw.strip()
+    if value not in ("true", "false"):
+        raise CiwfError(f"dry-run must be exactly true or false, not '{raw}'; fix the dry-run input")
+    return value == "true"
 
 
 # --- guard and channel -----------------------------------------------------------------------
@@ -142,36 +158,46 @@ def token_claims(token: str) -> dict[str, Any]:
 
 
 def check_environment(target: Target, setting: str, dry_run: bool) -> None:
-    """Fail unless the job runs in the environment this tag's channel needs (`pypi` never for a candidate)."""
+    """Fail unless the job runs in the environment this tag's channel needs (`pypi` never for a candidate).
+
+    A real run needs the job's OIDC request credentials. `auto` requires the token's environment
+    claim to equal the target environment; `none` requires the claim to be absent."""
     if setting not in ("auto", "none"):
         raise CiwfError("environment must be auto or none")
-    if setting == "none":
-        gha.annotate(
-            "notice",
-            f"environment check skipped: environment is none (a repository without environments); {target.registry} {target.environment} not verified",
-        )
-        return
     if dry_run:
         gha.annotate(
             "notice",
-            f"dry-run: the environment claim is not checked; a real run needs the job in environment '{target.environment}'",
+            "dry-run: the environment claim is not checked; a real run needs "
+            + (
+                f"the job in environment '{target.environment}'"
+                if setting == "auto"
+                else "a job with no environment (environment is none)"
+            ),
         )
         return
     if not gha.env("ACTIONS_ID_TOKEN_REQUEST_URL") or not gha.env("ACTIONS_ID_TOKEN_REQUEST_TOKEN"):
-        gha.annotate("notice", "no OIDC request token (the job lacks id-token: write); the environment claim is not checked")
-        return
-    claim = token_claims(fetch_id_token(OIDC_AUDIENCE)).get("environment")
-    if claim != target.environment:
         raise CiwfError(
-            f"tag {target.parsed.tag} publishes to {target.registry} from environment '{target.environment}', "
-            f"but this job runs in '{claim or 'no environment'}'; set `environment: {target.environment}` on the caller's publish job"
+            "the job has no OIDC request credentials, so its environment cannot be checked; give the job `id-token: write`"
+        )
+    claims = token_claims(fetch_id_token(OIDC_AUDIENCE))
+    claim = claims.get("environment")
+    if setting == "auto":
+        if claim != target.environment:
+            raise CiwfError(
+                f"tag {target.parsed.tag} publishes to {target.registry} from environment '{target.environment}', "
+                f"but this job runs in '{claim or 'no environment'}'; set `environment: {target.environment}` on the caller's publish job"
+            )
+    elif claim is not None:
+        raise CiwfError(
+            f"environment is none (a repository without environments), but this job runs in environment '{claim}'; "
+            f"tag {target.parsed.tag} needs '{target.environment}' there. Remove `environment:` from the job, or set the environment input to auto"
         )
 
 
 def cmd_channel() -> int:
     registry = gha.env("CIWF_REGISTRY")
     target = load_target(registry)
-    dry_run = gha.env_bool("CIWF_DRY_RUN")
+    dry_run = parse_dry_run()
     tag = resolve_dist_tag(target, gha.env("CIWF_DIST_TAG", "auto")) if registry == "npm" else ""
     repository = gha.env("CIWF_REPOSITORY", "pypi")
     if registry == "pypi" and repository not in PYPI_URLS:
@@ -185,6 +211,7 @@ def cmd_channel() -> int:
             "channel": target.channel,
             "environment": target.environment,
             "dist-tag": tag,
+            "dry-run": str(dry_run).lower(),
         }
     )
     gha.write_summary(f"{registry}: `{target.parsed.tag}` -> {target.environment}" + (f", dist-tag `{tag}`" if tag else ""))
@@ -272,45 +299,69 @@ def verify_sdist(path: Path, name: str, version: str, problems: list[str]) -> No
     check_headers(path.name, headers(text), name, version, problems)
 
 
+def declared_distributions(listed: list[str], pep: str, extra_packages: list[str]) -> list[str]:
+    """The Python distributions among the release assets `listed`.
+
+    A wheel is `*.whl`. An sdist is `<name>-<pep440>.tar.gz` for a package that also has a wheel in
+    the list or that is named in `extra_packages`. Every other asset belongs to the release, not to PyPI."""
+    wheels = [n for n in listed if n.endswith(".whl")]
+    packages = {normalize(dist_name(n)) for n in wheels} | {normalize(p) for p in extra_packages}
+    sdists = []
+    for n in listed:
+        m = SDIST_NAME.match(n) if n.endswith(".tar.gz") else None
+        if m and m["version"] == pep and normalize(m["name"]) in packages:
+            sdists.append(n)
+    missing = sorted(p for p in map(normalize, extra_packages) if not any(normalize(dist_name(n)) == p for n in wheels + sdists))
+    if missing:
+        raise CiwfError(
+            f"python-packages names {missing}, but the asset list has no wheel or <name>-{pep}.tar.gz for them; "
+            "fix python-packages or the asset list"
+        )
+    return sorted(wheels + sdists)
+
+
 def cmd_pypi_verify() -> int:
     target = load_target("pypi")
     dist = gha.env("CIWF_DIST_DIR", "dist")
     if not os.path.isdir(dist):
-        raise CiwfError(f"dist-dir {dist} does not exist; build the distributions into it first")
+        raise CiwfError(f"dist-dir {dist} does not exist; download the Python distributions into it first")
     try:
         present = sorted(n for n in os.listdir(dist) if n != UV_MARKER and os.path.isfile(os.path.join(dist, n)))
     except OSError as exc:
         raise CiwfError(f"cannot list dist-dir {dist}: {exc}") from None
     repository = gha.env("CIWF_REPOSITORY", "pypi")
-    names = {dist_name(n) for n in present if n.endswith((".whl", ".tar.gz"))}
+    version = pep440(target.stamp_version)
+    extra = [x for x in re.split(r"[\s,]+", gha.env("CIWF_PYTHON_PACKAGES")) if x]
+    verify = gha.env_bool("CIWF_VERIFY", True)
+    expected: list[str] = []
+    assets = gha.env("CIWF_ASSETS_FILE") or target.comp.assets
+    if verify:
+        if not os.path.isfile(assets):
+            raise CiwfError(f"asset list {assets} not found; list the component's wheels and sdist there, or pass assets-file")
+        values = {"version": target.stamp_version, "pep440": version, "tag": target.parsed.tag}
+        expected = declared_distributions(expected_assets(Path(assets).read_text(encoding="utf-8"), values), version, extra)
+        if not expected:
+            raise CiwfError(
+                f"{assets} lists no Python distribution; list a .whl, or name the package in python-packages "
+                f"for an sdist-only package (<name>-{version}.tar.gz)"
+            )
+    names = {dist_name(n) for n in (expected or present) if n.endswith((".whl", ".tar.gz"))}
     gha.write_outputs(
         {
             "urls": json.dumps(
                 [
-                    f"{PYPI_URLS.get(repository, PYPI_URLS['pypi'])}/{normalize(n)}/{pep440(target.stamp_version)}/"
-                    for n in sorted(names)
+                    f"{PYPI_URLS.get(repository, PYPI_URLS['pypi'])}/{normalize(n)}/{version}/"
+                    for n in sorted(set(map(normalize, names)))
                 ]
             )
         }
     )
-    if not gha.env_bool("CIWF_VERIFY", True):
+    if not verify:
         gha.annotate("notice", "verify-metadata is false: the distributions in dist-dir are not checked")
         return 0
-    version = pep440(target.stamp_version)
-    assets = gha.env("CIWF_ASSETS_FILE") or target.comp.assets
-    if not os.path.isfile(assets):
-        raise CiwfError(f"asset list {assets} not found; list the component's wheels and sdist there, or pass assets-file")
-    values = {"version": target.stamp_version, "pep440": version, "tag": target.parsed.tag}
-    text = Path(assets).read_text(encoding="utf-8")
-    expected = [n for n in expected_assets(text, values) if n.endswith((".whl", ".tar.gz"))]
-    if not expected:
-        raise CiwfError(f"{assets} lists no .whl or .tar.gz; list the distributions to publish")
     problems: list[str] = []
-    if present != sorted(expected):
-        problems.append(f"dist-dir holds {present}, {assets} expects exactly {sorted(expected)}")
-    expected_names = {normalize(dist_name(n)) for n in expected}
-    if len(expected_names) != 1:
-        problems.append(f"{assets} names more than one package: {sorted(expected_names)}")
+    if present != expected:
+        problems.append(f"dist-dir holds {present}, the Python distributions of {assets} are exactly {expected}")
     for fname in present:
         if fname not in expected:
             continue
@@ -385,7 +436,7 @@ def npm_has_version(name: str, version: str) -> bool:
 
 def cmd_npm_publish() -> int:
     target = load_target("npm")
-    dry_run = gha.env_bool("CIWF_DRY_RUN")
+    dry_run = parse_dry_run()
     provenance = gha.env_bool("CIWF_PROVENANCE")
     access = gha.env("CIWF_ACCESS", "public")
     if access not in ("public", "restricted"):
@@ -407,7 +458,8 @@ def cmd_npm_publish() -> int:
         if npm_has_version(name, version):
             gha.annotate("notice", f"{name}@{version} is already on the registry; skipped")
             continue
-        cmd = ["npm", "publish", path, "--access", access, "--tag", dist_tag]
+        # An absolute path: npm reads `packages/web` as a git spec and `pkgdir` as a registry name.
+        cmd = ["npm", "publish", str(Path(path).resolve()), "--access", access, "--tag", dist_tag]
         if provenance:
             cmd.append("--provenance")
         if dry_run:
@@ -475,12 +527,18 @@ def repo_root() -> Path:
     return Path(gha.env("GITHUB_WORKSPACE") or os.getcwd()).resolve()
 
 
+def allows_crates_io(pkg: dict[str, Any]) -> bool:
+    """`publish` in cargo metadata: null (any registry), [] (`publish = false`) or the allowed registry names."""
+    publish = pkg.get("publish")
+    return publish is None or "crates-io" in publish
+
+
 def publishable_members(meta: dict[str, Any], base: Path) -> dict[str, dict[str, Any]]:
     """Workspace packages whose manifest sits at `base` or below it and that may go to crates.io."""
     members = {}
     for pkg in meta["packages"]:
         folder = Path(pkg["manifest_path"]).resolve().parent
-        if pkg.get("publish") == []:
+        if not allows_crates_io(pkg):
             continue
         if folder == base or base in folder.parents:
             members[pkg["name"]] = pkg
@@ -512,7 +570,20 @@ def cmd_crates_plan() -> int:
     members = publishable_members(cargo_metadata(), base)
     requested = [x for x in re.split(r"[\s,]+", gha.env("CIWF_PACKAGES", "auto")) if x]
     if requested in ([], ["auto"]):
-        names = sorted(members)
+        names = []
+        for n in sorted(members):
+            if members[n]["version"] == target.stamp_version:
+                names.append(n)
+            else:
+                gha.annotate(
+                    "notice",
+                    f"crate {n} is {members[n]['version']}, not the tag's {target.stamp_version}; skipped (name it in packages to require it)",
+                )
+        if members and not names:
+            raise CiwfError(
+                f"no crate under {target.comp.path} is at version {target.stamp_version} (tag {target.parsed.tag}); "
+                f"members are {sorted(members)}; run version-stamp before publishing, or check the tag"
+            )
     else:
         unknown = [n for n in requested if n not in members]
         if unknown:
@@ -545,12 +616,12 @@ def cmd_crates_publish() -> int:
         plan = json.loads(gha.env("CIWF_PLAN") or "[]")
     except ValueError:
         raise CiwfError("plan is not a JSON list; it comes from the crates-plan step") from None
-    dry_run = gha.env_bool("CIWF_DRY_RUN")
+    dry_run = parse_dry_run()
     if not plan:
         gha.annotate("notice", "no crate left to publish")
         gha.write_outputs({"published": "[]", "planned": "[]"})
         return 0
-    cmd = ["cargo", "publish", "--locked"]
+    cmd = ["cargo", "publish", "--locked", "--registry", "crates-io"]
     for name in plan:
         cmd += ["-p", name]
     if dry_run:

@@ -9,9 +9,10 @@
 #
 #   pypi     uv build of a pure-Python package at 1.2.3rc1; an RC tag with channel pypi-rc passes;
 #            an extra file, a misnamed wheel, a version that does not match the tag and an RC tag
-#            whose channel is none all fail
+#            whose channel is none all fail; an inventory with other assets passes; a padded
+#            dry-run value is a dry run, and a malformed one fails
 #   npm      Node 24 with npm >= 11.5.1; an RC tag publishes to dist-tag next; channel none and an
-#            explicit dist-tag latest fail on an RC tag
+#            explicit dist-tag latest or beta fail on an RC tag
 #   crates   Rust stable; a stable tag plans ciwf-pubfix-a then ciwf-pubfix-b; an RC tag fails
 #
 # Not exercised: the upload itself, the registries' trust entries and the OIDC environment claim
@@ -101,8 +102,36 @@ jobs:
           families-file: ${{ env.FAMILIES }}
           assets-file: fixtures/publish/assets.txt
           dry-run: "true"
+      - name: Inventory with other release assets
+        id: mixed
+        uses: ./actions/publish-pypi # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          tag: ${{ env.RC_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          assets-file: fixtures/publish/assets-mixed.txt
+          dry-run: "true"
+      - name: Padded dry-run value is still a dry run
+        id: padded
+        uses: ./actions/publish-pypi # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          tag: ${{ env.RC_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          assets-file: fixtures/publish/assets.txt
+          dry-run: "true "
+      - name: Malformed dry-run value
+        id: malformed
+        continue-on-error: true
+        uses: ./actions/publish-pypi # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          tag: ${{ env.RC_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          assets-file: fixtures/publish/assets.txt
+          dry-run: "TRUE"
       - name: Assert the outcomes
         env:
+          MIXED: ${{ steps.mixed.outcome }}
+          PADDED: ${{ steps.padded.outcome }}
+          MALFORMED: ${{ steps.malformed.outcome }}
           GOOD: ${{ steps.good.outcome }}
           EXTRA: ${{ steps.extra.outcome }}
           MISNAMED: ${{ steps.misnamed.outcome }}
@@ -116,6 +145,9 @@ jobs:
           python3 scripts/selftest_publish.py outcome "misnamed wheel" "$MISNAMED" failure
           python3 scripts/selftest_publish.py outcome "version mismatch" "$VERSION" failure
           python3 scripts/selftest_publish.py outcome "channel none" "$NOCHAN" failure
+          python3 scripts/selftest_publish.py outcome "mixed inventory" "$MIXED" success
+          python3 scripts/selftest_publish.py outcome "padded dry-run" "$PADDED" success
+          python3 scripts/selftest_publish.py outcome "malformed dry-run" "$MALFORMED" failure
           test "$URLS" = '["https://pypi.org/project/ciwf-pubfix/1.2.3rc1/"]' || { echo "::error::urls output is $URLS"; exit 1; }
 
   npm:
@@ -167,6 +199,16 @@ jobs:
           tag: ${{ env.RC_TAG }}
           families-file: ${{ env.FAMILIES }}
           dry-run: "true"
+      - name: Candidate to another dist-tag
+        id: beta
+        continue-on-error: true
+        uses: ./actions/publish-npm # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          packages: fixtures/publish/npm
+          dist-tag: beta
+          tag: ${{ env.RC_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          dry-run: "true"
       - name: Stable tag over an RC package version
         id: version
         continue-on-error: true
@@ -182,6 +224,7 @@ jobs:
           PUBLISHED: ${{ steps.next.outputs.planned }}
           NOCHAN: ${{ steps.nochan.outcome }}
           LATEST: ${{ steps.latest.outcome }}
+          BETA: ${{ steps.beta.outcome }}
           VERSION: ${{ steps.version.outcome }}
         run: |
           set -euo pipefail
@@ -189,6 +232,7 @@ jobs:
           python3 scripts/selftest_publish.py npm-published "$PUBLISHED" ciwf-pubfix-npm 1.2.3-rc.1 next
           python3 scripts/selftest_publish.py outcome "channel none" "$NOCHAN" failure
           python3 scripts/selftest_publish.py outcome "candidate to latest" "$LATEST" failure
+          python3 scripts/selftest_publish.py outcome "candidate to another dist-tag" "$BETA" failure
           python3 scripts/selftest_publish.py outcome "version mismatch" "$VERSION" failure
 
   crates:

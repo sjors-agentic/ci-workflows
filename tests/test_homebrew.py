@@ -376,6 +376,8 @@ def test_render_command_writes_the_file_and_outputs(tmp_path, monkeypatch):
         "CIWF_CHECKSUMS": sums_file(tmp_path),
         "CIWF_TAG": "v1.2.3",
         "CIWF_OUT_DIR": str(tmp_path / "out"),
+        "CIWF_RUNNER_ENVIRONMENT": "github-hosted",
+        "CIWF_RUNNER_OS": "Linux",
         "GITHUB_REPOSITORY": "o/r",
         "GITHUB_OUTPUT": str(out),
     }.items():
@@ -386,6 +388,7 @@ def test_render_command_writes_the_file_and_outputs(tmp_path, monkeypatch):
     assert f"file={tmp_path / 'out' / 'Casks' / 'app.rb'}" in lines
     assert "tap-path=Casks/app.rb" in lines and "version=1.2.3" in lines
     assert "tap-owner=tap-owner" in lines and "tap-repo=homebrew-tap" in lines
+    assert "dry-run=false" in lines
 
 
 def test_dry_run_prints_the_file_and_calls_nothing(tmp_path, monkeypatch, capsys):
@@ -446,19 +449,56 @@ def test_an_api_failure_names_the_app_permissions(tmp_path, monkeypatch):
         homebrew.cmd_open_pr()
 
 
-def test_a_real_run_refuses_a_self_hosted_runner(tmp_path, monkeypatch):
+@pytest.mark.parametrize("dry_run", ["false", "true"])
+@pytest.mark.parametrize(
+    ("runner_env", "runner_os", "ok"),
+    [
+        ("github-hosted", "Linux", True),
+        ("self-hosted", "Linux", False),
+        ("github-hosted", "macOS", False),
+        ("github-hosted", "Windows", False),
+        ("", "", False),
+        ("github-hosted", "", False),
+    ],
+)
+def test_render_needs_a_hosted_linux_runner_on_every_run(monkeypatch, dry_run, runner_env, runner_os, ok):
+    """Fail closed: an empty runner environment fails too, and a dry run gets no exemption."""
     monkeypatch.setenv("CIWF_TAP", TAP)
-    monkeypatch.setenv("CIWF_RUNNER_ENVIRONMENT", "self-hosted")
-    monkeypatch.setenv("CIWF_DRY_RUN", "false")
-    with pytest.raises(CiwfError, match="GitHub-hosted runner"):
+    monkeypatch.setenv("CIWF_DRY_RUN", dry_run)
+    monkeypatch.setenv("CIWF_RUNNER_ENVIRONMENT", runner_env)
+    monkeypatch.setenv("CIWF_RUNNER_OS", runner_os)
+    with pytest.raises(CiwfError, match="kind must be" if ok else "GitHub-hosted Linux runner"):  # ok: past the guard
         homebrew.cmd_render()
-    monkeypatch.setenv("CIWF_RUNNER_ENVIRONMENT", "github-hosted")
-    with pytest.raises(CiwfError, match="kind must be"):  # past the guard
+
+
+def test_a_padded_dry_run_is_canonical_and_a_bad_one_fails(tmp_path, monkeypatch):
+    out = tmp_path / "gh-out"
+    for k, v in {
+        "CIWF_TAP": TAP,
+        "CIWF_KIND": "cask",
+        "CIWF_NAME": "app",
+        "CIWF_TEMPLATE": write(tmp_path, "t.rb", CASK),
+        "CIWF_CHECKSUMS": sums_file(tmp_path),
+        "CIWF_TAG": "v1.2.3",
+        "CIWF_OUT_DIR": str(tmp_path / "out"),
+        "CIWF_RUNNER_ENVIRONMENT": "github-hosted",
+        "CIWF_RUNNER_OS": "Linux",
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_OUTPUT": str(out),
+        "CIWF_DRY_RUN": "true ",
+    }.items():
+        monkeypatch.setenv(k, v)
+    assert homebrew.cmd_render() == 0
+    assert "dry-run=true" in out.read_text().splitlines()
+    monkeypatch.setenv("CIWF_DRY_RUN", "TRUE")
+    with pytest.raises(CiwfError, match="exactly true or false"):
         homebrew.cmd_render()
-    monkeypatch.setenv("CIWF_RUNNER_ENVIRONMENT", "self-hosted")
-    monkeypatch.setenv("CIWF_DRY_RUN", "true")
-    with pytest.raises(CiwfError, match="kind must be"):  # a dry-run needs no token, so any runner
-        homebrew.cmd_render()
+    monkeypatch.setenv("CIWF_DRY_RUN", "yes")
+    monkeypatch.setenv("CIWF_FILE", write(tmp_path, "app.rb", "x"))
+    for k, v in {"CIWF_TAP_PATH": PATH, "CIWF_NAME": "app", "CIWF_VERSION": "1.2.3"}.items():
+        monkeypatch.setenv(k, v)
+    with pytest.raises(CiwfError, match="exactly true or false"):
+        homebrew.cmd_open_pr()
 
 
 def test_render_refuses_a_tap_that_is_not_owner_repo(monkeypatch):

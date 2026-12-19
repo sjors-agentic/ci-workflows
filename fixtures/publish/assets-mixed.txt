@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# A component that ships Python distributions and other release assets (publish-pypi verify-metadata).
+# Only the wheel and the sdist are Python distributions; the archives and SHA256SUMS are ignored.
+ciwf_pubfix-{pep440}-py3-none-any.whl
+ciwf_pubfix-{pep440}.tar.gz
+ciwf_pubfix-cli-{version}-x86_64-unknown-linux-gnu.tar.gz
+ciwf_pubfix-cli-{version}-aarch64-apple-darwin.tar.gz
+SHA256SUMS
