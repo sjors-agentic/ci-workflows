@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/e2e-web: Playwright against a served web app (README.md beside this file, docs/e2e.md,
+# design §5.3). Call setup-ci first with `playwright: <browsers>`, which installs the browsers with
+# --with-deps (apt), so this runs on hosted runners. The serve command starts in the background,
+# the URL must answer within wait-seconds, and the server stops when the tests end.
+name: e2e-web
+description: Serve a web app, wait for its URL, run Playwright against it, and upload the report on failure.
+
+inputs:
+  serve:
+    description: Command that serves the app at url, run with bash in working-directory. Empty when url is already up.
+    default: ""
+  url:
+    description: URL to wait for; exported to the tests as BASE_URL and PLAYWRIGHT_BASE_URL.
+    required: true
+  project:
+    description: Playwright projects, comma separated. Empty runs every project.
+    default: ""
+  shard:
+    description: This job's shard as k/n (Playwright --shard).
+    default: 1/1
+  browsers:
+    description: The browsers setup-ci installed; recorded in the summary only (setup-ci's playwright input installs them).
+    default: chromium
+  config:
+    description: Playwright config file, relative to working-directory.
+    default: playwright.config.ts
+  trace:
+    description: Playwright --trace mode.
+    default: on-first-retry
+  args:
+    description: Extra arguments for playwright test.
+    default: ""
+  wait-seconds:
+    description: Seconds to wait for url.
+    default: "60"
+  working-directory:
+    description: Directory with the Playwright package, relative to the repository root.
+    default: .
+  name:
+    description: Report artifact name prefix.
+    default: e2e-web
+
+outputs:
+  report-path:
+    description: The Playwright HTML report directory.
+    value: ${{ steps.run.outputs.report-path }}
+  verdict:
+    description: pass or fail.
+    value: ${{ steps.run.outputs.verdict }}
+
+runs:
+  using: composite
+  steps:
+    - name: e2e-web / run
+      id: run
+      shell: bash
+      env:
+        CIWF_ACTION: ${{ github.action_path }}
+        CIWF_SERVE: ${{ inputs.serve }}
+        CIWF_URL: ${{ inputs.url }}
+        CIWF_PROJECT: ${{ inputs.project }}
+        CIWF_SHARD: ${{ inputs.shard }}
+        CIWF_CONFIG: ${{ inputs.config }}
+        CIWF_TRACE: ${{ inputs.trace }}
+        CIWF_ARGS: ${{ inputs.args }}
+        CIWF_WAIT_SECONDS: ${{ inputs.wait-seconds }}
+        CIWF_WORKDIR: ${{ inputs.working-directory }}
+        CIWF_OS: ${{ runner.os }}
+      run: |
+        set -euo pipefail
+        py="${CIWF_SETUP_PYTHON:-}"
+        if [ -z "$py" ]; then
+          for c in python3 python; do
+            if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+          done
+        fi
+        if [ -z "$py" ] && command -v uv >/dev/null; then py=$(uv python find '>=3.11' 2>/dev/null || true); fi
+        if [ -z "$py" ]; then echo "::error::actions/e2e-web needs Python 3.11+ or uv on the runner"; exit 1; fi
+        lib=$(cd "$CIWF_ACTION/../../scripts" && { pwd -W 2>/dev/null || pwd; })
+        PYTHONPATH="$lib" "$py" -P -m ciwf.e2e web
+
+    - name: e2e-web / upload the report
+      if: ${{ failure() && steps.run.outputs.report-path != '' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.name }}-report-${{ steps.run.outputs.id }}
+        path: ${{ steps.run.outputs.report-path }}
+        retention-days: 7
+        if-no-files-found: ignore

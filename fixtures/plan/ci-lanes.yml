@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+# Lane file for scripts/selftest_plan.py (docs/plan.md, "The lane file").
+lanes:
+  lint: {}
+  rust:
+    paths: ["src/**", "Cargo.*"]
+    class: heavy
+    jobs: 3
+  docs:
+    paths: ["docs/**"]
+  fuzz:
+    class: heavy
+    heavy: true
+  image:
+    paths: ["Dockerfile"]
+    requires: [docker]
+  contracts: {}
+force:
+  push: [lint, rust]
+  schedule: all
+contracts:
+  kinds:
+    jsonschema:
+      paths: ["schemas/**/*.json"]

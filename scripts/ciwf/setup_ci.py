@@ -21,7 +21,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from ciwf import gha
@@ -182,6 +182,7 @@ def plan() -> int:
         env["CARGO_INCREMENTAL"] = "0"
     if pool:
         env["UV_LINK_MODE"] = "copy"
+    env.update(pool_sccache_env(pool=pool, rust="rust" in fams and rust_cache != "none", save=save))
     write_env(env)
     outputs = {
         "pool": str(pool).lower(),
@@ -198,6 +199,25 @@ def plan() -> int:
     gha.write_outputs(outputs)
     print(f"setup-ci: pool={outputs['pool']} class={outputs['pool-class']} may-save={outputs['may-save']} families={fams}")
     return 0
+
+
+def pool_sccache_env(*, pool: bool, rust: bool, save: bool, environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """On the pool, Rust compiles through the image's sccache and its per-org, per-class SCCACHE_DIR
+    (design §20.4), which this never changes. A job that may not save reads that cache only."""
+    env_in: Mapping[str, str] = os.environ if environ is None else environ
+    if not (pool and rust):
+        return {}
+    if env_in.get("RUSTC_WRAPPER"):
+        print(f"setup-ci: RUSTC_WRAPPER is already {env_in['RUSTC_WRAPPER']}")
+        out: dict[str, str] = {}
+    elif shutil.which("sccache") is None:
+        gha.annotate("notice", "setup-ci: no sccache on this pool runner; Rust builds run uncached")
+        return {}
+    else:
+        out = {"RUSTC_WRAPPER": "sccache"}
+    if not save:
+        out["SCCACHE_LOCAL_RW_MODE"] = "READ_ONLY"
+    return out
 
 
 def write_env(values: dict[str, str]) -> None:

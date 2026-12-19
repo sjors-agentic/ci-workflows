@@ -1,0 +1,3 @@
+#!/bin/sh
+# Self-test fixture for actions/e2e-cli install: archive.
+echo "hello from the archive, ${1:-world}"

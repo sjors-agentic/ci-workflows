@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/e2e-desktop: Tauri real-UI tests with an embedded WebDriver (README.md beside this file,
+# docs/e2e.md, design §5.3). The tests are a nextest binary (thirtyfour or similar): built here
+# with `features`, or run from a nextest archive. Hosted Linux (xvfb, webkit2gtk from setup-ci's
+# system-packages) and Windows only: macOS has no working WebDriver on GitHub runners.
+name: e2e-desktop
+description: Run Tauri WebDriver tests through nextest, under xvfb on Linux.
+
+inputs:
+  driver:
+    description: tauri-plugin-webdriver (the app embeds the server; the tauri-webdriver CLI proxies it) or tauri-driver.
+    default: tauri-plugin-webdriver
+  driver-version:
+    description: Version of the tauri-webdriver or tauri-driver CLI to install.
+    required: true
+  features:
+    description: Cargo features for the test build when archive is empty.
+    default: e2e
+  archive:
+    description: Glob of a nextest archive from a build job; empty builds the tests here.
+    default: ""
+  app-artifact:
+    description: Name of the app's build artifact, for the record; download it before this step.
+    default: ""
+  app-path:
+    description: Path of the app binary, exported to the tests in app-env.
+    default: ""
+  app-env:
+    description: Environment variable that carries app-path.
+    default: E2E_APP_BIN
+  nextest-profile:
+    description: nextest profile.
+    default: e2e
+  filter:
+    description: A nextest filter expression, or a JSON map of OS (linux, windows, default) to one.
+    default: ""
+  args:
+    description: Extra arguments for cargo nextest run.
+    default: ""
+  display:
+    description: xvfb (Linux) or none.
+    default: xvfb
+  window-manager:
+    description: Window manager started inside xvfb, for example openbox (install it with system-packages).
+    default: ""
+
+outputs:
+  report-path:
+    description: The nextest profile's output directory.
+    value: ${{ steps.run.outputs.report-path }}
+  verdict:
+    description: pass or fail.
+    value: ${{ steps.run.outputs.verdict }}
+
+runs:
+  using: composite
+  steps:
+    - name: e2e-desktop / refuse macOS
+      if: ${{ runner.os == 'macOS' }}
+      shell: bash
+      run: |
+        echo "::error::e2e-desktop does not run on macOS: there is no working WebDriver for Tauri on GitHub macOS runners; use ubuntu-latest or windows-latest"
+        exit 1
+    - name: e2e-desktop / install the driver
+      uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      with:
+        tool: ${{ inputs.driver == 'tauri-driver' && 'tauri-driver' || 'tauri-webdriver' }}@${{ inputs.driver-version }},cargo-nextest
+        fallback: cargo-binstall
+    - name: e2e-desktop / run
+      id: run
+      shell: bash
+      env:
+        CIWF_ACTION: ${{ github.action_path }}
+        CIWF_RUNNER_OS: ${{ runner.os }}
+        CIWF_DRIVER: ${{ inputs.driver }}
+        CIWF_FEATURES: ${{ inputs.features }}
+        CIWF_ARCHIVE: ${{ inputs.archive }}
+        CIWF_APP_PATH: ${{ inputs.app-path }}
+        CIWF_APP_ENV: ${{ inputs.app-env }}
+        CIWF_NEXTEST_PROFILE: ${{ inputs.nextest-profile }}
+        CIWF_FILTER: ${{ inputs.filter }}
+        CIWF_ARGS: ${{ inputs.args }}
+        CIWF_DISPLAY: ${{ inputs.display }}
+        CIWF_WINDOW_MANAGER: ${{ inputs.window-manager }}
+      run: |
+        set -euo pipefail
+        py="${CIWF_SETUP_PYTHON:-}"
+        if [ -z "$py" ]; then
+          for c in python3 python; do
+            if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+          done
+        fi
+        if [ -z "$py" ] && command -v uv >/dev/null; then py=$(uv python find '>=3.11' 2>/dev/null || true); fi
+        if [ -z "$py" ]; then echo "::error::actions/e2e-desktop needs Python 3.11+ or uv on the runner"; exit 1; fi
+        lib=$(cd "$CIWF_ACTION/../../scripts" && { pwd -W 2>/dev/null || pwd; })
+        PYTHONPATH="$lib" "$py" -P -m ciwf.e2e desktop

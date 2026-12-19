@@ -1,0 +1,434 @@
+"""plan.yml's planner against real git histories, one scenario per event (docs/plan.md#self-test).
+
+    python3 scripts/selftest_plan.py            # every scenario
+    python3 scripts/selftest_plan.py push       # the scenarios whose name starts with push
+
+Each scenario builds a repository in a temporary directory: a base commit on main and a head
+commit (for a PR, the merge commit whose first parent is the base), writes the event payload,
+runs `python -m ciwf.plan` the way plan.yml does, and compares the outputs it names. The lane file
+is YAML, so yq converts it, as on ubuntu-latest. tests/test_plan.py runs the same scenarios.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+LANES = (REPO / "fixtures" / "plan" / "ci-lanes.yml").read_text(encoding="utf-8")
+BASE_FILES = {
+    ".github/ci-lanes.yml": LANES,
+    "src/lib.rs": "pub fn f() {}\n",
+    "docs/a.md": "# a\n",
+    "schemas/event.json": '{"type": "object"}\n',
+    "CHANGELOG.md": "# Changelog\n",
+}
+ORG_PUBLIC = {"private": False, "owner": {"type": "Organization", "login": "ciwf"}, "default_branch": "main"}
+
+
+@dataclass
+class Scenario:
+    name: str
+    event: str
+    change: dict[str, str | None]  # path -> new content, None deletes
+    expect: dict[str, str]
+    payload: dict = field(default_factory=dict)
+    env: dict[str, str] = field(default_factory=dict)
+    repository: dict = field(default_factory=lambda: dict(ORG_PUBLIC))
+    run_number: int = 2
+    fails_with: str = ""  # a substring of the ::error:: line when plan must fail
+
+
+def pr(ref: str = "feature", author: str = "someone", head_repo: str = "ciwf/fixture") -> dict:
+    return {"pull_request": {"head": {"ref": ref, "repo": {"full_name": head_repo}}, "user": {"login": author}, "draft": False}}
+
+
+def lanes(**values: bool) -> str:
+    return json.dumps(values, separators=(",", ":"))
+
+
+SCENARIOS = [
+    Scenario(
+        "pull_request-docs",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {
+            "lanes": lanes(lint=True, rust=False, docs=True, fuzz=False, image=False, contracts=False),
+            "heavy": "false",
+            "n-light": "2",
+            "n-heavy": "0",
+            "route-light": "pool",
+            "route-heavy": "hosted",
+            "trusted": "true",
+            "contracts-present": '["jsonschema"]',
+            "contracts-required": "[]",
+            "contracts-skippable": "true",
+            "profile": "public",
+        },
+        payload=pr(),
+    ),
+    Scenario(
+        "pull_request-schema-deleted",
+        "pull_request",
+        {"schemas/event.json": None},
+        {
+            "lanes": lanes(lint=True, rust=False, docs=False, fuzz=False, image=False, contracts=True),
+            "contracts-present": '["jsonschema"]',
+            "contracts-required": '["jsonschema"]',
+            "contracts-skippable": "false",
+        },
+        payload=pr(),
+    ),
+    Scenario(
+        "pull_request-release",
+        "pull_request",
+        {"CHANGELOG.md": "# Changelog\n\n## 1.1.0\n"},
+        {
+            "release-pr": "true",
+            "lanes": lanes(lint=True, rust=False, docs=False, fuzz=False, image=False, contracts=True),
+        },
+        payload=pr(ref="release-please--branches--main", author="ciwf-release[bot]"),
+        env={"CIWF_BOT_LOGIN": "ciwf-release[bot]"},
+    ),
+    Scenario(
+        "pull_request-release-wrong-author",
+        "pull_request",
+        {"CHANGELOG.md": "# Changelog\n\n## 1.1.0\n"},
+        {"release-pr": "false", "lanes": lanes(lint=True, rust=False, docs=False, fuzz=False, image=False, contracts=False)},
+        payload=pr(ref="release-please--branches--main", author="someone"),
+        env={"CIWF_BOT_LOGIN": "ciwf-release[bot]"},
+    ),
+    Scenario(
+        "pull_request-fork",
+        "pull_request",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {"trusted": "false", "n-heavy": "3", "route-light": "hosted", "route-heavy": "hosted"},
+        payload=pr(head_repo="someone/fixture"),
+    ),
+    Scenario(
+        "pull_request-dependabot",
+        "pull_request",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {"trusted": "false", "route-heavy": "hosted"},
+        payload=pr(author="dependabot[bot]"),
+    ),
+    Scenario(
+        "pull_request-no-merge-queue",
+        "pull_request",
+        {"docs/a.md": "# b\n"},
+        {"heavy": "true", "lanes": lanes(lint=True, rust=False, docs=True, fuzz=True, image=False, contracts=False)},
+        payload=pr(),
+        env={"CIWF_MERGE_QUEUE": "false"},
+    ),
+    Scenario(
+        "merge_group-rust",
+        "merge_group",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {
+            "lanes": lanes(lint=True, rust=True, docs=False, fuzz=True, image=False, contracts=True),
+            "heavy": "true",
+            "n-light": "2",
+            "n-heavy": "4",
+            "route-heavy": "pool",
+            "min-idle-heavy": "4",
+            "contracts-required": '["jsonschema"]',
+        },
+        payload={
+            "merge_group": {"base_sha": "@base", "head_sha": "@head", "head_ref": "refs/heads/gh-readonly-queue/main/pr-1-x"}
+        },
+    ),
+    Scenario(
+        "push-main",
+        "push",
+        {"docs/a.md": "# pushed\n"},
+        {
+            "lanes": lanes(lint=True, rust=True, docs=True, fuzz=False, image=False, contracts=False),
+            "heavy": "false",
+            "n-heavy": "3",
+        },
+        payload={"before": "@base", "ref": "refs/heads/main"},
+    ),
+    Scenario(
+        "schedule",
+        "schedule",
+        {},
+        {
+            "lanes": lanes(lint=True, rust=True, docs=True, fuzz=True, image=True, contracts=True),
+            "heavy": "true",
+            "n-light": "3",
+            "n-heavy": "4",
+            "base-sha": "",
+            "contracts-required": '["jsonschema"]',
+        },
+    ),
+    Scenario(
+        "blacksmith-odd-private-org",
+        "schedule",
+        {},
+        {
+            "fallback-light": '"blacksmith-2vcpu-ubuntu-2404"',
+            "fallback-heavy": '"blacksmith-4vcpu-ubuntu-2404"',
+            "blacksmith": "true",
+            "profile": "private-free",
+        },
+        env={"CIWF_BLACKSMITH_ENABLED": "true"},
+        repository={"private": True, "owner": {"type": "Organization", "login": "ciwf"}, "default_branch": "main"},
+        run_number=7,
+    ),
+    Scenario(
+        "blacksmith-even-private-org",
+        "schedule",
+        {},
+        {"fallback-light": '"ubuntu-latest"', "fallback-heavy": '"ubuntu-latest"', "blacksmith": "true"},
+        env={"CIWF_BLACKSMITH_ENABLED": "true"},
+        repository={"private": True, "owner": {"type": "Organization", "login": "ciwf"}, "default_branch": "main"},
+        run_number=8,
+    ),
+    Scenario(
+        "blacksmith-user-owner",
+        "schedule",
+        {},
+        {"fallback-light": '"ubuntu-latest"', "blacksmith": "false"},
+        env={"CIWF_BLACKSMITH_ENABLED": "true"},
+        repository={"private": True, "owner": {"type": "User", "login": "someone"}, "default_branch": "main"},
+        run_number=7,
+    ),
+    Scenario(
+        "blacksmith-label-refused",
+        "schedule",
+        {},
+        {},
+        env={"CIWF_FALLBACK": "blacksmith-4vcpu-ubuntu-2404", "CIWF_BLACKSMITH_ENABLED": "false"},
+        fails_with="blacksmith label blacksmith-4vcpu-ubuntu-2404 not allowed",
+    ),
+    Scenario(
+        "pull_request-release-no-bot-login",
+        "pull_request",
+        {"CHANGELOG.md": "# Changelog\n\n## 1.1.0\n"},
+        {"release-pr": "false", "lanes": lanes(lint=True, rust=False, docs=False, fuzz=False, image=False, contracts=False)},
+        payload=pr(ref="release-please--branches--main", author="ciwf-release[bot]"),
+    ),
+    Scenario(
+        "pull_request-release-unknown-lane",
+        "pull_request",
+        {"CHANGELOG.md": "# Changelog\n\n## 1.1.0\n"},
+        {},
+        payload=pr(ref="release-please--branches--main", author="ciwf-release[bot]"),
+        env={"CIWF_BOT_LOGIN": "ciwf-release[bot]", "CIWF_RELEASE_PR_LANES": '["lnit"]'},
+        fails_with="release-pr-lanes: unknown lanes lnit",
+    ),
+    Scenario(
+        "pull_request_target-refused",
+        "pull_request_target",
+        {"docs/a.md": "# b\n"},
+        {},
+        payload=pr(),
+        fails_with="plan.yml does not plan pull_request_target runs",
+    ),
+    Scenario(
+        "fallback-self-hosted-refused",
+        "schedule",
+        {},
+        {},
+        env={"CIWF_FALLBACK": "self-hosted"},
+        fails_with="the fallback must never reach the pool",
+    ),
+    Scenario(
+        "fallback-x64-refused",
+        "pull_request",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {},
+        payload=pr(head_repo="someone/fixture"),
+        env={"CIWF_FALLBACK": "x64"},
+        fails_with="fallback x64 is not one hosted runner label",
+    ),
+    Scenario(
+        "fallback-ubuntu-private-refused",
+        "pull_request",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {},
+        payload=pr(head_repo="someone/fixture"),
+        env={"CIWF_FALLBACK": "ubuntu-private"},
+        fails_with="fallback ubuntu-private is not one hosted runner label",
+    ),
+    Scenario(
+        "min-idle-equal-count",
+        "merge_group",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {"min-idle-heavy": "4", "route-heavy": "pool"},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_MIN_IDLE_HEAVY": "4"},
+    ),
+    Scenario(
+        "min-idle-unequal-count",
+        "merge_group",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_MIN_IDLE_HEAVY": "5"},
+        fails_with="min-idle 5 differs from the 4 heavy jobs this run",
+    ),
+    Scenario(
+        "min-idle-over-cap",
+        "merge_group",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_MIN_IDLE_HEAVY": "8"},
+        fails_with="min-idle 8 exceeds the 6 registered heavy runners per org",
+    ),
+    Scenario(
+        "fallback-blacksmith-even-run",
+        "schedule",
+        {},
+        {"fallback-light": '"ubuntu-latest"', "fallback-heavy": '"ubuntu-latest"'},
+        env={"CIWF_FALLBACK": "blacksmith-4vcpu-ubuntu-2404", "CIWF_BLACKSMITH_ENABLED": "true"},
+        repository={"private": True, "owner": {"type": "Organization", "login": "ciwf"}, "default_branch": "main"},
+        run_number=8,
+    ),
+    Scenario(
+        "fallback-blacksmith-odd-run",
+        "schedule",
+        {},
+        {"fallback-heavy": '"blacksmith-4vcpu-ubuntu-2404"'},
+        env={"CIWF_FALLBACK": "blacksmith-4vcpu-ubuntu-2404", "CIWF_BLACKSMITH_ENABLED": "true"},
+        repository={"private": True, "owner": {"type": "Organization", "login": "ciwf"}, "default_branch": "main"},
+        run_number=9,
+    ),
+    Scenario(
+        "pool-cap",
+        "schedule",
+        {},
+        {"n-heavy": "7", "route-heavy": "hosted"},
+        env={"CIWF_LANES": json.dumps({"lanes": {"big": {"class": "heavy", "jobs": 7}}})},
+    ),
+    Scenario(
+        "hosted-only-override",
+        "schedule",
+        {},
+        {},
+        env={"CIWF_LANES": json.dumps({"lanes": {"image": {"requires": ["docker"], "class": "light"}}})},
+        fails_with="lane image needs a hosted runner (docker); remove the pool override",
+    ),
+]
+
+
+def git(*args: str, cwd: Path) -> str:
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "ciwf",
+        "GIT_AUTHOR_EMAIL": "ciwf@example.invalid",
+        "GIT_COMMITTER_NAME": "ciwf",
+        "GIT_COMMITTER_EMAIL": "ciwf@example.invalid",
+    }
+    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def write(root: Path, files: Mapping[str, str | None]) -> None:
+    for rel, content in files.items():
+        p = root / rel
+        if content is None:
+            p.unlink()
+        else:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content, encoding="utf-8")
+
+
+def build(sc: Scenario, root: Path) -> tuple[str, str]:
+    """(base, head). A PR's head is a merge commit whose first parent is the base, as on GitHub."""
+    git("init", "-q", "-b", "main", cwd=root)
+    write(root, BASE_FILES)
+    git("add", "-A", cwd=root)
+    git("commit", "-q", "-m", "base", cwd=root)
+    base = git("rev-parse", "HEAD", cwd=root)
+    if not sc.change:
+        return base, base
+    if sc.event == "pull_request":
+        git("checkout", "-q", "-b", "feature", cwd=root)
+        write(root, sc.change)
+        git("add", "-A", cwd=root)
+        git("commit", "-q", "-m", "change", cwd=root)
+        git("checkout", "-q", "main", cwd=root)
+        git("commit", "-q", "--allow-empty", "-m", "main moved on", cwd=root)
+        moved = git("rev-parse", "HEAD", cwd=root)
+        git("merge", "-q", "--no-ff", "-m", "merge", "feature", cwd=root)
+        return moved, git("rev-parse", "HEAD", cwd=root)
+    write(root, sc.change)
+    git("add", "-A", cwd=root)
+    git("commit", "-q", "-m", "change", cwd=root)
+    return base, git("rev-parse", "HEAD", cwd=root)
+
+
+def resolve(value: dict, base: str, head: str) -> dict:
+    return {k: resolve_one(v, base, head) for k, v in value.items()}
+
+
+def resolve_one(value, base: str, head: str):
+    if isinstance(value, dict):
+        return {k: resolve_one(v, base, head) for k, v in value.items()}
+    return {"@base": base, "@head": head}.get(value, value) if isinstance(value, str) else value
+
+
+def run(sc: Scenario) -> list[str]:
+    """Problems with this scenario; empty when it passes."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "repo"
+        root.mkdir()
+        base, head = build(sc, root)
+        payload = {**resolve(sc.payload, base, head), "repository": sc.repository}
+        event_path = Path(tmp) / "event.json"
+        event_path.write_text(json.dumps(payload), encoding="utf-8")
+        out_path = Path(tmp) / "out"
+        env = {
+            **{k: v for k, v in os.environ.items() if not k.startswith(("CIWF_", "GITHUB_"))},
+            "PYTHONPATH": str(REPO / "scripts"),
+            "GITHUB_WORKSPACE": str(root),
+            "GITHUB_EVENT_NAME": sc.event,
+            "GITHUB_EVENT_PATH": str(event_path),
+            "GITHUB_OUTPUT": str(out_path),
+            "GITHUB_REPOSITORY": "ciwf/fixture",
+            "GITHUB_RUN_NUMBER": str(sc.run_number),
+            "GITHUB_ACTOR": "someone",
+            "CIWF_CAPACITY_FILE": str(REPO / "presets" / "pool" / "capacity.yml"),
+            "CIWF_BLACKSMITH_ENABLED": "false",
+            **sc.env,
+        }
+        proc = subprocess.run(
+            [sys.executable, "-P", "-m", "ciwf.plan"], cwd=root, env=env, capture_output=True, text=True, check=False
+        )
+        if sc.fails_with:
+            if proc.returncode == 0:
+                return [f"{sc.name}: plan succeeded, expected an error with '{sc.fails_with}'"]
+            return [] if sc.fails_with in proc.stdout else [f"{sc.name}: error lacks '{sc.fails_with}': {proc.stdout[-500:]}"]
+        if proc.returncode:
+            return [f"{sc.name}: plan failed: {proc.stdout[-800:]}{proc.stderr[-800:]}"]
+        got = dict(line.split("=", 1) for line in out_path.read_text(encoding="utf-8").splitlines() if "=" in line)
+        want = {**sc.expect}
+        if sc.event in ("push", "merge_group") and "base-sha" not in want:
+            want["base-sha"] = base
+        if "head-sha" not in want:
+            want["head-sha"] = head
+        return [f"{sc.name}: {k} is {got.get(k)!r}, expected {v!r}" for k, v in want.items() if got.get(k) != v]
+
+
+def main(argv: list[str]) -> int:
+    chosen = [s for s in SCENARIOS if not argv or any(s.name.startswith(a) for a in argv)]
+    problems = []
+    for sc in chosen:
+        found = run(sc)
+        print(f"{'FAIL' if found else 'pass'} {sc.name}")
+        problems += found
+    for p in problems:
+        print(f"::error::{p}")
+    print(f"{len(chosen) - len({p.split(':')[0] for p in problems})}/{len(chosen)} scenarios pass")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

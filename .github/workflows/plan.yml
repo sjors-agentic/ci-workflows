@@ -1,0 +1,270 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# plan.yml: what runs this event, and where (docs/plan.md, design §2.2, §15.3, §17, table T6).
+#
+# Three jobs. `plan` (hosted, contents: read) reads the lane file at the head and the base, diffs
+# them, and outputs the lanes, the job count per pool class, the routes, the fallbacks and the
+# contracts plan. `select-light` and `select-heavy` (hosted, permissions: {}) each run the pinned
+# selector once, with min-idle equal to their class's job count; a selector whose answer is
+# already known (no jobs of the class, a class above its T7 cap, an untrusted run) is skipped and
+# its class gets plan's fallback. Routing is best-effort: any selector error also yields the
+# fallback. Consumers decode the route with
+#   runs-on: ${{ fromJSON(needs.plan.outputs.runs-on-heavy || '"ubuntu-latest"') }}
+# and keep their own conditions behind `!cancelled() &&`. The required gate needs only `plan`.
+name: plan
+
+on:
+  workflow_call:
+    inputs:
+      lanes-file:
+        description: Lane file (YAML or JSON) read at the head and the base commit.
+        type: string
+        default: .github/ci-lanes.yml
+      lanes:
+        description: Inline lane file as JSON, instead of lanes-file (read at the head only).
+        type: string
+        default: ""
+      heavy-events:
+        description: JSON list of events that run heavy lanes. Without a merge queue, merge_group becomes pull_request.
+        type: string
+        default: '["merge_group","schedule","workflow_dispatch"]'
+      merge-queue:
+        description: "auto: assume a queue in public organization repositories only. true or false: state it."
+        type: string
+        default: auto
+      release-pr-lanes:
+        description: JSON list of the lanes a release-please PR runs when it changes only release-pr-files.
+        type: string
+        default: '["lint"]'
+      release-pr-files:
+        description: JSON list of globs a release-please PR may change and still run only release-pr-lanes.
+        type: string
+        default: '["CHANGELOG.md","**/CHANGELOG.md",".release-please-manifest.json"]'
+      bot-login:
+        description: The release App's login; a release PR must be authored by it. Callers pass vars.RELEASE_APP_BOT_LOGIN.
+        type: string
+        default: ""
+      contracts:
+        description: "auto: the lane file's contracts section, or the default kind globs. none: no contracts."
+        type: string
+        default: auto
+      github-plan:
+        description: free, team or enterprise. GITHUB_TOKEN cannot read the account plan.
+        type: string
+        default: free
+      blacksmith-enabled:
+        description: Callers pass vars.BLACKSMITH_ENABLED. Empty is false.
+        type: string
+        default: ""
+      blacksmith-public:
+        description: Also use Blacksmith in a public organization repository.
+        type: boolean
+        default: false
+      fallback:
+        description: Fallback runner label for both classes. Empty computes it (design §17.1).
+        type: string
+        default: ""
+      min-idle-light:
+        description: Validation only. A nonzero value must equal the light job count and stay within the T7 cap; the selector always gets the count.
+        type: number
+        default: 0
+      min-idle-heavy:
+        description: Validation only. A nonzero value must equal the heavy job count and stay within the T7 cap; the selector always gets the count.
+        type: number
+        default: 0
+    secrets:
+      RUNNER_SELECT_APP_KEY:
+        description: Private key of the runner-select App. Without it every class falls back.
+        required: false
+    outputs:
+      lanes:
+        description: JSON object, one boolean per lane. Pass it to ci-gate.yml as plan.
+        value: ${{ jobs.plan.outputs.lanes }}
+      lane-class:
+        description: JSON object, lane to light, heavy or hosted.
+        value: ${{ jobs.plan.outputs.lane-class }}
+      heavy:
+        description: true on a heavy event.
+        value: ${{ jobs.plan.outputs.heavy }}
+      release-pr:
+        description: true on a release-please PR that changed only release files.
+        value: ${{ jobs.plan.outputs.release-pr }}
+      runs-on-light:
+        description: JSON runs-on for light lanes.
+        value: ${{ jobs.select-light.outputs.runs-on || jobs.plan.outputs.fallback-light }}
+      runs-on-heavy:
+        description: JSON runs-on for heavy lanes.
+        value: ${{ jobs.select-heavy.outputs.runs-on || jobs.plan.outputs.fallback-heavy }}
+      route-light:
+        description: pool when the light selector ran, else hosted.
+        value: ${{ jobs.plan.outputs.route-light }}
+      route-heavy:
+        description: pool when the heavy selector ran, else hosted.
+        value: ${{ jobs.plan.outputs.route-heavy }}
+      route-reason:
+        description: Why each class was routed as it was.
+        value: ${{ jobs.plan.outputs.route-reason }}
+      n-light:
+        description: Light pool jobs this run.
+        value: ${{ jobs.plan.outputs.n-light }}
+      n-heavy:
+        description: Heavy pool jobs this run.
+        value: ${{ jobs.plan.outputs.n-heavy }}
+      trusted:
+        description: false for forks, Dependabot and pull_request_target; such runs never reach the pool.
+        value: ${{ jobs.plan.outputs.trusted }}
+      profile:
+        description: public or private-free.
+        value: ${{ jobs.plan.outputs.profile }}
+      capabilities:
+        description: JSON object of the capabilities in design §17.4.
+        value: ${{ jobs.plan.outputs.capabilities }}
+      blacksmith:
+        description: true when the Blacksmith rule holds (§17.1).
+        value: ${{ jobs.plan.outputs.blacksmith }}
+      base-sha:
+        description: The base commit of the diff; empty on events without a diff.
+        value: ${{ jobs.plan.outputs.base-sha }}
+      head-sha:
+        description: The head commit.
+        value: ${{ jobs.plan.outputs.head-sha }}
+      contracts:
+        description: JSON list of the contract kinds present at the base or the head (same as contracts-present).
+        value: ${{ jobs.plan.outputs.contracts-present }}
+      contracts-present:
+        description: JSON list of the contract kinds present at the base or the head.
+        value: ${{ jobs.plan.outputs.contracts-present }}
+      contracts-required:
+        description: JSON list of the contract kinds required this run.
+        value: ${{ jobs.plan.outputs.contracts-required }}
+      contracts-skippable:
+        description: true when no contract kind is required, so ci-gate may accept a skipped contracts job.
+        value: ${{ jobs.plan.outputs.contracts-skippable }}
+      contracts-plan-digest:
+        description: SHA-256 of the contracts path pairs, for actions/contracts to check.
+        value: ${{ jobs.plan.outputs.contracts-plan-digest }}
+
+permissions: {}
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      lanes: ${{ steps.plan.outputs.lanes }}
+      lane-class: ${{ steps.plan.outputs.lane-class }}
+      heavy: ${{ steps.plan.outputs.heavy }}
+      release-pr: ${{ steps.plan.outputs.release-pr }}
+      n-light: ${{ steps.plan.outputs.n-light }}
+      n-heavy: ${{ steps.plan.outputs.n-heavy }}
+      min-idle-light: ${{ steps.plan.outputs.min-idle-light }}
+      min-idle-heavy: ${{ steps.plan.outputs.min-idle-heavy }}
+      route-light: ${{ steps.plan.outputs.route-light }}
+      route-heavy: ${{ steps.plan.outputs.route-heavy }}
+      fallback-light: ${{ steps.plan.outputs.fallback-light }}
+      fallback-heavy: ${{ steps.plan.outputs.fallback-heavy }}
+      route-reason: ${{ steps.plan.outputs.route-reason }}
+      trusted: ${{ steps.plan.outputs.trusted }}
+      profile: ${{ steps.plan.outputs.profile }}
+      capabilities: ${{ steps.plan.outputs.capabilities }}
+      blacksmith: ${{ steps.plan.outputs.blacksmith }}
+      base-sha: ${{ steps.plan.outputs.base-sha }}
+      head-sha: ${{ steps.plan.outputs.head-sha }}
+      contracts-present: ${{ steps.plan.outputs.contracts-present }}
+      contracts-required: ${{ steps.plan.outputs.contracts-required }}
+      contracts-skippable: ${{ steps.plan.outputs.contracts-skippable }}
+      contracts-plan-digest: ${{ steps.plan.outputs.contracts-plan-digest }}
+    steps:
+      # A PR checks out its merge commit at depth 2: HEAD^1 is the base it merges into. A merge
+      # group or a push checks out its base commit beside it, at depth 1, and plan fetches it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && 2 || 1 }}
+      - name: Check out the base commit
+        if: ${{ github.event_name == 'merge_group' || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && !github.event.forced) }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.merge_group.base_sha || github.event.before }}
+          path: .ciwf-base
+          persist-credentials: false
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            presets/pool
+      - name: Hide the checkouts
+        run: printf '/.ci-workflows/\n/.ciwf-base/\n' >> "$(git rev-parse --git-path info/exclude)"
+      - name: plan
+        id: plan
+        env:
+          CIWF_LANES_FILE: ${{ inputs.lanes-file }}
+          CIWF_LANES: ${{ inputs.lanes }}
+          CIWF_HEAVY_EVENTS: ${{ inputs.heavy-events }}
+          CIWF_MERGE_QUEUE: ${{ inputs.merge-queue }}
+          CIWF_RELEASE_PR_LANES: ${{ inputs.release-pr-lanes }}
+          CIWF_RELEASE_PR_FILES: ${{ inputs.release-pr-files }}
+          CIWF_BOT_LOGIN: ${{ inputs.bot-login }}
+          CIWF_CONTRACTS: ${{ inputs.contracts }}
+          CIWF_GITHUB_PLAN: ${{ inputs.github-plan }}
+          CIWF_BLACKSMITH_ENABLED: ${{ inputs.blacksmith-enabled }}
+          CIWF_BLACKSMITH_PUBLIC: ${{ inputs.blacksmith-public }}
+          CIWF_FALLBACK: ${{ inputs.fallback }}
+          CIWF_MIN_IDLE_LIGHT: ${{ inputs.min-idle-light }}
+          CIWF_MIN_IDLE_HEAVY: ${{ inputs.min-idle-heavy }}
+          CIWF_CAPACITY_FILE: .ci-workflows/presets/pool/capacity.yml
+        run: PYTHONPATH=.ci-workflows/scripts python3 -P -m ciwf.plan
+
+  # One selector per class (routing contract): hosted, no grants, the pinned step only.
+  select-light:
+    name: select-light
+    needs: plan
+    if: ${{ needs.plan.outputs.route-light == 'pool' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on || needs.plan.outputs.fallback-light }}
+    steps:
+      - name: Select a runner
+        id: select
+        continue-on-error: true
+        uses: meabed/select-runner@3ca913ac6067da12e02b01cf4b522178f258bf29 # v3.0.0
+        with:
+          labels: self-hosted, linux, x64, pool-x86
+          min-idle: ${{ needs.plan.outputs.min-idle-light }}
+          fallback: ${{ needs.plan.outputs.fallback-light }}
+          app-client-id: Iv23liL0O77mmlrJuQgw
+          app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
+
+  select-heavy:
+    name: select-heavy
+    needs: plan
+    if: ${{ needs.plan.outputs.route-heavy == 'pool' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on || needs.plan.outputs.fallback-heavy }}
+    steps:
+      - name: Select a runner
+        id: select
+        continue-on-error: true
+        uses: meabed/select-runner@3ca913ac6067da12e02b01cf4b522178f258bf29 # v3.0.0
+        with:
+          labels: self-hosted, linux, x64, pool-x86-large
+          min-idle: ${{ needs.plan.outputs.min-idle-heavy }}
+          fallback: ${{ needs.plan.outputs.fallback-heavy }}
+          app-client-id: Iv23liL0O77mmlrJuQgw
+          app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
