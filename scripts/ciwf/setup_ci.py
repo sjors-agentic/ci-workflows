@@ -54,6 +54,8 @@ def may_save(*, cache_save: str, event: str, ref: str, default_branch: str, pool
         return True
     if event == "merge_group":
         return pool or cache_save == "trusted"
+    if event == "pull_request":  # TEMPORARY (grp-v2.8 cache measurement): reverted before review
+        return True
     return False
 
 
