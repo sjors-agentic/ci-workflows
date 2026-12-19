@@ -32,7 +32,7 @@ on:
         type: string
         default: '["merge_group","schedule","workflow_dispatch"]'
       merge-queue:
-        description: "auto: a public organization repository has one. true or false: the repository's real setting."
+        description: "auto: assume a queue in public organization repositories only. true or false: state it."
         type: string
         default: auto
       release-pr-lanes:
@@ -120,7 +120,7 @@ on:
         description: true when the Blacksmith rule holds (§17.1).
         value: ${{ jobs.plan.outputs.blacksmith }}
       base-sha:
-        description: The base commit of the diff; empty when the event has none.
+        description: The base commit of the diff; empty on events without a diff.
         value: ${{ jobs.plan.outputs.base-sha }}
       head-sha:
         description: The head commit.

@@ -25,7 +25,7 @@ inputs:
     description: This job's shard as k/n.
     default: 1/1
   shard-strategy:
-    description: "native: the runner's own partition where it has one. hash: hash test files (Go: packages) into n buckets."
+    description: "native: the runner's own partition, where the runner offers one. hash: hash test files (Go: packages) into n buckets."
     default: native
   junit:
     description: "summary: failed tests to the step summary, the XML uploaded only on failure. artifact: always upload. off: neither."

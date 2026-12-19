@@ -1,0 +1,377 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# self-test-blocks-e.yml: calls test.yml, e2e.yml, plan.yml and ci-gate.yml against the fixtures
+# under fixtures/test, fixtures/e2e and fixtures/plan, then asserts every result and output with
+# scripts/selftest_blocks_e.py (docs/README.md#self-test). `self-test-blocks-e` is the gate job.
+#
+# Red cases (a failing test, no tests, a timeout, a golden diff, a failing page, macOS desktop,
+# the unbuilt service type) must end in failure; their gates must say fail. A separate file from
+# self-test.yml, which is near GitHub's workflow size limit; fold it into self-test.yml's gate
+# once the v2 blocks have landed.
+name: self-test-blocks-e
+
+on:
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+permissions: {}
+
+# Only PR runs share a group (design §20.7, T5).
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('self-test-blocks-e-pr-{0}', github.event.pull_request.number) || format('self-test-blocks-e-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # --- test.yml: every runner passing and failing, odd shard counts, no tests, timeout, skip.
+  t-rust:
+    uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner: nextest
+      working-directory: fixtures/test/rust
+      setup: '{"tools": "rust@1.100.1", "install-dirs": ["fixtures/test/rust"]}'
+      shards: 3
+      features: extra
+      doctests: true
+      junit: artifact
+      name: st-rust
+  t-rust-fail:
+    uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner: nextest
+      working-directory: fixtures/test/rust
+      setup: '{"tools": "rust@1.100.1", "install-dirs": ["fixtures/test/rust"]}'
+      features: extra,fail
+      name: st-rust-fail
+  t-python:
+    uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner: pytest
+      working-directory: fixtures/test/python
+      setup: '{"tools": "uv@0.13.16 python@3.12.16", "install-dirs": ["fixtures/test/python"]}'
+      shards: 3
+      junit: artifact
+      coverage: cobertura
+      name: st-python
+  t-python-fail:
+    uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner: pytest
+      working-directory: fixtures/test/python
+      setup: '{"tools": "uv@0.13.16 python@3.12.16", "install-dirs": ["fixtures/test/python"]}'
+      command: env CIWF_FIXTURE_FAIL=1 uv run pytest -q
+      name: st-python-fail
+  t-python-empty:
+    uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner: pytest
+      working-directory: fixtures/test/python
+      setup: '{"tools": "uv@0.13.16 python@3.12.16", "install-dirs": ["fixtures/test/python"]}'
+      args: -k no_such_test
+      name: st-python-empty
+  t-vitest:
+    uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner: vitest
+      working-directory: fixtures/test/vitest
+      setup: '{"tools": "node@24.24.0", "install-dirs": ["fixtures/test/vitest"]}'
+      shards: 3
+      junit: artifact
+      name: st-vitest
+  t-vitest-fail:
+    uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner: vitest
+      working-directory: fixtures/test/vitest
+      setup: '{"tools": "node@24.24.0", "install-dirs": ["fixtures/test/vitest"]}'
+      command: env CIWF_FIXTURE_FAIL=1 pnpm exec vitest run
+      name: st-vitest-fail
+  t-bun:
+    uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner: bun
+      working-directory: fixtures/test/bun
+      setup: '{"tools": "bun@1.4.5", "install-dirs": ["fixtures/test/bun"]}'
+      shards: 3
+      junit: artifact
+      name: st-bun
+  t-bun-fail:
+    uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner: bun
+      working-directory: fixtures/test/bun
+      setup: '{"tools": "bun@1.4.5", "install-dirs": ["fixtures/test/bun"]}'
+      command: env CIWF_FIXTURE_FAIL=1 bun test
+      name: st-bun-fail
+  t-go:
+    uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner: go
+      working-directory: fixtures/test/go
+      setup: '{"tools": "go@1.27.5", "install-dirs": ["fixtures/test/go"]}'
+      shards: 3
+      junit: artifact
+      name: st-go
+  t-go-fail:
+    uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner: go
+      working-directory: fixtures/test/go
+      setup: '{"tools": "go@1.27.5", "install-dirs": ["fixtures/test/go"]}'
+      args: -tags=fail
+      name: st-go-fail
+  t-timeout:
+    uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner: custom
+      working-directory: fixtures/test/python
+      setup: '{"install": "none"}'
+      command: sleep 300
+      timeout-minutes: 1
+      name: st-timeout
+  t-skipped:
+    if: ${{ github.event_name == 'no-such-event' }}
+    uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner: nextest
+      working-directory: fixtures/test/rust
+      setup: '{"tools": "rust@1.100.1", "install-dirs": ["fixtures/test/rust"]}'
+      name: st-skipped
+
+  # --- ci-gate.yml on real results: a passing, a failed, a timed-out and a skipped required lane.
+  gate-planner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: echo "the plan selects every gated case"
+  gate-rust:
+    needs: [gate-planner, t-rust]
+    if: ${{ always() }}
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: ${{ toJSON(needs) }}
+      plan: '{"t-rust": true}'
+      planner: gate-planner
+      dry-run: true
+  gate-rust-fail:
+    needs: [gate-planner, t-rust-fail]
+    if: ${{ always() }}
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: ${{ toJSON(needs) }}
+      plan: '{"t-rust-fail": true}'
+      planner: gate-planner
+      dry-run: true
+  gate-timeout:
+    needs: [gate-planner, t-timeout]
+    if: ${{ always() }}
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: ${{ toJSON(needs) }}
+      plan: '{"t-timeout": true}'
+      planner: gate-planner
+      dry-run: true
+  gate-skipped:
+    needs: [gate-planner, t-skipped]
+    if: ${{ always() }}
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: ${{ toJSON(needs) }}
+      plan: '{"t-skipped": true}'
+      planner: gate-planner
+      dry-run: true
+
+  # --- e2e.yml: cli (wheel and archive, golden pass and diff), web (Playwright), refusals.
+  build-e2e-cli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.13.16
+          enable-cache: false
+      - name: Build the wheel and the archive
+        run: |
+          set -euo pipefail
+          uv build --wheel -o "$RUNNER_TEMP/wheel" fixtures/e2e/cli/pkg
+          mkdir -p "$RUNNER_TEMP/archive"
+          tar -czf "$RUNNER_TEMP/archive/ciwf-hello-sh.tar.gz" -C fixtures/e2e/cli/archive ciwf-hello-sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: st-e2e-cli-wheel
+          path: ${{ runner.temp }}/wheel/*.whl
+          retention-days: 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: st-e2e-cli-archive
+          path: ${{ runner.temp }}/archive/*.tar.gz
+          retention-days: 3
+  e-cli-wheel:
+    needs: build-e2e-cli
+    uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      type: cli
+      build-artifact: st-e2e-cli-wheel
+      setup: '{"tools": "uv@0.13.16 python@3.12.16", "install": "none"}'
+      config: '{"install": "wheel", "artifact": "*.whl", "golden-dir": "fixtures/e2e/cli/golden"}'
+  e-cli-wheel-bad:
+    needs: build-e2e-cli
+    uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      type: cli
+      build-artifact: st-e2e-cli-wheel
+      setup: '{"tools": "uv@0.13.16 python@3.12.16", "install": "none"}'
+      config: '{"install": "wheel", "artifact": "*.whl", "golden-dir": "fixtures/e2e/cli/golden-bad", "update-command": "just golden-update"}'
+  e-cli-archive:
+    needs: build-e2e-cli
+    uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      type: cli
+      build-artifact: st-e2e-cli-archive
+      setup: '{"tools": "uv@0.13.16 python@3.12.16", "install": "none"}'
+      config: '{"install": "archive", "artifact": "*.tar.gz", "golden-dir": "fixtures/e2e/cli/golden-archive"}'
+  e-web:
+    uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      type: web
+      setup: '{"tools": "node@24.24.0", "install-dirs": ["fixtures/e2e/web"], "playwright": "chromium"}'
+      config: '{"serve": "python3 -m http.server 8765 --bind 127.0.0.1 --directory site", "url": "http://127.0.0.1:8765/", "config": "playwright.config.js", "working-directory": "fixtures/e2e/web", "name": "e-web"}'
+  e-web-bad:
+    uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      type: web
+      setup: '{"tools": "node@24.24.0", "install-dirs": ["fixtures/e2e/web"], "playwright": "chromium"}'
+      config: '{"serve": "python3 -m http.server 8765 --bind 127.0.0.1 --directory site-bad", "url": "http://127.0.0.1:8765/", "config": "playwright.config.js", "working-directory": "fixtures/e2e/web", "name": "e-web-bad"}'
+  e-desktop-macos:
+    uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      type: desktop
+      os: '["macos-latest"]'
+      setup: '{"install": "none"}'
+      config: '{"driver-version": "0.1.1"}'
+  e-service:
+    uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      type: service
+
+  # --- plan.yml: a live call on this event (selectors without the App key fall back), a consumer
+  # that decodes the route, and every event against built git histories.
+  plan-live:
+    uses: ./.github/workflows/plan.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      lanes-file: fixtures/plan/ci-lanes-live.yml
+      blacksmith-enabled: ${{ 'false' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'false' as a boolean
+
+  plan-consumer:
+    needs: plan-live
+    if: ${{ !cancelled() && needs.plan-live.result == 'success' && fromJSON(needs.plan-live.outputs.lanes).build }}
+    runs-on: ${{ fromJSON(needs.plan-live.outputs.runs-on-heavy || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          ROUTE: ${{ needs.plan-live.outputs.route-reason }}
+        run: echo "running on $RUNNER_NAME ($RUNNER_ENVIRONMENT); $ROUTE"
+
+  plan-events:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Plan every event against built histories
+        run: python3 scripts/selftest_plan.py
+
+  # --- assertions and the gate.
+  assert-blocks-e:
+    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-timeout, t-skipped, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-bad, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{junit,coverage}-st-*"
+          path: ${{ runner.temp }}/st
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+          ARTIFACTS: ${{ runner.temp }}/st
+        run: python3 scripts/selftest_blocks_e.py
+
+  self-test-blocks-e:
+    needs: assert-blocks-e
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          RESULT: ${{ needs.assert-blocks-e.result }}
+        run: |
+          echo "assert-blocks-e: $RESULT"
+          [ "$RESULT" = success ]

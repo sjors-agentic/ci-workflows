@@ -49,5 +49,11 @@ language set in `fixtures/setup/`, and once for each Cargo target-directory case
 The `tc-*` cases call lint with `parts: '["typecheck"]'` on a passing and a failing fixture per
 checker. The `cfg-*` and `config-direct` cases run actions/validate-config on `fixtures/config/`,
 through lint and as a direct composite call. This repository's CodeQL and Scorecard scans run every night in `nightly.yml`.
+
+`self-test-blocks-e.yml` calls test.yml, e2e.yml, plan.yml and ci-gate.yml on
+`fixtures/test/`, `fixtures/e2e/` and `fixtures/plan/`, and checks the results with
+`scripts/selftest_blocks_e.py`. Each runner has a passing case and a failing case. The sharded
+cases use 3 shards, and the JUnit artifacts must run every test once. Four ci-gate cases see a
+passing, a failed, a timed-out and a skipped lane. Its gate job is `self-test-blocks-e`.
 release-please runs as the release App. Its release PR therefore triggers
 self-test like any other PR.

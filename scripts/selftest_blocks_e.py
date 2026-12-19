@@ -1,0 +1,142 @@
+"""Assertions for self-test-blocks-e.yml: `python3 scripts/selftest_blocks_e.py` with NEEDS=toJSON(needs).
+
+Checks every case job's result, the test.yml `failed` output, the gate verdicts, the live plan's
+outputs for this event, and the JUnit artifacts of the sharded cases: together the shards of a
+case must run every test exactly once, and each shard must run at least one.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+PASS = [
+    "t-rust",
+    "t-python",
+    "t-vitest",
+    "t-bun",
+    "t-go",
+    "e-cli-wheel",
+    "e-cli-archive",
+    "e-web",
+    "plan-live",
+    "plan-consumer",
+    "plan-events",
+]
+FAIL = [
+    "t-rust-fail",
+    "t-python-fail",
+    "t-python-empty",
+    "t-vitest-fail",
+    "t-bun-fail",
+    "t-go-fail",
+    "e-cli-wheel-bad",
+    "e-web-bad",
+    "e-desktop-macos",
+    "e-service",
+]
+# GitHub ends a job that passes timeout-minutes as cancelled or failure; either must fail the gate.
+TIMEOUT = ("failure", "cancelled")
+GATES = {"gate-rust": "pass", "gate-rust-fail": "fail", "gate-timeout": "fail", "gate-skipped": "fail"}
+# case -> (shards, tests in total)
+SHARDED = {"st-rust": (3, 13), "st-python": (3, 21), "st-vitest": (3, 10), "st-bun": (3, 10), "st-go": (3, 4)}
+LIVE_LANES = {
+    "pull_request": {"lint": True, "build": True, "never": False},
+    "merge_group": {"lint": True, "build": True, "never": False},
+    "workflow_dispatch": {"lint": True, "build": True, "never": True},
+}
+
+
+def junit_cases(path: Path) -> list[str]:
+    root = ET.parse(path).getroot()
+    return [f"{c.get('classname', '')}::{c.get('name', '')}" for c in root.iter("testcase")]
+
+
+def check_shards(artifacts: Path) -> list[str]:
+    problems = []
+    for case, (shards, total) in SHARDED.items():
+        dirs = sorted(artifacts.glob(f"junit-{case}-linux-*"))
+        if len(dirs) != shards:
+            problems.append(f"{case}: {len(dirs)} JUnit artifacts, expected {shards} (one per shard)")
+            continue
+        seen: list[str] = []
+        for d in dirs:
+            names = [n for f in sorted(d.rglob("*.xml")) for n in junit_cases(f)]
+            if not names:
+                problems.append(f"{d.name}: the shard ran no tests")
+            seen += names
+        if len(seen) != total or len(set(seen)) != total:
+            problems.append(f"{case}: shards ran {len(seen)} tests ({len(set(seen))} distinct), expected {total} once each")
+        else:
+            print(f"pass {case}: {total} tests over {shards} shards, each once")
+    covs = sorted(artifacts.glob("coverage-st-python-linux-*"))
+    if len(covs) != 3:
+        problems.append(f"st-python: {len(covs)} coverage artifacts, expected 3")
+    return problems
+
+
+def main() -> int:
+    needs = json.loads(os.environ["NEEDS"])
+    event = os.environ.get("EVENT", "pull_request")
+    problems: list[str] = []
+
+    def result(job: str) -> str:
+        return needs.get(job, {}).get("result", "missing")
+
+    for job in PASS:
+        if result(job) != "success":
+            problems.append(f"{job}: result {result(job)}, expected success")
+    for job in FAIL:
+        if result(job) != "failure":
+            problems.append(f"{job}: result {result(job)}, expected failure")
+    if result("t-timeout") not in TIMEOUT:
+        problems.append(f"t-timeout: result {result('t-timeout')}, expected failure or cancelled")
+    print(f"t-timeout ended {result('t-timeout')}")
+    if result("t-skipped") != "skipped":
+        problems.append(f"t-skipped: result {result('t-skipped')}, expected skipped")
+
+    for job in ("t-rust", "t-python", "t-go"):
+        if needs.get(job, {}).get("outputs", {}).get("failed") != "false":
+            problems.append(f"{job}: output failed is {needs.get(job, {}).get('outputs', {}).get('failed')!r}, expected 'false'")
+    for job in ("t-rust-fail", "t-python-empty"):
+        if needs.get(job, {}).get("outputs", {}).get("failed") != "true":
+            problems.append(f"{job}: output failed is not 'true'")
+
+    for job, verdict in GATES.items():
+        got = needs.get(job, {}).get("outputs", {}).get("verdict")
+        if got != verdict:
+            problems.append(f"{job}: verdict {got!r}, expected {verdict!r}")
+
+    out = needs.get("plan-live", {}).get("outputs", {})
+    want_lanes = LIVE_LANES.get(event)
+    if want_lanes is not None:
+        got = json.loads(out.get("lanes") or "{}")
+        if got != want_lanes:
+            problems.append(f"plan-live: lanes {got}, expected {want_lanes} on {event}")
+    expect = {
+        "trusted": "true",
+        "route-heavy": "pool",
+        "route-light": "pool",
+        "n-heavy": "1",
+        "n-light": "1" if event != "workflow_dispatch" else "2",
+    }
+    for key, want in expect.items():
+        if out.get(key) != want:
+            problems.append(f"plan-live: {key} is {out.get(key)!r}, expected {want!r}")
+    # No RUNNER_SELECT_APP_KEY is passed, so both selectors error and their classes fall back.
+    for key in ("runs-on-light", "runs-on-heavy"):
+        if out.get(key) != '"ubuntu-latest"':
+            problems.append(f"plan-live: {key} is {out.get(key)!r}, expected the fallback '\"ubuntu-latest\"'")
+
+    problems += check_shards(Path(os.environ.get("ARTIFACTS", ".")))
+    for p in problems:
+        print(f"::error::{p}")
+    print(f"{'FAIL' if problems else 'pass'}: {len(problems)} problems")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

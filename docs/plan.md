@@ -1,0 +1,226 @@
+# plan.yml
+
+Decides what runs on this event and where. It replaces a repository's own `changes` job and its
+`select-runner` calls.
+
+```yaml
+jobs:
+  plan:
+    uses: srobroek/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
+    permissions:
+      contents: read
+    with:
+      bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+      blacksmith-enabled: ${{ vars.BLACKSMITH_ENABLED }}
+    secrets:
+      RUNNER_SELECT_APP_KEY: ${{ secrets.RUNNER_SELECT_APP_KEY }}
+
+  rust:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.lanes).rust }}
+    uses: srobroek/ci-workflows/.github/workflows/test.yml@<40-hex> # vX.Y.Z
+    permissions:
+      contents: read
+    with:
+      runner: nextest
+      shards: 3
+      runs-on: ${{ needs.plan.outputs.runs-on-heavy }}
+
+  ci-gate:
+    if: ${{ always() }}
+    needs: [plan, rust]
+    uses: srobroek/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
+    permissions: {}
+    with:
+      needs: ${{ toJSON(needs) }}
+      plan: ${{ needs.plan.outputs.lanes }}
+      planner: plan
+```
+
+A job in the caller decodes a route with
+`runs-on: ${{ fromJSON(needs.plan.outputs.runs-on-heavy || '"ubuntu-latest"') }}`, and keeps its
+own conditions behind `!cancelled() &&`. The required gate needs `plan` only, never a selector.
+Routing is best-effort: when the pool has too few idle runners, or a selector fails, the job runs
+on the fallback.
+
+## Jobs
+
+| Job | Runner and grants | What it does |
+|---|---|---|
+| `plan` | `ubuntu-latest`, `contents: read`, 5 minutes | reads the lane file at the head and the base commit, diffs them, and writes every output below |
+| `select-light`, `select-heavy` | `ubuntu-latest`, `permissions: {}`, 5 minutes | one `meabed/select-runner` v3.0.0 step with `continue-on-error: true` (below) |
+
+The selector step gets these inputs:
+
+- the class labels, and `min-idle` equal to the class's job count;
+- the plan's fallback label;
+- `app-client-id: Iv23liL0O77mmlrJuQgw` and `app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}`;
+- `untrusted` at its default, and no `force`.
+
+A selector job runs only under three conditions. Its class has jobs this run. The count is within
+the cap of [presets/pool/capacity.yml](../presets/pool/capacity.yml) (table T7: 6 heavy and 6
+light runners registered per org). The run is trusted. Otherwise the job is skipped, needs no
+runner, and its class gets the fallback. A class above its cap gets the notice
+`pool-cap: <class> needs <n>, <cap> registered per org`. Untrusted runs are `pull_request_target`
+runs, fork PRs, and runs whose actor or PR author is `dependabot[bot]`.
+
+## Base and head
+
+| Event | Base | Head |
+|---|---|---|
+| `pull_request` | the merge commit's first parent (checked out at depth 2) | the merge commit |
+| `merge_group` | `merge_group.base_sha`, checked out beside the head into `.ciwf-base/` | the queue's commit |
+| `push` | `before`, the same way; none for a new branch (`before` all zeros) or a forced push | the pushed commit |
+| `schedule`, `workflow_dispatch`, others | none | the checked-out commit |
+
+Without a base there is no diff, and every eligible lane runs.
+
+## The lane file
+
+`lanes-file` (`.github/ci-lanes.yml`) is YAML or JSON; the plan job converts YAML with the
+runner's yq. `lanes` takes the same document as inline JSON.
+
+```yaml
+lanes:
+  lint: {}                     # no paths: runs on every event
+  rust:
+    paths: ["src/**", "Cargo.*", "!docs/**"]
+    class: heavy               # light (default), heavy or hosted
+    jobs: 3                    # pool jobs when selected; a map per event works too: {merge_group: 3, default: 1}
+  fuzz:
+    class: heavy
+    heavy: true                # only on heavy events, or when forced
+  image:
+    requires: [docker]         # hosted only: docker, sudo, secrets, id-token, attestations, packages, contents-write, signing, publishing
+  contracts: {}                # selected when a contract kind is required (below)
+force:                         # event -> all, or a list of lanes; default push, schedule and workflow_dispatch: all
+  schedule: all
+contracts:
+  exclude: ["specs/**", ".specify/**", "research/**", "archive/**", "**/fixtures/**", "**/node_modules/**"]
+  kinds:
+    jsonschema: {paths: ["schemas/**/*.json"], inputs: ["scripts/gen-schemas.mjs"]}
+```
+
+- Globs follow GitHub's `paths` filters: `**/` spans directories, `*` stays inside one, `{a,b}`
+  alternates, and a later `!glob` excludes. A glob without a slash matches at the root only.
+- A lane that `requires` a hosted-only capability is `hosted`. Naming `light` or `heavy` for it
+  fails with `lane <l> needs a hosted runner (<reason>); remove the pool override`.
+- Lane names are the caller's job ids, so `lanes` is the `plan` input of ci-gate.yml.
+
+## Which lanes run
+
+For each lane, in this order:
+
+1. A lane with `events` that does not list this event is off.
+2. On a release-please PR that changed only `release-pr-files`, only `release-pr-lanes` (`lint`)
+   run. A release PR's branch starts with `release-please--`, and with `bot-login` set, its author
+   must be that login.
+3. A lane in this event's `force` entry runs.
+4. A `heavy: true` lane runs only on `heavy-events` (`merge_group`, `schedule`,
+   `workflow_dispatch`). Without a merge queue, `pull_request` takes the place of `merge_group`:
+   `merge-queue: auto` assumes a queue in public organization repositories only, and `false` or
+   `true` states it.
+5. A lane without `paths` runs. A lane with `paths` runs when a changed path at the base or the
+   head matches, or when there is no diff.
+
+`n-light` and `n-heavy` sum the `jobs` of the selected light and heavy lanes.
+
+## Contracts
+
+The contract kinds come from the lane file's `contracts.kinds` at the base and the head, unioned.
+A repository without that section gets the default globs for `typespec`, `jsonschema`, `openapi`
+and `proto`. `contracts: none` turns detection off.
+
+- `contracts-present`: kinds with a matching file at the base or the head, minus `exclude`. A
+  deleted last schema still counts, from the base.
+- `contracts-required`: when `typespec` is present, `typespec` and the present `jsonschema` and
+  `openapi` kinds, on every event. Every present kind joins them in four cases. The cases are a
+  changed path that matches a kind's `paths` or `inputs`, a merge group, a release PR, and an
+  event without a diff.
+- `contracts-skippable`: true when nothing is required.
+- `contracts-plan-digest`: the SHA-256 of the sorted `{kind, status, base_path, head_path}`
+  pairs from `git diff --name-status --find-renames`, for actions/contracts to recompute.
+
+## Profile, capabilities and the fallback
+
+- `profile` is `private-free` for a private repository with `github-plan: free`, else `public`.
+- `capabilities` is the JSON of design §17.4: `merge_queue`, `rulesets`, `environments`,
+  `required_reviewers`, `pages`, `attestations`, `code_scanning`, `dependency_review`,
+  `org_secrets`, `org_variables`, `npm_trusted_publishing`, `npm_provenance`.
+- The fallback is Blacksmith on an odd run number when the rule holds. The rule needs an
+  organization owner, `blacksmith-enabled: true`, and a private repository (or
+  `blacksmith-public`). Light gets `blacksmith-2vcpu-ubuntu-2404` and heavy gets
+  `blacksmith-4vcpu-ubuntu-2404`. Otherwise the fallback is `ubuntu-latest`. An empty `blacksmith-enabled` counts as false, with a notice.
+- A `fallback` input with a `blacksmith-*` label while the rule is false fails the plan.
+- A `min-idle-light` or `min-idle-heavy` override above the cap fails the plan.
+
+## Self-test
+
+`self-test-blocks-e.yml` calls plan.yml on its own event with
+[fixtures/plan/ci-lanes-live.yml](../fixtures/plan/ci-lanes-live.yml). It passes no App key, so
+both selectors run, fail, and fall back. A consumer job then runs on the decoded route.
+
+`scripts/selftest_plan.py` builds a git history per scenario and runs the planner on it. The
+`plan-events` job and `tests/test_plan.py` run it. The scenarios cover `pull_request`,
+`merge_group`, `push` and `schedule`, and these cases:
+
+- path selection and a deleted schema;
+- release PRs, with the right and the wrong author;
+- forks, Dependabot and a repository without a merge queue;
+- Blacksmith on odd and even runs, and a personal owner;
+- the pool cap and the refused overrides.
+
+<!-- interface:begin -->
+<!-- Generated by scripts/gen_docs.py from the workflow's on.workflow_call; do not edit. -->
+
+#### Inputs
+
+| Input | Type | Default | Description |
+|---|---|---|---|
+| `lanes-file` | string | `.github/ci-lanes.yml` | Lane file (YAML or JSON) read at the head and the base commit. |
+| `lanes` | string | `""` | Inline lane file as JSON, instead of lanes-file (read at the head only). |
+| `heavy-events` | string | `["merge_group","schedule","workflow_dispatch"]` | JSON list of events that run heavy lanes. Without a merge queue, merge_group becomes pull_request. |
+| `merge-queue` | string | `auto` | auto: assume a queue in public organization repositories only. true or false: state it. |
+| `release-pr-lanes` | string | `["lint"]` | JSON list of the lanes a release-please PR runs when it changes only release-pr-files. |
+| `release-pr-files` | string | `["CHANGELOG.md","**/CHANGELOG.md",".release-please-manifest.json"]` | JSON list of globs a release-please PR may change and still run only release-pr-lanes. |
+| `bot-login` | string | `""` | The release App's login; a release PR must be authored by it. Callers pass vars.RELEASE_APP_BOT_LOGIN. |
+| `contracts` | string | `auto` | auto: the lane file's contracts section, or the default kind globs. none: no contracts. |
+| `github-plan` | string | `free` | free, team or enterprise. GITHUB_TOKEN cannot read the account plan. |
+| `blacksmith-enabled` | string | `""` | Callers pass vars.BLACKSMITH_ENABLED. Empty is false. |
+| `blacksmith-public` | boolean | `false` | Also use Blacksmith in a public organization repository. |
+| `fallback` | string | `""` | Fallback runner label for both classes. Empty computes it (design §17.1). |
+| `min-idle-light` | number | `0` | Override of the light selector's min-idle; 0 uses the job count. Above the T7 cap fails. |
+| `min-idle-heavy` | number | `0` | Override of the heavy selector's min-idle; 0 uses the job count. Above the T7 cap fails. |
+
+#### Outputs
+
+| Output | Description |
+|---|---|
+| `lanes` | JSON object, one boolean per lane. Pass it to ci-gate.yml as plan. |
+| `lane-class` | JSON object, lane to light, heavy or hosted. |
+| `heavy` | true on a heavy event. |
+| `release-pr` | true on a release-please PR that changed only release files. |
+| `runs-on-light` | JSON runs-on for light lanes. |
+| `runs-on-heavy` | JSON runs-on for heavy lanes. |
+| `route-reason` | Why each class was routed as it was. |
+| `n-light` | Light pool jobs this run. |
+| `n-heavy` | Heavy pool jobs this run. |
+| `trusted` | false for forks, Dependabot and pull_request_target; such runs never reach the pool. |
+| `profile` | public or private-free. |
+| `capabilities` | JSON object of the capabilities in design §17.4. |
+| `blacksmith` | true when the Blacksmith rule holds (§17.1). |
+| `base-sha` | The base commit of the diff; empty on events without a diff. |
+| `head-sha` | The head commit. |
+| `contracts` | JSON list of the contract kinds present at the base or the head (same as contracts-present). |
+| `contracts-present` | JSON list of the contract kinds present at the base or the head. |
+| `contracts-required` | JSON list of the contract kinds required this run. |
+| `contracts-skippable` | true when no contract kind is required, so ci-gate may accept a skipped contracts job. |
+| `contracts-plan-digest` | SHA-256 of the contracts path pairs, for actions/contracts to check. |
+
+#### Secrets
+
+| Secret | Required | Description |
+|---|---|---|
+| `RUNNER_SELECT_APP_KEY` | no | Private key of the runner-select App. Without it every class falls back. |
+
+<!-- interface:end -->
