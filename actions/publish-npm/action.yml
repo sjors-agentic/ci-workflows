@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/publish-npm: npm trusted publishing from the caller's job (design §8.1, §8.2; README.md
+# beside this file).
+#
+# Order: guard (hosted Linux) -> channel (dist-tag and environment) -> npm-check (npm >= 11.5.1,
+# Node >= 22.14.0) -> npm publish per package. This action installs no Node: the caller runs
+# setup-ci or setup-node first. The job needs id-token: write and, where the repository has
+# environments, environment npm.
+name: publish-npm
+description: Publish npm packages with trusted publishing; a candidate goes to dist-tag next, never latest.
+
+inputs:
+  packages:
+    description: Package directories (with a package.json) or .tgz files, one per line. Each package version must equal the tag's version.
+    required: true
+  dist-tag:
+    description: "auto: latest for a stable tag, the component's npm channel (next) for a candidate. A candidate never publishes to latest."
+    default: auto
+  access:
+    description: public or restricted.
+    default: public
+  provenance:
+    description: "true passes --provenance. Pass the npm_provenance capability (design §17.4); false from a private repository, which gets none."
+    default: "false"
+  tag:
+    description: The release tag, such as ${{ github.ref_name }}.
+    required: true
+  component:
+    description: Component of the families file. Empty reads it from the tag.
+    default: ""
+  families-file:
+    description: The tag-family table.
+    default: .github/release-families.yml
+  environment:
+    description: "auto: the job must run in environment npm, checked through its OIDC token. none: the repository has no environments (design §17.4)."
+    default: auto
+  dry-run:
+    description: "true adds npm's --dry-run and skips the environment claim check."
+    default: "false"
+
+outputs:
+  published:
+    description: JSON list of {name, version, dist-tag, path} published. Empty with dry-run. A version already on the registry is left out.
+    value: ${{ steps.publish.outputs.published }}
+  planned:
+    description: JSON list of the same shape that a real run would publish, for a dry run to inspect.
+    value: ${{ steps.publish.outputs.planned }}
+
+runs:
+  using: composite
+  steps:
+    - name: publish-npm / guard
+      shell: bash
+      env:
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" registry guard
+
+    - name: publish-npm / channel
+      id: channel
+      shell: bash
+      env:
+        CIWF_REGISTRY: npm
+        CIWF_TAG: ${{ inputs.tag }}
+        CIWF_COMPONENT: ${{ inputs.component }}
+        CIWF_FAMILIES_FILE: ${{ inputs.families-file }}
+        CIWF_DIST_TAG: ${{ inputs.dist-tag }}
+        CIWF_ENVIRONMENT: ${{ inputs.environment }}
+        CIWF_DRY_RUN: ${{ inputs.dry-run }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" registry channel
+
+    - name: publish-npm / check npm and node
+      shell: bash
+      env:
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" registry npm-check
+
+    - name: publish-npm / publish
+      id: publish
+      shell: bash
+      env:
+        CIWF_REGISTRY: npm
+        CIWF_PACKAGES: ${{ inputs.packages }}
+        CIWF_TAG: ${{ inputs.tag }}
+        CIWF_COMPONENT: ${{ inputs.component }}
+        CIWF_FAMILIES_FILE: ${{ inputs.families-file }}
+        CIWF_DIST_TAG: ${{ inputs.dist-tag }}
+        CIWF_ACCESS: ${{ inputs.access }}
+        CIWF_PROVENANCE: ${{ inputs.provenance }}
+        CIWF_DRY_RUN: ${{ inputs.dry-run }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" registry npm-publish

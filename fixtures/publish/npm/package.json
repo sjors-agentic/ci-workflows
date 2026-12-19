@@ -1,0 +1,10 @@
+{
+  "name": "ciwf-pubfix-npm",
+  "version": "1.2.3-rc.1",
+  "description": "Smallest npm package for the publish composites' fixtures",
+  "license": "Apache-2.0",
+  "main": "index.js",
+  "files": [
+    "index.js"
+  ]
+}
