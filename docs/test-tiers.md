@@ -178,12 +178,13 @@ Set these in the default branch's ruleset (`merge_queue` rule parameters):
 
 | Parameter | Setting | Why |
 |---|---|---|
-| `max_entries_to_merge` | greater than 1, for example 5 | merges queued PRs together once their checks pass, so a busy queue drains in batches |
+| `merge_method` | `SQUASH` | |
+| `max_entries_to_merge` | 5 | above 1, so a busy queue merges its passing PRs in batches |
 | `min_entries_to_merge` | 1 | a lone PR never waits for company |
-| `min_entries_to_merge_wait_minutes` | 0 to 5 | how long the queue waits for the minimum group size |
-| `max_entries_to_build` | the number of entries the runners can test at once, for example 3 | build concurrency. Each building entry starts a full T2 run, and seven organizations share the pool |
+| `min_entries_to_merge_wait_minutes` | 0 | the queue starts at once |
+| `max_entries_to_build` | `min(5, floor(16 / T2 jobs))` | build concurrency. Each building entry starts a full T2 run, and seven organizations share the pool |
 | `grouping_strategy` | `ALLGREEN` | below |
-| `check_response_timeout_minutes` | at least 60 in a repository that requires `release/rc-gate` | rc-gate's deadline L2 ([rc-gate.md](rc-gate.md)) |
+| `check_response_timeout_minutes` | about twice the slowest T2 run, and at least 60 in a repository that requires `release/rc-gate` | rc-gate's deadline L2 ([rc-gate.md](rc-gate.md)) |
 
 `grouping_strategy` decides which commits must pass.
 
