@@ -27,6 +27,17 @@ RELEASE_FILES = ("CHANGELOG.md", ".release-please-manifest.json")
 # blocks-e has no nightly run: its assert job (scripts/selftest_blocks_e.py) knows the plan outputs
 # of pull_request, merge_group and workflow_dispatch only, so a schedule would fail its gate.
 NO_NIGHTLY = {"blocks-e"}
+# Inputs a repository may add: setup-ci reads a root mise config, and the contracts plan reads the default
+# lanes file. No file exists yet, so the stale-pattern check allows them.
+OPTIONAL_PATHS = {
+    "mise.toml",
+    ".mise.toml",
+    "mise/config.toml",
+    ".config/mise.toml",
+    ".config/mise/config.toml",
+    "mise.lock",
+    ".github/ci-lanes.yml",
+}
 SKIP_DIRS = {".git", ".venv", ".pytest_cache", "node_modules", "__pycache__", ".ruff_cache"}
 
 
@@ -183,6 +194,7 @@ def block_files(block: str) -> frozenset[str]:
 def test_filter_shape(block: str) -> None:
     on = _on(f"self-test-{block}")
     assert "paths" in on["pull_request"]
+    assert "types" not in on["pull_request"], "the default activity types report on open, push and reopen"
     assert "paths-ignore" not in on["pull_request"]
     # merge_group cannot carry a path filter; the full matrix runs there, nightly and on dispatch.
     assert "merge_group" in on
@@ -207,7 +219,7 @@ def test_filter_covers_everything_the_block_uses(block: str) -> None:
 @pytest.mark.parametrize("block", BLOCKS)
 def test_filter_has_no_stale_pattern(block: str) -> None:
     files = _repo_files()
-    stale = [p for p in _paths(block) if not any(glob_match(p, f) for f in files)]
+    stale = [p for p in _paths(block) if p not in OPTIONAL_PATHS and not any(glob_match(p, f) for f in files)]
     assert not stale, f"patterns in self-test-{block}.yml match no file: {stale}"
     assert "**" not in _paths(block)
 
@@ -216,7 +228,7 @@ def test_required_check_reports_on_every_pr() -> None:
     """`self-test` is the required, strict check: its workflow has no filter and the job always runs."""
     doc = _load("self-test")
     pr = _on("self-test")["pull_request"]
-    assert pr is None or not ({"paths", "paths-ignore", "branches", "branches-ignore"} & set(pr))
+    assert pr is None or not ({"paths", "paths-ignore", "branches", "branches-ignore", "types"} & set(pr))
     job = doc["jobs"]["self-test"]
     assert job["if"] == "${{ always() }}"
     assert not [n for n in job["needs"] if n.startswith("self-test-")], "the gate must not wait on a filtered workflow"
@@ -232,11 +244,13 @@ def test_failing_legs_run_on_dispatch_only() -> None:
         assert gate in jobs
 
 
-@pytest.mark.parametrize("block", ["blocks-e", "build", "contracts"])
-def test_setup_ci_users_list_the_root_lockfiles(block: str) -> None:
-    """These blocks run setup-ci on the repository root, which detects and hashes uv.lock."""
+@pytest.mark.parametrize("block", ["blocks-e", "build"])
+def test_setup_ci_users_list_the_root_inputs(block: str) -> None:
+    """These blocks run setup-ci on the repository root, which reads uv.lock and a root mise config.
+    (contracts calls setup-ci with `setup: none`, so a root lockfile does not reach it.)"""
     assert "actions/setup-ci/action.yml" in block_files(block)
-    assert {"pyproject.toml", "uv.lock"} <= set(_paths(block))
+    assert {"pyproject.toml", "uv.lock", "mise.toml", "mise.lock"} <= set(_paths(block))
+    assert "uv.lock" not in _paths("contracts")
 
 
 def test_the_walk_sees_runner_scripts_and_ignores_prose() -> None:
@@ -284,7 +298,13 @@ def test_pr_touching_one_block_runs_that_block_only() -> None:
         ("presets/schemas/json-schema-tools-meta-schema.json", {"contracts", "presets"}),
         ("tests/test_hooks.py", {"presets"}),
         ("hooks/ciwf_hooks/cli.py", {"presets"}),
-        ("uv.lock", {"blocks-e", "build", "contracts", "presets"}),
+        ("uv.lock", {"blocks-e", "build", "presets"}),
+        ("pyproject.toml", {"blocks-e", "build", "presets"}),
+        ("mise.toml", {"blocks-e", "build"}),
+        ("mise.lock", {"blocks-e", "build"}),
+        (".github/ci-lanes.yml", {"contracts"}),
+        ("fixtures/plan/ci-lanes.yml", {"blocks-e"}),
+        (".pre-commit-hooks.yaml", {"presets"}),
         ("scripts/selftest_build.py", {"build"}),
         ("scripts/ciwf/gha.py", {"blocks-e", "build", "contracts", "homebrew", "publish", "sign"}),
         ("scripts/ciwf/families.py", {"homebrew", "publish", "sign"}),

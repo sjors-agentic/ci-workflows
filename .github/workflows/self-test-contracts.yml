@@ -39,8 +39,7 @@ on:
       - "presets/contracts/**"
       - "presets/schemas/openrpc-meta-schema.json"
       - "presets/schemas/json-schema-tools-meta-schema.json"
-      - "pyproject.toml"
-      - "uv.lock"
+      - ".github/ci-lanes.yml"
       - "CHANGELOG.md"
       - ".release-please-manifest.json"
   merge_group:

@@ -39,6 +39,12 @@ on:
       - "fixtures/build/**"
       - "pyproject.toml"
       - "uv.lock"
+      - "mise.toml"
+      - ".mise.toml"
+      - "mise/config.toml"
+      - ".config/mise.toml"
+      - ".config/mise/config.toml"
+      - "mise.lock"
       - "CHANGELOG.md"
       - ".release-please-manifest.json"
   merge_group:

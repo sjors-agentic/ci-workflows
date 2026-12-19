@@ -18,7 +18,7 @@ name: self-test-blocks-e
 on:
   pull_request:
     # Best-effort path filter (docs/README.md#self-test-path-filters): only this block's files, or a release PR
-    # (CHANGELOG.md and the manifest change), run it. The full matrix runs on merge_group, nightly and
+    # (CHANGELOG.md and the manifest change), run it. The full matrix runs on merge_group and
     # dispatch. tests/test_selftest_paths.py keeps this list covering everything the block uses.
     paths:
       - ".github/workflows/ci-gate.yml"
@@ -49,6 +49,12 @@ on:
       - "presets/pool/capacity.yml"
       - "pyproject.toml"
       - "uv.lock"
+      - "mise.toml"
+      - ".mise.toml"
+      - "mise/config.toml"
+      - ".config/mise.toml"
+      - ".config/mise/config.toml"
+      - "mise.lock"
       - "CHANGELOG.md"
       - ".release-please-manifest.json"
   merge_group:

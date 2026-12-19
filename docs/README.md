@@ -90,7 +90,8 @@ On a pull request, each block self-test (`self-test-blocks-e`, `-build`, `-contr
 - the workflows and actions it calls;
 - the `scripts/ciwf/` modules they import;
 - its fixtures and presets;
-- the root `pyproject.toml` and `uv.lock`, for a block that runs setup-ci on the root.
+- the root `pyproject.toml`, `uv.lock` and mise files, for a block that runs setup-ci on the root (blocks-e and build);
+- the default `.github/ci-lanes.yml`, for contracts.
 
 A change to a shared module such as `scripts/ciwf/gha.py` starts every block that imports it.
 
