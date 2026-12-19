@@ -1,0 +1,19 @@
+{
+  "description": "the committed new-required-request-property mutation of the raw TypeSpec OpenAPI fails gate 6 or 8",
+  "inputs": {
+    "openapi-docs": "docs/{stem}.html",
+    "mutations": "false"
+  },
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "openapi": {
+        "status": "fail",
+        "rules": [
+          "new-required-request-property",
+          "required-added"
+        ]
+      }
+    }
+  }
+}

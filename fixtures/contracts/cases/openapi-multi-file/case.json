@@ -1,0 +1,21 @@
+{
+  "description": "a breaking change in a referenced file alone is compared, with each commit's own tree",
+  "inputs": {
+    "openapi-docs": "docs/{stem}.html",
+    "mutations": "false"
+  },
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "openapi": {
+        "status": "fail",
+        "gates": {
+          "oasdiff": "fail"
+        },
+        "rules": [
+          "request-property-removed"
+        ]
+      }
+    }
+  }
+}

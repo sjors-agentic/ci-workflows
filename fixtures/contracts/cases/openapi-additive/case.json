@@ -14,8 +14,14 @@
           "status-keys": "pass",
           "pattern-lint": "pass",
           "build-docs": "pass",
+          "metaschema": "pass",
           "compat": "pass",
-          "mutations": "pass"
+          "oasdiff": "pass",
+          "mutation:new-required-request-property": "pass",
+          "mutation:request-property-max-decreased": "pass",
+          "mutation:response-property-enum-value-added": "pass",
+          "mutation:request-property-removed": "pass",
+          "mutation:sealed-add-optional": "pass"
         }
       }
     }

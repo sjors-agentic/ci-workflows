@@ -249,7 +249,9 @@ def compute(base: str, head: str, cwd: str, lanes_file: str = ".github/ci-lanes.
     base = verify_commit(base, cwd, "base") if base else ""
     head_doc = load_doc(show(head, lanes_file, cwd), f"{lanes_file} at {head[:12]}")
     base_doc = load_doc(show(base, lanes_file, cwd), f"{lanes_file} at {base[:12]}") if base else {}
-    m = union(manifest(base_doc, mode) if base_doc else {}, manifest(head_doc, mode))
+    # A base commit without a manifest still has the default globs: adding the first manifest must
+    # not hide a deletion of a schema the defaults selected.
+    m = union(manifest(base_doc, mode) if base else {}, manifest(head_doc, mode))
     excl = exclude(head_doc)
     changes = diff_changes(base, head, cwd) if base else []
     base_files = tree_files(base, cwd) if base else []

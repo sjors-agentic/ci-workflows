@@ -29,7 +29,7 @@ steps:
 - The action needs a network connection:
   - mise downloads the pinned tools;
   - npx downloads `@redocly/cli` and `json-schema-diff`;
-  - with `cel-expr-version`, the action downloads a `cel-expr` release from GitHub and verifies it.
+  - the action downloads the `cel-expr-version` release from GitHub and verifies it.
 - It is pool-safe: it uses no Docker, `sudo` or container.
 
 ## Tools
@@ -73,7 +73,7 @@ The action verifies `cel-expr` as `business-rules-ci` describes, with three chec
 | `generated-dirs` | string | `""` | JSON list of the TypeSpec generated directories that gate 3 checks with git status --porcelain. |
 | `generate-command` | string | `""` | JSON map of kind to the command that regenerates its outputs before gate 3, for example {"jsonschema": "just check-contracts-ts"}. |
 | `conformance-command` | string | `""` | Gate 10 for TypeSpec, the repository's labeled corpus harness. Required unless the allow-file records conformance-exempt. |
-| `docs-output` | string | `""` | Gate 9, the generated reference docs of a published JSON Schema; it must exist after generate-command and is drift-checked. |
+| `docs-output` | string | `""` | Gate 9, the generated reference docs of a published JSON Schema. Required in a TypeSpec repository that publishes JSON Schema. generate-command writes it, and gate 3 checks it. |
 | `typespec-version` | string | `1.18.0` | The @typespec/compiler version that tsp --version must print (toolchain-api pin). |
 | `jsonschema-paths` | string | `""` | JSON list of globs of owned, published JSON Schemas. Empty uses the manifest, else **/*.schema.json. |
 | `jsonschema-meta-only` | string | `""` | JSON list of globs checked by gate 7 only (metaschema and lint). |
@@ -90,7 +90,8 @@ The action verifies `cel-expr` as `business-rules-ci` describes, with three chec
 | `cel-recipes` | string | `""` | JSON map from step (drift, check, bundle, suite, conformance, cli-tests) to a just recipe; an empty value skips the step. Defaults: the business-rules-ci names (rules-drift, ...). |
 | `cel-engines` | string | `""` | JSON list of CEL engines. Empty uses the manifest's engines; none at all fails no-engines. |
 | `cel-engine` | string | `""` | Run only the supported-profile suite on this engine (a cel-engines matrix cell). |
-| `cel-expr-version` | string | `""` | The cel-expr release to verify (checksum, cosign bundle, SLSA provenance) and put on PATH for the cli-tests step. Empty uses PATH. |
+| `cel-expr-version` | string | `0.4.0` | The cel-expr release that the cli-tests step runs. The action verifies its checksum, cosign bundle and SLSA provenance first. |
+| `cel-bundle` | string | `""` | The bundle directory the bundle step writes. Empty uses the manifest's bundle. contracts.yml hands it to each cel-engines cell. |
 | `mutations` | string | `true` | Apply ciwf's schema and HTTP mutations to the head documents; each one must fail the gates. |
 | `enforce` | string | `true` | false reports the verdict but never fails the step. |
 
@@ -104,6 +105,7 @@ The action verifies `cel-expr` as `business-rules-ci` describes, with three chec
 | `ran` | JSON list of the kinds that ran. |
 | `problems` | JSON list of run-level failures (plan-mismatch, required-not-run, allow-file errors). |
 | `cel-engines` | JSON list of the CEL engines, for a cel-engines matrix. |
+| `cel-bundle` | The CEL bundle directory the check verified; empty when CEL did not run or names none. |
 | `base-sha` | The base commit the gates compared with; empty when the event has none. |
 | `plan-digest` | The recomputed contracts plan digest. |
 

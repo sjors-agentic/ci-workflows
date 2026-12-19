@@ -1,5 +1,5 @@
 {
-  "description": "an unformatted .tsp, generated output that is out of date and no conformance corpus fail gates 1, 3 and 10",
+  "description": "an unformatted .tsp, stale generated output, no conformance corpus and no reference docs fail gates 1, 3, 9 and 10",
   "inputs": {
     "generated-dirs": [
       "api/generated"
@@ -36,12 +36,14 @@
         "gates": {
           "format": "fail",
           "drift": "fail",
-          "conformance": "fail"
+          "conformance": "fail",
+          "docs": "fail"
         },
         "rules": [
           "tsp-format",
           "generated-drift",
-          "no-conformance"
+          "no-conformance",
+          "no-docs-output"
         ]
       }
     }

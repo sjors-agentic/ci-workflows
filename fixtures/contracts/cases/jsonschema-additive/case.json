@@ -12,7 +12,10 @@
           "lint": "pass",
           "pattern-lint": "pass",
           "compat": "pass",
-          "mutations": "pass"
+          "mutation:remove-property": "pass",
+          "mutation:narrow-type": "pass",
+          "mutation:add-required": "pass",
+          "mutation:sealed-add-optional": "n/a"
         },
         "head_paths": [
           "schemas/a.schema.json"

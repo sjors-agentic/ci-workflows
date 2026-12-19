@@ -68,7 +68,20 @@ CASES = [
         {"oneOf": [{"type": "string"}]},
         {"oneOf": [{}, {}, {}]},
     ),
-    ("branch-removed", {"allOf": [{}]}, {"allOf": [{}, {"type": "string"}]}, {"allOf": [{}]}),
+    ("combinator-added", {"allOf": [{}]}, {"allOf": [{}, {"type": "string"}]}, {"allOf": [{}]}),
+    (
+        "combinator-added",
+        {"type": "object"},
+        {"type": "object", "anyOf": [{"required": ["x"]}]},
+        {"type": "object", "anyOf": [{}, {"required": ["x"]}]},
+    ),
+    ("property-removed", OBJ, {}, obj()),
+    ("id-changed", {"$id": "a.json", "type": "string"}, True, {"$id": "a.json"}),
+    ("schema-narrowed", {"items": {"type": "string"}}, {"items": False}, {"items": True}),
+    ("bound-narrowed", {"minimum": 2}, {"exclusiveMinimum": 2}, {"exclusiveMinimum": 1}),
+    ("bound-narrowed", {"exclusiveMinimum": 2}, {"exclusiveMinimum": 3}, {"minimum": 1}),
+    ("bound-narrowed", {"minimum": 1, "exclusiveMinimum": True}, {"minimum": 2}, {"minimum": 1}),
+    ("bound-narrowed", {"multipleOf": 0.3}, {"multipleOf": 0.2}, {"multipleOf": 0.1}),
     ("id-changed", {"$id": "a.json"}, {"$id": "b.json"}, {"$id": "a.json"}),
     ("schema-narrowed", {"properties": {"a": {}}}, {"properties": {"a": False}}, {"properties": {"a": True}}),
     ("schema-narrowed", {"properties": {"a": True}}, {"properties": {"a": SEAL}}, {"properties": {"a": {}}}),
@@ -108,6 +121,33 @@ def test_widening_is_additive():
         required=[],
     )
     assert sc.compare(base, head) == []
+
+
+def test_removed_anyof_branch_and_added_anyof_differ():
+    base = {"type": "object", "anyOf": [{"required": ["x"]}, {"required": ["y"]}]}
+    assert [f.rule for f in sc.compare(base, {"type": "object", "anyOf": [{"required": ["x"]}]})] == ["branch-removed"]
+    assert sc.compare(base, {"type": "object"}) == []
+
+
+@pytest.mark.parametrize(("base", "head", "rules"), [(True, False, ["schema-narrowed"]), (False, True, []), (True, True, [])])
+def test_boolean_documents(base, head, rules):
+    assert [f.rule for f in sc.compare(base, head)] == rules
+
+
+def test_openapi_inline_payloads():
+    def doc(props, seal=True):
+        body = {"type": "object", "properties": props, **({"unevaluatedProperties": {"not": {}}} if seal else {})}
+        return {
+            "openapi": "3.1.0",
+            "paths": {"/r": {"post": {"requestBody": {"content": {"application/json": {"schema": body}}}}}},
+        }
+
+    base = doc({"a": {"type": "string"}})
+    got = sc.compare_openapi(base, doc({"a": {"type": "string"}, "b": {"type": "string"}}))
+    assert [(f.rule, f.pointer) for f in got] == [
+        ("sealed-property-added", "/paths/~1r/post/requestBody/content/application~1json/schema/properties/b")
+    ]
+    assert sc.compare_openapi(doc({"a": {}}, seal=False), doc({"a": {}, "b": {}}, seal=False)) == []
 
 
 def test_openapi_components():
@@ -163,3 +203,5 @@ def test_cli(tmp_path, capsys):
     assert sc.main([str(a), str(b)]) == 1
     assert "required-added" in capsys.readouterr().out
     assert sc.main([str(a), str(tmp_path / "missing.json")]) == 2
+    b.write_text("true")
+    assert sc.main([str(a), str(b)]) == 1  # a boolean head: the properties of the base are gone

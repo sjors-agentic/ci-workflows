@@ -132,7 +132,7 @@ def test_mcp_compare():
     assert cl.compare_mcp(base, base) == []
 
 
-ENTRY = {"schema": "a.json", "rule": "property-removed", "reason": "moved", "version": "2.0.0"}
+ENTRY = {"schema": "a.json", "rule": "property-removed", "reason": "moved", "version": "2.0.0", "expires": "2027-06-30"}
 
 
 def test_allow_file_matches_and_validates():
@@ -149,6 +149,9 @@ def test_allow_file_matches_and_validates():
     [
         ({**ENTRY, "reason": ""}, "no reason"),
         ({k: v for k, v in ENTRY.items() if k != "version"}, "no new version"),
+        ({k: v for k, v in ENTRY.items() if k != "expires"}, "no expires date"),
+        ({**ENTRY, "reason": ["a", "list"]}, "no reason"),
+        ({"schema": "a", "rule": "renamed", "reason": "r", "to": "b", "expires": "2027-01-01"}, "no new version"),
         ({k: v for k, v in ENTRY.items() if k != "schema"}, "names no schema"),
         ({**ENTRY, "colour": "red"}, "unknown keys"),
         ({**ENTRY, "expires": "soon"}, "YYYY-MM-DD"),
@@ -166,8 +169,21 @@ def test_allow_file_expiry_and_exemptions():
             "allow": [
                 {**ENTRY, "expires": "2026-01-01"},
                 {"schema": "api", "rule": "conformance-exempt", "reason": "corpus lands in #12"},
-                {"schema": "old.json", "rule": "renamed", "reason": "v2 name", "to": "new.json"},
-                {"operation": "POST /runs", "rule": "request-property-removed", "reason": "r", "version": "2"},
+                {
+                    "schema": "old.json",
+                    "rule": "renamed",
+                    "reason": "v2 name",
+                    "to": "new.json",
+                    "version": "2",
+                    "expires": "2027-01-01",
+                },
+                {
+                    "operation": "POST /runs",
+                    "rule": "request-property-removed",
+                    "reason": "r",
+                    "version": "2",
+                    "expires": "2027-01-01",
+                },
             ]
         },
         TODAY,
@@ -220,15 +236,24 @@ def test_pairs_rename_without_and_with_allow():
     changes = [cp.Change("R", "a.schema.json", "b.schema.json"), cp.Change("M", "c.schema.json", "c.schema.json")]
     got = [(p.status, p.base, p.head) for p in run_for(changes).pairs(["**/*.schema.json"])]
     assert got == [("D", "a.schema.json", ""), ("A", "", "b.schema.json"), ("M", "c.schema.json", "c.schema.json")]
-    allow = cl.load_allow(
-        {"allow": [{"schema": "a.schema.json", "rule": "renamed", "reason": "r", "to": "b.schema.json"}]}, TODAY
-    )
+    entry = {
+        "schema": "a.schema.json",
+        "rule": "renamed",
+        "reason": "r",
+        "to": "b.schema.json",
+        "version": "2",
+        "expires": "2027-01-01",
+    }
+    allow = cl.load_allow({"allow": [entry]}, TODAY)
     got = [(p.status, p.base, p.head) for p in run_for(changes, allow).pairs(["**/*.schema.json"])]
     assert got[0] == ("R", "a.schema.json", "b.schema.json")
 
 
 def test_kind_result_status():
     r = contracts.KindResult()
+    r.finish()
+    assert r.status == "not run"  # nothing compared, no command run
+    r.work = 1
     r.gate("a", "pass")
     r.check(0, "b", "", "x", "m")
     r.finish()
@@ -242,3 +267,28 @@ def test_kind_result_status():
 def test_dirs_with():
     files = ["api/tspconfig.yaml", "tspconfig.yaml", "research/x/tspconfig.yaml", "api/main.tsp"]
     assert contracts.dirs_with(files, "tspconfig.yaml", cp.EXCLUDE) == [".", "api"]
+
+
+def test_load_any_reads_json_numbers_as_numbers():
+    assert contracts.load_any(b'{"maximum": 1e3}', "x") == {"maximum": 1000.0}
+    assert contracts.load_any(b"maximum: 3\n", "x") == {"maximum": 3}
+
+
+def test_missing_base_fails(git_repo, monkeypatch):
+    git_repo.write("a.schema.json", "{}")
+    git_repo.commit()
+    monkeypatch.setenv("CIWF_WORKDIR", str(git_repo.path))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    monkeypatch.setattr(contracts, "stable_tag", lambda cwd: "")
+    with pytest.raises(CiwfError, match="no base on schedule: the last stable tag not found"):
+        contracts.main()
+
+
+def test_uncovered_pairs():
+    pair = {"kind": "jsonschema", "status": "D", "base_path": "x.json", "head_path": ""}
+    plan = cp.Plan("b", "h", {}, {}, {}, [], [], [], [], [pair], "", [])
+    ran = {"jsonschema": {"status": "pass", "base_paths": ["a.json"], "head_paths": ["a.json"]}}
+    assert contracts.uncovered(plan, ran) == ["plan-not-covered: jsonschema D x.json"]
+    ran["jsonschema"]["base_paths"].append("x.json")
+    assert contracts.uncovered(plan, ran) == []

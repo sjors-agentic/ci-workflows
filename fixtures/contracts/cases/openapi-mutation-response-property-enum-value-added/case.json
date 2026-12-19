@@ -1,0 +1,18 @@
+{
+  "description": "the committed response-property-enum-value-added mutation of the raw TypeSpec OpenAPI fails gate 6 or 8",
+  "inputs": {
+    "openapi-docs": "docs/{stem}.html",
+    "mutations": "false"
+  },
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "openapi": {
+        "status": "fail",
+        "rules": [
+          "response-property-enum-value-added"
+        ]
+      }
+    }
+  }
+}

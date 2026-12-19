@@ -56,7 +56,7 @@ inputs:
     description: Gate 10 for TypeSpec, the repository's labeled corpus harness. Required unless the allow-file records conformance-exempt.
     default: ""
   docs-output:
-    description: Gate 9, the generated reference docs of a published JSON Schema; it must exist after generate-command and is drift-checked.
+    description: Gate 9, the generated reference docs of a published JSON Schema. Required in a TypeSpec repository that publishes JSON Schema. generate-command writes it, and gate 3 checks it.
     default: ""
   typespec-version:
     description: The @typespec/compiler version that tsp --version must print (toolchain-api pin).
@@ -107,7 +107,10 @@ inputs:
     description: Run only the supported-profile suite on this engine (a cel-engines matrix cell).
     default: ""
   cel-expr-version:
-    description: The cel-expr release to verify (checksum, cosign bundle, SLSA provenance) and put on PATH for the cli-tests step. Empty uses PATH.
+    description: The cel-expr release that the cli-tests step runs. The action verifies its checksum, cosign bundle and SLSA provenance first.
+    default: 0.4.0
+  cel-bundle:
+    description: The bundle directory the bundle step writes. Empty uses the manifest's bundle. contracts.yml hands it to each cel-engines cell.
     default: ""
   mutations:
     description: Apply ciwf's schema and HTTP mutations to the head documents; each one must fail the gates.
@@ -135,6 +138,9 @@ outputs:
   cel-engines:
     description: JSON list of the CEL engines, for a cel-engines matrix.
     value: ${{ steps.run.outputs.cel-engines }}
+  cel-bundle:
+    description: The CEL bundle directory the check verified; empty when CEL did not run or names none.
+    value: ${{ steps.run.outputs.cel-bundle }}
   base-sha:
     description: The base commit the gates compared with; empty when the event has none.
     value: ${{ steps.run.outputs.base-sha }}
@@ -194,6 +200,7 @@ runs:
         CIWF_CEL_ENGINES: ${{ inputs.cel-engines }}
         CIWF_CEL_ENGINE: ${{ inputs.cel-engine }}
         CIWF_CEL_EXPR_VERSION: ${{ inputs.cel-expr-version }}
+        CIWF_CEL_BUNDLE: ${{ inputs.cel-bundle }}
         CIWF_MUTATIONS: ${{ inputs.mutations }}
         CIWF_ENFORCE: ${{ inputs.enforce }}
         # Contract tool pins: the toolchain-api Contract tooling table.

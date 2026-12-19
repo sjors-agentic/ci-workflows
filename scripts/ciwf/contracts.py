@@ -17,9 +17,11 @@ With `cel-engine` set it runs only that engine's supported-profile suite (the ce
 from __future__ import annotations
 
 import datetime as dt
+import io
 import json
 import os
 import platform
+import re
 import shlex
 import subprocess
 import tarfile
@@ -41,6 +43,7 @@ CEL_RECIPES = {
     "conformance": "rules-conformance",
     "cli-tests": "rules-cli-tests",
 }
+CEL_EXPR_VERSION = "0.4.0"  # business-rules-ci's cel_expr_version
 DEFAULT_LINT_EXCLUDE = ["empty_object_as_true"]  # the TypeSpec seal {"not": {}} is the required form
 FINDINGS_CAP = 50
 PRESETS = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "presets"))
@@ -112,6 +115,7 @@ class Inputs:
     cel_engines: list[str] | None
     cel_engine: str
     cel_expr_version: str
+    cel_bundle: str
     tsp_version: str
     mutations: bool
     enforce: bool
@@ -161,7 +165,8 @@ class Inputs:
             cel_recipes=map_input(e("CIWF_CEL_RECIPES"), "cel-recipes"),
             cel_engines=list_input(e("CIWF_CEL_ENGINES"), "cel-engines"),
             cel_engine=e("CIWF_CEL_ENGINE"),
-            cel_expr_version=e("CIWF_CEL_EXPR_VERSION"),
+            cel_expr_version=e("CIWF_CEL_EXPR_VERSION", CEL_EXPR_VERSION) or CEL_EXPR_VERSION,
+            cel_bundle=e("CIWF_CEL_BUNDLE"),
             tsp_version=e("CIWF_TSP_VERSION", "1.18.0"),
             mutations=gha.env_bool("CIWF_MUTATIONS", True),
             enforce=gha.env_bool("CIWF_ENFORCE", True),
@@ -284,6 +289,7 @@ class KindResult:
     findings: list[dict] = field(default_factory=list)
     allowed: list[dict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    work: int = 0  # documents compared and commands run; a kind with none stays `not run`
 
     def gate(self, name: str, status: str) -> None:
         """Keep the worst status per gate: error > fail > pass > skip."""
@@ -304,6 +310,9 @@ class KindResult:
 
     def finish(self) -> None:
         values = set(self.gates.values())
+        if not (self.work or self.findings or self.head_paths or self.base_paths):
+            self.status = "not run"
+            return
         self.status = "error" if "error" in values else "fail" if "fail" in values else "pass"
 
     def as_dict(self) -> dict:
@@ -323,8 +332,13 @@ class KindResult:
 
 
 def load_any(data: bytes | str | None, where: str):
+    """JSON first (YAML 1.1 reads the JSON number 1e3 as a string), then YAML."""
     if data is None:
         return None
+    try:
+        return json.loads(data)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        pass
     import yaml
 
     try:
@@ -333,12 +347,19 @@ def load_any(data: bytes | str | None, where: str):
         raise CiwfError(f"{where}: not valid JSON or YAML: {exc}") from exc
 
 
+def dialect_of(doc) -> str:
+    return str(doc.get("$schema", "")) if isinstance(doc, dict) else ""
+
+
 def dirs_with(files: list[str], name: str, excl: list[str]) -> list[str]:
     out = []
     for p in files:
         if (p == name or p.endswith("/" + name)) and not cp.matches(p, excl):
             out.append(os.path.dirname(p) or ".")
     return sorted(set(out))
+
+
+VERSION = re.compile(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?")
 
 
 @dataclass
@@ -351,8 +372,10 @@ class Pair:
 class Run:
     def __init__(self, inp: Inputs, cwd: str, scratch: str, plan: cp.Plan, allow: cl.Allow, tools: Tools) -> None:
         self.inp, self.cwd, self.scratch, self.plan, self.allow, self.tools = inp, cwd, scratch, plan, allow, tools
-        self.specs = cp.kind_specs(plan.head_doc) if plan.head_doc.get("contracts", {}).get("kinds") is not None else {}
-        self.base_specs = cp.kind_specs(plan.base_doc) if plan.base_doc.get("contracts", {}).get("kinds") is not None else {}
+        self.specs = cp.kind_specs(plan.head_doc) if cp.section(plan.head_doc).get("kinds") is not None else {}
+        self.base_specs = cp.kind_specs(plan.base_doc) if cp.section(plan.base_doc).get("kinds") is not None else {}
+        self.r = KindResult()
+        self.base_tree = ""
 
     # --- config lookups
 
@@ -383,13 +406,22 @@ class Run:
             vals += [g for g in cp.str_list(v, f"contracts.kinds.{kind}.{key}") if g not in vals] if v else []
         return vals
 
-    def files(self, globs: list[str], which: str) -> list[str]:
-        files = self.plan.head_files if which == "head" else self.plan.base_files
-        return sorted(p for p in files if cp.matches(p, globs) and not cp.matches(p, self.plan.exclude))
+    def generate(self, kind: str) -> str:
+        return self.inp.generate.get(kind) or self.text(kind, "generate", "")
 
-    def pairs(self, globs: list[str]) -> list[Pair]:
+    def files(self, globs: list[str], which: str, minus: list[str] | None = None) -> list[str]:
+        files = self.plan.head_files if which == "head" else self.plan.base_files
+        return sorted(
+            p
+            for p in files
+            if cp.matches(p, globs) and not cp.matches(p, self.plan.exclude) and not (minus and cp.matches(p, minus))
+        )
+
+    def pairs(self, globs: list[str], minus: list[str] | None = None) -> list[Pair]:
         def hit(p: str) -> bool:
-            return bool(p) and cp.matches(p, globs) and not cp.matches(p, self.plan.exclude)
+            return (
+                bool(p) and cp.matches(p, globs) and not cp.matches(p, self.plan.exclude) and not (minus and cp.matches(p, minus))
+            )
 
         out = []
         for c in self.plan.changes:
@@ -410,7 +442,9 @@ class Run:
 
     # --- helpers
 
-    def sh(self, cmd: list[str] | str, *, cwd: str | None = None, env=None, capture: bool = False) -> tuple[int, str]:
+    def sh(
+        self, cmd: list[str] | str, *, cwd: str | None = None, env=None, capture: bool = False, work: bool = True
+    ) -> tuple[int, str]:
         shown = cmd if isinstance(cmd, str) else shlex.join(cmd)
         where = cwd or self.cwd
         print(f"::group::{shown}" + (f" (in {os.path.relpath(where, self.cwd)})" if where != self.cwd else ""), flush=True)
@@ -430,6 +464,8 @@ class Run:
             print(out[-20000:], flush=True)
         print("::endgroup::", flush=True)
         print(f"exit {rc}", flush=True)
+        if work:
+            self.r.work += 1
         return rc, out
 
     def base_text(self, path: str) -> bytes | None:
@@ -451,7 +487,22 @@ class Run:
             f.write(data)
         return out
 
+    def base_checkout(self) -> str:
+        """The whole base tree under the scratch directory, for documents with relative $refs."""
+        if not self.base_tree:
+            self.base_tree = os.path.join(self.scratch, "base-tree")
+            os.makedirs(self.base_tree, exist_ok=True)
+            archive = subprocess.run(
+                ["git", "archive", "--format=tar", self.plan.base], cwd=self.cwd, capture_output=True, check=False
+            )
+            if archive.returncode:
+                raise CiwfError(f"git archive {self.plan.base[:12]} failed: {archive.stderr.decode(errors='replace')[-300:]}")
+            with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+                tar.extractall(self.base_tree, filter="data")
+        return self.base_tree
+
     def apply_allow(self, r: KindResult, gate: str, path: str, findings: list[sc.Finding], operation: str = "") -> None:
+        r.work += 1
         for f in findings:
             e = self.allow.match(path, f.rule, f.pointer, operation)
             if e:
@@ -469,12 +520,16 @@ class Run:
                 r.fail(gate, path, f.rule, f"{f.pointer}: {f.message}")
         r.gate(gate, "pass")
 
-    def drift(self, r: KindResult, kind: str, dirs: list[str], command: str) -> None:
-        """Gate 3: regenerate, then `git status --porcelain` on the generated directories."""
+    def drift(self, r: KindResult, kind: str, dirs: list[str], command: str, *, need_command: bool = True) -> None:
+        """Gate 3: regenerate, then `git status --porcelain` on the generated directories (it also
+        catches new untracked files)."""
+        if need_command and not command:
+            r.fail("drift", "", "no-generator", f"{kind}: generated directories are set but no generate-command regenerates them")
+            return
         if command:
             rc, _ = self.sh(command)
             if rc:
-                r.fail("drift", "", "generate-failed", f"generate-command exited {rc}")
+                r.fail("drift", "", "generate-failed", f"{kind} generate-command exited {rc}")
                 return
         if not dirs:
             r.fail(
@@ -487,8 +542,7 @@ class Run:
         proc = subprocess.run(
             ["git", "status", "--porcelain", "--", *dirs], cwd=self.cwd, capture_output=True, text=True, check=False
         )
-        dirty = [line for line in proc.stdout.splitlines() if line.strip()]
-        for line in dirty:
+        for line in (x for x in proc.stdout.splitlines() if x.strip()):
             r.fail(
                 "drift",
                 line[3:],
@@ -497,77 +551,71 @@ class Run:
             )
         r.gate("drift", "error" if proc.returncode else "pass")
 
+    def generic_drift(self, r: KindResult, kind: str, extra_dirs: list[str] | None = None) -> None:
+        """Gate 3 for a kind whose generator is the repository's own command."""
+        gen, dirs = self.generate(kind), self.sub_globs(kind, None, "generated") + (extra_dirs or [])
+        if gen or dirs:
+            self.drift(r, kind, dirs, gen)
+
     def check_version(self, r: KindResult, gate: str, cmd: list[str], want: str, *, cwd: str | None = None, env=None) -> bool:
-        rc, out = self.sh([*cmd, "--version"], cwd=cwd, env=env, capture=True)
-        got = out.strip().splitlines()[-1].strip() if out.strip() else ""
-        if rc or want not in got.split() and got.removeprefix("v") != want and want not in got:
-            r.fail(gate, "", "tool-version", f"{shlex.join(cmd)} --version printed {got!r}, expected {want}")
+        rc, out = self.sh([*cmd, "--version"], cwd=cwd, env=env, capture=True, work=False)
+        m = VERSION.search(out.strip().splitlines()[-1] if out.strip() else "")
+        if rc or not m or m.group(0) != want:
+            r.fail(gate, "", "tool-version", f"{shlex.join(cmd)} --version printed {out.strip()[-80:]!r}, expected {want}")
             return False
         return True
+
+    def lint_exclude(self) -> list[str]:
+        if self.inp.lint_exclude is not None:
+            return self.inp.lint_exclude
+        v = self.spec("jsonschema", "lint-exclude", DEFAULT_LINT_EXCLUDE)
+        return cp.str_list(v, "contracts.kinds.jsonschema.lint-exclude")
+
+    def meta_lint(self, r: KindResult, targets: list[str], *, lint: bool = True) -> None:
+        """Gate 7: Sourcemeta metaschema, and lint unless the targets are projections."""
+        js = self.tools.path("jsonschema")
+        if not self.check_version(r, "metaschema", [js], self.tools.version("jsonschema")):
+            return
+        rc, _ = self.sh([js, "metaschema", *targets])
+        r.check(rc, "metaschema", "", "metaschema", "jsonschema metaschema failed; see the log")
+        if lint:
+            excl = [a for x in self.lint_exclude() for a in ("-x", x)]
+            rc, _ = self.sh([js, "lint", *excl, *targets])
+            r.check(rc, "lint", "", "lint", "jsonschema lint failed; see the log")
 
     # --- kinds
 
     def run_jsonschema(self, r: KindResult) -> None:
         globs = self.globs("jsonschema")
         meta = self.sub_globs("jsonschema", self.inp.meta_only, "meta-only")
-        published = self.files(globs, "head")
-        meta_files = [p for p in self.files(meta, "head") if p not in published]
-        r.head_paths, r.base_paths = published + meta_files, self.files(globs + meta, "base")
-        js = self.tools.path("jsonschema")
-        if not self.check_version(r, "metaschema", [js], self.tools.version("jsonschema")):
-            return
-        targets = published + meta_files
-        if targets:
-            rc, _ = self.sh([js, "metaschema", *targets])
-            r.gate("metaschema", "fail" if rc else "pass")
-            if rc:
-                r.findings.append(
-                    {
-                        "gate": "metaschema",
-                        "path": "",
-                        "rule": "metaschema",
-                        "message": "jsonschema metaschema failed; see the log",
-                    }
-                )
-            excl = (
-                self.inp.lint_exclude
-                if self.inp.lint_exclude is not None
-                else self.spec("jsonschema", "lint-exclude", DEFAULT_LINT_EXCLUDE)
-            )
-            rc, _ = self.sh(
-                [js, "lint", *[a for x in cp.str_list(excl, "lint-exclude") for a in ("-x", x)], *targets]
-                if excl
-                else [js, "lint", *targets]
-            )
-            r.gate("lint", "fail" if rc else "pass")
-            if rc:
-                r.findings.append({"gate": "lint", "path": "", "rule": "lint", "message": "jsonschema lint failed; see the log"})
+        # A meta-only glob wins over the published globs: gate 7 only, never gate 8 or the mutations.
+        published = self.files(globs, "head", minus=meta)
+        meta_files = self.files(meta, "head")
+        r.head_paths, r.base_paths = sorted(set(published + meta_files)), self.files(globs + meta, "base")
+        if published or meta_files:
+            self.meta_lint(r, published + meta_files)
         for path in published:
             doc = load_any(self.head_text(path), path)
             for msg in cl.pattern_findings(iter([("", doc)])) if isinstance(doc, dict) else []:
                 r.fail("pattern-lint", path, "pattern-dialect", msg)
             r.gate("pattern-lint", "pass")
-        self.compat_pairs(r, globs, "jsonschema")
-        docs_out = self.inp.docs_output or self.text("jsonschema", "docs-output", "")
-        gen = self.inp.generate.get("jsonschema") or self.text("jsonschema", "generate", "")
-        gen_dirs = self.sub_globs("jsonschema", None, "generated") + ([docs_out] if docs_out else [])
-        if gen or gen_dirs:
-            self.drift(r, "jsonschema", gen_dirs, gen)
+        self.compat_pairs(r, self.pairs(globs, minus=meta), sc.compare, draft07=True)
+        # In a TypeSpec repository the typespec kind owns gate 9 (its generator writes the docs).
+        docs_out = "" if "typespec" in self.plan.present else self.inp.docs_output or self.text("jsonschema", "docs-output", "")
+        self.generic_drift(r, "jsonschema", [docs_out] if docs_out else None)
         if docs_out and not os.path.exists(os.path.join(self.cwd, docs_out)):
             r.fail("docs", docs_out, "docs-missing", "docs-output does not exist after generation (gate 9)")
         if self.inp.mutations:
-            self.schema_mutations(r, published, sc.compare)
+            self.schema_mutations(r, published)
 
-    def compat_pairs(self, r: KindResult, globs: list[str], kind: str) -> None:
-        cmp = {"jsonschema": sc.compare, "openapi": sc.compare_openapi}[kind]
-        for pair in self.pairs(globs):
+    def compat_pairs(self, r: KindResult, pairs: list[Pair], cmp, *, draft07: bool = False) -> None:
+        for pair in pairs:
             if pair.status == "A":
                 continue
             base = load_any(self.base_text(pair.base), f"{pair.base} at the base")
             head = load_any(self.head_text(pair.head), pair.head) if pair.head else None
-            target = pair.base
-            self.apply_allow(r, "compat", target, cmp(base, head))
-            if kind == "jsonschema" and head is not None and "draft-07" in str((base or {}).get("$schema", "")):
+            self.apply_allow(r, "compat", pair.base, cmp(base, head))
+            if draft07 and head is not None and "draft-07" in dialect_of(base):
                 self.json_schema_diff(r, pair)
         r.gate("compat", "pass")
 
@@ -593,75 +641,131 @@ class Run:
                 )
         r.gate("json-schema-diff", "pass")
 
-    def schema_mutations(self, r: KindResult, paths: list[str], cmp) -> None:
-        for path in paths:
-            doc = load_any(self.head_text(path), path)
-            for m in sc.SCHEMA_MUTATIONS:
+    def schema_mutations(self, r: KindResult, paths: list[str]) -> None:
+        """Each mutation is its own gate, `mutation:<name>`: pass when the gate caught it, n/a when
+        no document has anything it can change."""
+        docs = [(p, load_any(self.head_text(p), p)) for p in paths]
+        for m in sc.SCHEMA_MUTATIONS:
+            gate = f"mutation:{m}"
+            for path, doc in docs:
                 mutated = sc.mutate(doc, m)
                 if mutated is None:
                     continue
-                if not cmp(doc, mutated):
-                    r.fail("mutations", path, m, f"mutation {m} passed the compat gate")
-        r.gate("mutations", "pass")
+                if sc.compare(doc, mutated):
+                    r.gate(gate, "pass")
+                else:
+                    r.fail(gate, path, m, f"mutation {m} passed the compat gate")
+            r.gate(gate, "n/a")
+
+    # --- openapi
+
+    def bundle(self, r: KindResult, path: str, side: str) -> dict | None:
+        """The document with its relative $refs bundled (redocly bundle), read from its own commit."""
+        root = self.cwd if side == "head" else self.base_checkout()
+        out = os.path.join(self.scratch, "bundled", side, path + ".json")
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        redocly = self.tools.npx("@redocly/cli", gha.env("CIWF_REDOCLY_VERSION"))
+        rc, _ = self.sh([*redocly, "bundle", path, "-o", out, "--ext", "json"], cwd=root, env=self.tools.node_env())
+        if rc:
+            r.fail("bundle", path, "bundle", f"redocly bundle of the {side} document failed; see the log")
+            return None
+        with open(out, encoding="utf-8") as f:
+            doc = json.load(f)
+        return doc if isinstance(doc, dict) else None
+
+    def payload_projection(self, doc: dict, path: str) -> str | None:
+        """components.schemas and the inline payload schemas as one JSON Schema document under
+        $defs, for gate 7. None for OpenAPI 3.0 and Swagger, whose schema objects are not JSON Schema."""
+        version = str(doc.get("openapi", ""))
+        if not version or version.startswith("3.0"):
+            return None
+        defs = dict(sc.openapi_schemas(doc))
+        for i, (_, s) in enumerate(sorted(sc.inline_schemas(doc).items())):
+            defs[f"ciwf-inline-{i}"] = s
+        proj = {"$schema": doc.get("jsonSchemaDialect") or "https://json-schema.org/draft/2020-12/schema", "$defs": defs}
+        text = json.dumps(proj).replace('"#/components/schemas/', '"#/$defs/')
+        out = os.path.join(self.scratch, "projections", path + ".json")
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(text)
+        return out
 
     def run_openapi(self, r: KindResult) -> None:
         globs = self.globs("openapi")
         head = self.files(globs, "head")
         r.head_paths, r.base_paths = head, self.files(globs, "base")
+        if not head and not r.base_paths:
+            return
         config = self.inp.redocly_config or self.text("openapi", "redocly-config", "redocly.yaml")
         severity = self.inp.oasdiff_severity or self.text("openapi", "severity", "oasdiff-severity.txt")
         if not os.path.isfile(os.path.join(self.cwd, severity)):
-            shipped = os.path.join(PRESETS, "contracts", "oasdiff-severity.txt")
             r.notes.append(f"{severity} not found; using ciwf's presets/contracts/oasdiff-severity.txt")
-            severity = os.path.abspath(shipped)
+            severity = os.path.join(PRESETS, "contracts", "oasdiff-severity.txt")
+        severity = os.path.abspath(os.path.join(self.cwd, severity))
         docs = self.inp.openapi_docs or self.text("openapi", "docs", "")
-        redocly = self.tools.npx("@redocly/cli", gha.env("CIWF_REDOCLY_VERSION"))
-        env = self.tools.node_env()
+        redocly, env = self.tools.npx("@redocly/cli", gha.env("CIWF_REDOCLY_VERSION")), self.tools.node_env()
         oasdiff = self.tools.path("oasdiff")
         if not self.check_version(r, "oasdiff", [oasdiff], self.tools.version("oasdiff")):
             return
+        if not self.check_version(r, "redocly", redocly, gha.env("CIWF_REDOCLY_VERSION"), env=env):
+            return
+        bundled: dict[str, dict] = {}
+        projections = []
         for path in head:
-            doc = load_any(self.head_text(path), path)
             if not os.path.isfile(os.path.join(self.cwd, config)):
                 r.fail("redocly", config, "no-redocly-config", "gate 4 needs a committed redocly.yaml (redocly-config)")
             else:
                 rc, _ = self.sh([*redocly, "lint", path, "--config", config], env=env)
                 r.check(rc, "redocly", path, "redocly-lint", "redocly lint failed; see the log")
-            for msg in cl.status_key_findings(doc) if isinstance(doc, dict) else []:
+            doc = self.bundle(r, path, "head")
+            if doc is None:
+                continue
+            bundled[path] = doc
+            for msg in cl.status_key_findings(doc):
                 r.fail("status-keys", path, "status-key", msg)
             r.gate("status-keys", "pass")
-            for msg in cl.pattern_findings(cl.openapi_schema_roots(doc)) if isinstance(doc, dict) else []:
+            for msg in cl.pattern_findings(cl.openapi_schema_roots(doc)):
                 r.fail("pattern-lint", path, "pattern-dialect", msg)
             r.gate("pattern-lint", "pass")
+            proj = self.payload_projection(doc, path)
+            if proj:
+                projections.append(proj)
+            else:
+                r.notes.append(
+                    f"{path}: OpenAPI {doc.get('openapi') or doc.get('swagger')} schema objects are not JSON Schema; gate 7 runs the pattern lint only"
+                )
             self.build_docs(r, path, docs, len(head), redocly, env)
-        for pair in self.pairs(globs):
-            if pair.status == "A":
-                continue
-            if not pair.head:
-                self.apply_allow(r, "oasdiff", pair.base, [sc.Finding("schema-removed", "/", "the OpenAPI document was removed")])
-                continue
-            self.oasdiff(r, oasdiff, self.base_file(pair.base), pair.head, severity, pair.base)
-        self.compat_pairs(r, globs, "openapi")
-        gen = self.inp.generate.get("openapi") or self.text("openapi", "generate", "")
-        gen_dirs = self.sub_globs("openapi", None, "generated")
-        if gen or gen_dirs:
-            self.drift(r, "openapi", gen_dirs, gen)
+        if projections:
+            self.meta_lint(r, projections, lint=False)
+        self.openapi_breaking(r, globs, bundled, oasdiff, severity)
+        self.generic_drift(r, "openapi")
         if self.inp.mutations:
-            self.http_mutations(r, head, oasdiff, severity)
+            self.http_mutations(r, bundled, oasdiff, severity)
+
+    def openapi_breaking(self, r: KindResult, globs: list[str], bundled: dict[str, dict], oasdiff: str, severity: str) -> None:
+        """Gates 6 and 8 on every document that exists at both commits, so a change in a referenced
+        file alone is compared too; a deletion is a removal."""
+        if not self.plan.base:
+            return
+        targets: dict[str, str] = {p: p for p in bundled if p in self.plan.base_files}
+        for pair in self.pairs(globs):
+            if pair.status == "R":
+                targets[pair.head] = pair.base
+            elif pair.status == "D":
+                self.apply_allow(r, "oasdiff", pair.base, [sc.Finding("schema-removed", "/", "the OpenAPI document was removed")])
+        for head_path, base_path in sorted(targets.items()):
+            base_doc = self.bundle(r, base_path, "base")
+            if base_doc is None:
+                continue
+            base_file = os.path.join(self.scratch, "bundled", "base", base_path + ".json")
+            head_file = os.path.join(self.scratch, "bundled", "head", head_path + ".json")
+            self.oasdiff(r, oasdiff, base_file, head_file, severity, base_path)
+            self.apply_allow(r, "compat", base_path, sc.compare_openapi(base_doc, bundled[head_path]))
 
     def build_docs(self, r: KindResult, path: str, docs: str, count: int, redocly: list[str], env) -> None:
         """Gate 5, required for every HTTP contract (design §15.2, rev 3)."""
         if not docs:
-            e = self.allow.match(path, "docs-exempt")
-            if e:
-                r.allowed.append({"gate": "build-docs", "path": path, "rule": "docs-exempt", "reason": e["reason"]})
-                return
-            r.fail(
-                "build-docs",
-                path,
-                "no-docs-output",
-                "gate 5 is required: set openapi-docs (a {stem} placeholder serves several documents)",
-            )
+            r.fail("build-docs", path, "no-docs-output", "gate 5 is required: set openapi-docs ({stem} serves several documents)")
             return
         if count > 1 and "{stem}" not in docs:
             r.fail("build-docs", path, "docs-output-ambiguous", "several OpenAPI documents need {stem} in openapi-docs")
@@ -671,14 +775,14 @@ class Run:
         if rc:
             r.fail("build-docs", path, "build-docs", "redocly build-docs failed; see the log")
             return
-        tracked = subprocess.run(
-            ["git", "status", "--porcelain", "--", out], cwd=self.cwd, capture_output=True, text=True, check=False
-        )
         in_git = (
             subprocess.run(["git", "ls-files", "--error-unmatch", out], cwd=self.cwd, capture_output=True, check=False).returncode
             == 0
         )
-        if in_git and tracked.stdout.strip():
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain", "--", out], cwd=self.cwd, capture_output=True, text=True, check=False
+        )
+        if in_git and dirty.stdout.strip():
             r.fail(
                 "build-docs",
                 out,
@@ -710,36 +814,37 @@ class Run:
                 r.fail("oasdiff", target, it.get("id", "breaking"), f"{op}: {it.get('text', '')}")
         r.gate("oasdiff", "pass")
 
-    def http_mutations(self, r: KindResult, paths: list[str], oasdiff: str, severity: str) -> None:
-        for path in paths:
-            doc = load_any(self.head_text(path), path)
-            if not isinstance(doc, dict):
-                continue
-            src = os.path.join(self.scratch, "mutations", path + ".json")
-            os.makedirs(os.path.dirname(src), exist_ok=True)
-            with open(src, "w", encoding="utf-8") as f:
-                json.dump(doc, f)
-            for m in cl.HTTP_MUTATIONS:
+    def http_mutations(self, r: KindResult, bundled: dict[str, dict], oasdiff: str, severity: str) -> None:
+        """Each HTTP mutation is its own gate, `mutation:<name>`; oasdiff must exit 1 on it, and
+        schema-compat must flag the sealed-model addition."""
+        for m in cl.HTTP_MUTATIONS:
+            gate = f"mutation:{m}"
+            for path, doc in bundled.items():
                 mutated = cl.mutate_http(doc, m)
                 if mutated is None:
-                    r.notes.append(f"{path}: mutation {m} found nothing to mutate")
                     continue
                 if m == "sealed-add-optional":
                     caught = bool(sc.compare_openapi(doc, mutated))
                 else:
-                    dst = src.removesuffix(".json") + f".{m}.json"
+                    src = os.path.join(self.scratch, "bundled", "head", path + ".json")
+                    dst = os.path.join(self.scratch, "mutations", f"{path}.{m}.json")
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
                     with open(dst, "w", encoding="utf-8") as f:
                         json.dump(mutated, f)
                     rc, _ = self.sh(
                         [oasdiff, "breaking", src, dst, "--severity-levels", severity, "--fail-on", "ERR"], capture=True
                     )
                     if rc not in (0, 1):
-                        r.fail("mutations", path, "oasdiff-error", f"oasdiff exited {rc} on mutation {m}; see the log")
+                        r.fail(gate, path, "oasdiff-error", f"oasdiff exited {rc} on mutation {m}; see the log")
                         continue
                     caught = rc == 1
-                if not caught:
-                    r.fail("mutations", path, m, f"mutation {m} passed the breaking-change gates")
-        r.gate("mutations", "pass")
+                if caught:
+                    r.gate(gate, "pass")
+                else:
+                    r.fail(gate, path, m, f"mutation {m} passed the breaking-change gates")
+            r.gate(gate, "n/a")
+
+    # --- typespec
 
     def run_typespec(self, r: KindResult) -> None:
         projects = (
@@ -748,8 +853,8 @@ class Run:
             or dirs_with(self.plan.head_files, "tspconfig.yaml", self.plan.exclude)
         )
         projects = cp.str_list(projects, "typespec-projects") if projects else []
-        r.head_paths = self.files(self.plan.manifest.get("typespec", {}).get("paths") or cp.DEFAULTS["typespec"]["paths"], "head")
-        r.base_paths = self.files(self.plan.manifest.get("typespec", {}).get("paths") or cp.DEFAULTS["typespec"]["paths"], "base")
+        globs = self.plan.manifest.get("typespec", {}).get("paths") or cp.DEFAULTS["typespec"]["paths"]
+        r.head_paths, r.base_paths = self.files(globs, "head"), self.files(globs, "base")
         if not projects:
             r.fail("compile", "", "no-project", "no TypeSpec project (a directory with tspconfig.yaml); set typespec-projects")
             return
@@ -777,9 +882,30 @@ class Run:
                     "no-conformance",
                     "gate 10 is required: set conformance-command, or record conformance-exempt in the allow-file",
                 )
-        gen = self.inp.generate.get("typespec") or self.text("typespec", "generate", "")
-        dirs = self.inp.generated["typespec"] or self.sub_globs("typespec", None, "generated")
-        self.drift(r, "typespec", dirs, gen)
+        dirs = list(self.inp.generated["typespec"] or self.sub_globs("typespec", None, "generated"))
+        docs_out = self.inp.docs_output or self.text("typespec", "docs-output", "") or self.text("jsonschema", "docs-output", "")
+        gen = self.generate("typespec")
+        # A TypeSpec project that publishes JSON Schema publishes a standalone schema: gate 9 is
+        # required, generated by generate-command and drift-checked like every other output.
+        if "jsonschema" in self.plan.present:
+            if not docs_out:
+                r.fail(
+                    "docs",
+                    "",
+                    "no-docs-output",
+                    "gate 9 is required: set docs-output to the generated reference docs of the published JSON Schema",
+                )
+            elif not gen:
+                r.fail("docs", docs_out, "no-generator", "gate 9: generate-command must regenerate docs-output")
+        if docs_out:
+            dirs.append(docs_out)
+        self.drift(r, "typespec", dirs, gen, need_command=False)
+        if docs_out and not os.path.exists(os.path.join(self.cwd, docs_out)):
+            r.fail("docs", docs_out, "docs-missing", "docs-output does not exist after generation (gate 9)")
+        elif docs_out and gen:
+            r.gate("docs", "pass")
+
+    # --- proto
 
     def run_proto(self, r: KindResult) -> None:
         modules = (
@@ -812,26 +938,29 @@ class Run:
                 against = f"{os.path.join(top, '.git')}#ref={self.plan.base}" + ("" if sub == "." else f",subdir={sub}")
                 rc, out = self.sh([buf, "breaking", "--against", against, "--error-format", "json"], cwd=where, capture=True)
                 self.buf_findings(r, mod, rc, out)
-            elif not self.plan.base:
-                r.gate("buf-breaking", "skip")
-                r.notes.append("buf breaking: no base on this event")
-        gen = self.inp.generate.get("proto") or self.text("proto", "generate", "")
+        gen = self.generate("proto")
         dirs = self.inp.generated["proto"] or self.sub_globs("proto", None, "generated")
-        if gen or dirs:
-            cmds = (
-                [gen]
-                if gen
-                else [
-                    shlex.join([buf, "generate"]) + f" --template {shlex.quote(os.path.join(m, 'buf.gen.yaml'))} {shlex.quote(m)}"
-                    for m in modules
-                    if os.path.isfile(os.path.join(self.cwd, m, "buf.gen.yaml"))
-                ]
+        templates = [m for m in modules if os.path.isfile(os.path.join(self.cwd, m, "buf.gen.yaml"))]
+        if not (gen or dirs or templates):
+            return
+        if templates and not dirs:
+            r.fail(
+                "drift",
+                templates[0],
+                "no-generated-dirs",
+                "a buf.gen.yaml needs buf-generated-dirs, so gate 3 can check what buf generate writes",
             )
-            for c in cmds[:-1]:
-                rc, _ = self.sh(c)
+            return
+        if not gen and not templates:
+            r.fail("drift", "", "no-generator", "buf-generated-dirs are set but there is no buf.gen.yaml or generate-command")
+            return
+        if not gen:
+            for m in templates:
+                rc, _ = self.sh([buf, "generate", "--template", os.path.join(m, "buf.gen.yaml"), m])
                 if rc:
-                    r.fail("drift", "", "generate-failed", f"{c} exited {rc}")
-            self.drift(r, "proto", dirs, cmds[-1] if cmds else "")
+                    r.fail("drift", m, "generate-failed", f"buf generate exited {rc}")
+                    return
+        self.drift(r, "proto", dirs, gen, need_command=False)
 
     def buf_findings(self, r: KindResult, mod: str, rc: int, out: str) -> None:
         if rc == 0:
@@ -851,41 +980,50 @@ class Run:
         if not found:
             r.fail("buf-breaking", mod, "buf-breaking-error", f"buf breaking exited {rc} without findings; see the log")
 
-    def run_jsonrpc(self, r: KindResult) -> None:
-        openrpc = self.sub_globs("jsonrpc", self.inp.openrpc, "openrpc")
+    # --- jsonrpc
+
+    def jsonrpc_globs(self) -> tuple[list[str], list[str]]:
+        """(OpenRPC globs, MCP snapshot globs). Without OpenRPC globs, the manifest paths that are
+        not MCP snapshots are read as OpenRPC, so no planned document goes unchecked."""
         mcp = self.sub_globs("jsonrpc", self.inp.mcp, "mcp")
+        openrpc = self.sub_globs("jsonrpc", self.inp.openrpc, "openrpc")
+        if not openrpc:
+            openrpc = [g for g in self.plan.manifest.get("jsonrpc", {}).get("paths", []) if g not in mcp]
+        return openrpc, mcp
+
+    def run_jsonrpc(self, r: KindResult) -> None:
+        openrpc, mcp = self.jsonrpc_globs()
         test = self.inp.jsonrpc_test or self.text("jsonrpc", "test", "")
-        if not (openrpc or mcp or test):
-            openrpc = self.plan.manifest.get("jsonrpc", {}).get("paths", [])
-        r.head_paths = self.files(openrpc + mcp, "head")
+        docs = self.files(openrpc, "head", minus=mcp)
+        docs = [p for p in docs if p.endswith((".json", ".yaml", ".yml"))]
+        r.head_paths = sorted(set(docs + self.files(mcp, "head")))
         r.base_paths = self.files(openrpc + mcp, "base")
-        ran = False
-        if openrpc:
-            ran = True
+        if docs:
             meta, dialect = openrpc_meta(self.scratch)
             js = self.tools.path("jsonschema")
-            for path in self.files(openrpc, "head"):
+            for path in docs:
                 rc, _ = self.sh([js, "validate", "--resolve", dialect, meta, path])
                 r.check(rc, "openrpc-meta", path, "openrpc-meta", "not a valid OpenRPC document")
-            for pair in self.pairs(openrpc):
-                if pair.status != "A":
-                    base = load_any(self.base_text(pair.base), pair.base)
-                    head = load_any(self.head_text(pair.head), pair.head) if pair.head else None
-                    self.apply_allow(r, "compat", pair.base, cl.compare_openrpc(base, head))
+        for pair in self.pairs(openrpc, minus=mcp):
+            if pair.status != "A" and pair.base.endswith((".json", ".yaml", ".yml")):
+                base = load_any(self.base_text(pair.base), pair.base)
+                head = load_any(self.head_text(pair.head), pair.head) if pair.head else None
+                self.apply_allow(r, "compat", pair.base, cl.compare_openrpc(base, head))
+        for pair in self.pairs(mcp):
+            if pair.status != "A":
+                base = load_any(self.base_text(pair.base), pair.base)
+                head = load_any(self.head_text(pair.head), pair.head) if pair.head else None
+                self.apply_allow(r, "mcp-snapshot", pair.base, cl.compare_mcp(base, head))
         if mcp:
-            ran = True
-            for pair in self.pairs(mcp):
-                if pair.status != "A":
-                    base = load_any(self.base_text(pair.base), pair.base)
-                    head = load_any(self.head_text(pair.head), pair.head) if pair.head else None
-                    self.apply_allow(r, "mcp-snapshot", pair.base, cl.compare_mcp(base, head))
             r.gate("mcp-snapshot", "pass")
         if test:
-            ran = True
             rc, _ = self.sh(test)
             r.check(rc, "stdio", "", "jsonrpc-test", f"jsonrpc-test-command exited {rc}")
-        if not ran:
+        self.generic_drift(r, "jsonrpc")
+        if not (r.head_paths or r.base_paths or test):
             r.fail("openrpc-meta", "", "nothing-to-check", "jsonrpc: set openrpc-paths, mcp-snapshots or jsonrpc-test-command")
+
+    # --- cel
 
     def cel_engines(self) -> list[str]:
         if self.inp.cel_engines is not None:
@@ -893,16 +1031,22 @@ class Run:
         v = self.spec("cel", "engines", [])
         return cp.str_list(v, "contracts.kinds.cel.engines") if v else []
 
+    def cel_bundle(self) -> str:
+        return self.inp.cel_bundle or self.text("cel", "bundle", "")
+
     def recipes(self) -> dict[str, str]:
         out = dict(CEL_RECIPES)
         manifest = self.spec("cel", "recipes", {})
         if not isinstance(manifest, dict):
             raise CiwfError("contracts.kinds.cel.recipes must be a mapping")
-        out.update({k: str(v) for k, v in manifest.items()})
+        out.update({k: v for k, v in manifest.items()})
         out.update(self.inp.cel_recipes)
         unknown = set(out) - set(CEL_RECIPES)
         if unknown:
             raise CiwfError(f"cel-recipes: unknown steps {', '.join(sorted(unknown))}; known: {', '.join(CEL_RECIPES)}")
+        empty = sorted(k for k, v in out.items() if not isinstance(v, str) or not v.strip())
+        if empty:
+            raise CiwfError(f"cel-recipes: every business-rules-ci step is required; {', '.join(empty)} has no recipe")
         return out
 
     def just(self) -> str:
@@ -914,7 +1058,7 @@ class Run:
         globs = self.plan.manifest.get("cel", {}).get("paths", [])
         r.head_paths, r.base_paths = self.files(globs, "head"), self.files(globs, "base")
         if self.inp.cel_engine:
-            rc, _ = self.sh([just, recipes["suite"], self.inp.cel_engine]) if recipes["suite"] else (0, "")
+            rc, _ = self.sh([just, recipes["suite"], self.inp.cel_engine])
             gate = f"suite:{self.inp.cel_engine}"
             r.check(rc, gate, "", "engine-suite", f"{recipes['suite']} {self.inp.cel_engine} exited {rc}")
             return
@@ -926,22 +1070,21 @@ class Run:
                 "cel: list the engines (cel-engines or contracts.kinds.cel.engines); a missing engine fails",
             )
         for step in ("drift", "check", "bundle", "conformance"):
-            if not recipes[step]:
-                r.gate(step, "skip")
-                continue
             rc, _ = self.sh([just, recipes[step]])
             r.check(rc, step, "", f"cel-{step}", f"just {recipes[step]} exited {rc}")
-        if recipes["cli-tests"]:
-            env = dict(os.environ)
-            if self.inp.cel_expr_version:
-                try:
-                    bindir = install_cel_expr(self.inp.cel_expr_version, self.tools, self.scratch)
-                except CiwfError as exc:
-                    r.fail("cli-tests", "", "cel-expr-verify", str(exc))
-                    return
-                env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
-            rc, _ = self.sh([just, recipes["cli-tests"]], env=env)
-            r.check(rc, "cli-tests", "", "cel-cli-tests", f"just {recipes['cli-tests']} exited {rc}")
+        bundle = self.cel_bundle()
+        if bundle and not os.path.exists(os.path.join(self.cwd, bundle)):
+            r.fail("bundle", bundle, "no-bundle", f"cel-bundle {bundle} does not exist after {recipes['bundle']}")
+        env = dict(os.environ)
+        try:
+            bindir = install_cel_expr(self.inp.cel_expr_version, self.tools, self.scratch)
+        except CiwfError as exc:
+            r.fail("cli-tests", "", "cel-expr-verify", str(exc))
+            return
+        env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
+        rc, _ = self.sh([just, recipes["cli-tests"]], env=env)
+        r.check(rc, "cli-tests", "", "cel-cli-tests", f"just {recipes['cli-tests']} exited {rc}")
+        self.generic_drift(r, "cel")
 
 
 def openrpc_meta(scratch: str) -> tuple[str, str]:
@@ -1015,10 +1158,10 @@ def install_cel_expr(version: str, tools: Tools, scratch: str) -> str:
 
 def summary(results: dict[str, dict], verdict: str, problems: list[str], base: str, why: str) -> str:
     lines = [f"### contracts: {verdict}", "", f"Base `{base[:12] or 'none'}` ({why}).", ""]
-    lines += ["| Kind | Status | Gates | Base paths | Head paths |", "|---|---|---|---|---|"]
+    lines += ["| Kind | Status | Gates |", "|---|---|---|"]
     for kind, r in results.items():
         gates = ", ".join(f"{g} {s}" for g, s in r["gates"].items())
-        lines.append(f"| {kind} | {r['status']} | {gates} | {len(r['base_paths'])} | {len(r['head_paths'])} |")
+        lines.append(f"| {kind} | {r['status']} | {gates} |")
     for p in problems:
         lines.append(f"\n**{p}**")
     for kind, r in results.items():
@@ -1026,6 +1169,13 @@ def summary(results: dict[str, dict], verdict: str, problems: list[str], base: s
             lines.append(f"- `{kind}` {f['gate']} `{f['path'] or '-'}` {f['rule']}: {f['message']}")
         for a in r["allowed"]:
             lines.append(f"- `{kind}` allowed `{a['path']}` {a['rule']}: {a['reason']}")
+    for kind, r in results.items():
+        for side in ("base_paths", "head_paths"):
+            paths = r[side]
+            if paths:
+                shown = ", ".join(f"`{p}`" for p in paths[:FINDINGS_CAP])
+                more = f" and {len(paths) - FINDINGS_CAP} more" if len(paths) > FINDINGS_CAP else ""
+                lines.append(f"\n{kind} {side.replace('_', ' ')} checked: {shown}{more}")
     return "\n".join(lines)
 
 
@@ -1036,6 +1186,34 @@ def read_event() -> tuple[str, dict]:
         with open(path, encoding="utf-8") as f:
             payload = json.load(f)
     return gha.env("GITHUB_EVENT_NAME"), payload
+
+
+def effective_present(run: Run, plan: cp.Plan) -> list[str]:
+    """plan's present kinds, plus a kind that a path input names and that matches a file."""
+    out = set(plan.present)
+    for kind in ("jsonschema", "openapi"):
+        if run.inp.paths.get(kind) is not None and (run.files(run.globs(kind), "head") or run.files(run.globs(kind), "base")):
+            out.add(kind)
+    openrpc, mcp = run.jsonrpc_globs()
+    if (run.inp.openrpc is not None or run.inp.mcp is not None) and (
+        run.files(openrpc + mcp, "head") or run.files(openrpc + mcp, "base")
+    ):
+        out.add("jsonrpc")
+    return sorted(out, key=cp.KINDS.index)
+
+
+def uncovered(plan: cp.Plan, results: dict[str, dict]) -> list[str]:
+    """Planned pairs that the gates of a kind that ran did not check: the executor never checks a
+    narrower set of paths than plan selected, whatever the path inputs or exclude say."""
+    out = []
+    for p in plan.pairs:
+        r = results.get(p["kind"])
+        if r is None or r["status"] == "not run":
+            continue
+        seen = (p["base_path"] and p["base_path"] in r["base_paths"]) or (p["head_path"] and p["head_path"] in r["head_paths"])
+        if not seen:
+            out.append(f"plan-not-covered: {p['kind']} {p['status']} {p['base_path'] or p['head_path']}")
+    return out
 
 
 def main() -> int:
@@ -1050,13 +1228,11 @@ def main() -> int:
     if inp.base_sha in ("auto", ""):
         base, why = auto_base(event, payload, cwd)
         if not base:
-            gha.annotate(
-                "notice", f"contracts: no base on {event or 'this event'} ({why} not found); no breaking comparison runs"
-            )
+            # A missing base never turns into a comparison of the tree with itself (§15.2).
+            raise CiwfError(f"contracts: no base on {event or 'this event'}: {why} not found; pass base-sha")
     else:
         base, why = inp.base_sha, "the base-sha input"
-    if base:
-        ensure_commit(base, cwd)
+    ensure_commit(base, cwd)
     plan = cp.compute(base, head, cwd, inp.lanes_file)
     if inp.exclude is not None:
         plan.exclude = inp.exclude
@@ -1071,7 +1247,10 @@ def main() -> int:
         )
 
     allow_path = os.path.join(cwd, inp.allow_file)
-    allow_doc = load_any(open(allow_path, "rb").read(), inp.allow_file) if os.path.isfile(allow_path) else None  # noqa: SIM115
+    allow_doc = None
+    if os.path.isfile(allow_path):
+        with open(allow_path, "rb") as f:
+            allow_doc = load_any(f.read(), inp.allow_file)
     allow = cl.load_allow(allow_doc, dt.datetime.now(dt.UTC).date())
     for note in allow.notes:
         gha.annotate("warning", note, file=inp.allow_file)
@@ -1083,14 +1262,14 @@ def main() -> int:
     elif inp.kinds is not None:
         kinds = inp.kinds
     else:
-        kinds = sorted(set(plan.present) | set(inp.required), key=cp.KINDS.index)
+        kinds = sorted(set(effective_present(run, plan)) | set(inp.required), key=cp.KINDS.index)
     results: dict[str, dict] = {}
     if not problems or inp.cel_engine:
         for kind in kinds:
-            r = KindResult()
+            r = run.r = KindResult()
             try:
                 getattr(run, f"run_{kind}")(r)
-            except (CiwfError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            except (CiwfError, OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as exc:
                 # One kind's failure to run is reported as its error; the other kinds still run.
                 r.gate("setup", "error")
                 r.findings.append({"gate": "setup", "path": "", "rule": "error", "message": str(exc)})
@@ -1099,19 +1278,23 @@ def main() -> int:
     ran = [k for k, r in results.items() if r["status"] != "not run"]
     if not inp.cel_engine:
         problems += [f"required-not-run: {k}" for k in inp.required if k not in ran]
+        if results:
+            problems += uncovered(plan, results)
     verdict = "fail" if problems or any(r["status"] in ("fail", "error") for r in results.values()) else "pass"
     for p in problems:
         gha.annotate("error", p)
     for kind, r in results.items():
         for f in r["findings"]:
             gha.annotate("error", f"{kind} {f['gate']} {f['rule']}: {f['message']}", file=f["path"] or None)
+    cel = "cel" in ran and not inp.cel_engine
     gha.write_outputs(
         {
             "verdict": verdict,
             "results": json.dumps(results, separators=(",", ":")),
             "required": json.dumps(inp.required),
             "ran": json.dumps(ran),
-            "cel-engines": json.dumps(run.cel_engines() if "cel" in kinds and not inp.cel_engine else []),
+            "cel-engines": json.dumps(run.cel_engines() if cel else []),
+            "cel-bundle": run.cel_bundle() if cel else "",
             "problems": json.dumps(problems),
             "base-sha": base,
             "head-sha": head,

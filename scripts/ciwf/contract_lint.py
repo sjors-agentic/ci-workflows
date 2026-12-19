@@ -17,7 +17,6 @@ from urllib.parse import urlparse
 from ciwf import schema_compat as sc
 from ciwf.gha import CiwfError
 
-HTTP_METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace", "query")
 STATUS_KEY = re.compile(r"^(default|[1-5]XX|[1-5][0-9][0-9])$")
 SCHEMA_MAPS = ("properties", "$defs", "definitions", "patternProperties", "dependentSchemas")
 SCHEMA_ONE = ("items", "additionalProperties", "unevaluatedProperties", "not", "if", "then", "else", "contains", "propertyNames")
@@ -28,22 +27,9 @@ SCHEMA_LISTS = ("allOf", "anyOf", "oneOf", "prefixItems")
 
 
 def operations(doc: dict) -> Iterator[tuple[str, dict]]:
-    """("METHOD /path", operation) for every operation in paths and webhooks (3.2 additionalOperations too)."""
-    for section in ("paths", "webhooks"):
-        items = doc.get(section)
-        if not isinstance(items, dict):
-            continue
-        for path, item in items.items():
-            if not isinstance(item, dict):
-                continue
-            for method in HTTP_METHODS:
-                if isinstance(item.get(method), dict):
-                    yield f"{method.upper()} {path}", item[method]
-            extra = item.get("additionalOperations")
-            if isinstance(extra, dict):
-                for method, op in extra.items():
-                    if isinstance(op, dict):
-                        yield f"{method} {path}", op
+    """("METHOD /path", operation) for every operation in paths and webhooks."""
+    for name, _, op in sc.operations(doc):
+        yield name, op
 
 
 def status_key_findings(doc: dict) -> list[str]:
@@ -321,7 +307,7 @@ def compare_mcp(base, head) -> list[sc.Finding]:
 # --- the allow-file --------------------------------------------------------------------------------
 
 
-EXEMPT_RULES = ("conformance-exempt", "renamed")
+EXEMPT_RULES = ("conformance-exempt",)  # gate 10 only (design §15.2); no new version or expiry
 ENTRY_KEYS = {"schema", "operation", "pointer", "rule", "reason", "version", "expires", "to"}
 
 
@@ -354,8 +340,8 @@ class Allow:
 
 
 def load_allow(doc, today: dt.date) -> Allow:
-    """doc: the parsed allow-file. An entry without a reason, or without a new version for a break,
-    is an error; an expired entry stays inactive and is reported."""
+    """doc: the parsed allow-file. An entry without a reason, or a break or rename without a new
+    version and an expiry date, is an error; an expired entry stays inactive and is reported."""
     out = Allow()
     if doc in (None, {}):
         return out
@@ -371,21 +357,28 @@ def load_allow(doc, today: dt.date) -> Allow:
         if unknown:
             out.errors.append(f"{where}: unknown keys {', '.join(sorted(unknown))}")
             continue
-        if not str(e.get("rule") or "").strip():
+        rule, reason = e.get("rule"), e.get("reason")
+        if not isinstance(rule, str) or not rule.strip():
             out.errors.append(f"{where}: no rule")
             continue
-        if not str(e.get("reason") or "").strip():
-            out.errors.append(f"{where} ({e['rule']}): no reason")
+        if not isinstance(reason, str) or not reason.strip():
+            out.errors.append(f"{where} ({rule}): no reason")
             continue
         if not (e.get("schema") or e.get("operation")):
-            out.errors.append(f"{where} ({e['rule']}): names no schema or operation")
+            out.errors.append(f"{where} ({rule}): names no schema or operation")
             continue
-        if e["rule"] not in EXEMPT_RULES and not str(e.get("version") or "").strip():
-            out.errors.append(f"{where} ({e['rule']}): no new version")
-            continue
-        if e["rule"] == "renamed" and not e.get("to"):
+        if rule == "renamed" and not e.get("to"):
             out.errors.append(f"{where}: a rename needs `to`")
             continue
+        if rule not in EXEMPT_RULES:
+            # An intentional break, a rename included, ships as a new schema version and expires
+            # when that version ships (toolchain-api, JSON Schema additive-only gate).
+            if not str(e.get("version") or "").strip():
+                out.errors.append(f"{where} ({rule}): no new version")
+                continue
+            if e.get("expires") is None:
+                out.errors.append(f"{where} ({rule}): no expires date")
+                continue
         if e.get("expires") is not None:
             try:
                 expires = e["expires"] if isinstance(e["expires"], dt.date) else dt.date.fromisoformat(str(e["expires"]))
@@ -394,7 +387,7 @@ def load_allow(doc, today: dt.date) -> Allow:
                 continue
             if expires < today:
                 out.notes.append(
-                    f"{where} ({e['rule']} {e.get('schema') or e.get('operation')}) expired on {expires}; it no longer applies"
+                    f"{where} ({rule} {e.get('schema') or e.get('operation')}) expired on {expires}; it no longer applies"
                 )
                 continue
         out.entries.append({k: str(v) if k != "expires" else v for k, v in e.items()})

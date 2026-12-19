@@ -1,0 +1,19 @@
+{
+  "description": "the committed request-property-max-decreased mutation of the raw TypeSpec OpenAPI fails gate 6 or 8",
+  "inputs": {
+    "openapi-docs": "docs/{stem}.html",
+    "mutations": "false"
+  },
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "openapi": {
+        "status": "fail",
+        "rules": [
+          "request-property-max-decreased",
+          "bound-narrowed"
+        ]
+      }
+    }
+  }
+}

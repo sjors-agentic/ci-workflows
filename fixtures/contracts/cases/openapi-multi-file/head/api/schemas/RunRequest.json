@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "required": [
+    "repo"
+  ],
+  "properties": {
+    "repo": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+      "description": "The repository, as owner/name"
+    },
+    "shards": {
+      "type": "integer",
+      "format": "int32",
+      "minimum": 1,
+      "maximum": 16,
+      "description": "How many shards to run"
+    }
+  },
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "description": "A request to start a run"
+}

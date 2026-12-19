@@ -16,16 +16,21 @@ Rules (each one has a failing and a passing fixture in tests/test_schema_compat.
     enum-narrowed          an enum or const where the base had none, or a removed enum value
     format-narrowed        a format added or changed
     pattern-narrowed       a pattern added or changed
-    bound-narrowed         a lower bound raised or added, an upper bound lowered or added,
-                           multipleOf or uniqueItems added
+    bound-narrowed         a lower bound raised or added, an upper bound lowered or added
+                           (minimum and exclusiveMinimum read as one endpoint), multipleOf or
+                           uniqueItems added
     required-added         a newly required property
     sealed-property-added  a property added to a model that is sealed at the base
     seal-added             a model that was open is sealed, or additional properties narrowed
     ref-changed            a `$ref` added or pointing elsewhere
-    branch-removed         fewer anyOf/oneOf branches, or more allOf members
+    branch-removed         fewer anyOf/oneOf branches
+    combinator-added       a new anyOf/oneOf (with no always-true branch), or more allOf members
     id-changed             a changed `$id`
     schema-narrowed        a subschema that accepted everything now accepts nothing
     schema-removed         the whole document is gone (a deletion, or an unmapped rename)
+
+`true` and `{}` heads are walked as `{}`: they widen every constraint, but a removed property,
+definition or `$id` still fails.
 
 Not compared (accepted limitations, docs/contracts.md): `if`/`then`/`else`, `dependentSchemas`,
 `contains`, `patternProperties`, `propertyNames` and the content of anyOf/oneOf branches beyond
@@ -40,6 +45,7 @@ import copy
 import json
 import sys
 from dataclasses import dataclass
+from decimal import Decimal
 
 RULES = (
     "property-removed",
@@ -54,12 +60,14 @@ RULES = (
     "seal-added",
     "ref-changed",
     "branch-removed",
+    "combinator-added",
     "id-changed",
     "schema-narrowed",
     "schema-removed",
 )
-LOWER = ("minimum", "minLength", "minItems", "minProperties", "minContains")
-UPPER = ("maximum", "maxLength", "maxItems", "maxProperties", "maxContains")
+LOWER = ("minLength", "minItems", "minProperties", "minContains")
+UPPER = ("maxLength", "maxItems", "maxProperties", "maxContains")
+HTTP_METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace", "query")
 DEF_MAPS = ("$defs", "definitions")
 
 
@@ -126,8 +134,42 @@ def list_at(s: dict, key: str) -> list:
     return v if isinstance(v, list) else []
 
 
-def num(v) -> float | None:
-    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+def num(v) -> Decimal | None:
+    """A JSON number as an exact decimal (0.1 stays 0.1), or None."""
+    return Decimal(str(v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def endpoint(s: dict, side: str) -> tuple[Decimal, bool] | None:
+    """The tightest (value, exclusive) lower (side=minimum) or upper (side=maximum) bound, from the
+    2019+ numeric exclusive keywords and the OpenAPI 3.0 boolean form."""
+    excl_key = "exclusiveMinimum" if side == "minimum" else "exclusiveMaximum"
+    plain, excl = num(s.get(side)), s.get(excl_key)
+    cands = []
+    if plain is not None:
+        cands.append((plain, excl is True))
+    if num(excl) is not None:
+        cands.append((num(excl), True))
+    if not cands:
+        return None
+    sign = 1 if side == "minimum" else -1
+    best = cands[0]
+    for c in cands[1:]:
+        if tighter(c, best, sign):
+            best = c
+    return best
+
+
+def tighter(a: tuple[Decimal, bool], b: tuple[Decimal, bool], sign: int) -> bool:
+    """True when bound a excludes a value that bound b allows (sign 1: lower bounds, -1: upper)."""
+    if a[0] != b[0]:
+        return (a[0] - b[0]) * sign > 0
+    return a[1] and not b[1]
+
+
+def show(bound: tuple[Decimal, bool] | None) -> str:
+    if bound is None:
+        return "none"
+    return f"{'exclusive' if bound[1] else 'inclusive'} {bound[0]}"
 
 
 class Walker:
@@ -143,10 +185,10 @@ class Walker:
         if is_false(h):
             self.add("schema-narrowed", ptr, "the subschema now rejects every value")
             return
-        if not isinstance(h, dict) or is_true(h):
-            return
-        if not isinstance(b, dict):
-            b = {}
+        # `true` and `{}` accept every value, but a removed property, definition or $id still breaks
+        # a reader that relies on it, so the head is walked as `{}`.
+        b = b if isinstance(b, dict) else {}
+        h = h if isinstance(h, dict) else {}
         self.keywords(b, h, ptr)
         self.objects(b, h, ptr)
         self.arrays(b, h, ptr)
@@ -175,21 +217,24 @@ class Walker:
         self.bounds(b, h, ptr)
 
     def bounds(self, b: dict, h: dict, ptr: str) -> None:
-        for key in (*LOWER, "exclusiveMinimum"):
+        for key in LOWER:
             hv, bv = num(h.get(key)), num(b.get(key))
             if hv is not None and (bv is None or hv > bv):
-                self.add("bound-narrowed", ptr, f"{key} {b.get(key)!r} -> {hv!r}")
-        for key in (*UPPER, "exclusiveMaximum"):
+                self.add("bound-narrowed", ptr, f"{key} {b.get(key)!r} -> {h[key]!r}")
+        for key in UPPER:
             hv, bv = num(h.get(key)), num(b.get(key))
             if hv is not None and (bv is None or hv < bv):
-                self.add("bound-narrowed", ptr, f"{key} {b.get(key)!r} -> {hv!r}")
-        for key in ("exclusiveMinimum", "exclusiveMaximum", "uniqueItems"):  # OpenAPI 3.0 booleans, uniqueItems
-            if h.get(key) is True and b.get(key) is not True:
-                self.add("bound-narrowed", ptr, f"{key} set")
+                self.add("bound-narrowed", ptr, f"{key} {b.get(key)!r} -> {h[key]!r}")
+        for side, sign in (("minimum", 1), ("maximum", -1)):
+            hb, bb = endpoint(h, side), endpoint(b, side)
+            if hb is not None and (bb is None or tighter(hb, bb, sign)):
+                self.add("bound-narrowed", ptr, f"{side} bound {show(bb)} -> {show(hb)}")
+        if h.get("uniqueItems") is True and b.get("uniqueItems") is not True:
+            self.add("bound-narrowed", ptr, "uniqueItems set")
         hm, bm = num(h.get("multipleOf")), num(b.get("multipleOf"))
         # Every multiple of the base's multipleOf must stay a multiple of the head's.
         if hm is not None and (bm is None or bm % hm != 0):
-            self.add("bound-narrowed", ptr, f"multipleOf {bm!r} -> {hm!r}")
+            self.add("bound-narrowed", ptr, f"multipleOf {b.get('multipleOf')!r} -> {h['multipleOf']!r}")
 
     def objects(self, b: dict, h: dict, ptr: str) -> None:
         bp, hp = dict_at(b, "properties"), dict_at(h, "properties")
@@ -222,10 +267,8 @@ class Walker:
 
     def arrays(self, b: dict, h: dict, ptr: str) -> None:
         bi, hi = b.get("items"), h.get("items")
-        if isinstance(hi, dict) and not isinstance(bi, (dict, list)):
-            self.walk({}, hi, f"{ptr}/items")
-        elif isinstance(bi, dict) and isinstance(hi, dict):
-            self.walk(bi, hi, f"{ptr}/items")
+        if hi is not None and not isinstance(hi, list) and not isinstance(bi, list):
+            self.walk({} if bi is None else bi, hi, f"{ptr}/items")
         for key in ("prefixItems", "items"):
             bl, hl = b.get(key), h.get(key)
             if isinstance(bl, list) and isinstance(hl, list):
@@ -245,8 +288,12 @@ class Walker:
     def combinators(self, b: dict, h: dict, ptr: str) -> None:
         for key in ("allOf", "anyOf", "oneOf"):
             bl, hl = list_at(b, key), list_at(h, key)
-            if (key == "allOf" and len(hl) > len(bl)) or (key != "allOf" and bl and len(hl) < len(bl)):
-                self.add("branch-removed", f"{ptr}/{key}", f"{key} {len(bl)} -> {len(hl)} members")
+            if key == "allOf" and len(hl) > len(bl):
+                self.add("combinator-added", f"{ptr}/{key}", f"allOf {len(bl)} -> {len(hl)} members")
+            elif key != "allOf" and key not in b and key in h and not any(is_true(x) for x in hl):
+                self.add("combinator-added", f"{ptr}/{key}", f"new {key} with {len(hl)} branches")
+            elif key != "allOf" and key in b and key in h and len(hl) < len(bl):
+                self.add("branch-removed", f"{ptr}/{key}", f"{key} {len(bl)} -> {len(hl)} branches")
             for i, (bs, hs) in enumerate(zip(bl, hl, strict=False)):
                 self.walk(bs, hs, f"{ptr}/{key}/{i}")
 
@@ -269,8 +316,41 @@ def openapi_schemas(doc) -> dict:
     return defs if isinstance(defs, dict) else {}
 
 
+def operations(doc) -> list[tuple[str, str, dict]]:
+    """(name "METHOD /path", JSON pointer, operation) for paths and webhooks, 3.2 additionalOperations too."""
+    out = []
+    for section in ("paths", "webhooks"):
+        for path, item in dict_at(doc, section).items() if isinstance(doc, dict) else []:
+            if not isinstance(item, dict):
+                continue
+            ptr = f"/{section}/{esc(path)}"
+            for method in HTTP_METHODS:
+                if isinstance(item.get(method), dict):
+                    out.append((f"{method.upper()} {path}", f"{ptr}/{method}", item[method]))
+            for method, op in dict_at(item, "additionalOperations").items():
+                if isinstance(op, dict):
+                    out.append((f"{method} {path}", f"{ptr}/additionalOperations/{esc(method)}", op))
+    return out
+
+
+def inline_schemas(doc) -> dict[str, dict]:
+    """Pointer -> schema for each inline request and response payload schema (not a bare $ref,
+    which components.schemas covers)."""
+    out = {}
+    for _, method_ptr, op in operations(doc):
+        holders = [("requestBody", dict_at(op, "requestBody"))]
+        holders += [(f"responses/{esc(str(code))}", r) for code, r in dict_at(op, "responses").items() if isinstance(r, dict)]
+        for where, holder in holders:
+            for media, m in dict_at(holder, "content").items():
+                sch = m.get("schema") if isinstance(m, dict) else None
+                if isinstance(sch, dict) and not (set(sch) <= {"$ref", "description"} and "$ref" in sch):
+                    out[f"{method_ptr}/{where}/content/{esc(media)}/schema"] = sch
+    return out
+
+
 def compare_openapi(base, head) -> list[Finding]:
-    """Gate 8 on the payload schemas of an OpenAPI document: `components.schemas` entry by entry."""
+    """Gate 8 on the payload schemas of an OpenAPI document: `components.schemas` entry by entry,
+    and each inline request and response schema that both documents have."""
     if head is None:
         return [Finding("schema-removed", "/", "the OpenAPI document was removed")]
     bs, hs = openapi_schemas(base), openapi_schemas(head)
@@ -281,6 +361,10 @@ def compare_openapi(base, head) -> list[Finding]:
             w.add("definition-removed", p, f"schema {name!r} removed")
         else:
             w.walk(sub, hs[name], p)
+    hi = inline_schemas(head)
+    for p, sub in inline_schemas(base).items():
+        if p in hi:  # a removed operation or response is oasdiff's finding
+            w.walk(sub, hi[p], p)
     return w.findings
 
 
@@ -361,7 +445,8 @@ def main(argv: list[str]) -> int:
     except (OSError, json.JSONDecodeError) as exc:
         print(f"schema_compat: {exc}", file=sys.stderr)
         return 2
-    findings = compare_openapi(base, head) if "openapi" in head or "swagger" in head else compare(base, head)
+    is_oas = isinstance(head, dict) and ("openapi" in head or "swagger" in head)
+    findings = compare_openapi(base, head) if is_oas else compare(base, head)
     for x in findings:
         print(f"{x.rule}\t{x.pointer}\t{x.message}")
     return 1 if findings else 0

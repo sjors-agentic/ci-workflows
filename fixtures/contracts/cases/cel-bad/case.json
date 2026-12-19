@@ -1,10 +1,6 @@
 {
   "description": "a checker issue and no engines fail",
-  "inputs": {
-    "cel-recipes": {
-      "cli-tests": ""
-    }
-  },
+  "inputs": {},
   "expect": {
     "verdict": "fail",
     "kinds": {
