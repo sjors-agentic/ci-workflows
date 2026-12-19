@@ -219,3 +219,8 @@ def test_changed_file_starts(changed: str, expected: set[str]) -> None:
 def test_self_test_edit_starts_only_its_block() -> None:
     for block in BLOCKS:
         assert {b for b in BLOCKS if _starts(b, f".github/workflows/self-test-{block}.yml")} == {block}
+
+
+def test_release_self_test_runs_on_a_release_pr() -> None:
+    paths = _on("self-test-release")["pull_request"]["paths"]
+    assert all(any(glob_match(p, f) for p in paths) for f in RELEASE_FILES)

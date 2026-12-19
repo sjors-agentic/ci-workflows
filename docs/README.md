@@ -89,7 +89,7 @@ workflow, the workflows and actions it calls, the `scripts/ciwf/` modules they i
 `scripts/selftest_*.py` runner and its fixtures. A change to a shared module such as
 `scripts/ciwf/gha.py` starts every block that imports it. A release-please PR changes
 `CHANGELOG.md` and `.release-please-manifest.json`, which every filter lists, so the full matrix
-runs before a release. `merge_group`, the daily schedule and `workflow_dispatch` are not
+runs before a release. `self-test-release.yml` already had a filter and lists the same two files. `merge_group`, the daily schedule and `workflow_dispatch` are not
 filtered and always run the full matrix. The filter is best-effort: a skipped block on a pull
 request is not a pass, and the nightly run is the backstop.
 
