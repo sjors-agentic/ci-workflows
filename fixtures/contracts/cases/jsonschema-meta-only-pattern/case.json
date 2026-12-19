@@ -1,0 +1,22 @@
+{
+  "description": "the pattern-dialect lint of gate 7 also runs on meta-only schemas",
+  "inputs": {
+    "jsonschema-meta-only": [
+      "skills/**/*.schema.json"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "jsonschema": {
+        "status": "fail",
+        "gates": {
+          "pattern-lint": "fail"
+        },
+        "rules": [
+          "pattern-dialect"
+        ]
+      }
+    }
+  }
+}

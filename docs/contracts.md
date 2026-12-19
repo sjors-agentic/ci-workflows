@@ -75,8 +75,8 @@ The emitted `jsonschema` and `openapi` kinds run in the same job.
   and it must exist and pass the drift check;
 - the schema mutations.
 
-A file that matches `jsonschema-meta-only` gets gate 7 only, even when it also matches
-`jsonschema-paths`.
+A file that matches `jsonschema-meta-only` gets gate 7 only, the pattern-dialect lint included,
+even when it also matches `jsonschema-paths`.
 
 `openapi`:
 
@@ -84,9 +84,11 @@ A file that matches `jsonschema-meta-only` gets gate 7 only, even when it also m
 - gate 4: the status-key and `jsonSchemaDialect` check, and the pattern-dialect lint;
 - gate 5: `redocly build-docs` to `openapi-docs`;
 - gate 6: `oasdiff breaking --severity-levels <file>`;
-- gate 7: `jsonschema metaschema` on the payload schemas (OpenAPI 3.1 and later), projected into
-  one document under `$defs`;
-- gate 8: `schema-compat` on `components.schemas` and on each inline request and response schema;
+- gate 7: `jsonschema metaschema` and `jsonschema lint` on the payload schemas (OpenAPI 3.1 and
+  later), projected into one document under `$defs`. Lint skips the rules about that wrapper's
+  root and the OpenAPI number formats (`int32`, `int64`, `float`, `double`);
+- gate 8: `schema-compat` on `components.schemas` and on each inline request and response schema,
+  also behind a referenced `requestBody` or response;
 - the HTTP mutations.
 
 The action bundles each document with `redocly bundle` from its own commit's tree, so relative
@@ -97,8 +99,8 @@ commits, so a change in a referenced file alone is compared too.
 
 - `buf format -d --exit-code` and `buf lint`;
 - `buf breaking --against "<repo>/.git#ref=<base>,subdir=<module>"`;
-- with a `buf.gen.yaml`: `buf generate`, then `git status --porcelain` on `buf-generated-dirs`. A
-  `buf.gen.yaml` without `buf-generated-dirs` fails.
+- with a `buf.gen.yaml`: `buf generate` from the module directory, then `git status --porcelain`
+  on `buf-generated-dirs`. A `buf.gen.yaml` without `buf-generated-dirs` fails.
 
 `jsonrpc`:
 
@@ -113,7 +115,8 @@ commits, so a change in a referenced file alone is compared too.
 - drift, check, bundle and conformance;
 - `cli-tests`, with `cel-expr` 0.4.0 (`cel-expr-version`), verified before use;
 - one `cel-engines` cell per engine, which runs the suite on the bundle the check verified.
-  `contracts.yml` hands the `cel-bundle` directory to each cell as an artifact.
+  `contracts.yml` hands the `cel-bundle` directory to each cell as an artifact. With engines
+  listed, a missing `cel-bundle` fails.
 
 Gate 5 is required for every HTTP contract. Without `openapi-docs`, the kind fails. Gate 10 is
 required for every TypeSpec project. Without `conformance-command`, the kind fails, unless an
@@ -121,7 +124,8 @@ allow-file entry with a reason exempts the project (`rule: conformance-exempt`).
 
 `generate-command` takes a command per kind. When a kind has a command or generated directories
 (`contracts.kinds.<kind>.generated`), gate 3 runs the command and checks the directories. A
-directory without a command to regenerate it fails.
+directory without a command to regenerate it fails. Gates 3 and 9 trust the configured
+generator: an output that is already correct passes whether or not the command rewrote it.
 
 ### schema-compat
 
@@ -142,14 +146,15 @@ the head reject a document the base accepted.
 | `seal-added` | an open model is now sealed, or its additional properties were narrowed |
 | `ref-changed` | a `$ref` was added or points elsewhere |
 | `branch-removed` | fewer `anyOf` or `oneOf` branches |
-| `combinator-added` | a new `anyOf` or `oneOf` without an always-true branch, or more `allOf` members |
+| `combinator-added` | a new `oneOf`, a new `anyOf` without an always-true branch, or more `allOf` members |
 | `id-changed` | an `$id` changed |
 | `schema-narrowed` | a subschema that accepted every value now accepts none |
 | `schema-removed` | the document is gone: a deletion, or a rename that the allow-file does not map |
 | `method-removed`, `tool-removed` | an OpenRPC method or an MCP tool is gone |
 
 A head subschema of `true` or `{}` accepts every value, but its removed properties, definitions
-and `$id` still fail. Numbers compare as exact decimals. A model is sealed when
+and `$id` still fail. Numbers in JSON documents compare as exact decimals. An invalid keyword
+value, such as `"type": 123`, is the metaschema gate's finding; `schema-compat` skips it. A model is sealed when
 `additionalProperties` or `unevaluatedProperties` is `false` or `{"not": {}}`. The TypeSpec 1.18 emitters write `{"not": {}}`. The check does not compare
 `if`/`then`/`else`, `dependentSchemas`, `contains`, `patternProperties` or `propertyNames`, and
 it pairs `anyOf` and `oneOf` branches by position. It compares a `$ref` target where the target
@@ -210,12 +215,12 @@ mutation can change. Bump oasdiff only after these mutations pass.
 - The action recomputes the plan's path pairs from both manifests and both trees with
   `ciwf.contracts_plan`. It fails `plan-mismatch` when its digest differs from `plan-digest`. A
   base commit without a manifest counts with the default globs.
-- Every planned pair must reach the gates of its kind. A path input or an `exclude` that drops one
-  fails `plan-not-covered: <kind> <status> <path>`.
+- Every planned pair must reach the gates of its kind, at each commit it names: a rename at both.
+  A path input or an `exclude` that drops one fails `plan-not-covered: <kind> <status> <path>`.
 - A deleted document fails `schema-removed` and names its base path. That includes a document
   whose manifest entry the same PR removed.
-- A required kind that did not run fails `required-not-run: <kind>`. A kind that checked no
-  document and ran no command counts as not run. Pass plan's `contracts-required` as `required`.
+- A required kind that did not run fails `required-not-run: <kind>`. A kind that compared no
+  document and ran no command counts as not run, even when it found paths. Pass plan's `contracts-required` as `required`.
 
 ## Allow-file
 
@@ -254,12 +259,14 @@ the new one instead of reporting a removal.
 holds a base tree, a head tree and the expected result. `scripts/selftest_contracts.py` builds
 the two commits, runs the action, and compares the outputs with the expectation. Each kind has a
 passing case and a failing case. The breaking checks compare the head with the base commit.
-The workflow also calls `contracts.yml` on this repository three times:
+The workflow also calls `contracts.yml` on this repository four times:
 
 - a passing run;
 - a required kind that does not run;
 - CEL with two engines. The bundle is built in the job and never committed, so each cell must
   receive it. One engine fails its cell, so the exported verdict must fail.
+- CEL again in the same run, with one engine. Its artifacts must not collide with the first
+  call's, and its verdict must pass.
 
 The TypeSpec cases use `fixtures/contracts/typespec/ok`, a project compiled with
 `@typespec/compiler` 1.18.0. Its `generated/` output is committed unedited, and the unit tests

@@ -208,10 +208,16 @@ jobs:
       problems: ${{ steps.contracts.outputs.problems }}
       cel-engines: ${{ steps.contracts.outputs.cel-engines }}
       cel-bundle: ${{ steps.contracts.outputs.cel-bundle }}
+      artifacts: ${{ steps.prefix.outputs.prefix }}
     defaults:
       run:
         shell: bash
     steps:
+      # Artifact names are unique per run, so two calls of this workflow in one caller run (two
+      # CEL rule sets, say) never collide.
+      - name: Artifact prefix
+        id: prefix
+        run: echo "prefix=ciwf-cel-$(cat /proc/sys/kernel/random/uuid)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.head-sha }}
@@ -339,7 +345,7 @@ jobs:
         if: ${{ steps.contracts.outputs.cel-bundle != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ciwf-cel-bundle
+          name: ${{ steps.prefix.outputs.prefix }}-bundle
           path: ${{ steps.contracts.outputs.cel-bundle }}
           retention-days: 3
           if-no-files-found: error
@@ -402,7 +408,7 @@ jobs:
         if: ${{ needs.contracts.outputs.cel-bundle != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ciwf-cel-bundle
+          name: ${{ needs.contracts.outputs.artifacts }}-bundle
           path: ${{ needs.contracts.outputs.cel-bundle }}
       # The suite needs no base: the base-sha is the head, so the plan has no pairs to cross-check.
       - name: contracts (${{ matrix.engine }})
@@ -427,7 +433,7 @@ jobs:
           echo "cel-engines $ENGINE: ${VERDICT:-fail}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ciwf-cel-verdict-${{ matrix.engine }}
+          name: ${{ needs.contracts.outputs.artifacts }}-verdict-${{ matrix.engine }}
           path: ${{ runner.temp }}/ciwf-cel-verdict
           retention-days: 3
       - name: Verdict
@@ -451,7 +457,7 @@ jobs:
         if: ${{ needs.cel-engines.result != 'skipped' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: ciwf-cel-verdict-*
+          pattern: ${{ needs.contracts.outputs.artifacts }}-verdict-*
           path: ${{ runner.temp }}/verdicts
           merge-multiple: true
       - name: Verdict

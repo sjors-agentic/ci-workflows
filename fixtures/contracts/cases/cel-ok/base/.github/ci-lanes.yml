@@ -3,6 +3,7 @@ contracts:
     cel:
       paths:
         - rules/**
+      bundle: rules/generated
       engines:
         - python
         - go

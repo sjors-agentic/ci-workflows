@@ -24,7 +24,8 @@ Rules (each one has a failing and a passing fixture in tests/test_schema_compat.
     seal-added             a model that was open is sealed, or additional properties narrowed
     ref-changed            a `$ref` added or pointing elsewhere
     branch-removed         fewer anyOf/oneOf branches
-    combinator-added       a new anyOf/oneOf (with no always-true branch), or more allOf members
+    combinator-added       a new oneOf, a new anyOf without an always-true branch, or more allOf
+                           members
     id-changed             a changed `$id`
     schema-narrowed        a subschema that accepted everything now accepts nothing
     schema-removed         the whole document is gone (a deletion, or an unmapped rename)
@@ -98,10 +99,14 @@ def esc(key: str) -> str:
 
 
 def types(s: dict) -> set[str] | None:
+    """The allowed types, or None for any type (an invalid `type` is the metaschema gate's finding)."""
     t = s.get("type")
-    if t is None:
+    if isinstance(t, str):
+        out = {t}
+    elif isinstance(t, list) and t and all(isinstance(x, str) for x in t):
+        out = set(t)
+    else:
         return None
-    out = {t} if isinstance(t, str) else set(t)
     if s.get("nullable") is True:
         out.add("null")
     return out
@@ -121,7 +126,7 @@ def allowed_values(s: dict) -> list | None:
 
 
 def canon(v) -> str:
-    return json.dumps(v, sort_keys=True, separators=(",", ":"))
+    return json.dumps(v, sort_keys=True, separators=(",", ":"), default=str)
 
 
 def dict_at(s: dict, key: str) -> dict:
@@ -135,7 +140,10 @@ def list_at(s: dict, key: str) -> list:
 
 
 def num(v) -> Decimal | None:
-    """A JSON number as an exact decimal (0.1 stays 0.1), or None."""
+    """A JSON number as an exact decimal (0.1 stays 0.1), or None. Documents are read with
+    parse_float=Decimal, so a float here comes from a YAML document."""
+    if isinstance(v, Decimal):
+        return v
     return Decimal(str(v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
@@ -260,9 +268,9 @@ class Walker:
                         self.add("seal-added", f"{ptr}/{key}", f"{key} narrowed from open to a schema")
                     elif isinstance(bs, dict):
                         self.walk(bs, hs, f"{ptr}/{key}")
-        breq = set(b.get("required") or [])
-        for name in h.get("required") or []:
-            if name not in breq:
+        breq = {x for x in list_at(b, "required") if isinstance(x, str)}
+        for name in list_at(h, "required"):
+            if isinstance(name, str) and name not in breq:
                 self.add("required-added", f"{ptr}/required", f"property {name!r} is now required")
 
     def arrays(self, b: dict, h: dict, ptr: str) -> None:
@@ -290,8 +298,11 @@ class Walker:
             bl, hl = list_at(b, key), list_at(h, key)
             if key == "allOf" and len(hl) > len(bl):
                 self.add("combinator-added", f"{ptr}/{key}", f"allOf {len(bl)} -> {len(hl)} members")
-            elif key != "allOf" and key not in b and key in h and not any(is_true(x) for x in hl):
-                self.add("combinator-added", f"{ptr}/{key}", f"new {key} with {len(hl)} branches")
+            elif key == "anyOf" and key not in b and key in h and not any(is_true(x) for x in hl):
+                self.add("combinator-added", f"{ptr}/{key}", f"new anyOf with {len(hl)} branches")
+            elif key == "oneOf" and key not in b and key in h:
+                # An always-true branch does not help oneOf: a value matching two branches fails.
+                self.add("combinator-added", f"{ptr}/{key}", f"new oneOf with {len(hl)} branches")
             elif key != "allOf" and key in b and key in h and len(hl) < len(bl):
                 self.add("branch-removed", f"{ptr}/{key}", f"{key} {len(bl)} -> {len(hl)} branches")
             for i, (bs, hs) in enumerate(zip(bl, hl, strict=False)):
@@ -333,15 +344,28 @@ def operations(doc) -> list[tuple[str, str, dict]]:
     return out
 
 
+def resolve(doc, s):
+    """Follow local `#/...` references (a requestBody, a response, a schema) to their target."""
+    seen = 0
+    while isinstance(s, dict) and isinstance(s.get("$ref"), str) and s["$ref"].startswith("#/") and seen < 32:
+        node = doc
+        for part in s["$ref"][2:].split("/"):
+            part = part.replace("~1", "/").replace("~0", "~")
+            node = node.get(part) if isinstance(node, dict) else None
+        s, seen = node, seen + 1
+    return s if isinstance(s, dict) else None
+
+
 def inline_schemas(doc) -> dict[str, dict]:
-    """Pointer -> schema for each inline request and response payload schema (not a bare $ref,
-    which components.schemas covers)."""
+    """Pointer -> schema for each inline request and response payload schema, also behind a
+    referenced requestBody or response (a bare schema $ref is components.schemas' business)."""
     out = {}
     for _, method_ptr, op in operations(doc):
-        holders = [("requestBody", dict_at(op, "requestBody"))]
-        holders += [(f"responses/{esc(str(code))}", r) for code, r in dict_at(op, "responses").items() if isinstance(r, dict)]
+        holders = [("requestBody", resolve(doc, op.get("requestBody")))]
+        holders += [(f"responses/{esc(str(code))}", resolve(doc, r)) for code, r in dict_at(op, "responses").items()]
         for where, holder in holders:
-            for media, m in dict_at(holder, "content").items():
+            for media, m in dict_at(holder or {}, "content").items():
+                m = resolve(doc, m)
                 sch = m.get("schema") if isinstance(m, dict) else None
                 if isinstance(sch, dict) and not (set(sch) <= {"$ref", "description"} and "$ref" in sch):
                     out[f"{method_ptr}/{where}/content/{esc(media)}/schema"] = sch
@@ -439,9 +463,9 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         with open(argv[0], encoding="utf-8") as f:
-            base = json.load(f)
+            base = json.load(f, parse_float=Decimal)
         with open(argv[1], encoding="utf-8") as f:
-            head = json.load(f)
+            head = json.load(f, parse_float=Decimal)
     except (OSError, json.JSONDecodeError) as exc:
         print(f"schema_compat: {exc}", file=sys.stderr)
         return 2

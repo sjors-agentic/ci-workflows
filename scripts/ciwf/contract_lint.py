@@ -158,15 +158,7 @@ HTTP_MUTATIONS = (
 )
 
 
-def resolve(doc: dict, s):
-    seen = 0
-    while isinstance(s, dict) and isinstance(s.get("$ref"), str) and s["$ref"].startswith("#/") and seen < 32:
-        node = doc
-        for part in s["$ref"][2:].split("/"):
-            part = part.replace("~1", "/").replace("~0", "~")
-            node = node.get(part) if isinstance(node, dict) else None
-        s, seen = node, seen + 1
-    return s if isinstance(s, dict) else None
+resolve = sc.resolve
 
 
 def body_schemas(doc: dict, where: str) -> Iterator[dict]:

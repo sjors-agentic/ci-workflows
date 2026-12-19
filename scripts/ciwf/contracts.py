@@ -28,6 +28,7 @@ import tarfile
 import tempfile
 import urllib.request
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 from ciwf import contract_lint as cl
 from ciwf import contracts_plan as cp
@@ -46,6 +47,17 @@ CEL_RECIPES = {
 CEL_EXPR_VERSION = "0.4.0"  # business-rules-ci's cel_expr_version
 DEFAULT_LINT_EXCLUDE = ["empty_object_as_true"]  # the TypeSpec seal {"not": {}} is the required form
 FINDINGS_CAP = 50
+# The payload projection: rules about its root (ciwf's wrapper, not a schema the repository wrote),
+# and the OpenAPI format registry (int32, int64, float and double on numbers), which plain JSON
+# Schema lint does not know.
+WRAPPER_LINT_EXCLUDE = (
+    "orphan_definitions",
+    "top_level_title",
+    "top_level_description",
+    "top_level_examples",
+    "unknown_format_prefix",
+    "non_applicable_type_specific_keywords",
+)
 PRESETS = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "presets"))
 TOOL_SPECS = {
     "jsonschema": ("aqua:sourcemeta/jsonschema", "CIWF_JSONSCHEMA_VERSION", "jsonschema"),
@@ -310,7 +322,8 @@ class KindResult:
 
     def finish(self) -> None:
         values = set(self.gates.values())
-        if not (self.work or self.findings or self.head_paths or self.base_paths):
+        # Path discovery is not work: only a compared document or a command that ran counts.
+        if not (self.work or self.findings):
             self.status = "not run"
             return
         self.status = "error" if "error" in values else "fail" if "fail" in values else "pass"
@@ -332,11 +345,11 @@ class KindResult:
 
 
 def load_any(data: bytes | str | None, where: str):
-    """JSON first (YAML 1.1 reads the JSON number 1e3 as a string), then YAML."""
+    """JSON first, with exact decimals (YAML 1.1 reads the JSON number 1e3 as a string), then YAML."""
     if data is None:
         return None
     try:
-        return json.loads(data)
+        return json.loads(data, parse_float=Decimal)
     except (json.JSONDecodeError, UnicodeDecodeError):
         pass
     import yaml
@@ -345,6 +358,13 @@ def load_any(data: bytes | str | None, where: str):
         return yaml.safe_load(data)
     except yaml.YAMLError as exc:
         raise CiwfError(f"{where}: not valid JSON or YAML: {exc}") from exc
+
+
+def to_number(v):
+    """json.dump default for the Decimal values that load_any keeps."""
+    if isinstance(v, Decimal):
+        return int(v) if v == v.to_integral_value() else float(v)
+    raise TypeError(f"{type(v).__name__} is not JSON")
 
 
 def dialect_of(doc) -> str:
@@ -376,6 +396,7 @@ class Run:
         self.base_specs = cp.kind_specs(plan.base_doc) if cp.section(plan.base_doc).get("kinds") is not None else {}
         self.r = KindResult()
         self.base_tree = ""
+        self.present: list[str] = list(plan.present)  # main sets the effective list
 
     # --- config lookups
 
@@ -571,17 +592,18 @@ class Run:
         v = self.spec("jsonschema", "lint-exclude", DEFAULT_LINT_EXCLUDE)
         return cp.str_list(v, "contracts.kinds.jsonschema.lint-exclude")
 
-    def meta_lint(self, r: KindResult, targets: list[str], *, lint: bool = True) -> None:
-        """Gate 7: Sourcemeta metaschema, and lint unless the targets are projections."""
+    def meta_lint(self, r: KindResult, targets: list[str], *, wrapper: bool = False) -> None:
+        """Gate 7: Sourcemeta metaschema and lint. wrapper: the targets are ciwf's payload
+        projections, whose synthetic root has no title and no references to its $defs."""
         js = self.tools.path("jsonschema")
         if not self.check_version(r, "metaschema", [js], self.tools.version("jsonschema")):
             return
         rc, _ = self.sh([js, "metaschema", *targets])
         r.check(rc, "metaschema", "", "metaschema", "jsonschema metaschema failed; see the log")
-        if lint:
-            excl = [a for x in self.lint_exclude() for a in ("-x", x)]
-            rc, _ = self.sh([js, "lint", *excl, *targets])
-            r.check(rc, "lint", "", "lint", "jsonschema lint failed; see the log")
+        rules = self.lint_exclude() + (list(WRAPPER_LINT_EXCLUDE) if wrapper else [])
+        excl = [a for x in rules for a in ("-x", x)]
+        rc, _ = self.sh([js, "lint", *excl, *targets])
+        r.check(rc, "lint", "", "lint", "jsonschema lint failed; see the log")
 
     # --- kinds
 
@@ -594,7 +616,7 @@ class Run:
         r.head_paths, r.base_paths = sorted(set(published + meta_files)), self.files(globs + meta, "base")
         if published or meta_files:
             self.meta_lint(r, published + meta_files)
-        for path in published:
+        for path in r.head_paths:  # gate 7 includes the pattern lint, for meta-only files too
             doc = load_any(self.head_text(path), path)
             for msg in cl.pattern_findings(iter([("", doc)])) if isinstance(doc, dict) else []:
                 r.fail("pattern-lint", path, "pattern-dialect", msg)
@@ -670,7 +692,7 @@ class Run:
             r.fail("bundle", path, "bundle", f"redocly bundle of the {side} document failed; see the log")
             return None
         with open(out, encoding="utf-8") as f:
-            doc = json.load(f)
+            doc = json.load(f, parse_float=Decimal)
         return doc if isinstance(doc, dict) else None
 
     def payload_projection(self, doc: dict, path: str) -> str | None:
@@ -683,7 +705,7 @@ class Run:
         for i, (_, s) in enumerate(sorted(sc.inline_schemas(doc).items())):
             defs[f"ciwf-inline-{i}"] = s
         proj = {"$schema": doc.get("jsonSchemaDialect") or "https://json-schema.org/draft/2020-12/schema", "$defs": defs}
-        text = json.dumps(proj).replace('"#/components/schemas/', '"#/$defs/')
+        text = json.dumps(proj, default=to_number).replace('"#/components/schemas/', '"#/$defs/')
         out = os.path.join(self.scratch, "projections", path + ".json")
         os.makedirs(os.path.dirname(out), exist_ok=True)
         with open(out, "w", encoding="utf-8") as f:
@@ -736,7 +758,7 @@ class Run:
                 )
             self.build_docs(r, path, docs, len(head), redocly, env)
         if projections:
-            self.meta_lint(r, projections, lint=False)
+            self.meta_lint(r, projections, wrapper=True)
         self.openapi_breaking(r, globs, bundled, oasdiff, severity)
         self.generic_drift(r, "openapi")
         if self.inp.mutations:
@@ -830,7 +852,7 @@ class Run:
                     dst = os.path.join(self.scratch, "mutations", f"{path}.{m}.json")
                     os.makedirs(os.path.dirname(dst), exist_ok=True)
                     with open(dst, "w", encoding="utf-8") as f:
-                        json.dump(mutated, f)
+                        json.dump(mutated, f, default=to_number)
                     rc, _ = self.sh(
                         [oasdiff, "breaking", src, dst, "--severity-levels", severity, "--fail-on", "ERR"], capture=True
                     )
@@ -887,7 +909,7 @@ class Run:
         gen = self.generate("typespec")
         # A TypeSpec project that publishes JSON Schema publishes a standalone schema: gate 9 is
         # required, generated by generate-command and drift-checked like every other output.
-        if "jsonschema" in self.plan.present:
+        if "jsonschema" in self.present:
             if not docs_out:
                 r.fail(
                     "docs",
@@ -956,7 +978,8 @@ class Run:
             return
         if not gen:
             for m in templates:
-                rc, _ = self.sh([buf, "generate", "--template", os.path.join(m, "buf.gen.yaml"), m])
+                # From the module directory, so `out:` paths resolve as buf.gen.yaml means them.
+                rc, _ = self.sh([buf, "generate"], cwd=os.path.join(self.cwd, m))
                 if rc:
                     r.fail("drift", m, "generate-failed", f"buf generate exited {rc}")
                     return
@@ -1073,7 +1096,14 @@ class Run:
             rc, _ = self.sh([just, recipes[step]])
             r.check(rc, step, "", f"cel-{step}", f"just {recipes[step]} exited {rc}")
         bundle = self.cel_bundle()
-        if bundle and not os.path.exists(os.path.join(self.cwd, bundle)):
+        if self.cel_engines() and not bundle:
+            r.fail(
+                "bundle",
+                "",
+                "no-bundle-dir",
+                "cel: name the bundle directory (cel-bundle or contracts.kinds.cel.bundle), so each engine cell runs the bundle this check verified",
+            )
+        elif bundle and not os.path.exists(os.path.join(self.cwd, bundle)):
             r.fail("bundle", bundle, "no-bundle", f"cel-bundle {bundle} does not exist after {recipes['bundle']}")
         env = dict(os.environ)
         try:
@@ -1210,7 +1240,10 @@ def uncovered(plan: cp.Plan, results: dict[str, dict]) -> list[str]:
         r = results.get(p["kind"])
         if r is None or r["status"] == "not run":
             continue
-        seen = (p["base_path"] and p["base_path"] in r["base_paths"]) or (p["head_path"] and p["head_path"] in r["head_paths"])
+        # Every side the plan names must reach the gates: a rename is checked at both commits.
+        seen = (not p["base_path"] or p["base_path"] in r["base_paths"]) and (
+            not p["head_path"] or p["head_path"] in r["head_paths"]
+        )
         if not seen:
             out.append(f"plan-not-covered: {p['kind']} {p['status']} {p['base_path'] or p['head_path']}")
     return out
@@ -1257,19 +1290,29 @@ def main() -> int:
     problems += [f"allow-file: {e}" for e in allow.errors]
 
     run = Run(inp, cwd, scratch, plan, allow, Tools(scratch))
+    run.present = effective_present(run, plan)
     if inp.cel_engine:
         kinds = ["cel"]
     elif inp.kinds is not None:
         kinds = inp.kinds
     else:
-        kinds = sorted(set(effective_present(run, plan)) | set(inp.required), key=cp.KINDS.index)
+        kinds = sorted(set(run.present) | set(inp.required), key=cp.KINDS.index)
     results: dict[str, dict] = {}
     if not problems or inp.cel_engine:
         for kind in kinds:
             r = run.r = KindResult()
             try:
                 getattr(run, f"run_{kind}")(r)
-            except (CiwfError, OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as exc:
+            except (
+                CiwfError,
+                OSError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                subprocess.SubprocessError,
+                tarfile.TarError,
+            ) as exc:
                 # One kind's failure to run is reported as its error; the other kinds still run.
                 r.gate("setup", "error")
                 r.findings.append({"gate": "setup", "path": "", "rule": "error", "message": str(exc)})

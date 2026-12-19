@@ -205,3 +205,35 @@ def test_cli(tmp_path, capsys):
     assert sc.main([str(a), str(tmp_path / "missing.json")]) == 2
     b.write_text("true")
     assert sc.main([str(a), str(b)]) == 1  # a boolean head: the properties of the base are gone
+
+
+def test_invalid_type_keyword_does_not_crash():
+    assert sc.compare({"type": "string"}, {"type": 123, "required": "x"}) == []
+
+
+def test_oneof_with_an_always_true_branch_still_narrows():
+    assert [f.rule for f in sc.compare({}, {"oneOf": [{}, {"type": "string"}]})] == ["combinator-added"]
+    assert sc.compare({}, {"anyOf": [{}, {"type": "string"}]}) == []
+
+
+def test_exact_decimals_from_json_text():
+    from decimal import Decimal
+
+    base = json.loads('{"minimum": 9007199254740992.0}', parse_float=Decimal)
+    head = json.loads('{"minimum": 9007199254740993.0}', parse_float=Decimal)
+    assert [f.rule for f in sc.compare(base, head)] == ["bound-narrowed"]
+
+
+def test_referenced_request_body():
+    body = {"type": "object", "properties": {"a": {}}, "unevaluatedProperties": {"not": {}}}
+
+    def doc(props):
+        b = json.loads(json.dumps(body))
+        b["properties"].update(props)
+        return {
+            "openapi": "3.1.0",
+            "components": {"requestBodies": {"S": {"content": {"application/json": {"schema": b}}}}},
+            "paths": {"/r": {"post": {"requestBody": {"$ref": "#/components/requestBodies/S"}}}},
+        }
+
+    assert [f.rule for f in sc.compare_openapi(doc({}), doc({"b": {}}))] == ["sealed-property-added"]

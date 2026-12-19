@@ -2,6 +2,11 @@
   "description": "the committed request-property-max-decreased mutation of the raw TypeSpec OpenAPI fails gate 6 or 8",
   "inputs": {
     "openapi-docs": "docs/{stem}.html",
+    "jsonschema-lint-exclude": [
+      "empty_object_as_true",
+      "enum_with_type",
+      "const_with_type"
+    ],
     "mutations": "false"
   },
   "expect": {

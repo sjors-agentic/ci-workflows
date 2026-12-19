@@ -1,0 +1,15 @@
+{
+  "description": "an unmapped rename whose old name a path input drops fails plan-not-covered",
+  "inputs": {
+    "jsonschema-paths": [
+      "new.schema.json"
+    ]
+  },
+  "plan-digest": "match",
+  "expect": {
+    "verdict": "fail",
+    "problems": [
+      "plan-not-covered: jsonschema R old.schema.json"
+    ]
+  }
+}
