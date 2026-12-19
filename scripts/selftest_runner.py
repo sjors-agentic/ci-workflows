@@ -1,4 +1,4 @@
-"""Self-test of select-runner.yml's trust and POOL_FORCE decision, end to end through `ciwf.runner`.
+"""Self-test of select-runner.yml's trust, POOL_FORCE and POOL_OFF decision, end to end through `ciwf.runner`.
 
 `python3 scripts/selftest_runner.py` runs `python -m ciwf.runner` once per case, with the env that
 select-runner.yml sets, and checks the step outputs it writes. A merge-group case points
@@ -9,6 +9,8 @@ or a body that is not JSON, or at a closed port. The cases:
 - POOL_FORCE never reaches a fork pull request, a Dependabot run, a push to a merge queue branch
   or a dispatch off the default branch;
 - POOL_FORCE reads its value without case, as Actions compares strings;
+- POOL_OFF gives the fallback with no query, on every event and in a merge group, and it beats
+  POOL_FORCE;
 - a merge group whose PRs are all from this repository may use the pool, in both modes;
 - a fork in the group, or an entry ahead of it missing from the answer, gives the fallback, in
   both modes;
@@ -59,6 +61,7 @@ class Case:
     event: str
     expect: dict[str, str]
     force: str = ""
+    off: str = ""
     actor: str = "octocat"
     head_repo: str = ""
     answer: tuple[int, bytes] | None = None  # the merge queue server's reply; None: no server
@@ -105,6 +108,25 @@ CASES = [
         reason="other than the default branch",
     ),
     Case("force-queue-branch-push", "push", {"mode": "fallback"}, force="true", ref=HEAD_REF, reason="merge queue branch"),
+    Case("off-pr", "pull_request", {"mode": "fallback"}, off="true", head_repo=OWNER_REPO, reason="pool off (POOL_OFF)"),
+    Case("off-push", "push", {"mode": "fallback"}, off="true", reason="pool off (POOL_OFF)"),
+    Case("off-mixed-case", "push", {"mode": "fallback"}, off="True", reason="pool off (POOL_OFF)"),
+    Case("off-padded", "push", {"mode": "select"}, off=" true"),
+    Case("off-false", "push", {"mode": "select"}, off="false"),
+    Case("off-beats-force", "push", {"mode": "fallback"}, force="true", off="true", reason="pool off (POOL_OFF)"),
+    Case("off-dispatch-main", "workflow_dispatch", {"mode": "fallback"}, off="true", reason="pool off (POOL_OFF)"),
+    # No server and no query: POOL_OFF never reads the merge queue.
+    Case("off-group", "merge_group", {"mode": "fallback"}, off="true", reason="pool off (POOL_OFF)", queries=0),
+    Case(
+        "off-group-beats-force",
+        "merge_group",
+        {"mode": "fallback"},
+        force="true",
+        off="true",
+        answer=SAME_REPO,
+        reason="pool off (POOL_OFF)",
+        queries=0,
+    ),
     Case("group-trusted-auto", "merge_group", {"mode": "select"}, answer=SAME_REPO, reason="#5, #7", queries=1),
     Case("group-trusted-force", "merge_group", {"mode": "force", "pool-json": HEAVY}, force="true", answer=SAME_REPO, queries=1),
     Case("group-fork-behind", "merge_group", {"mode": "force"}, force="true", answer=FORK_BEHIND, queries=1),
@@ -186,6 +208,7 @@ def run(case: Case, tmp: Path) -> list[str]:
         "CIWF_BLACKSMITH": "false",
         "CIWF_RUN_NUMBER": "3",
         "CIWF_POOL_FORCE": case.force,
+        "CIWF_POOL_OFF": case.off,
         "CIWF_EVENT": case.event,
         "CIWF_ACTOR": case.actor,
         "CIWF_REPOSITORY": OWNER_REPO,

@@ -110,7 +110,8 @@ or write grants stay on hosted runners. The required `ci-gate` never needs a sel
 requests, Dependabot runs and merge groups that hold a fork PR always get the fallback. Each call
 grants `contents: read` and `pull-requests: read` for the merge-queue check. Set the variable
 `POOL_FORCE` to `true` to send trusted jobs to the pool without an idle check
-([docs/select-runner.md](docs/select-runner.md#pool_force)).
+([docs/select-runner.md](docs/select-runner.md#pool_force)). Set `POOL_OFF` to `true` to stop all
+routing to the pool during an incident ([docs/select-runner.md](docs/select-runner.md#pool_off)).
 
 ```yaml
 # Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.

@@ -459,7 +459,7 @@ def runner_expectations() -> None:
     """What each select-runner call returns without an App key, for this run's context.
 
     blacksmith: 'true' picks Blacksmith only for an organization owner on an odd run number. An
-    untrusted run takes its fallback. A trusted run takes the pool labels under POOL_FORCE, else
+    untrusted run takes its fallback, and so does every run under POOL_OFF. A trusted run takes the pool labels under POOL_FORCE, else
     its fallback (no key). In a merge group only runner-trust can read the queue: it may go
     either way, by the live queue, and runner-modes checks each queue answer. The others fall
     back. Only runner-trust checks the reason."""
@@ -467,6 +467,7 @@ def runner_expectations() -> None:
     odd = int(os.environ.get("RUN_NUMBER") or "0") % 2 == 1
     event, repo, ref = os.environ.get("EVENT", ""), os.environ.get("REPO", ""), os.environ.get("REF", "")
     force = os.environ.get("POOL_FORCE", "").lower() == "true"
+    off = os.environ.get("POOL_OFF", "").lower() == "true"
     if os.environ.get("ACTOR") == "dependabot[bot]":
         untrusted = "a Dependabot run"
     elif event.startswith("pull_request") and os.environ.get("HEAD_REPO") != repo:
@@ -493,7 +494,10 @@ def runner_expectations() -> None:
         }
         if check_reason:
             forced["reason"] = "POOL_FORCE is 'true': the pool labels, with no idle check"
-        if untrusted:
+        if off:
+            # POOL_OFF beats POOL_FORCE and trust: every call falls back, with no queue read.
+            exp = {**hosted, **({"reason": "pool off (POOL_OFF): fallback (blacksmith disabled)"} if check_reason else {})}
+        elif untrusted:
             exp = {
                 **hosted,
                 **({"reason": f"{untrusted} never uses the pool: fallback (blacksmith disabled)"} if check_reason else {}),

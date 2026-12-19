@@ -186,6 +186,45 @@ rules above. A skipped selector leaves its output empty, so an untrusted run rea
 `ubuntu-latest`, not Blacksmith. The consumer keeps `!cancelled()` in its `if:`: when a job in
 `needs` skips, Actions skips the consumer too, unless its `if:` calls a status function.
 
+## POOL_OFF
+
+`POOL_OFF` is the kill switch, the opposite of `POOL_FORCE`. Use it in a pool incident. An example
+is a host defect that fails jobs, such as an overlay-filesystem error. No caller needs a code
+change. Set the variable on a repository, or on an organization to cover all its repositories:
+
+```sh
+gh variable set POOL_OFF --body true -R <owner>/<repo>
+gh variable set POOL_OFF --body true --org <org>
+```
+
+With the switch on, the selector returns the fallback on every event, the merge queue included.
+The fallback is the hosted runner, or the Blacksmith round-robin where the caller enabled it. The
+selector makes no API call, reads no merge queue and checks for no idle runner. It needs no App
+key. `POOL_OFF` wins over `POOL_FORCE` when both are set. The `reason` output and the step summary
+say "pool off (POOL_OFF)".
+
+The value compares as `POOL_FORCE` does: case does not matter, whitespace does. Any other value, or
+no variable, restores normal routing. Delete the variable to restore routing:
+`gh variable delete POOL_OFF -R <owner>/<repo>`, or `--org <org>` for an organization variable. A
+job that already runs on the pool keeps its runner. Re-run a job that waits for the pool.
+
+### Caller-side form
+
+A repository with an inline selector (the `meabed/select-runner` step in its own workflow, not this
+reusable workflow) adds the same switch in two places:
+
+1. The select step gets `if: ${{ vars.POOL_OFF != 'true' }}`, so no API call happens.
+2. The consumer reads the step output with a hosted fallback, as the routing contract requires. A
+   skipped step leaves its output empty:
+
+   ```yaml
+   runs-on: ${{ fromJSON(needs.select-test.outputs.runs-on || '"ubuntu-latest"') }}
+   ```
+
+The Blacksmith round-robin belongs to the selector's own fallback output. A skipped step therefore
+falls to `ubuntu-latest`. To keep the round-robin under `POOL_OFF`, compute the fallback label in an
+earlier step. Use that label in the consumer's expression. Routing stays best-effort.
+
 ## Fallback
 
 Without POOL_FORCE, the pool wins when the selector sees `min-idle` idle runners. Otherwise the job
@@ -204,7 +243,8 @@ variable.
 
 Routing applies on every event, the merge queue included. Without the secret, or when the
 selector step fails, the output is the fallback, never empty. The one exception is a trusted run
-with POOL_FORCE on: it gets the pool labels without the secret. Jobs that need Docker, secrets or
+with POOL_FORCE on: it gets the pool labels without the secret. With POOL_OFF on, every run gets the
+fallback. Jobs that need Docker, secrets or
 write grants stay on hosted runners: don't route them.
 
 The pool image runs jobs as root today, with mise, uv, Node with pnpm through corepack, rustup,
@@ -213,10 +253,12 @@ Go, just, prek, sccache and gh. It has no Docker.
 ## Self-test
 
 The `self-test.yml` workflow calls the selector without an App key. Each call takes its computed
-fallback, unless POOL_FORCE is on: a trusted call then gets the pool labels. The `runner-trust` call passes the documented grant and checks the trust part
+fallback, unless POOL_FORCE is on: a trusted call then gets the pool labels. POOL_OFF beats both:
+every call then takes its fallback. The `runner-trust` call passes the documented grant and checks the trust part
 of `reason`. The `runner-modes` job runs
 [scripts/selftest_runner.py](../scripts/selftest_runner.py) with the env the workflow sets. Its
-cases cover POOL_FORCE on trusted and untrusted runs. They also cover merge groups against a
+cases cover POOL_FORCE on trusted and untrusted runs, and POOL_OFF alone and with POOL_FORCE, with no
+API call. They also cover merge groups against a
 local stand-in for the queue API. The stand-in answers with one of these:
 
 - PRs from this repository;
