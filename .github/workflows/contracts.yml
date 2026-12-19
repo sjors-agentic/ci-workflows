@@ -343,6 +343,8 @@ jobs:
           path: ${{ steps.contracts.outputs.cel-bundle }}
           retention-days: 3
           if-no-files-found: error
+          # The caller names the bundle directory; it may be a dot directory.
+          include-hidden-files: true
       - name: Verdict
         env:
           VERDICT: ${{ steps.contracts.outputs.verdict }}
