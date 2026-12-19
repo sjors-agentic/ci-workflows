@@ -1,5 +1,6 @@
 """sign-macos: a temporary keychain, codesign, the positive identity check and notarisation (design §7).
 
+    python -m ciwf.sign_macos check-upload  # refuse a dir that holds a directory (a bundle): upload-artifact would break it
     python -m ciwf.sign_macos import     # secrets -> temporary keychain; output identity
     python -m ciwf.sign_macos sign       # codesign each path, then verify it and its authority
     python -m ciwf.sign_macos notarize   # notarytool submit --wait and stapler staple (Developer ID)
@@ -83,7 +84,7 @@ def parse_paths(text: str) -> list[str]:
 def resolve_paths(directory: str, text: str) -> list[str]:
     paths = parse_paths(text)
     if not paths:
-        raise CiwfError("paths is empty; list the .app, binary or .dmg files inside dir to sign, inner items first")
+        raise CiwfError("paths is empty; list the .app, binary or .dmg files inside dir to sign")
     out = []
     for p in paths:
         if os.path.isabs(p) or ".." in p.replace("\\", "/").split("/"):
@@ -295,6 +296,49 @@ def verify_leaf(path: str, sha1: str, run=sh) -> None:
         raise CiwfError(f"{path} is signed by certificate {leaf}, not the imported {sha1}")
 
 
+def apps_in(root: str) -> list[str]:
+    """Every .app under `root`; an app's own contents are not searched."""
+    found = []
+    for base, dirs, _files in os.walk(root):
+        apps = sorted(d for d in dirs if d.endswith(".app"))
+        found += [os.path.join(base, d) for d in apps]
+        dirs[:] = sorted(d for d in dirs if not d.endswith(".app"))
+    return found
+
+
+def verify_dmg_apps(dmg: str, mode: str, identity: str, team_id: str, sha1: str, run=sh) -> list[str]:
+    """Attach `dmg` read-only and hold each .app inside to the checks of a top-level path.
+
+    Signing the disk image does not sign what it holds, so an image built from an unsigned app
+    would pass the checks of the image alone. Returns the names of the apps checked."""
+    mountpoint = tempfile.mkdtemp(prefix="ciwf-dmg-")
+    checked = []
+    try:
+        run(["hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mountpoint, dmg])
+        try:
+            for app in apps_in(mountpoint):
+                name = os.path.relpath(app, mountpoint)
+                try:
+                    verify_signed(mode, identity, team_id, app, run=run)
+                    if sha1:
+                        verify_leaf(app, sha1, run=run)
+                except CiwfError as exc:
+                    raise CiwfError(
+                        f"{dmg} holds {name}, which is not signed by the imported identity: {exc}. "
+                        "Build the DMG from the signed app: sign the .app first, then run hdiutil create from it"
+                    ) from None
+                checked.append(name)
+        finally:
+            if run(["hdiutil", "detach", mountpoint], check=False).returncode != 0:
+                run(["hdiutil", "detach", "-force", mountpoint], check=False)
+    finally:
+        try:
+            os.rmdir(mountpoint)
+        except OSError:
+            pass  # still mounted; the runner is discarded with the job
+    return checked
+
+
 def cmd_sign() -> int:
     mode = require_mode(gha.env("CIWF_MODE"))
     identity, keychain, team_id = gha.env("CIWF_IDENTITY"), gha.env("CIWF_KEYCHAIN"), gha.env("CIWF_TEAM_ID")
@@ -305,12 +349,41 @@ def cmd_sign() -> int:
         raise CiwfError(f"entitlements {entitlements} is not a file")
     paths = resolve_paths(gha.env("CIWF_DIR", "dist"), gha.env("CIWF_PATHS"))
     sha1 = read_identity_sha1(state_dir())
+    lines = []
     for path in paths:
         sh(codesign_command(mode, sha1 or identity, keychain, path, entitlements))
         verify_signed(mode, identity, team_id, path)
         if sha1:
             verify_leaf(path, sha1)
-    gha.write_summary("\n".join(["### sign-macos", "", f"Signed by `{identity}` ({mode}):", *[f"- `{p}`" for p in paths]]))
+        lines.append(f"- `{path}`")
+        if path.endswith(".dmg"):
+            lines += [f"  - inside: `{a}`" for a in verify_dmg_apps(path, mode, identity, team_id, sha1)]
+    gha.write_summary("\n".join(["### sign-macos", "", f"Signed by `{identity}` ({mode}):", *lines]))
+    return 0
+
+
+def check_upload(directory: str) -> None:
+    """upload-artifact stores files only: it drops modes and symbolic links, which breaks a bundle's signature."""
+    if not os.path.isdir(directory):
+        raise CiwfError(f"dir {directory} does not exist; download the artifact into it first (download-artifact)")
+    found = sorted(
+        os.path.relpath(os.path.join(base, d), directory).replace(os.sep, "/")
+        for base, dirs, _files in os.walk(directory)
+        for d in dirs
+    )
+    if found:
+        raise CiwfError(
+            f"dir {directory} holds the directory {found[0]}{' and others' if len(found) > 1 else ''}, "
+            "and upload-artifact would drop its file modes and symbolic links, which breaks a bundle's signature. "
+            "Leave upload-artifact empty, sign the bundle here, then package it in a later step (hdiutil create a .dmg, "
+            "or ditto -c -k --keepParent App.app App.zip) and upload the package. A .dmg can be signed here: "
+            "sign the .app first, build the .dmg from it, then sign the .dmg in a second run"
+        )
+
+
+def cmd_check_upload() -> int:
+    if gha.env("CIWF_UPLOAD_ARTIFACT"):
+        check_upload(gha.env("CIWF_DIR", "dist"))
     return 0
 
 
@@ -382,7 +455,13 @@ def cmd_cleanup() -> int:
     return 0
 
 
-COMMANDS = {"import": cmd_import, "sign": cmd_sign, "notarize": cmd_notarize, "cleanup": cmd_cleanup}
+COMMANDS = {
+    "check-upload": cmd_check_upload,
+    "import": cmd_import,
+    "sign": cmd_sign,
+    "notarize": cmd_notarize,
+    "cleanup": cmd_cleanup,
+}
 
 
 def main() -> int:

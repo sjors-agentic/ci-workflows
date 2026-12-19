@@ -21,9 +21,7 @@ sign-macos:
         team-id: ABCDE12345
         download-artifact: build-app-aarch64-apple-darwin
         upload-artifact: final-app-aarch64-apple-darwin
-        paths: |
-          App.app
-          App.dmg
+        paths: mytool
         certificate: ${{ secrets.APPLE_CERTIFICATE }}
         certificate-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
         apple-id: ${{ secrets.APPLE_ID }}
@@ -37,12 +35,21 @@ For the self-signed identity, set `mode: self-signed` and pass `self-signed-p12`
 `MACOS_SELF_SIGNED_P12_PASSWORD`. The runner needs Python 3.11 or later with PyYAML, uv or mise
 (`ciwf-run`). The macOS image's python3 has no PyYAML, so run `setup-uv` or `setup-ci` first.
 
+A bundle (`.app`) cannot go through `upload-artifact`: the upload keeps no file modes or symbolic
+links, which breaks the signature. With `upload-artifact` set, a `dir` that holds any directory
+fails. Leave `upload-artifact` empty and build the `.app` in the job. Sign it. Build the `.dmg` from
+the signed app, then sign the `.dmg` in a second run of this action. Upload the package afterwards.
+
 ## Steps
 
-1. The first step fails on any runner whose OS is not macOS.
+0. `refuse a runner` fails before anything else unless the runner is GitHub-hosted. Signing jobs
+   never run on the self-hosted pool; set `runs-on` in the caller.
+1. The next step fails on any runner whose OS is not macOS.
 2. `policy` behaves as in `sign-minisign`: a disabled signer on a stable tag of a component with
    `signing: required` fails, unless `allow-unsigned` is `true`. A disabled signer otherwise
    leaves `dir` as it is and sets `signed: false`.
+   `download` and `refuse to upload a bundle` follow it; the second runs only when
+   `upload-artifact` is set.
 3. `import` decodes the p12 into a temporary keychain with a random password. It adds the
    keychain to the search list.
    - A self-signed identity is not trusted on the runner, and the action never changes trust
@@ -55,11 +62,13 @@ For the self-signed identity, set `mode: self-signed` and pass `self-signed-p12`
    A Developer ID identity must be a `Developer ID Application:` certificate of `team-id`.
 4. `codesign and verify` signs each path with `--force --options runtime` and `--timestamp`
    (`--timestamp=none` for a self-signed identity). A `.app` gets `--deep`, and a `.dmg` gets
-   neither `--options` nor entitlements. List inner items before the `.dmg` that holds them. Then
+   neither `--options` nor entitlements. Then
    it runs `codesign --verify --deep --strict`, refuses an ad-hoc signature, and requires the
    first `Authority` to be the imported identity. The signature's leaf certificate must have the
    imported identity's SHA-1. Developer ID signatures must also
-   satisfy Apple's Developer ID requirement for `team-id`.
+   satisfy Apple's Developer ID requirement for `team-id`. For a `.dmg`, the action then attaches
+   the image read-only and holds every `.app` inside to the same checks. An image built from an
+   unsigned app fails: build the DMG from the signed app.
 5. `notarise` runs when `notarize` resolves to true: `auto` means mode `developer-id`. It submits
    each path with `xcrun notarytool submit --wait`, fails unless Apple accepts it, and staples
    `.app` and `.dmg` files. A bare binary is notarised but cannot be stapled.
@@ -71,7 +80,9 @@ Use a hosted macOS runner. On a self-hosted Mac, the search list change would to
 that outlives the job.
 
 Not exercised: Developer ID signing and notarisation (no Apple account). The self-test signs a
-binary with a throwaway self-signed identity, and checks that an empty p12 fails.
+binary with a throwaway self-signed identity, and checks that an empty p12 fails. A later job downloads the
+uploaded binary and verifies it. A DMG built from a signed app signs. A DMG built from an unsigned
+app fails, and so does an upload of a bundle.
 
 ## Interface
 
@@ -83,7 +94,7 @@ binary with a throwaway self-signed identity, and checks that an empty p12 fails
 | Input | Type | Default | Description |
 |---|---|---|---|
 | `mode` | string | required | developer-id (Apple certificate, notarisation) or self-signed (a long-lived self-signed certificate). |
-| `paths` | string | required | Newline or space separated .app, binary or .dmg paths inside dir. List inner items first; a .dmg after the .app it holds. |
+| `paths` | string | required | Newline or space separated .app, binary or .dmg paths inside dir. A .dmg must be built from an app that is already signed. |
 | `dir` | string | `dist` | Directory holding the paths. |
 | `entitlements` | string | `""` | Path of an entitlements plist applied to apps and binaries. Empty applies none. |
 | `notarize` | string | `auto` | auto notarises a Developer ID signature only. true or false forces it; true needs mode developer-id. |
@@ -99,7 +110,7 @@ binary with a throwaway self-signed identity, and checks that an empty p12 fails
 | `tag` | string | `${{ github.ref_name }}` | Tag being released. Read only when enabled is false, to tell a candidate from a stable release. |
 | `families-file` | string | `.github/release-families.yml` | Path of release-families.yml. Read only when enabled is false. |
 | `download-artifact` | string | `""` | Name of the artifact to download into dir first, for example build-rust-<target>. Empty uses the files already in dir. |
-| `upload-artifact` | string | `""` | Name to upload dir as, for example final-<component>-<target>. Empty uploads nothing. |
+| `upload-artifact` | string | `""` | Name to upload dir as, for example final-<component>-<target>. Empty uploads nothing. Uploads only a flat dir: any subdirectory is refused. |
 
 #### Outputs
 

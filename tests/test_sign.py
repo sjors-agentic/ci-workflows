@@ -83,6 +83,7 @@ def make_dist(
     d = tmp_path / "dist"
     d.mkdir()
     for n in names:
+        (d / n).parent.mkdir(parents=True, exist_ok=True)
         (d / n).write_bytes(n.encode())
     return str(d)
 
@@ -133,16 +134,67 @@ def test_finalize_refuses_an_empty_directory(tmp_path, monkeypatch):
         sign.cmd_finalize()
 
 
-def test_merge_copies_signed_files_over_the_unsigned_ones(tmp_path):
-    dest = Path(make_dist(tmp_path, names=("a.exe", "b.exe")))
+def make_signed(tmp_path: Path, files: dict[str, bytes]) -> Path:
     src = tmp_path / "signed"
-    (src / "sub").mkdir(parents=True)
-    (src / "a.exe").write_bytes(b"signed-a")
-    (src / "sub" / "c.dll").write_bytes(b"signed-c")
+    for rel, data in files.items():
+        (src / rel).parent.mkdir(parents=True, exist_ok=True)
+        (src / rel).write_bytes(data)
+    return src
+
+
+def tree(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def test_merge_rebuilds_dir_from_the_signed_files(tmp_path):
+    dest = Path(make_dist(tmp_path, names=("a.exe", "sub/c.dll", "BUILD-SHA256SUMS")))
+    src = make_signed(tmp_path, {"a.exe": b"signed-a", "sub/c.dll": b"signed-c"})
     assert sign.merge(str(src), str(dest)) == ["a.exe", "sub/c.dll"]
-    assert (dest / "a.exe").read_bytes() == b"signed-a"
-    assert (dest / "b.exe").read_bytes() == b"b.exe"
-    assert (dest / "sub" / "c.dll").read_bytes() == b"signed-c"
+    assert tree(dest) == {"a.exe": b"signed-a", "sub/c.dll": b"signed-c"}
+
+
+def test_merge_fails_when_a_submitted_file_does_not_come_back(tmp_path):
+    dest = Path(make_dist(tmp_path, names=("a.exe", "b.exe")))
+    before = tree(dest)
+    src = make_signed(tmp_path, {"a.exe": b"signed-a"})
+    with pytest.raises(CiwfError, match=r"no signed copy of b\.exe.*unsigned-files"):
+        sign.merge(str(src), str(dest))
+    assert tree(dest) == before
+
+
+def test_merge_keeps_an_unsigned_file_only_when_the_caller_lists_it(tmp_path):
+    dest = Path(make_dist(tmp_path, names=("a.exe", "notes.txt", "docs/readme.txt", "stray.txt")))
+    src = make_signed(tmp_path, {"a.exe": b"signed-a"})
+    with pytest.raises(CiwfError, match=r"stray\.txt"):
+        sign.merge(str(src), str(dest), "notes.txt docs/*.txt")
+    assert sign.merge(str(src), str(dest), "notes.txt docs/*.txt stray.txt") == [
+        "a.exe",
+        "docs/readme.txt",
+        "notes.txt",
+        "stray.txt",
+    ]
+    assert tree(dest) == {
+        "a.exe": b"signed-a",
+        "notes.txt": b"notes.txt",
+        "docs/readme.txt": b"docs/readme.txt",
+        "stray.txt": b"stray.txt",
+    }
+
+
+def test_merge_leaves_no_unsigned_file_beside_the_signed_ones(tmp_path):
+    dest = Path(make_dist(tmp_path, names=("a.exe", "extra/b.exe")))
+    src = make_signed(tmp_path, {"a.exe": b"signed-a", "extra/b.exe": b"signed-b", "new.exe": b"signed-new"})
+    sign.merge(str(src), str(dest))
+    assert tree(dest) == {"a.exe": b"signed-a", "extra/b.exe": b"signed-b", "new.exe": b"signed-new"}
+    # an unsigned file in a directory SignPath did not return is gone with the directory
+    dest2 = tmp_path / "dist2"
+    (dest2 / "gone").mkdir(parents=True)
+    (dest2 / "gone" / "x.txt").write_bytes(b"x")
+    (dest2 / "a.exe").write_bytes(b"u")
+    with pytest.raises(CiwfError, match=r"gone/x\.txt"):
+        sign.merge(str(src), str(dest2))
+    sign.merge(str(src), str(dest2), "gone/*")
+    assert tree(dest2)["gone/x.txt"] == b"x"
 
 
 def test_merge_refuses_an_empty_or_missing_output(tmp_path):
@@ -151,6 +203,67 @@ def test_merge_refuses_an_empty_or_missing_output(tmp_path):
         sign.merge(str(tmp_path / "empty"), str(tmp_path))
     with pytest.raises(CiwfError, match="does not exist"):
         sign.merge(str(tmp_path / "nope"), str(tmp_path))
+
+
+def test_merge_refuses_a_pattern_that_escapes_dir(tmp_path):
+    dest = Path(make_dist(tmp_path, names=("a.exe",)))
+    src = make_signed(tmp_path, {"a.exe": b"s"})
+    with pytest.raises(CiwfError, match="stay inside dir"):
+        sign.merge(str(src), str(dest), "../*")
+
+
+def test_a_signing_run_needs_an_upload_name(monkeypatch):
+    monkeypatch.setenv("CIWF_UPLOAD_ARTIFACT", "")
+    with pytest.raises(CiwfError, match="upload-artifact is empty while signing is enabled"):
+        sign.cmd_require_upload_name()
+    monkeypatch.setenv("CIWF_UPLOAD_ARTIFACT", "final-app-x")
+    assert sign.cmd_require_upload_name() == 0
+
+
+# --- the composites ----------------------------------------------------------------------------------
+
+
+def action_steps(name: str) -> list[dict]:
+    import yaml
+
+    return yaml.safe_load((REPO_ROOT / "actions" / name / "action.yml").read_text())["runs"]["steps"]
+
+
+def run_step(step: dict, **env: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", "-c", step["run"]], env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True, check=False
+    )
+
+
+@pytest.mark.parametrize("action", ["sign-minisign", "sign-macos", "sign-windows"])
+def test_a_signing_composite_refuses_a_runner_that_is_not_github_hosted_before_anything_else(action):
+    first = action_steps(action)[0]
+    assert "if" not in first
+    assert first["env"]["CIWF_RUNNER_ENVIRONMENT"] == "${{ runner.environment }}"
+    refused = run_step(first, CIWF_RUNNER_ENVIRONMENT="self-hosted")
+    assert refused.returncode == 1
+    assert "GitHub-hosted" in refused.stdout and "never run on the self-hosted pool" in refused.stdout
+    assert "runs-on in the caller" in refused.stdout
+    assert run_step(first, CIWF_RUNNER_ENVIRONMENT="").returncode == 1
+    assert run_step(first, CIWF_RUNNER_ENVIRONMENT="github-hosted").returncode == 0
+
+
+def test_sign_macos_still_refuses_an_os_that_is_not_macos_after_the_runner_check():
+    steps = action_steps("sign-macos")
+    assert steps[1]["if"] == "${{ runner.os != 'macOS' }}"
+    assert run_step(steps[1], RUNNER_OS="Linux").returncode == 1
+
+
+def test_sign_windows_names_the_unsigned_copy_after_upload_artifact_and_never_overwrites():
+    steps = {s["name"]: s for s in action_steps("sign-windows")}
+    upload = steps["sign-windows / upload the unsigned files"]
+    assert upload["with"]["name"] == "unsigned-${{ inputs.upload-artifact }}-${{ github.run_attempt }}"
+    assert "overwrite" not in upload["with"]
+    require = steps["sign-windows / require upload-artifact"]
+    assert require["if"] == "${{ steps.policy.outputs.signed == 'true' }}"
+    assert "require-upload-name" in require["run"]
+    names = list(steps)
+    assert names.index("sign-windows / require upload-artifact") < names.index("sign-windows / upload the unsigned files")
 
 
 # --- install ---------------------------------------------------------------------------------------
@@ -582,3 +695,139 @@ def test_a_hung_command_fails_with_its_name(monkeypatch):
     monkeypatch.setattr(sign_macos.subprocess, "run", hang)
     with pytest.raises(CiwfError, match=r"`security find-identity` did not finish"):
         sign_macos.sh(["security", "find-identity"])
+
+
+# --- sign_macos: DMG contents and bundle uploads ---------------------------------------------------------
+
+
+class Dmg:
+    """Stands in for hdiutil and codesign: `attach` fills the mountpoint with the given apps."""
+
+    def __init__(self, apps: dict[str, str], attach_fails: bool = False):
+        self.apps = apps  # app path in the image -> authority (empty: not signed)
+        self.attach_fails = attach_fails
+        self.calls: list[list[str]] = []
+        self.mountpoint = ""
+
+    def __call__(self, cmd, *, show=True, check=True, stdin=None):
+        self.calls.append(cmd)
+        if cmd[:2] == ["hdiutil", "attach"]:
+            if self.attach_fails:
+                raise CiwfError("`hdiutil attach` failed")
+            self.mountpoint = cmd[cmd.index("-mountpoint") + 1]
+            for app in self.apps:
+                os.makedirs(os.path.join(self.mountpoint, app, "Contents"))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if cmd[:2] == ["hdiutil", "detach"]:
+            shutil.rmtree(self.mountpoint)  # the image's files go away; the mountpoint stays
+            os.mkdir(self.mountpoint)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if cmd[0] == "codesign":
+            path = cmd[-1]
+            authority = next((a for app, a in self.apps.items() if path.endswith(app)), "")
+            if "--verify" in cmd and not authority:
+                if check:
+                    raise CiwfError(f"`codesign --verify` failed: {path}: code object is not signed at all")
+                return SimpleNamespace(returncode=1, stdout="", stderr="not signed")
+            if "-dv" in cmd:
+                return SimpleNamespace(returncode=0, stdout="", stderr=f"Authority={authority}\n")
+            if any(c.startswith("--extract-certificates=") for c in cmd):
+                prefix = next(c for c in cmd if c.startswith("--extract-certificates=")).split("=", 1)[1]
+                Path(prefix + "0").write_bytes(b"leaf")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+
+LEAF = hashlib.sha1(b"leaf", usedforsecurity=False).hexdigest().upper()
+
+
+def test_apps_in_finds_apps_without_descending_into_them(tmp_path):
+    (tmp_path / "A.app" / "Contents" / "Helper.app").mkdir(parents=True)
+    (tmp_path / "dir" / "B.app").mkdir(parents=True)
+    assert sign_macos.apps_in(str(tmp_path)) == [str(tmp_path / "A.app"), str(tmp_path / "dir" / "B.app")]
+
+
+def test_a_dmg_is_attached_read_only_and_every_app_inside_is_checked_then_detached():
+    run = Dmg({"Demo.app": "Demo ID"})
+    checked = sign_macos.verify_dmg_apps("dist/demo.dmg", "self-signed", "Demo ID", "", LEAF, run=run)
+    assert checked == ["Demo.app"]
+    attach = next(c for c in run.calls if c[:2] == ["hdiutil", "attach"])
+    assert attach[2:6] == ["-nobrowse", "-readonly", "-noautoopen", "-mountpoint"] and attach[-1] == "dist/demo.dmg"
+    assert ["hdiutil", "detach", run.mountpoint] in run.calls
+    assert any(c[0] == "codesign" and "--deep" in c and "--strict" in c for c in run.calls)
+    assert not os.path.exists(run.mountpoint)
+
+
+def test_a_dmg_with_an_unsigned_app_fails_and_still_detaches():
+    run = Dmg({"Demo.app": ""})
+    with pytest.raises(CiwfError, match=r"holds Demo\.app.*Build the DMG from the signed app"):
+        sign_macos.verify_dmg_apps("dist/demo.dmg", "self-signed", "Demo ID", "", LEAF, run=run)
+    assert ["hdiutil", "detach", run.mountpoint] in run.calls
+
+
+def test_a_dmg_with_an_app_signed_by_someone_else_fails():
+    run = Dmg({"Demo.app": "Other ID"})
+    with pytest.raises(CiwfError, match="signed by 'Other ID', expected 'Demo ID'.*Build the DMG from the signed app"):
+        sign_macos.verify_dmg_apps("dist/demo.dmg", "self-signed", "Demo ID", "", LEAF, run=run)
+
+
+def test_a_dmg_whose_app_has_another_leaf_certificate_fails():
+    run = Dmg({"Demo.app": "Demo ID"})
+    with pytest.raises(CiwfError, match="not the imported"):
+        sign_macos.verify_dmg_apps("dist/demo.dmg", "self-signed", "Demo ID", "", "F" * 40, run=run)
+
+
+def test_cmd_sign_checks_the_apps_of_a_dmg_after_signing_it_and_only_of_a_dmg(tmp_path, monkeypatch):
+    (tmp_path / "tool").write_bytes(b"t")
+    (tmp_path / "demo.dmg").write_bytes(b"dmg")
+    for k, v in {
+        "CIWF_MODE": "self-signed",
+        "CIWF_IDENTITY": "Demo ID",
+        "CIWF_KEYCHAIN": "kc",
+        "CIWF_DIR": str(tmp_path),
+        "CIWF_PATHS": "tool demo.dmg",
+        "RUNNER_TEMP": str(tmp_path / "temp"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    }.items():
+        monkeypatch.setenv(k, v)
+    order: list[str] = []
+    monkeypatch.setattr(sign_macos, "sh", lambda cmd, **k: order.append("sign " + cmd[-1]))
+    monkeypatch.setattr(sign_macos, "verify_signed", lambda *a, **k: order.append("verify " + a[3]))
+    monkeypatch.setattr(sign_macos, "verify_dmg_apps", lambda dmg, *a, **k: order.append("apps " + dmg) or ["Demo.app"])
+    assert sign_macos.cmd_sign() == 0
+    assert order == [
+        f"sign {tmp_path}/tool",
+        f"verify {tmp_path}/tool",
+        f"sign {tmp_path}/demo.dmg",
+        f"verify {tmp_path}/demo.dmg",
+        f"apps {tmp_path}/demo.dmg",
+    ]
+    assert "inside: `Demo.app`" in (tmp_path / "summary").read_text()
+
+
+def test_upload_of_a_bundle_is_refused_with_the_fix(tmp_path):
+    (tmp_path / "Demo.app" / "Contents").mkdir(parents=True)
+    with pytest.raises(CiwfError, match=r"Demo\.app.*file modes and symbolic links.*hdiutil create.*ditto -c -k --keepParent"):
+        sign_macos.check_upload(str(tmp_path))
+
+
+def test_upload_of_plain_files_is_allowed(tmp_path):
+    (tmp_path / "tool").write_bytes(b"x")
+    (tmp_path / "demo.dmg").write_bytes(b"x")
+    sign_macos.check_upload(str(tmp_path))
+
+
+def test_check_upload_only_runs_when_something_is_uploaded(tmp_path, monkeypatch):
+    (tmp_path / "Demo.app").mkdir()
+    monkeypatch.setenv("CIWF_DIR", str(tmp_path))
+    monkeypatch.setenv("CIWF_UPLOAD_ARTIFACT", "")
+    assert sign_macos.cmd_check_upload() == 0
+    monkeypatch.setenv("CIWF_UPLOAD_ARTIFACT", "final-x")
+    with pytest.raises(CiwfError, match="Demo.app"):
+        sign_macos.cmd_check_upload()
+
+
+def test_sign_macos_checks_for_a_bundle_before_it_imports_a_key():
+    names = [s["name"] for s in action_steps("sign-macos")]
+    assert names.index("sign-macos / refuse to upload a bundle") < names.index("sign-macos / import the identity")
+    step = next(s for s in action_steps("sign-macos") if s["name"] == "sign-macos / refuse to upload a bundle")
+    assert step["if"] == "${{ inputs.upload-artifact != '' }}"

@@ -29,6 +29,8 @@ On macOS, run `astral-sh/setup-uv` or `setup-ci` first.
 
 ## Steps
 
+0. `refuse a runner` fails before anything else unless the runner is GitHub-hosted. Signing jobs
+   never run on the self-hosted pool; set `runs-on` in the caller.
 1. `policy` reads `enabled`. When it is `false` and the tag is a stable release of a component
    with `signing: required`, the step fails, unless `allow-unsigned` is `true` (§7). Any other
    disabled run logs a notice that the files ship unsigned and sets `signed: false`. The families

@@ -4,7 +4,7 @@
 # actions/sign-macos: import an identity into a temporary keychain, codesign, check the identity,
 # optionally notarise (design §7; README.md beside this file).
 #
-# Order: refuse any runner but macOS -> policy -> (download) -> import the p12 into a temporary
+# Order: refuse a runner that is not GitHub-hosted or not macOS -> policy -> (download, and refuse a dir with a subdirectory when uploading) -> import the p12 into a temporary
 # keychain (an empty secret, or an import that yields no identity, is an error) -> codesign each
 # path, then codesign --verify and check the authority -> notarise and staple (Developer ID) ->
 # delete the keychain -> (upload final-*). With enabled: false the policy step decides whether the
@@ -18,7 +18,7 @@ inputs:
     description: "developer-id (Apple certificate, notarisation) or self-signed (a long-lived self-signed certificate)."
     required: true
   paths:
-    description: Newline or space separated .app, binary or .dmg paths inside dir. List inner items first; a .dmg after the .app it holds.
+    description: Newline or space separated .app, binary or .dmg paths inside dir. A .dmg must be built from an app that is already signed.
     required: true
   dir:
     description: Directory holding the paths.
@@ -66,7 +66,7 @@ inputs:
     description: Name of the artifact to download into dir first, for example build-rust-<target>. Empty uses the files already in dir.
     default: ""
   upload-artifact:
-    description: Name to upload dir as, for example final-<component>-<target>. Empty uploads nothing.
+    description: "Name to upload dir as, for example final-<component>-<target>. Empty uploads nothing. Uploads only a flat dir: any subdirectory is refused."
     default: ""
 
 outputs:
@@ -80,6 +80,16 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: sign-macos / refuse a runner that is not GitHub-hosted
+      shell: bash
+      env:
+        CIWF_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+      run: |
+        if [ "$CIWF_RUNNER_ENVIRONMENT" != github-hosted ]; then
+          echo "::error::sign-macos handles signing keys and runs only on a GitHub-hosted runner, not on '${CIWF_RUNNER_ENVIRONMENT:-unknown}'. Signing jobs never run on the self-hosted pool (design §7): set runs-on in the caller to a GitHub-hosted label such as macos-latest"
+          exit 1
+        fi
+
     - name: sign-macos / refuse a runner that is not macOS
       if: ${{ runner.os != 'macOS' }}
       shell: bash
@@ -104,6 +114,16 @@ runs:
       with:
         name: ${{ inputs.download-artifact }}
         path: ${{ inputs.dir }}
+
+    # upload-artifact keeps no file modes or symbolic links, so it would break a bundle's signature.
+    - name: sign-macos / refuse to upload a bundle
+      if: ${{ inputs.upload-artifact != '' }}
+      shell: bash
+      env:
+        CIWF_DIR: ${{ inputs.dir }}
+        CIWF_UPLOAD_ARTIFACT: ${{ inputs.upload-artifact }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" sign_macos check-upload
 
     - name: sign-macos / finalize (unsigned)
       if: ${{ steps.policy.outputs.signed != 'true' }}

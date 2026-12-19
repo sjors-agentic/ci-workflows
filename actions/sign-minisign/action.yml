@@ -4,7 +4,7 @@
 # actions/sign-minisign: sign release assets with minisign and verify every signature against the
 # committed public key (design §7; README.md beside this file).
 #
-# Order: policy -> (download the build artifact) -> install minisign 2.0.1 (pinned sha256) -> write
+# Order: refuse a runner that is not GitHub-hosted -> policy -> (download the build artifact) -> install minisign 2.0.1 (pinned sha256) -> write
 # the secret key to a private file -> sign each file -> verify each signature -> delete the key ->
 # (upload final-*). With enabled: false the policy step decides whether the release may ship
 # unsigned, and the files are uploaded unchanged (the finalize path). The job runs in environment
@@ -61,6 +61,16 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: sign-minisign / refuse a runner that is not GitHub-hosted
+      shell: bash
+      env:
+        CIWF_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+      run: |
+        if [ "$CIWF_RUNNER_ENVIRONMENT" != github-hosted ]; then
+          echo "::error::sign-minisign handles signing keys and runs only on a GitHub-hosted runner, not on '${CIWF_RUNNER_ENVIRONMENT:-unknown}'. Signing jobs never run on the self-hosted pool (design §7): set runs-on in the caller to a GitHub-hosted label"
+          exit 1
+        fi
+
     - name: sign-minisign / policy
       id: policy
       shell: bash

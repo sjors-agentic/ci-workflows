@@ -6,7 +6,8 @@
     python -m ciwf.sign key-write   # the secret key into a private temporary file
     python -m ciwf.sign minisign    # sign each selected file, then verify every signature
     python -m ciwf.sign key-clean   # delete the temporary key directory
-    python -m ciwf.sign merge       # copy a signed directory over the unsigned one (sign-windows)
+    python -m ciwf.sign merge       # rebuild dir from the signed files SignPath returned (sign-windows)
+    python -m ciwf.sign require-upload-name  # sign-windows: a signing run needs upload-artifact
 
 Signing happens in place: `dir` holds the build output and, afterwards, the signed files beside
 their `.minisig` files. When the signer is disabled (§7 finalize) nothing is touched, so the
@@ -383,33 +384,99 @@ def cmd_minisign() -> int:
 # --- sign-windows --------------------------------------------------------------------------------
 
 
-def merge(src: str, dest: str) -> list[str]:
-    """Copy every file of `src` over `dest`, byte for byte, keeping relative paths; return the names."""
-    if not os.path.isdir(src):
-        raise CiwfError(f"signed directory {src} does not exist; the signing request returned nothing")
+def list_files(root: str, what: str) -> list[str]:
+    """Relative paths of every file under `root`; a symbolic link is refused."""
     names = []
-    for root, _dirs, files in os.walk(src):
+    for base, _dirs, files in os.walk(root):
         for name in files:
-            full = os.path.join(root, name)
-            rel = os.path.relpath(full, src).replace(os.sep, "/")
+            full = os.path.join(base, name)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
             if os.path.islink(full):
-                raise CiwfError(f"{rel} in the signed output is a symbolic link")
-            target = os.path.join(dest, rel)
-            make_dirs(os.path.dirname(target))
-            try:
-                shutil.copyfile(full, target)
-            except OSError as exc:
-                raise CiwfError(f"cannot copy {rel} to {target}: {exc}") from None
+                raise CiwfError(f"{rel} in {what} is a symbolic link; sign the file it points to")
             names.append(rel)
-    if not names:
-        raise CiwfError(f"signed directory {src} holds no file; the signing request returned nothing")
     return sorted(names)
 
 
+def match_unsigned(directory: str, patterns: str, submitted: set[str]) -> set[str]:
+    """Submitted files that the space-separated `unsigned-files` globs name; they may come back unsigned."""
+    found: set[str] = set()
+    for pat in patterns.split():
+        if os.path.isabs(pat) or ".." in Path(pat).parts:
+            raise CiwfError(f"unsigned-files pattern '{pat}' must stay inside dir")
+        for rel in glob.glob(pat, root_dir=directory, recursive=True):
+            rel = rel.replace(os.sep, "/")
+            if rel in submitted:
+                found.add(rel)
+    return found
+
+
+def merge(src: str, dest: str, unsigned: str = "") -> list[str]:
+    """Rebuild `dest` from the files SignPath returned in `src`; return the names it now holds.
+
+    Every file that was submitted (all of `dest`, bar BUILD-SHA256SUMS, which is not uploaded) must
+    come back signed, unless `unsigned` (space-separated globs) names it. A listed file that did
+    not come back keeps its bytes. Nothing else of the old `dest` survives, so no unsigned file
+    sits among the signed ones by accident. Nothing changes when a check fails."""
+    if not os.path.isdir(src):
+        raise CiwfError(f"signed directory {src} does not exist; the signing request returned nothing")
+    if not os.path.isdir(dest):
+        raise CiwfError(f"dir {dest} does not exist; the files to sign are gone")
+    returned = list_files(src, "the signed output")
+    if not returned:
+        raise CiwfError(f"signed directory {src} holds no file; the signing request returned nothing")
+    submitted = {n for n in list_files(dest, f"dir {dest}") if n != "BUILD-SHA256SUMS"}
+    allowed = match_unsigned(dest, unsigned, submitted)
+    missing = sorted(submitted - set(returned) - allowed)
+    if missing:
+        raise CiwfError(
+            f"SignPath returned no signed copy of {', '.join(missing)}. Nothing is uploaded. Make the artifact configuration "
+            "sign (or pass through) every file in dir, or list the files that may stay unsigned in unsigned-files"
+        )
+    keep = allowed - set(returned)
+    for base, dirs, files in os.walk(dest, topdown=False):
+        for name in files:
+            full = os.path.join(base, name)
+            if os.path.relpath(full, dest).replace(os.sep, "/") not in keep:
+                try:
+                    os.unlink(full)
+                except OSError as exc:
+                    raise CiwfError(f"cannot remove the unsigned {full}: {exc}") from None
+        for name in dirs:
+            try:
+                os.rmdir(os.path.join(base, name))
+            except OSError:
+                pass  # still holds a file that stays unsigned
+    for rel in returned:
+        target = os.path.join(dest, rel)
+        make_dirs(os.path.dirname(target))
+        try:
+            shutil.copyfile(os.path.join(src, rel), target)
+        except OSError as exc:
+            raise CiwfError(f"cannot copy {rel} to {target}: {exc}") from None
+    return sorted(set(returned) | keep)
+
+
 def cmd_merge() -> int:
-    names = merge(gha.env("CIWF_SRC"), gha.env("CIWF_DIR", "dist"))
-    gha.write_outputs({"signed-files": json.dumps(names)})
-    gha.write_summary("\n".join(["### sign-windows", "", *[f"- `{n}`: signed" for n in names]]))
+    src = gha.env("CIWF_SRC")
+    names = merge(src, gha.env("CIWF_DIR", "dist"), gha.env("CIWF_UNSIGNED"))
+    signed = set(list_files(src, "the signed output"))
+    gha.write_outputs({"signed-files": json.dumps(sorted(signed))})
+    gha.write_summary(
+        "\n".join(
+            ["### sign-windows", "", *[f"- `{n}`: {'signed' if n in signed else 'unsigned (unsigned-files)'}" for n in names]]
+        )
+    )
+    return 0
+
+
+def cmd_require_upload_name() -> int:
+    """sign-windows names its unsigned copy after upload-artifact, so signing needs one (two legs must not share it)."""
+    if not gha.env("CIWF_UPLOAD_ARTIFACT"):
+        raise CiwfError(
+            "upload-artifact is empty while signing is enabled. sign-windows sends an unsigned copy to SignPath as "
+            "unsigned-<upload-artifact>-<run attempt>, so it needs a name that is unique to this leg, "
+            "for example final-<component>-<target>"
+        )
     return 0
 
 
@@ -421,6 +488,7 @@ COMMANDS = {
     "minisign": cmd_minisign,
     "key-clean": cmd_key_clean,
     "merge": cmd_merge,
+    "require-upload-name": cmd_require_upload_name,
 }
 
 

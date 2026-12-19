@@ -31,18 +31,24 @@ The runner needs Python 3.11 or later with PyYAML, uv or mise (`ciwf-run`).
 
 ## Steps
 
+0. `refuse a runner` fails before anything else unless the runner is GitHub-hosted. Signing jobs
+   never run on the self-hosted pool; set `runs-on` in the caller.
 1. `policy` behaves as in `sign-minisign`: a disabled signer on a stable tag of a component with
    `signing: required` fails, unless `allow-unsigned` is `true`. A disabled signer otherwise
    leaves `dir` as it is and sets `signed: false`.
-2. `download` fetches `download-artifact` into `dir`, when set.
-3. `upload the unsigned files` stores `dir` as `unsigned-<upload-artifact>` for 1 day, without
-   `BUILD-SHA256SUMS`. Its artifact id goes to SignPath.
-4. `submit the signing request` runs the SignPath action with `github-artifact-id` and waits for
+2. With signing on, `require upload-artifact` fails when `upload-artifact` is empty. It must be
+   unique per matrix leg, for example `final-<component>-<target>`.
+3. `download` fetches `download-artifact` into `dir`, when set.
+4. `upload the unsigned files` stores `dir` as `unsigned-<upload-artifact>-<run attempt>` for 1 day,
+   without `BUILD-SHA256SUMS`. It never overwrites another artifact. Its artifact id goes to SignPath.
+5. `submit the signing request` runs the SignPath action with `github-artifact-id` and waits for
    the request to finish (`wait-timeout`, 600 seconds by default). It writes the signed files to a
    directory under `$RUNNER_TEMP`.
-5. `replace the files` copies those files over `dir`, byte for byte, with their relative paths.
-   The artifact configuration in SignPath decides which files come back.
-6. `upload` stores `dir` as `upload-artifact` for 3 days.
+6. `rebuild dir` replaces the whole of `dir` with the files SignPath returned. Every file that was
+   submitted must come back, or the step fails and names the missing files. A file that may stay
+   unsigned (a side file the artifact configuration leaves out) is listed in `unsigned-files`, as
+   space-separated globs inside `dir`; it keeps its bytes. No other unsigned file survives.
+7. `upload` stores `dir` as `upload-artifact` for 3 days.
 
 The job needs `actions: read` beside `contents: read`, because the SignPath action reads the
 unsigned artifact with the job's token.
@@ -71,7 +77,8 @@ path of this action only.
 | `tag` | string | `${{ github.ref_name }}` | Tag being released. Read only when enabled is false, to tell a candidate from a stable release. |
 | `families-file` | string | `.github/release-families.yml` | Path of release-families.yml. Read only when enabled is false. |
 | `download-artifact` | string | `""` | Name of the artifact to download into dir first, for example build-rust-<target>. Empty uses the files already in dir. |
-| `upload-artifact` | string | `""` | Name to upload dir as, for example final-<component>-<target>. Empty uploads nothing. The unsigned copy sent to SignPath is named unsigned-<this name>. |
+| `upload-artifact` | string | `""` | Name to upload dir as, for example final-<component>-<target>. Required when signing is on, and unique per matrix leg. The unsigned copy is named unsigned-<this name>-<run attempt>. |
+| `unsigned-files` | string | `""` | Space-separated globs inside dir of files that may stay unsigned. SignPath must return every other file. |
 
 #### Outputs
 

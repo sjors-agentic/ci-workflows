@@ -4,8 +4,9 @@
 # actions/sign-windows: submit Windows artifacts to SignPath and put the signed files back (design
 # §7; README.md beside this file).
 #
-# Order: policy -> (download the build artifact) -> upload dir as an unsigned artifact -> submit it
-# with github-artifact-id and wait -> copy the signed files over dir -> (upload final-*). With
+# Order: refuse a runner that is not GitHub-hosted -> policy -> (download the build artifact) -> upload dir as an unsigned artifact -> submit it
+# with github-artifact-id and wait -> rebuild dir from the signed files (every submitted file must
+# come back, bar those in unsigned-files) -> (upload final-*). With
 # enabled: false the policy step decides whether the release may ship unsigned, and the files are
 # uploaded unchanged. The SignPath action reads the unsigned artifact through the GitHub API, so
 # the caller's job needs `actions: read` besides `contents: read`. The job runs in environment
@@ -51,7 +52,10 @@ inputs:
     description: Name of the artifact to download into dir first, for example build-rust-<target>. Empty uses the files already in dir.
     default: ""
   upload-artifact:
-    description: Name to upload dir as, for example final-<component>-<target>. Empty uploads nothing. The unsigned copy sent to SignPath is named unsigned-<this name>.
+    description: "Name to upload dir as, for example final-<component>-<target>. Required when signing is on, and unique per matrix leg. The unsigned copy is named unsigned-<this name>-<run attempt>."
+    default: ""
+  unsigned-files:
+    description: Space-separated globs inside dir of files that may stay unsigned. SignPath must return every other file.
     default: ""
 
 outputs:
@@ -68,6 +72,16 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: sign-windows / refuse a runner that is not GitHub-hosted
+      shell: bash
+      env:
+        CIWF_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+      run: |
+        if [ "$CIWF_RUNNER_ENVIRONMENT" != github-hosted ]; then
+          echo "::error::sign-windows handles signing keys and runs only on a GitHub-hosted runner, not on '${CIWF_RUNNER_ENVIRONMENT:-unknown}'. Signing jobs never run on the self-hosted pool (design §7): set runs-on in the caller to a GitHub-hosted label"
+          exit 1
+        fi
+
     - name: sign-windows / policy
       id: policy
       shell: bash
@@ -78,6 +92,15 @@ runs:
         CIWF_FAMILIES_FILE: ${{ inputs.families-file }}
         CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
       run: bash "$CIWF_RUN" sign policy
+
+    # The unsigned copy is named after upload-artifact, so a signing run needs one.
+    - name: sign-windows / require upload-artifact
+      if: ${{ steps.policy.outputs.signed == 'true' }}
+      shell: bash
+      env:
+        CIWF_UPLOAD_ARTIFACT: ${{ inputs.upload-artifact }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" sign require-upload-name
 
     - name: sign-windows / download
       if: ${{ inputs.download-artifact != '' }}
@@ -94,19 +117,19 @@ runs:
         CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
       run: bash "$CIWF_RUN" sign finalize
 
-    # SignPath reads this artifact by id, and the signed files replace it. One day is enough.
+    # SignPath reads this artifact by id, and the signed files replace it. One day is enough. The
+    # name comes from upload-artifact (unique per leg) and the run attempt, so no overwrite.
     - name: sign-windows / upload the unsigned files
       id: unsigned
       if: ${{ steps.policy.outputs.signed == 'true' }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: unsigned-${{ inputs.upload-artifact || format('{0}-{1}', github.job, github.run_attempt) }}
+        name: unsigned-${{ inputs.upload-artifact }}-${{ github.run_attempt }}
         path: |
           ${{ inputs.dir }}
           !${{ inputs.dir }}/BUILD-SHA256SUMS
         retention-days: 1
         if-no-files-found: error
-        overwrite: true
         compression-level: 0
 
     - name: sign-windows / submit the signing request
@@ -124,12 +147,13 @@ runs:
         wait-for-completion-timeout-in-seconds: ${{ inputs.wait-timeout }}
         output-artifact-directory: ${{ runner.temp }}/ciwf-signpath-signed
 
-    - name: sign-windows / replace the files with the signed ones
+    - name: sign-windows / rebuild dir from the signed files
       if: ${{ steps.policy.outputs.signed == 'true' }}
       shell: bash
       env:
         CIWF_SRC: ${{ runner.temp }}/ciwf-signpath-signed
         CIWF_DIR: ${{ inputs.dir }}
+        CIWF_UNSIGNED: ${{ inputs.unsigned-files }}
         CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
       run: bash "$CIWF_RUN" sign merge
 
