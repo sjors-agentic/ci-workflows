@@ -71,8 +71,6 @@ jobs:
           mkdir -p "$CIWF_LIB/ciwf"
           : > "$CIWF_LIB/ciwf/__init__.py"
           cat > "$CIWF_LIB/ciwf/gha.py" <<'CIWF_PY'
-          """GitHub Actions I/O shared by the ciwf scripts: annotations, step outputs, the summary, git paths and tool runs."""
-
           from __future__ import annotations
 
           import contextlib
@@ -187,15 +185,6 @@ jobs:
               return rc
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/homebrew_tap.py" <<'CIWF_PY'
-          """homebrew-tap-test.yml: choose the tap files to check.
-
-              python -m ciwf.homebrew_tap select   # CIWF_* -> outputs names (JSON list) and count
-
-          A tap file is a `.rb` file under tap-dir that one of `paths` (globs relative to tap-dir, `**`
-          crosses `/`) matches. With changed-only and a base commit, only the files the change touched are
-          chosen. The name of a file is its stem; `brew tap` gives it the name `<tap>/<stem>`.
-          """
-
           from __future__ import annotations
 
           import json

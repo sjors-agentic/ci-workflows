@@ -11,8 +11,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
+import tomllib
 
 from ciwf import gha
 from ciwf.cargo import cargo_metadata, cargo_workspaces
@@ -29,6 +31,35 @@ def valid_sarif(path: str) -> bool:
     except (OSError, json.JSONDecodeError):
         return False
     return isinstance(data, dict) and data.get("version") == "2.1.0" and isinstance(data.get("runs"), list)
+
+
+PKG = r'"?packages"?'
+
+
+def drop_unversioned_packages(path: str) -> tuple[list[str], int]:
+    """Drop the named pylock entries pip-audit can't assess (an unversioned directory, archive or vcs source).
+
+    Returns the dropped names and the count of entries left. A lock it cannot split safely raises CiwfError.
+    """
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    blocks = re.split(rf"(?m)^(?=(?![ \t]*\[+\s*{PKG}\s*\.)[ \t]*\[)", text)  # an entry keeps its sub-tables
+    keep, dropped, left = [], [], 0
+    for b in blocks:
+        pkg = tomllib.loads(b)["packages"][0] if re.match(rf"\s*\[\[\s*{PKG}\s*\]\]", b) else None
+        if pkg and pkg.get("name") and "version" not in pkg and any(pkg.get(k) for k in ("directory", "archive", "vcs")):
+            dropped.append(pkg["name"])
+        else:
+            keep.append(b)
+            left += pkg is not None
+    if not dropped:
+        return [], left
+    kept = "".join(keep)
+    if len(tomllib.loads(kept).get("packages", [])) != left or left + len(dropped) != len(tomllib.loads(text)["packages"]):
+        raise CiwfError(f"{path}: cannot remove the unversioned [[packages]] entries safely")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(kept)
+    return dropped, left
 
 
 class Runner:
@@ -121,7 +152,25 @@ class Runner:
                         continue
                 else:
                     shutil.copyfile(t["path"], lockdir)
-                rc = run(base + ["-o", report, "--locked", os.path.dirname(lockdir)])
+                try:
+                    dropped, left = drop_unversioned_packages(lockdir)
+                except (tomllib.TOMLDecodeError, CiwfError) as exc:
+                    records.append(
+                        {"target": t["path"], "kind": t["kind"], "error": f"cannot filter the lock for pip-audit: {exc}"}
+                    )
+                    continue
+                for name in dropped:
+                    gha.annotate(
+                        "notice",
+                        f"pip-audit skips local package {name} (no version); osv-scanner still reads the lock",
+                        file=t["path"],
+                    )
+                if dropped and not left:  # pip-audit rejects a lock without packages
+                    with open(report, "w", encoding="utf-8") as f:
+                        json.dump({"dependencies": [], "fixes": []}, f)
+                    rc = 0
+                else:
+                    rc = run(base + ["-o", report, "--locked", os.path.dirname(lockdir)])
             records.append({"target": t["path"], "kind": t["kind"], "rc": rc, "out": report})
         return records
 

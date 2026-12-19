@@ -1,7 +1,8 @@
 """Inline scripts/ciwf modules into workflow `run:` blocks.
 
 A called workflow cannot read files from its own repository, so each workflow that needs ciwf
-carries a copy. The copy sits between two markers in a `run: |` block:
+carries a copy, without the module docstrings: GitHub refuses to start a run whose expanded
+workflows grow past an undocumented size, and self-test sits near it. The copy sits between two markers in a `run: |` block:
 
     # >>> embed ciwf supply_plan supply_run supply_verdict
     # <<< embed
@@ -25,6 +26,7 @@ sit inside a block scalar, and embedding shifts line numbers, so the list is gen
 from __future__ import annotations
 
 import argparse
+import ast
 import re
 import sys
 from pathlib import Path
@@ -80,10 +82,18 @@ def closure(entries: list[str]) -> list[str]:
     return sorted(seen)
 
 
+def strip_docstring(src: str) -> str:
+    """The module without its docstring: the copy in a run block is read by the runner, not by people."""
+    first = ast.parse(src).body[:1]
+    if first and isinstance(first[0], ast.Expr) and isinstance(getattr(first[0].value, "value", None), str):
+        return "\n".join(src.splitlines()[first[0].end_lineno :]).lstrip("\n")
+    return src
+
+
 def body(modules: list[str], indent: str) -> list[str]:
     lines = ['CIWF_LIB="$RUNNER_TEMP/ciwf-lib"', 'mkdir -p "$CIWF_LIB/ciwf"', ': > "$CIWF_LIB/ciwf/__init__.py"']
     for m in closure(modules):
-        src = (LIB / f"{m}.py").read_text(encoding="utf-8")
+        src = strip_docstring((LIB / f"{m}.py").read_text(encoding="utf-8"))
         if "${{" in src or any(line == DELIM for line in src.splitlines()):
             raise SystemExit(f"embed: scripts/ciwf/{m}.py contains '${{{{' or a {DELIM} line, which would break the run block")
         lines.append(f"cat > \"$CIWF_LIB/ciwf/{m}.py\" <<'{DELIM}'")

@@ -1,0 +1,11 @@
+[project]
+name = "ciwf-fixture-path-dep"
+version = "0.0.0"
+requires-python = ">=3.11"
+dependencies = ["jinja2==3.1.6", "ciwf-fixture-contracts"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+ciwf-fixture-contracts = { path = "../../contracts", editable = true }

@@ -222,14 +222,6 @@ jobs:
           mkdir -p "$CIWF_LIB/ciwf"
           : > "$CIWF_LIB/ciwf/__init__.py"
           cat > "$CIWF_LIB/ciwf/cache.py" <<'CIWF_PY'
-          """The cache report of lint.yml, security.yml and supply-chain.yml (docs/caching.md).
-
-          CIWF_PLAN holds the cache plan step's outputs as JSON. CIWF_CACHES maps each cache to
-          {"on": bool, "hit": the restore step's cache-hit output, "matched": its matched restore key}.
-          The `cache` output is {"enabled", "save", "pool", "caches": {name: hit|partial|miss|off}}:
-          hit is the exact key, partial a restore-keys match, miss nothing restored, off a skipped step.
-          """
-
           from __future__ import annotations
 
           import json
@@ -268,8 +260,6 @@ jobs:
               gha.run_main(main)
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/cargo.py" <<'CIWF_PY'
-          """Cargo workspace discovery shared by supply-chain (cargo-deny) and lint (fmt, clippy)."""
-
           from __future__ import annotations
 
           import json
@@ -305,14 +295,6 @@ jobs:
               return json.loads(out)
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/ecosystems.py" <<'CIWF_PY'
-          """The single table of file kinds that ci-workflows reads.
-
-          Every pattern uses GitHub's `paths:` filter syntax (`**/` for any directory depth including
-          none, `*` for any characters except `/`, `[...]` classes), relative to the audited root. The
-          planner matches paths with `glob_match`, and `gen_paths.py` copies `SUPPLY_CHAIN_PATHS` into a
-          caller's trigger, so the trigger and the planner cannot disagree about what a lockfile is.
-          """
-
           from __future__ import annotations
 
           import functools
@@ -482,8 +464,6 @@ jobs:
               return any(seg in VENDORED_DIRS for seg in path.split("/")[:-1])
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/gha.py" <<'CIWF_PY'
-          """GitHub Actions I/O shared by the ciwf scripts: annotations, step outputs, the summary, git paths and tool runs."""
-
           from __future__ import annotations
 
           import contextlib
@@ -598,14 +578,6 @@ jobs:
               return rc
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/languages.py" <<'CIWF_PY'
-          """The `languages` input: grammar, detection and resolution, shared by supply-chain, lint and security.
-
-          Grammar: `auto`, or a JSON array whose elements are `"auto"` (detect), `"<name>"` (force) or
-          `"!<name>"` (exclude). An array containing `auto` means detected + forced - excluded; an array
-          without it means exactly the forced names. Unknown names are an error. A name the calling
-          workflow does not use is dropped with a notice, so one list can be passed to all three.
-          """
-
           from __future__ import annotations
 
           import fnmatch
@@ -757,12 +729,6 @@ jobs:
               gha.run_main(main)
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/lint.py" <<'CIWF_PY'
-          """lint.yml: prek on the change, then the repository's own recipe or the built-in checks per language.
-
-          Each check records pass | fail | error (error: the tool is missing or could not start). The
-          verdict is `error` if any check errored, `fail` if any failed, `pass` if one ran, else `empty`.
-          """
-
           from __future__ import annotations
 
           import json

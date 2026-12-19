@@ -87,8 +87,6 @@ jobs:
           mkdir -p "$CIWF_LIB/ciwf"
           : > "$CIWF_LIB/ciwf/__init__.py"
           cat > "$CIWF_LIB/ciwf/gha.py" <<'CIWF_PY'
-          """GitHub Actions I/O shared by the ciwf scripts: annotations, step outputs, the summary, git paths and tool runs."""
-
           from __future__ import annotations
 
           import contextlib
@@ -203,13 +201,6 @@ jobs:
               return rc
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/ghapi.py" <<'CIWF_PY'
-          """A small GitHub REST and GraphQL client for the release blocks (stdlib only).
-
-          Reads use three tries 10 s apart (design §6.11 V1); a read that still fails raises ApiError, which
-          the certifier turns into an `unresolved` verdict. Writes are tried once. The token comes from the
-          caller (GH_TOKEN for reads, the release App token for writes) and is never printed.
-          """
-
           from __future__ import annotations
 
           import json
@@ -431,26 +422,6 @@ jobs:
               return parsed.path + (f"?{parsed.query}" if parsed.query else "")
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/runner.py" <<'CIWF_PY'
-          """select-runner.yml: the pool labels for a job class, the fallback, and whether the run may use the pool.
-
-          One call selects one class. `light` maps to the pool-x86 runners (2 CPU / 4 GB) and `heavy` to
-          pool-x86-large (4 CPU / 6 GB). A non-empty `fallback` input wins. Otherwise the fallback is
-          Blacksmith only when the caller enabled it, the repository belongs to an organization (Blacksmith
-          works only for org-owned repositories) and the run number is odd, so hosted and Blacksmith minutes
-          are spent about evenly; in every other case it is ubuntu-latest.
-
-          The mode says what the workflow does next:
-
-          - `fallback`: the run may not use the pool. The caller's POOL_OFF variable is 'true' (the kill
-            switch: no API call, no queue read and no idle check; it wins over POOL_FORCE). Dependabot,
-            `pull_request_target` and a pull request event whose head is not this repository never use the
-            pool. A merge group may use the pool only when its own PR and every PR queued ahead of it come
-            from this repository; any error reading the queue counts as a fork.
-          - `force`: the caller's POOL_FORCE variable is 'true'. The output is the pool labels, with no API
-            call and no idle check.
-          - `select`: ask the pinned selector for an idle runner.
-          """
-
           from __future__ import annotations
 
           import json
