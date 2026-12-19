@@ -145,6 +145,14 @@ def test_shape_keeps_scalar_types(tmp_path):
         assert mf.shape(write(tmp_path, "a.yml", matrix.format(plain))) != mf.shape(
             write(tmp_path, "b.yml", matrix.format(quoted))
         ), plain
+    # An explicit tag changes the value's type, so it changes the hash.
+    for plain, tagged in (("0", "!!str 0"), ("0", '!!int "0"'), ("true", "!!str true")):
+        assert mf.shape(write(tmp_path, "a.yml", matrix.format(plain))) != mf.shape(
+            write(tmp_path, "b.yml", matrix.format(tagged))
+        ), tagged
+    assert mf.shape(write(tmp_path, "a.yml", matrix.format("!!str 0"))) == mf.shape(
+        write(tmp_path, "b.yml", matrix.format('"0"'))
+    )
     # Two quoting styles of one string are the same value.
     assert mf.shape(write(tmp_path, "c.yml", matrix.format('"x"'))) == mf.shape(write(tmp_path, "d.yml", matrix.format("'x'")))
 

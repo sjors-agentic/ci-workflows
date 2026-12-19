@@ -97,19 +97,31 @@ def is_contained(root: Path, rel: str) -> bool:
     return (base / pure).resolve().is_relative_to(base)
 
 
+_STR_TAG = "tag:yaml.org,2002:str"
+_RESOLVER = yaml.resolver.Resolver()  # the tag implicit resolution gives a scalar; SafeLoader uses the same rules
+
+
 def _node(node: yaml.Node):
     """A composed YAML node as plain data. A scalar becomes [plain or str, source text].
 
     A quoted or block scalar is a string under every YAML resolver. A plain scalar's type depends on
     the resolver, and PyYAML's differs from the Actions runner's (`0e0` is a number there, a string
     here), so the hash keeps a plain scalar's exact text instead of a resolved type: `false` against
-    `"false"`, `0e0` against `"0e0"` and `on` against `yes` all differ."""
+    `"false"`, `0e0` against `"0e0"` and `on` against `yes` all differ.
+
+    An explicit tag counts too: `!!str 0` hashes as a string and `!!int "0"` keeps its tag, so neither
+    equals the plain `0`. PyYAML does not record that a tag was written, so the node's tag is compared
+    with the one the resolver would pick for the same text and style."""
     if isinstance(node, yaml.MappingNode):
         return {str(k.value) if isinstance(k, yaml.ScalarNode) else json.dumps(_node(k)): _node(v) for k, v in node.value}
     if isinstance(node, yaml.SequenceNode):
         return [_node(v) for v in node.value]
     if isinstance(node, yaml.ScalarNode):
-        return ["plain" if node.style is None else "str", node.value]
+        plain = node.style is None
+        implicit = _RESOLVER.resolve(yaml.ScalarNode, node.value, (plain, not plain))
+        if node.tag != implicit:
+            return ["str" if node.tag == _STR_TAG else node.tag, node.value]
+        return ["plain" if plain else "str", node.value]
     raise ManifestError(f"unexpected YAML node {node.tag}")
 
 
