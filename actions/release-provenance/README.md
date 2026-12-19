@@ -63,6 +63,9 @@ The job grants `contents: read`, `actions: read` and `checks: read`.
 | `make-latest` | true when publishing moves GitHub's latest release (the root component's stable family). |
 | `require-rc` | The component's require-rc. |
 | `signing` | The component's signing (none or required). |
+| `pypi-environment` | The PyPI environment for this tag (pypi, the component's RC channel, or none). |
+| `npm-dist-tag` | The npm dist-tag for this tag (latest, the component's RC channel, or none). |
+| `crates` | publish for a stable tag, none for an RC. |
 | `candidate-tag` | production, stable or component tag of a require-rc component; the certified RC it was rebuilt from. |
 | `tree` | The tagged commit's tree. |
 | `rehearsal-file` | rehearsal only. Path of the evidence JSON. |
