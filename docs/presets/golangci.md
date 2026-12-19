@@ -9,9 +9,13 @@
 
 ## Use it
 
-golangci-lint v2 has no extends. The template copies the file to the repository root as
-`.golangci.yml`, and the manifest records it as `synced`. A repository that must differ owns the
-file, and the manifest records it as `local`.
+golangci-lint v2 has no extends.
+
+- A repository without a `.golangci.yml` gets this file at its root. The manifest records it as
+  `synced`.
+- A repository with its own `.golangci.yml` keeps it. The manifest records it as `verified`. Each
+  preset key must have the preset's value, and each enabled linter must be in the list. The
+  repository can enable more linters and add settings.
 
 ## Check
 

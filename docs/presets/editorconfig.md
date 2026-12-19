@@ -18,10 +18,12 @@ These files differ:
 
 ## Use it
 
-EditorConfig has no extends. The template copies the file to the repository root, and the
-manifest records it as `synced`. To change it, change the preset in ci-workflows. A repository
-that must differ removes the file from the template answers and owns it; the manifest then
-records it as `local`.
+EditorConfig has no extends.
+
+- A repository without an `.editorconfig` gets this file at its root. The manifest records it as
+  `synced`. To change it, change the preset in ci-workflows.
+- A repository with its own `.editorconfig` keeps it. The manifest records it as `verified`. Each
+  preset section and key must be in the file with the preset's value. Extra sections and keys pass.
 
 ## Check
 

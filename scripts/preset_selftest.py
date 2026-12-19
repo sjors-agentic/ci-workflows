@@ -3,9 +3,12 @@
 Each case copies a consumer fixture from fixtures/presets/<case>/{clean,bad}/ to a temporary
 repository, puts the preset where the template puts it (.config/ciwf/ for an extended base, the
 repository root for a synced file), and runs the tool the way a consumer runs it. The clean fixture
-must pass. The bad fixture must fail with the named rule, and that rule is one only the preset
-enables, so a preset that the consumer config fails to load makes the bad case pass and the
-self-test fail.
+must pass, and the bad fixture must fail and name the expected rule.
+
+Each case also has controls: the same fixture with the preset replaced by a neutral base (or
+removed), whose outcome must flip. A preset that adds a rule has a bad control that must pass
+without it; a preset that relaxes a default has a clean control that must fail without it. So a
+consumer config that stops loading the preset fails the self-test.
 
     uv run --frozen scripts/preset_selftest.py            # every case
     uv run --frozen scripts/preset_selftest.py ruff deny  # some cases
@@ -47,6 +50,19 @@ MYPY_VERSION = "2.5.0"
 
 
 @dataclass
+class Control:
+    """The variant run without the presets in `drop`; its outcome must be `want_pass`."""
+
+    variant: str
+    want_pass: bool
+    drop: tuple[str, ...] = ()  # sync keys to replace with `base`
+    base: str | None = None  # neutral content for the dropped presets; None leaves the file out
+    skip_prepare: bool = False
+    tweak: Callable[[Path], None] | None = None  # change the fixture instead of a preset
+    expect: tuple[str, ...] = ()  # text a failing control's output must contain
+
+
+@dataclass
 class Case:
     name: str
     command: list[str]
@@ -54,6 +70,7 @@ class Case:
     sync: dict[str, str] = field(default_factory=dict)  # preset path -> path in the consumer repository
     prepare: Callable[[Path, str], None] | None = None
     check: Callable[[Path, str], str] | None = None  # extra clean-case check; returns an error or ""
+    controls: tuple[Control, ...] = ()
 
 
 def _token() -> str:
@@ -75,6 +92,12 @@ def _render_deny(repo: Path, variant: str) -> None:
     env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True, autoescape=False)
     template = env.from_string((PRESETS / "rust" / "deny.toml.jinja").read_text(encoding="utf-8"))
     (repo / "deny.toml").write_text(template.render(**answers), encoding="utf-8")
+
+
+def _drop_exceptions(repo: Path) -> None:
+    answers = json.loads((repo / "answers.json").read_text(encoding="utf-8"))
+    answers.pop("deny_licence_exceptions", None)
+    (repo / "answers.json").write_text(json.dumps(answers), encoding="utf-8")
 
 
 def _append_lints(repo: Path, variant: str) -> None:
@@ -160,6 +183,9 @@ def _check_message(repo: Path, variant: str) -> str:
     return "" if got == want else f"close-keywords left the message as:\n{got}"
 
 
+# A neutral Biome base: the preset's formatter at a given line width, and Biome's default rules.
+BIOME_FORMAT = '{{ "formatter": {{ "indentStyle": "space", "indentWidth": 2, "lineWidth": {} }} }}\n'
+
 PREK = ["prek", "run", "--all-files", "--no-progress", "--color", "never"]
 # `git commit` runs the commit-msg hooks prek installed; prek install happens in run_variant.
 COMMIT = ["git", "commit", "-q", "--allow-empty", "-F", "message.txt"]
@@ -170,50 +196,109 @@ CASES = [
         ["biome", "ci", "--colors=off", "."],
         ("noExcessiveCognitiveComplexity",),
         sync={"biome/biome-base.json": ".config/ciwf/biome-base.json"},
+        # bad: the complexity rule is off by default; clean: line width 100 against the default 80.
+        controls=(
+            Control("bad", True, drop=("biome/biome-base.json",), base=BIOME_FORMAT.format(100)),
+            Control(
+                "clean", False, drop=("biome/biome-base.json",), base=BIOME_FORMAT.format(80), expect=("src/index.ts format",)
+            ),
+        ),
     ),
-    Case("ruff", ["ruff", "check", "--no-cache", "."], ("S101",), sync={"ruff/ruff.toml": ".config/ciwf/ruff.toml"}),
+    Case(
+        "ruff",
+        ["ruff", "check", "--no-cache", "."],
+        ("S101",),
+        sync={"ruff/ruff.toml": ".config/ciwf/ruff.toml"},
+        controls=(Control("bad", True, drop=("ruff/ruff.toml",), base=""),),  # S is not a default rule set
+    ),
     Case(
         "gitleaks",
         ["gitleaks", "dir", ".", "--no-banner", "--no-color", "--redact", "--verbose", "--config", ".gitleaks.toml"],
         ("github-pat", "src/config.js"),
         sync={"gitleaks/gitleaks.toml": ".config/ciwf/gitleaks.toml"},
         prepare=_plant_token,
+        # The base only relaxes: without its allowlist, the token under target/ is a leak.
+        controls=(
+            Control(
+                "clean",
+                False,
+                drop=("gitleaks/gitleaks.toml",),
+                base="[extend]\nuseDefault = true\n",
+                expect=("target/debug/config.js",),
+            ),
+        ),
     ),
     Case(
         "markdownlint",
         ["npx", "--yes", f"markdownlint-cli2@{MARKDOWNLINT_VERSION}", "**/*.md"],
         ("MD024",),
         sync={"markdownlint/markdownlint.yaml": ".config/ciwf/markdownlint.yaml"},
+        # The base only relaxes: without it, MD013 rejects the long line.
+        controls=(Control("clean", False, drop=("markdownlint/markdownlint.yaml",), base="default: true\n", expect=("MD013",)),),
     ),
-    Case("rustfmt", ["cargo", "fmt", "--check"], ("Point { x }",), sync={"rust/rustfmt.toml": "rustfmt.toml"}),
-    Case("deny", ["cargo", "deny", "--offline", "check", "licenses", "bans", "sources"], ("GPL-3.0-only",), prepare=_render_deny),
+    Case(
+        "rustfmt",
+        ["cargo", "fmt", "--check"],
+        ("Point { x }",),
+        sync={"rust/rustfmt.toml": "rustfmt.toml"},
+        controls=(Control("bad", True, drop=("rust/rustfmt.toml",)),),  # use_field_init_shorthand is off by default
+    ),
+    Case(
+        "deny",
+        ["cargo", "deny", "--offline", "check", "licenses", "bans", "sources"],
+        ("GPL-3.0-only",),
+        prepare=_render_deny,
+        # The clean crate's ISC licence passes only through the rendered exception.
+        controls=(Control("clean", False, tweak=_drop_exceptions, expect=("ISC",)),),
+    ),
     Case(
         "clippy",
         ["cargo", "clippy", "--offline", "--locked", "--all-targets", "--", "-D", "warnings"],
         ("unwrap_used",),
         sync={"rust/clippy.toml": "clippy.toml"},
         prepare=_append_lints,
+        # bad: unwrap_used comes from the lint baseline; clean: the test unwrap passes only with
+        # clippy.toml's allow-unwrap-in-tests.
+        controls=(
+            Control("bad", True, skip_prepare=True),
+            Control("clean", False, drop=("rust/clippy.toml",), expect=("unwrap_used",)),
+        ),
     ),
     Case(
         "editorconfig",
         ["editorconfig-checker", "-no-color"],
         ("wrong indent style",),
         sync={"editorconfig/.editorconfig": ".editorconfig"},
+        controls=(Control("bad", True, drop=("editorconfig/.editorconfig",)),),  # no .editorconfig, no rules
     ),
     Case(
         "pyright",
         ["uvx", f"pyright@{PYRIGHT_VERSION}"],
         ("reportUnusedVariable",),
         sync={"pyright/pyright.json": ".config/ciwf/pyright.json"},
+        controls=(Control("bad", True, drop=("pyright/pyright.json",), base="{}"),),  # a warning by default
     ),
     Case(
         "tsconfig",
         ["npx", "--yes", "--package", f"typescript@{TYPESCRIPT_VERSION}", "--", "tsc", "-p", "."],
         ("TS2322",),
         sync={"tsconfig/tsconfig.base.json": ".config/ciwf/tsconfig.base.json"},
+        controls=(Control("bad", True, drop=("tsconfig/tsconfig.base.json",), base="{}"),),
     ),
-    Case("golangci", ["golangci-lint", "run", "./..."], ("gocyclo",), sync={"golangci/golangci.yml": ".golangci.yml"}),
-    Case("mypy", ["uvx", f"mypy@{MYPY_VERSION}", "."], ("no-untyped-def",), sync={"mypy/mypy.ini": "mypy.ini"}),
+    Case(
+        "golangci",
+        ["golangci-lint", "run", "./..."],
+        ("gocyclo",),
+        sync={"golangci/golangci.yml": ".golangci.yml"},
+        controls=(Control("bad", True, drop=("golangci/golangci.yml",)),),  # gocyclo is not a standard linter
+    ),
+    Case(
+        "mypy",
+        ["uvx", f"mypy@{MYPY_VERSION}", "."],
+        ("no-untyped-def",),
+        sync={"mypy/mypy.ini": "mypy.ini"},
+        controls=(Control("bad", True, drop=("mypy/mypy.ini",)),),  # mypy is not strict by default
+    ),
     Case("hooks/header", PREK, ("claims to be managed", "line 2 must be"), prepare=_prepare_header),
     Case(
         "hooks/drift",
@@ -232,14 +317,21 @@ CASES = [
 BY_NAME = {c.name: c for c in CASES}
 
 
-def run_variant(case: Case, variant: str, work: Path) -> tuple[bool, str]:
-    repo = work / case.name.replace("/", "-") / variant
+def run_variant(case: Case, variant: str, work: Path, control: Control | None = None) -> tuple[bool, str]:
+    label = f"control-{variant}" if control else variant
+    repo = work / case.name.replace("/", "-") / label
     shutil.copytree(FIXTURES / case.name / variant, repo)
     for preset, dest in case.sync.items():
         (repo / dest).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(PRESETS / preset, repo / dest)
+        if control and preset in control.drop:
+            if control.base is not None:
+                (repo / dest).write_text(control.base, encoding="utf-8")
+        else:
+            shutil.copy(PRESETS / preset, repo / dest)
     _git_init(repo)
-    if case.prepare:
+    if control and control.tweak:
+        control.tweak(repo)
+    if case.prepare and not (control and control.skip_prepare):
         case.prepare(repo, variant)
     _git(repo, "add", "-A")
     if case.name.startswith("hooks/"):
@@ -248,6 +340,17 @@ def run_variant(case: Case, variant: str, work: Path) -> tuple[bool, str]:
             subprocess.run(["prek", "install", "-q", "--hook-type", "commit-msg"], cwd=repo, check=True)
     proc = subprocess.run(case.command, cwd=repo, capture_output=True, text=True, check=False)
     output = proc.stdout + proc.stderr
+    if control:
+        missing = [e for e in control.expect if e not in output]
+        if (proc.returncode == 0) == control.want_pass and not missing:
+            return True, f"without the preset: exit {proc.returncode}, as expected"
+        if missing and (proc.returncode == 0) == control.want_pass:
+            return False, f"without the preset: exit {proc.returncode}, but the output does not name {missing}\n{output}"
+        want = "0" if control.want_pass else "a failure"
+        return (
+            False,
+            f"without the preset: exit {proc.returncode}, want {want}; the fixture does not depend on the preset\n{output}",
+        )
     if variant == "clean":
         if proc.returncode != 0:
             return False, f"exit {proc.returncode}, want 0\n{output}"
@@ -276,15 +379,17 @@ def main(argv: list[str] | None = None) -> int:
     rows, failed = [], 0
     with tempfile.TemporaryDirectory(prefix="ciwf-presets-") as tmp:
         for case in selected:
-            for variant in ("clean", "bad"):
-                ok, detail = run_variant(case, variant, Path(tmp))
+            runs = [(v, None) for v in ("clean", "bad")] + [(c.variant, c) for c in case.controls]
+            for variant, control in runs:
+                ok, detail = run_variant(case, variant, Path(tmp), control)
+                label = f"control-{variant}" if control else variant
                 failed += not ok
                 first = detail.splitlines()[0] if detail else ""
-                print(f"{'PASS' if ok else 'FAIL'} {case.name} {variant}: {first}")
+                print(f"{'PASS' if ok else 'FAIL'} {case.name} {label}: {first}")
                 if not ok:
-                    print(f"::error::presets self-test {case.name} {variant}: {first}")
+                    print(f"::error::presets self-test {case.name} {label}: {first}")
                     print("\n".join(detail.splitlines()[1:40]))
-                rows.append(f"| {case.name} | {variant} | {'pass' if ok else '**fail**'} | {first.replace('|', '/')} |")
+                rows.append(f"| {case.name} | {label} | {'pass' if ok else '**fail**'} | {first.replace('|', '/')} |")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as fh:

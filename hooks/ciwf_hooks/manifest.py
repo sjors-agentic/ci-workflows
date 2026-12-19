@@ -13,7 +13,7 @@ Format (docs/presets/README.md#manifest):
     }
 
 - synced and rendered with `sha256`: the file must be byte-identical;
-- rendered with `shape`: a workflow whose `with:` values are parameters; everything else must match;
+- rendered with `shape`: a workflow whose `with:` inputs (of a job or a step) are parameters; everything else must match;
 - verified: the repository owns the file, and it must hold every key of the named preset;
 - local: the repository owns the file; nothing is checked.
 """
@@ -70,6 +70,8 @@ def load(root: Path) -> Manifest | None:
             raise ManifestError(f"{PATH} files[{i}] needs a path and a mode ({', '.join(MODES)})")
         known = {k: raw[k] for k in ("sha256", "shape", "preset", "override") if isinstance(raw.get(k), str)}
         entry = Entry(path=raw["path"], mode=raw["mode"], **known)
+        if not is_contained(root, entry.path):
+            raise ManifestError(f"{PATH} files[{i}]: {entry.path!r} is not a path inside the repository")
         if entry.mode in ("synced", "rendered") and not (entry.sha256 or entry.shape):
             raise ManifestError(f"{PATH} {entry.path}: a {entry.mode} file needs sha256 or shape")
         if entry.mode == "synced" and entry.shape:
@@ -84,26 +86,47 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _strip_with(node):
-    """The workflow with every `with:` mapping emptied: what stays is job logic."""
-    if isinstance(node, dict):
-        return {str(k): ({} if k == "with" and isinstance(v, dict) else _strip_with(v)) for k, v in node.items()}
-    if isinstance(node, list):
-        return [_strip_with(v) for v in node]
-    return node
+def is_contained(root: Path, rel: str) -> bool:
+    """A relative path with no `..` that stays under root after symlinks resolve."""
+    pure = Path(rel)
+    if not rel or pure.is_absolute() or ".." in pure.parts:
+        return False
+    base = root.resolve()
+    return (base / pure).resolve().is_relative_to(base)
+
+
+def _strip_with(doc):
+    """The workflow with its parameters emptied: `jobs.<id>.with` and `jobs.<id>.steps[*].with`.
+
+    Only those two places hold parameters (reusable-workflow and action inputs). A job or a key
+    named `with` anywhere else is job logic and stays in the hash.
+    """
+    if not isinstance(doc, dict) or not isinstance(doc.get("jobs"), dict):
+        return doc
+    jobs = {}
+    for job_id, job in doc["jobs"].items():
+        if isinstance(job, dict):
+            job = {k: v for k, v in job.items() if k != "with"}
+            if isinstance(job.get("steps"), list):
+                job["steps"] = [{k: v for k, v in s.items() if k != "with"} if isinstance(s, dict) else s for s in job["steps"]]
+        jobs[job_id] = job
+    return {**doc, "jobs": jobs}
 
 
 def shape(path: Path) -> str:
-    """sha256 of the workflow's job logic: its parsed YAML with the `with:` values removed.
+    """sha256 of the workflow's job logic: its parsed YAML without the `with:` parameters.
 
-    Comments, key order and formatting are ignored as well. YAML 1.1 reads `on:` as true; keys are
-    stringified, so the canonical JSON is stable.
+    The YAML is read with BaseLoader, so every scalar keeps its spelling (`on`, `yes` and `true`
+    differ). Comments, key order and layout do not count.
     """
+    loader = yaml.BaseLoader(path.read_text(encoding="utf-8"))  # builds only str, list and dict
     try:
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        doc = loader.get_single_data()
     except yaml.YAMLError as exc:
         raise ManifestError(f"{path} is not valid YAML: {exc}") from exc
-    canonical = json.dumps(_strip_with(doc), sort_keys=True, separators=(",", ":"), default=str)
+    finally:
+        loader.dispose()
+    canonical = json.dumps(_strip_with(doc), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 

@@ -40,8 +40,15 @@ unwrap_used = "deny"
 # ...the other baseline keys
 ```
 
-The manifest records `Cargo.toml` as `verified` against `rust/lints.toml`. Each baseline key must
-be present at its level or a stricter one (`allow` < `warn` < `deny` < `forbid`). Extra keys pass.
+The manifest records `Cargo.toml` as `verified` against `rust/lints.toml`. These rules apply:
+
+- Each baseline lint must be present at its level or a stricter one (`allow` < `warn` < `deny` < `forbid`).
+- A group with a baseline priority, such as `pedantic`, must have that priority or a lower one. Cargo's default priority is 0.
+- Extra keys pass.
+
+A member crate with `[lints] workspace = true` is checked against the workspace root's
+`[workspace.lints]`. The hook finds the root from `package.workspace`, or else in the nearest
+parent directory.
 
 Check: `cargo clippy --all-targets -- -D warnings`.
 

@@ -3,30 +3,30 @@ package fixture
 
 // Classify has a cyclomatic complexity of 13: gocyclo, which only the preset enables, allows 12.
 func Classify(n int) string {
-	switch {
-	case n == 1:
+	switch n {
+	case 1:
 		return "one"
-	case n == 2:
+	case 2:
 		return "two"
-	case n == 3:
+	case 3:
 		return "three"
-	case n == 4:
+	case 4:
 		return "four"
-	case n == 5:
+	case 5:
 		return "five"
-	case n == 6:
+	case 6:
 		return "six"
-	case n == 7:
+	case 7:
 		return "seven"
-	case n == 8:
+	case 8:
 		return "eight"
-	case n == 9:
+	case 9:
 		return "nine"
-	case n == 10:
+	case 10:
 		return "ten"
-	case n == 11:
+	case 11:
 		return "eleven"
-	case n == 12:
+	case 12:
 		return "twelve"
 	}
 	return "many"

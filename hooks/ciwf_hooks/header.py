@@ -1,19 +1,21 @@
 """ciwf-header: managed workflows carry the managed-CI header, and no other workflow does.
 
 A workflow is managed when `.config/ciwf/MANIFEST.json` lists it as synced or rendered. Line 1 must
-equal HEADER byte for byte (design §17.3) and line 2 must name the template version. A workflow the
-manifest does not list must not start with HEADER: a bespoke file must not claim to be managed.
+equal HEADER byte for byte (design §17.3), and line 2 must name the manifest's version. A workflow
+the manifest does not list must not start with HEADER: a bespoke file must not claim to be managed.
 """
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from ciwf_hooks import manifest as mf
 
 HEADER = "# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows."
-LINE2 = re.compile(r"^# ciwf: template v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \(copier update to regenerate\)$")
+
+
+def line2(version: str) -> str:
+    return f"# ciwf: template {version} (copier update to regenerate)"
 
 
 def _workflows(root: Path) -> list[Path]:
@@ -33,9 +35,10 @@ def check(root: Path) -> list[str]:
         if rel in managed:
             if first != HEADER:
                 errors.append(f"{rel}:1: a managed workflow must start with exactly: {HEADER}")
-            if not LINE2.match(second):
-                errors.append(f"{rel}:2: line 2 must be '# ciwf: template vX.Y.Z (copier update to regenerate)'")
-        elif first == HEADER or first.startswith("# Managed CI"):
+            want = line2(manifest.version) if manifest else ""
+            if second != want:
+                errors.append(f"{rel}:2: line 2 must be exactly: {want}")
+        elif first == HEADER:
             errors.append(
                 f"{rel}:1: claims to be managed, but {mf.PATH} does not list it; remove the header or render it from the template"
             )

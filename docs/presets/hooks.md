@@ -5,10 +5,10 @@ package and runs `ciwf-hook <name>`.
 
 | Hook | Stage | Check |
 | --- | --- | --- |
-| `ciwf-header` | pre-commit | A managed workflow (`synced` or `rendered` in the manifest) starts with the managed-CI header and the template version line. No other workflow starts with the header. |
+| `ciwf-header` | pre-commit | A managed workflow (`synced` or `rendered` in the manifest) starts with the managed-CI header, then the version line with the manifest's `ciwf` version. No other workflow starts with the header line. |
 | `ciwf-presets-drift` | pre-commit | Each manifest entry passes its mode's check ([README.md](README.md#manifest)). |
 | `close-keywords` | commit-msg | Rewrites `Closes #1, #2` to `Closes #1, closes #2`, because GitHub closes only the first issue of a list. It exits 0 after a rewrite. |
-| `no-ai-attribution` | commit-msg | Fails when the message names an AI agent as an author, for example in a co-author trailer or a "Generated with" line. A tool name in ordinary prose passes. |
+| `no-ai-attribution` | commit-msg | Fails when the message names an AI agent as an author, for example in a co-author trailer or a "Generated with" line. A trailer must name the agent itself or an agent address. A person named Claude and a `dependabot[bot]` trailer pass. |
 
 The managed-CI header and the version line are:
 
@@ -49,6 +49,8 @@ A repository without `.config/ciwf/MANIFEST.json` has no managed files:
 | --- | --- |
 | `<file> differs from ci-workflows <version>; put the change in <file> or upstream it` | Revert the edit and make it in the named file, or change the preset in ci-workflows. |
 | `<file> differs outside its with: values ...` | Only `with:` values of a rendered workflow are parameters. Change the template answers for anything else. |
-| `<file>: [lints].clippy.<lint> is allow, below the baseline warn` | Raise the lint to the baseline level or above. |
+| `<file> [lints].clippy.<lint> is allow, below the baseline warn` | Raise the lint to the baseline level or above. |
+| `<file> [lints].clippy.pedantic has priority 0, above the baseline -1` | Set the group's priority to the baseline value or lower. |
 | `<file>: lacks <key> = <value>` | Add the preset key to the verified file. |
+| `<file>: <key> is <value>, the shared value is <value>` | Set the shared value. |
 | `<file>:1: claims to be managed ...` | Remove the header from a workflow the template did not render. |

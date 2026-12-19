@@ -51,12 +51,13 @@ The remote prek hooks that check these files are in [hooks.md](hooks.md).
 | Mode | Check |
 | --- | --- |
 | `synced` | `sha256` of the file must match. |
-| `rendered` | `sha256` must match. A workflow can record `shape` instead. `shape` is the sha256 of the parsed YAML with every `with:` mapping emptied. A changed `with:` value passes. A change to job logic fails. |
-| `verified` | The file must hold every key of `preset`. |
+| `rendered` | `sha256` must match. A workflow can record `shape` instead. `shape` is the sha256 of the parsed YAML without the `jobs.<id>.with` and `jobs.<id>.steps[*].with` inputs. A changed input passes. A change to job logic fails, and scalars keep their spelling (`on` and `yes` differ). |
+| `verified` | The file must hold every key of `preset` with the preset's value, and every item of a preset list. Extra keys and items pass. TOML, JSON, YAML and `.editorconfig` presets can be verified. |
 | `local` | The repository owns the file. Nothing is checked. |
 
 An entry can name `override`, the repository file that takes a change to it. The drift error
-names that file.
+names that file. Every `path` must stay inside the repository, and every `preset` inside
+`presets/`. The hooks reject a manifest that breaks this rule.
 
 The template writes the manifest with `ciwf-hook manifest`, which the hooks install:
 
@@ -85,10 +86,16 @@ raises a rule to `error`, or removes or renames a preset file or a `.config/ciwf
 
 The results must be:
 
-- the clean fixture must pass;
-- the bad fixture must fail, and the output must name a rule that only the preset enables.
+- the clean fixture passes;
+- the bad fixture fails, and the output names the expected rule.
 
-If the consumer config does not load the preset, the bad fixture passes and the self-test fails.
+Each case also runs controls: the same fixture with the preset replaced by a neutral base, or
+removed. A control must flip the result:
+
+- For a preset that adds a rule, the bad fixture passes without the preset.
+- For a preset that relaxes a default, the clean fixture fails without the preset.
+
+A consumer config that stops loading the preset therefore fails the self-test.
 Run it locally:
 
 ```bash

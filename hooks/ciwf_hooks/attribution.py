@@ -30,13 +30,29 @@ TRAILER_KEYS = (
 _LEAD = r"^[\x20\t\"'*\#>\-\U0001F916]*"
 _GENERATED = rf"(?:generated|written|authored|created|produced|co-created)\s+(?:with|by|using)\s+(?:the\s+|a\s+|an\s+)?{AGENTS}"
 
+# An agent as a trailer's display name: the product name, optionally followed by a model or
+# product word ("Claude Opus 4", "GitHub Copilot", "GPT-5"). A person who shares a first name with
+# a product ("Claude Martin") does not match.
+_AGENT_NAME = r"""(?:
+    (?:github[ ]+)?copilot | claude | anthropic | chatgpt | openai | codex | gpt-?[0-9][\w.-]*
+  | cursor | devin | aider | gemini | kiro | amazon[ ]+q | codewhisperer | openhands | windsurf
+  | codeium | cline | roo[ ]+code | jules | goose | tabnine | cody
+  | ai | an?[ ]+ai | ai[ ]+(?:agent|assistant) | llm | language[ ]+model
+)(?:[ ]+(?:code|cli|agent|assistant|ai|opus|sonnet|haiku|pro|flash|mini|[0-9][\w.-]*))*"""
+# Agent mailboxes and bot logins. A generic `[bot]` (dependabot, renovate) is not an agent.
+_AGENT_ADDRESS = (
+    r"noreply@anthropic\.com|noreply@openai\.com|cursoragent@cursor\.com|@cognition(?:-labs)?\.|@aider\.chat|@all-hands\.dev"
+    r"|@codeium\.com|(?:\d+\+)?(?:copilot|claude|cursor(?:-agent)?|devin-ai-integration|copilot-swe-agent"
+    r"|chatgpt-codex-connector|openhands-agent|kiro-agent)(?:\[bot\])?@users\.noreply\.github\.com"
+)
+
 PATTERNS: list[tuple[str, str]] = [
-    (rf"^[\x20\t]*{TRAILER_KEYS}\s*:[^\n]*{AGENTS}", "a trailer naming an AI agent"),
     (
-        (
-            rf"^[\x20\t]*{TRAILER_KEYS}\s*:[^\n]*<[^>]*(?:noreply@anthropic|@openai\.|@cursor\.|@cognition|@aider\.|"
-            rf"@all-hands|@codeium|(?:\[bot\]|-bot)@users\.noreply\.github\.com)"
-        ),
+        rf"^[\x20\t]*{TRAILER_KEYS}[\x20\t]*:[\x20\t]*{_AGENT_NAME}[\x20\t]*(?:<[^>\n]*>)?[\x20\t]*$",
+        "a trailer naming an AI agent",
+    ),
+    (
+        rf"^[\x20\t]*{TRAILER_KEYS}[\x20\t]*:[^\n]*<[^>\n]*(?:{_AGENT_ADDRESS})[^>\n]*>",
         "a trailer pointing at an AI agent address",
     ),
     (rf"{_LEAD}{_GENERATED}", "a generated-with signature line"),

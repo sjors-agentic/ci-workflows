@@ -21,8 +21,10 @@ on:
 
 permissions: {}
 
+# Only PR runs share a group (design §20.7, T5): a shared group replaces a pending run even
+# without cancel-in-progress, so merge_group, schedule and dispatch runs each get their own.
 concurrency:
-  group: self-test-presets-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('self-test-presets-pr-{0}', github.event.pull_request.number) || format('self-test-presets-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -80,13 +82,12 @@ jobs:
           uv run --frozen scripts/preset_selftest.py
 
   self-test-presets:
-    needs: [select-light, presets]
+    needs: [presets]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
-      # select-light may fail (no App key): its consumer falls back, so only presets must pass.
       - env:
           RESULT: ${{ needs.presets.result }}
         run: |
