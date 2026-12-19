@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/sign-minisign: sign release assets with minisign and verify every signature against the
+# committed public key (design §7; README.md beside this file).
+#
+# Order: policy -> (download the build artifact) -> install minisign 2.0.1 (pinned sha256) -> write
+# the secret key to a private file -> sign each file -> verify each signature -> delete the key ->
+# (upload final-*). With enabled: false the policy step decides whether the release may ship
+# unsigned, and the files are uploaded unchanged (the finalize path). The job runs in environment
+# `signing` on a GitHub-hosted runner, with runs-on fixed in the caller.
+name: sign-minisign
+description: Sign files with minisign and verify each signature against the committed public key.
+
+inputs:
+  dir:
+    description: Directory holding the files to sign. Signatures are written beside them.
+    default: dist
+  files:
+    description: Space-separated globs inside dir. Signature, SBOM and checksum files are excluded.
+    default: "*"
+  public-key:
+    description: Path of the committed minisign public key. Every signature is verified against it.
+    required: true
+  trusted-comment:
+    description: One-line trusted comment written into each signature. Empty keeps minisign's default (timestamp and file name).
+    default: ""
+  secret-key:
+    description: The text of the minisign secret key file, from secret MINISIGN_SECRET_KEY of environment signing. Never printed.
+    default: ""
+  password:
+    description: Password of the secret key, from secret MINISIGN_PASSWORD of environment signing. Empty for an unencrypted key.
+    default: ""
+  enabled:
+    description: "false skips signing. A stable tag of a component with signing: required then fails unless allow-unsigned is true."
+    default: "true"
+  allow-unsigned:
+    description: "true lets a stable release of a component with signing: required ship unsigned when enabled is false."
+    default: "false"
+  tag:
+    description: Tag being released. Read only when enabled is false, to tell a candidate from a stable release.
+    default: ${{ github.ref_name }}
+  families-file:
+    description: Path of release-families.yml. Read only when enabled is false.
+    default: .github/release-families.yml
+  download-artifact:
+    description: Name of the artifact to download into dir first, for example build-rust-<target>. Empty uses the files already in dir.
+    default: ""
+  upload-artifact:
+    description: Name to upload dir as, for example final-<component>-<target>. Empty uploads nothing.
+    default: ""
+
+outputs:
+  signed:
+    description: "true when the files were signed, false when the signer was disabled and the release may ship unsigned."
+    value: ${{ steps.policy.outputs.signed }}
+  signatures:
+    description: JSON list of the signature files written into dir, relative to it.
+    value: ${{ steps.sign.outputs.signatures || steps.finalize.outputs.signatures }}
+
+runs:
+  using: composite
+  steps:
+    - name: sign-minisign / policy
+      id: policy
+      shell: bash
+      env:
+        CIWF_ENABLED: ${{ inputs.enabled }}
+        CIWF_ALLOW_UNSIGNED: ${{ inputs.allow-unsigned }}
+        CIWF_TAG: ${{ inputs.tag }}
+        CIWF_FAMILIES_FILE: ${{ inputs.families-file }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" sign policy
+
+    - name: sign-minisign / download
+      if: ${{ inputs.download-artifact != '' }}
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.download-artifact }}
+        path: ${{ inputs.dir }}
+
+    - name: sign-minisign / finalize (unsigned)
+      id: finalize
+      if: ${{ steps.policy.outputs.signed != 'true' }}
+      shell: bash
+      env:
+        CIWF_DIR: ${{ inputs.dir }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" sign finalize
+
+    - name: sign-minisign / install minisign 2.0.1
+      id: install
+      if: ${{ steps.policy.outputs.signed == 'true' }}
+      shell: bash
+      env:
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" sign install
+
+    - name: sign-minisign / write the key
+      id: key
+      if: ${{ steps.policy.outputs.signed == 'true' }}
+      shell: bash
+      env:
+        CIWF_SECRET_KEY: ${{ inputs.secret-key }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" sign key-write
+
+    - name: sign-minisign / sign and verify
+      id: sign
+      if: ${{ steps.policy.outputs.signed == 'true' }}
+      shell: bash
+      env:
+        CIWF_DIR: ${{ inputs.dir }}
+        CIWF_FILES: ${{ inputs.files }}
+        CIWF_PUBLIC_KEY: ${{ inputs.public-key }}
+        CIWF_TRUSTED_COMMENT: ${{ inputs.trusted-comment }}
+        CIWF_PASSWORD: ${{ inputs.password }}
+        CIWF_MINISIGN: ${{ steps.install.outputs.path }}
+        CIWF_KEY_FILE: ${{ steps.key.outputs.key-file }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" sign minisign
+
+    - name: sign-minisign / delete the key
+      if: ${{ always() && steps.policy.outputs.signed == 'true' }}
+      shell: bash
+      env:
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" sign key-clean
+
+    # The leg's BUILD-SHA256SUMS is a build hand-off, not a release asset (build.yml's finalize
+    # step leaves it out too; attest and the asset list must not see it).
+    - name: sign-minisign / upload
+      if: ${{ inputs.upload-artifact != '' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.upload-artifact }}
+        path: |
+          ${{ inputs.dir }}
+          !${{ inputs.dir }}/BUILD-SHA256SUMS
+        retention-days: 3
+        if-no-files-found: error
+        compression-level: 0
