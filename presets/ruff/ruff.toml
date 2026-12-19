@@ -1,0 +1,17 @@
+# ci-workflows Ruff base. A repository extends it from pyproject.toml:
+#   [tool.ruff]
+#   extend = ".config/ciwf/ruff.toml"
+# and keeps its own settings (target-version, extra rules, per-file ignores) there.
+line-length = 100
+
+[lint]
+# C90 is mccabe (C901); S is flake8-bandit (lang-python-quality).
+select = ["B", "C90", "E", "F", "I", "RUF", "S", "SIM", "UP", "W"]
+
+[lint.mccabe]
+max-complexity = 15
+
+[lint.per-file-ignores]
+# pytest asserts are the test idiom, not a security finding.
+"tests/**" = ["S101"]
+"**/test_*.py" = ["S101"]

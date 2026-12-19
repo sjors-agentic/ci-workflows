@@ -1,0 +1,19 @@
+# ci-workflows gitleaks base. A repository's .gitleaks.toml extends it:
+#   [extend]
+#   path = ".config/ciwf/gitleaks.toml"
+# gitleaks resolves that path from the working directory, so run gitleaks from the repository root.
+# It keeps the gitleaks default rules and skips generated, vendored and tool-state trees.
+title = "ciwf base"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Generated, vendored and tool-state trees"
+paths = [
+  '''(^|/)\.beads/''',
+  '''(^|/)node_modules/''',
+  '''(^|/)target/''',
+  '''(^|/)\.venv/''',
+  '''(^|/)\.terraform/''',
+]

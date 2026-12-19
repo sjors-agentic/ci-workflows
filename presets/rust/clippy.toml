@@ -1,0 +1,9 @@
+# ci-workflows clippy settings: test code may unwrap, expect, panic, index, print and dbg
+# (lang-rust-quality). Clippy has no extends. A repository without a clippy.toml takes this file
+# whole; one that has its own keeps it, and ciwf-presets-drift checks that these keys are set.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-dbg-in-tests = true
+allow-print-in-tests = true

@@ -1,0 +1,44 @@
+---
+# Remote prek hooks of ci-workflows (docs/presets/hooks.md). A repository
+# uses them with:
+#   - repo: https://github.com/srobroek/ci-workflows
+#     rev: vX.Y.Z
+#     hooks:
+#       - id: ciwf-header
+#       - id: ciwf-presets-drift
+#       - id: close-keywords
+#       - id: no-ai-attribution
+- id: ciwf-header
+  name: ciwf managed-workflow header
+  description: >-
+    Managed workflows start with the managed-CI header; no other workflow
+    does.
+  entry: ciwf-hook header
+  language: python
+  files: ^(\.github/workflows/[^/]+\.ya?ml|\.config/ciwf/MANIFEST\.json)$
+  pass_filenames: false
+- id: ciwf-presets-drift
+  name: ciwf preset drift
+  description: >-
+    Files the template wrote match .config/ciwf/MANIFEST.json, and verified
+    files hold the preset keys.
+  entry: ciwf-hook presets-drift
+  language: python
+  always_run: true
+  pass_filenames: false
+- id: close-keywords
+  name: one close keyword per issue
+  description: >-
+    Rewrites "Closes #1, #2" to "Closes #1, closes #2" in the commit
+    message.
+  entry: ciwf-hook close-keywords
+  language: python
+  stages: [commit-msg]
+  always_run: true
+- id: no-ai-attribution
+  name: no AI attribution
+  description: Fails a commit message that names an AI agent as an author.
+  entry: ciwf-hook no-ai-attribution
+  language: python
+  stages: [commit-msg]
+  always_run: true
