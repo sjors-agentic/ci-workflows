@@ -31,7 +31,15 @@ CLASSES = ("light", "heavy", "hosted")
 LANE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 ZERO_SHA = "0" * 40
 DEFAULT_FORCE = {"push": "all", "schedule": "all", "workflow_dispatch": "all"}
-DEFAULT_HEAVY_EVENTS = ["merge_group", "schedule", "workflow_dispatch"]
+# T3 runs on these events (docs/test-tiers.md). The merge queue runs T2 only, so merge_group is not
+# listed; a caller that lists it restores heavy lanes in the queue.
+DEFAULT_HEAVY_EVENTS = ["schedule", "workflow_dispatch"]
+DEFAULT_HEAVY_LABEL = "ci:heavy"
+# Tag pushes that run the heavy tier: release candidates. A stable tag never does (one heavy run
+# per release, on the RC or on the release PR).
+DEFAULT_HEAVY_TAGS = ["**-rc.*"]
+TIERS = ("pr", "queue", "heavy")
+DEFAULT_TIERS = ("pr", "queue")
 DEFAULT_RELEASE_FILES = ["CHANGELOG.md", "**/CHANGELOG.md", ".release-please-manifest.json"]
 # Reasons a lane must stay hosted (design §17.5): no Docker daemon, no secret and no write grant on the pool.
 HOSTED_ONLY = ("docker", "sudo", "secrets", "id-token", "attestations", "packages", "contents-write", "signing", "publishing")
@@ -130,8 +138,12 @@ class Lane:
     cls: str
     jobs: int | dict[str, int]
     events: list[str] | None
-    heavy: bool
+    tiers: tuple[str, ...]
     requires: list[str]
+
+    @property
+    def heavy(self) -> bool:
+        return "heavy" in self.tiers
 
     def job_count(self, event: str) -> int:
         if isinstance(self.jobs, int):
@@ -160,10 +172,24 @@ def parse_jobs(value, where: str) -> int | dict[str, int]:
     raise CiwfError(f"{where}.jobs must be a number 0-64 or a map of event to number (key default for the rest)")
 
 
+def parse_tiers(value, heavy: bool, where: str) -> tuple[str, ...]:
+    """`tier: pr|queue|heavy`, or a list of them (docs/test-tiers.md). No tier means [pr, queue];
+    `heavy: true` is the older spelling of `tier: heavy`."""
+    if value is None:
+        return ("heavy",) if heavy else DEFAULT_TIERS
+    tiers = str_list(value, f"{where}.tier")
+    bad = [t for t in tiers if t not in TIERS]
+    if bad:
+        raise CiwfError(f"{where}.tier: {', '.join(bad)} unknown; use pr, queue or heavy")
+    if heavy and tiers != ["heavy"]:
+        raise CiwfError(f"{where}: heavy: true conflicts with tier {', '.join(tiers)}; keep only tier: heavy")
+    return tuple(dict.fromkeys(tiers))
+
+
 def parse_lanes(doc) -> dict[str, Lane]:
     if not isinstance(doc, dict) or not isinstance(doc.get("lanes"), dict) or not doc["lanes"]:
         raise CiwfError("the lane file needs a non-empty `lanes` map (lane name: {paths, class, jobs})")
-    known = {"paths", "class", "jobs", "events", "heavy", "requires"}
+    known = {"paths", "class", "jobs", "events", "heavy", "tier", "requires"}
     lanes: dict[str, Lane] = {}
     for name, spec in doc["lanes"].items():
         where = f"lanes.{name}"
@@ -188,13 +214,17 @@ def parse_lanes(doc) -> dict[str, Lane]:
         heavy = spec.get("heavy", False)
         if not isinstance(heavy, bool):
             raise CiwfError(f"{where}.heavy must be true or false")
+        tiers = parse_tiers(spec.get("tier"), heavy, where)
+        if "heavy" in tiers and "paths" in spec:
+            # T3 is a full run (docs/test-tiers.md): a path filter would skip it on the release PR.
+            raise CiwfError(f"{where}: a heavy-tier lane takes no paths; the heavy tier always runs in full")
         lanes[name] = Lane(
             name=name,
             paths=str_list(spec["paths"], f"{where}.paths") if "paths" in spec else None,
             cls=cls,
             jobs=parse_jobs(spec.get("jobs"), where),
             events=str_list(spec["events"], f"{where}.events") if "events" in spec else None,
-            heavy=heavy,
+            tiers=tiers,
             requires=requires,
         )
     return lanes
@@ -430,24 +460,28 @@ def select(
     force: dict[str, list[str]],
     *,
     event: str,
-    heavy: bool,
+    tiers: set[str],
     changed: list[str] | None,
     release_lanes: list[str] | None,
 ) -> Selection:
     """changed None means no diff (schedule, dispatch, a new branch): every eligible lane runs.
-    release_lanes is set on a release-please PR that changed only release files."""
+    tiers is the set of active tiers (active_tiers). release_lanes is set on a release-please PR
+    that changed only release files; a heavy-tier lane still joins it when the heavy tier is on.
+    `force` overrides paths, never tiers."""
     sel = Selection({})
     forced = set(force.get(event, []))
     for name, lane in lanes.items():
         if lane.events is not None and event not in lane.events:
             sel.lanes[name], sel.why[name] = False, f"not on {event}"
+        elif not tiers.intersection(lane.tiers):
+            sel.lanes[name], sel.why[name] = False, f"tier {','.join(lane.tiers)} is off on this run"
+        elif lane.heavy and "heavy" in tiers:
+            sel.lanes[name], sel.why[name] = True, "heavy tier"
         elif release_lanes is not None:
             on = name in release_lanes
             sel.lanes[name], sel.why[name] = on, "release PR lane" if on else "release PR: not a release-pr lane"
         elif name in forced:
             sel.lanes[name], sel.why[name] = True, f"forced on {event}"
-        elif lane.heavy and not heavy:
-            sel.lanes[name], sel.why[name] = False, f"heavy lane; {event} is not a heavy event"
         elif lane.paths is None:
             sel.lanes[name], sel.why[name] = True, "no path filter"
         elif changed is None:
@@ -456,6 +490,53 @@ def select(
             hit = next((p for p in changed if matches(p, lane.paths)), None)
             sel.lanes[name], sel.why[name] = bool(hit), f"changed {hit}" if hit else "no matching change"
     return sel
+
+
+def active_tiers(event: str, *, heavy: bool, merge_queue: bool) -> set[str]:
+    """The tiers a run covers (docs/test-tiers.md): a PR runs T1, a merge group T2, and any other
+    event both. A PR in a repository without a merge queue also runs T2. T3 joins when heavy."""
+    if event == "merge_group":
+        tiers = {"queue"}
+    elif event == "pull_request":
+        tiers = {"pr"} if merge_queue else {"pr", "queue"}
+    else:
+        tiers = {"pr", "queue"}
+    if heavy:
+        tiers.add("heavy")
+    return tiers
+
+
+@dataclass
+class HeavyInputs:
+    events: list[str]
+    label: str
+    tags: list[str]
+    release_pr: bool  # the run is a release-please PR (identity, not release-only)
+    release_pr_heavy: bool
+    nightly_changed: str  # "", "true" or "false"
+
+
+def heavy_run(ev: Event, h: HeavyInputs) -> tuple[bool, str]:
+    """(heavy, why). T3 runs on a heavy event (dispatch, and a schedule with a commit since the
+    last successful nightly), a PR with the heavy label, a release-please PR, and an RC tag push."""
+    if ev.name == "schedule" and "schedule" in h.events:
+        if h.nightly_changed == "false":
+            return False, "schedule: no commit since the last successful nightly"
+        if h.nightly_changed == "true":
+            return True, "schedule: new commits since the last successful nightly"
+        return True, "schedule: nightly-changed unknown, so the heavy tier runs"
+    if ev.name in h.events:
+        return True, f"{ev.name} is a heavy event"
+    if ev.pr:
+        labels = [str((lb or {}).get("name", "")) for lb in ev.pr.get("labels") or []]
+        if h.label and h.label in labels:
+            return True, f"label {h.label}"
+        if h.release_pr and h.release_pr_heavy:
+            return True, "release PR"
+    ref = str(ev.payload.get("ref", ""))
+    if ev.name == "push" and ref.startswith("refs/tags/") and matches(ref.removeprefix("refs/tags/"), h.tags):
+        return True, f"release-candidate tag {ref.removeprefix('refs/tags/')}"
+    return False, f"{ev.name} runs no heavy tier"
 
 
 def counts(lanes: dict[str, Lane], sel: Selection, event: str) -> dict[str, int]:
@@ -665,18 +746,32 @@ def main() -> int:
     heavy_events = json_list(gha.env("CIWF_HEAVY_EVENTS"), "heavy-events", DEFAULT_HEAVY_EVENTS)
     if not caps_out["merge_queue"] and "merge_group" in heavy_events:
         heavy_events = [("pull_request" if e == "merge_group" else e) for e in heavy_events]
-    heavy = ev.name in heavy_events
+    is_release = release_pr(ev, gha.env("CIWF_BOT_LOGIN"))
+    nightly_changed = gha.env("CIWF_NIGHTLY_CHANGED").strip().lower()
+    if nightly_changed not in ("", "true", "false"):
+        raise CiwfError(f"nightly-changed must be true, false or empty, not '{nightly_changed}'")
+    heavy, heavy_why = heavy_run(
+        ev,
+        HeavyInputs(
+            events=heavy_events,
+            label=gha.env("CIWF_HEAVY_LABEL", DEFAULT_HEAVY_LABEL),
+            tags=json_list(gha.env("CIWF_HEAVY_TAGS"), "heavy-tags", DEFAULT_HEAVY_TAGS),
+            release_pr=is_release,
+            release_pr_heavy=gha.env("CIWF_RELEASE_PR_HEAVY", "true") != "false",
+            nightly_changed=nightly_changed,
+        ),
+    )
+    tiers = active_tiers(ev.name, heavy=heavy, merge_queue=caps_out["merge_queue"])
 
     changes = diff_changes(base, head, cwd) if base else []
     changed = [p for c in changes for p in c.paths()] if base else None
-    is_release = release_pr(ev, gha.env("CIWF_BOT_LOGIN"))
     release_files = json_list(gha.env("CIWF_RELEASE_PR_FILES"), "release-pr-files", DEFAULT_RELEASE_FILES)
     release_only = is_release and changed is not None and all(matches(p, release_files) for p in changed)
     release_lanes = json_list(gha.env("CIWF_RELEASE_PR_LANES"), "release-pr-lanes", ["lint"]) if release_only else None
     unknown = [n for n in release_lanes or [] if n not in lanes]
     if unknown:
         raise CiwfError(f"release-pr-lanes: unknown lanes {', '.join(unknown)}")
-    sel = select(lanes, force, event=ev.name, heavy=heavy, changed=changed, release_lanes=release_lanes)
+    sel = select(lanes, force, event=ev.name, tiers=tiers, changed=changed, release_lanes=release_lanes)
 
     base_manifest = contract_manifest(base_doc, contracts_mode) if base_doc else {}
     manifest = union_manifests(base_manifest, contract_manifest(head_doc, contracts_mode))
@@ -719,6 +814,8 @@ def main() -> int:
         "lanes": json.dumps(sel.lanes, separators=(",", ":")),
         "lane-class": json.dumps(lane_class, separators=(",", ":")),
         "heavy": str(heavy).lower(),
+        "heavy-reason": heavy_why,
+        "tiers": json.dumps([t for t in TIERS if t in tiers]),
         "release-pr": str(release_only).lower(),
         "n-light": str(n["light"]),
         "n-heavy": str(n["heavy"]),
@@ -748,6 +845,8 @@ def main() -> int:
         "\n".join(
             [
                 f"### plan: {ev.name}, {profile}" + (", heavy" if heavy else "") + (", release PR" if release_only else ""),
+                "",
+                f"Tiers: {', '.join(t for t in TIERS if t in tiers)} (heavy: {heavy_why}).",
                 "",
                 f"Routing (best-effort): {reason}.",
                 "",

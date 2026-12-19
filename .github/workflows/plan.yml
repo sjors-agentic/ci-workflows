@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # yamllint disable rule:line-length
 #
-# plan.yml: what runs this event, and where (docs/plan.md, design §2.2, §15.3, §17, table T6).
+# plan.yml: what runs this event, and where (docs/plan.md, docs/test-tiers.md, design §2.2, §15.3, §17, table T6).
 #
 # Three jobs. `plan` (hosted, contents: read) reads the lane file at the head and the base, diffs
 # them, and outputs the lanes, the job count per pool class, the routes, the fallbacks and the
@@ -28,9 +28,25 @@ on:
         type: string
         default: ""
       heavy-events:
-        description: JSON list of events that run heavy lanes. Without a merge queue, merge_group becomes pull_request.
+        description: JSON list of events that run the heavy tier (T3). Listing merge_group adds it to the queue; without a merge queue, merge_group becomes pull_request.
         type: string
-        default: '["merge_group","schedule","workflow_dispatch"]'
+        default: '["schedule","workflow_dispatch"]'
+      heavy-label:
+        description: A PR with this label runs the heavy tier. Add `labeled` to the caller's pull_request types.
+        type: string
+        default: "ci:heavy"
+      heavy-tags:
+        description: JSON list of tag globs whose push runs the heavy tier. The default matches release candidates only.
+        type: string
+        default: '["**-rc.*"]'
+      release-pr-heavy:
+        description: A release-please PR runs the heavy tier. Set false when every component has require-rc true, so the RC run alone carries it.
+        type: boolean
+        default: true
+      nightly-changed:
+        description: "The changed output of nightly-since.yml. On a schedule, false skips the heavy tier; empty (the job failed or was skipped) runs it."
+        type: string
+        default: ""
       merge-queue:
         description: "auto: assume a queue in public organization repositories only. true or false: state it."
         type: string
@@ -87,8 +103,14 @@ on:
         description: JSON object, lane to light, heavy or hosted.
         value: ${{ jobs.plan.outputs.lane-class }}
       heavy:
-        description: true on a heavy event.
+        description: "true when the heavy tier (T3) runs: dispatch, a schedule with new commits, the heavy label, a release PR, an RC tag."
         value: ${{ jobs.plan.outputs.heavy }}
+      heavy-reason:
+        description: Why heavy is true or false.
+        value: ${{ jobs.plan.outputs.heavy-reason }}
+      tiers:
+        description: 'JSON list of the tiers this run covers, of pr, queue and heavy. Gate a job with contains(fromJSON(needs.plan.outputs.tiers), ''queue'').'
+        value: ${{ jobs.plan.outputs.tiers }}
       release-pr:
         description: true on a release-please PR that changed only release files.
         value: ${{ jobs.plan.outputs.release-pr }}
@@ -160,6 +182,8 @@ jobs:
       lanes: ${{ steps.plan.outputs.lanes }}
       lane-class: ${{ steps.plan.outputs.lane-class }}
       heavy: ${{ steps.plan.outputs.heavy }}
+      heavy-reason: ${{ steps.plan.outputs.heavy-reason }}
+      tiers: ${{ steps.plan.outputs.tiers }}
       release-pr: ${{ steps.plan.outputs.release-pr }}
       n-light: ${{ steps.plan.outputs.n-light }}
       n-heavy: ${{ steps.plan.outputs.n-heavy }}
@@ -212,6 +236,10 @@ jobs:
           CIWF_LANES_FILE: ${{ inputs.lanes-file }}
           CIWF_LANES: ${{ inputs.lanes }}
           CIWF_HEAVY_EVENTS: ${{ inputs.heavy-events }}
+          CIWF_HEAVY_LABEL: ${{ inputs.heavy-label }}
+          CIWF_HEAVY_TAGS: ${{ inputs.heavy-tags }}
+          CIWF_RELEASE_PR_HEAVY: ${{ inputs.release-pr-heavy }}
+          CIWF_NIGHTLY_CHANGED: ${{ inputs.nightly-changed }}
           CIWF_MERGE_QUEUE: ${{ inputs.merge-queue }}
           CIWF_RELEASE_PR_LANES: ${{ inputs.release-pr-lanes }}
           CIWF_RELEASE_PR_FILES: ${{ inputs.release-pr-files }}

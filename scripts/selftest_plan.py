@@ -45,8 +45,25 @@ class Scenario:
     fails_with: str = ""  # a substring of the ::error:: line when plan must fail
 
 
-def pr(ref: str = "feature", author: str = "someone", head_repo: str = "ciwf/fixture") -> dict:
-    return {"pull_request": {"head": {"ref": ref, "repo": {"full_name": head_repo}}, "user": {"login": author}, "draft": False}}
+def pr(ref: str = "feature", author: str = "someone", head_repo: str = "ciwf/fixture", labels: tuple[str, ...] = ()) -> dict:
+    return {
+        "pull_request": {
+            "head": {"ref": ref, "repo": {"full_name": head_repo}},
+            "user": {"login": author},
+            "draft": False,
+            "labels": [{"name": n} for n in labels],
+        }
+    }
+
+
+ZERO = "0" * 40
+# Inline lanes for the tier scenarios (docs/test-tiers.md): T1 only, T1 and T2 (no tier), T2 only, T3.
+TIER_LANES = json.dumps(
+    {
+        "lanes": {"lint": {"tier": "pr"}, "unit": {}, "integration": {"tier": "queue"}, "fuzz": {"tier": "heavy", "class": "heavy"}},
+        "force": {"schedule": "all", "workflow_dispatch": "all"},
+    }
+)
 
 
 def lanes(**values: bool) -> str:
@@ -91,10 +108,24 @@ SCENARIOS = [
         {"CHANGELOG.md": "# Changelog\n\n## 1.1.0\n"},
         {
             "release-pr": "true",
-            "lanes": lanes(lint=True, rust=False, docs=False, fuzz=False, image=False, contracts=True),
+            "heavy": "true",
+            "heavy-reason": "release PR",
+            "lanes": lanes(lint=True, rust=False, docs=False, fuzz=True, image=False, contracts=True),
         },
         payload=pr(ref="release-please--branches--main", author="ciwf-release[bot]"),
         env={"CIWF_BOT_LOGIN": "ciwf-release[bot]"},
+    ),
+    Scenario(
+        "pull_request-release-heavy-off",
+        "pull_request",
+        {"CHANGELOG.md": "# Changelog\n\n## 1.1.0\n"},
+        {
+            "release-pr": "true",
+            "heavy": "false",
+            "lanes": lanes(lint=True, rust=False, docs=False, fuzz=False, image=False, contracts=True),
+        },
+        payload=pr(ref="release-please--branches--main", author="ciwf-release[bot]"),
+        env={"CIWF_BOT_LOGIN": "ciwf-release[bot]", "CIWF_RELEASE_PR_HEAVY": "false"},
     ),
     Scenario(
         "pull_request-release-wrong-author",
@@ -122,21 +153,50 @@ SCENARIOS = [
         "pull_request-no-merge-queue",
         "pull_request",
         {"docs/a.md": "# b\n"},
-        {"heavy": "true", "lanes": lanes(lint=True, rust=False, docs=True, fuzz=True, image=False, contracts=False)},
+        {"heavy": "false", "lanes": lanes(lint=True, rust=False, docs=True, fuzz=False, image=False, contracts=False)},
         payload=pr(),
         env={"CIWF_MERGE_QUEUE": "false"},
+    ),
+    Scenario(
+        "pull_request-no-merge-queue-heavy-queue",
+        "pull_request",
+        {"docs/a.md": "# b\n"},
+        {"heavy": "true", "lanes": lanes(lint=True, rust=False, docs=True, fuzz=True, image=False, contracts=False)},
+        payload=pr(),
+        env={"CIWF_MERGE_QUEUE": "false", "CIWF_HEAVY_EVENTS": '["merge_group","schedule","workflow_dispatch"]'},
+    ),
+    Scenario(
+        "pull_request-heavy-label",
+        "pull_request",
+        {"docs/a.md": "# b\n"},
+        {
+            "heavy": "true",
+            "heavy-reason": "label ci:heavy",
+            "tiers": '["pr", "heavy"]',
+            "lanes": lanes(lint=True, rust=False, docs=True, fuzz=True, image=False, contracts=False),
+            "n-heavy": "1",
+        },
+        payload=pr(labels=("bug", "ci:heavy")),
+    ),
+    Scenario(
+        "pull_request-other-label",
+        "pull_request",
+        {"docs/a.md": "# b\n"},
+        {"heavy": "false", "tiers": '["pr"]', "lanes": lanes(lint=True, rust=False, docs=True, fuzz=False, image=False, contracts=False)},
+        payload=pr(labels=("bug",)),
     ),
     Scenario(
         "merge_group-rust",
         "merge_group",
         {"src/lib.rs": "pub fn g() {}\n"},
         {
-            "lanes": lanes(lint=True, rust=True, docs=False, fuzz=True, image=False, contracts=True),
-            "heavy": "true",
+            "lanes": lanes(lint=True, rust=True, docs=False, fuzz=False, image=False, contracts=True),
+            "heavy": "false",
+            "tiers": '["queue"]',
             "n-light": "2",
-            "n-heavy": "4",
+            "n-heavy": "3",
             "route-heavy": "pool",
-            "min-idle-heavy": "4",
+            "min-idle-heavy": "3",
             "contracts-required": '["jsonschema"]',
         },
         payload={
@@ -166,6 +226,127 @@ SCENARIOS = [
             "base-sha": "",
             "contracts-required": '["jsonschema"]',
         },
+    ),
+    Scenario(
+        "schedule-unchanged",
+        "schedule",
+        {},
+        {
+            "lanes": lanes(lint=True, rust=True, docs=True, fuzz=False, image=True, contracts=True),
+            "heavy": "false",
+            "heavy-reason": "schedule: no commit since the last successful nightly",
+            "n-heavy": "3",
+        },
+        env={"CIWF_NIGHTLY_CHANGED": "false"},
+    ),
+    Scenario(
+        "schedule-changed",
+        "schedule",
+        {},
+        {"heavy": "true", "heavy-reason": "schedule: new commits since the last successful nightly", "n-heavy": "4"},
+        env={"CIWF_NIGHTLY_CHANGED": "true"},
+    ),
+    Scenario(
+        "schedule-nightly-changed-bad",
+        "schedule",
+        {},
+        {},
+        env={"CIWF_NIGHTLY_CHANGED": "maybe"},
+        fails_with="nightly-changed must be true, false or empty",
+    ),
+    Scenario(
+        "workflow_dispatch",
+        "workflow_dispatch",
+        {},
+        {"heavy": "true", "heavy-reason": "workflow_dispatch is a heavy event", "tiers": '["pr", "queue", "heavy"]'},
+        env={"CIWF_NIGHTLY_CHANGED": "false"},
+    ),
+    Scenario(
+        "push-rc-tag",
+        "push",
+        {},
+        {"heavy": "true", "heavy-reason": "release-candidate tag v1.2.0-rc.1", "base-sha": ""},
+        payload={"ref": "refs/tags/v1.2.0-rc.1", "before": ZERO},
+    ),
+    Scenario(
+        "push-rc-legacy-tag",
+        "push",
+        {},
+        {"heavy": "true", "base-sha": ""},
+        payload={"ref": "refs/tags/rc/lib-v0.3.0-rc.2", "before": ZERO},
+    ),
+    Scenario(
+        "push-stable-tag",
+        "push",
+        {},
+        {"heavy": "false", "base-sha": ""},
+        payload={"ref": "refs/tags/v1.2.0", "before": ZERO},
+    ),
+    Scenario(
+        "merge_group-heavy-listed",
+        "merge_group",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {"heavy": "true", "tiers": '["queue", "heavy"]', "n-heavy": "4"},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_HEAVY_EVENTS": '["merge_group","schedule","workflow_dispatch"]'},
+    ),
+    Scenario(
+        "tier-pull_request",
+        "pull_request",
+        {"docs/a.md": "# b\n"},
+        {"tiers": '["pr"]', "lanes": json.dumps({"lint": True, "unit": True, "integration": False, "fuzz": False}, separators=(",", ":"))},
+        payload=pr(),
+        env={"CIWF_LANES": TIER_LANES},
+    ),
+    Scenario(
+        "tier-pull_request-no-merge-queue",
+        "pull_request",
+        {"docs/a.md": "# b\n"},
+        {
+            "tiers": '["pr", "queue"]',
+            "lanes": json.dumps({"lint": True, "unit": True, "integration": True, "fuzz": False}, separators=(",", ":")),
+        },
+        payload=pr(),
+        env={"CIWF_LANES": TIER_LANES, "CIWF_MERGE_QUEUE": "false"},
+    ),
+    Scenario(
+        "tier-merge_group",
+        "merge_group",
+        {"docs/a.md": "# b\n"},
+        {"tiers": '["queue"]', "lanes": json.dumps({"lint": False, "unit": True, "integration": True, "fuzz": False}, separators=(",", ":"))},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_LANES": TIER_LANES},
+    ),
+    Scenario(
+        "tier-schedule-unchanged-forced",
+        "schedule",
+        {},
+        {"lanes": json.dumps({"lint": True, "unit": True, "integration": True, "fuzz": False}, separators=(",", ":"))},
+        env={"CIWF_LANES": TIER_LANES, "CIWF_NIGHTLY_CHANGED": "false"},
+    ),
+    Scenario(
+        "tier-heavy-with-paths-refused",
+        "schedule",
+        {},
+        {},
+        env={"CIWF_LANES": json.dumps({"lanes": {"fuzz": {"tier": "heavy", "paths": ["src/**"]}}})},
+        fails_with="a heavy-tier lane takes no paths",
+    ),
+    Scenario(
+        "tier-unknown-refused",
+        "schedule",
+        {},
+        {},
+        env={"CIWF_LANES": json.dumps({"lanes": {"x": {"tier": "nightly"}}})},
+        fails_with="lanes.x.tier: nightly unknown",
+    ),
+    Scenario(
+        "tier-heavy-conflict-refused",
+        "schedule",
+        {},
+        {},
+        env={"CIWF_LANES": json.dumps({"lanes": {"x": {"tier": "pr", "heavy": True}}})},
+        fails_with="heavy: true conflicts with tier pr",
     ),
     Scenario(
         "blacksmith-odd-private-org",
@@ -261,9 +442,9 @@ SCENARIOS = [
         "min-idle-equal-count",
         "merge_group",
         {"src/lib.rs": "pub fn g() {}\n"},
-        {"min-idle-heavy": "4", "route-heavy": "pool"},
+        {"min-idle-heavy": "3", "route-heavy": "pool"},
         payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
-        env={"CIWF_MIN_IDLE_HEAVY": "4"},
+        env={"CIWF_MIN_IDLE_HEAVY": "3"},
     ),
     Scenario(
         "min-idle-unequal-count",
@@ -272,7 +453,7 @@ SCENARIOS = [
         {},
         payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
         env={"CIWF_MIN_IDLE_HEAVY": "5"},
-        fails_with="min-idle 5 differs from the 4 heavy jobs this run",
+        fails_with="min-idle 5 differs from the 3 heavy jobs this run",
     ),
     Scenario(
         "min-idle-over-cap",
