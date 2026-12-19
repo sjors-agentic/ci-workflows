@@ -126,8 +126,10 @@ def main() -> int:
         got = json.loads(out.get("lanes") or "{}")
         if got != want_lanes:
             problems.append(f"plan-live: lanes {got}, expected {want_lanes} on {event}")
-    # A merge group routes hosted: plan reads no merge queue, so it cannot rule out a fork PR.
-    route = "hosted" if event == "merge_group" else "pool"
+    # A run on a merge queue branch (merge_group, or a dispatch there) routes hosted: plan reads no
+    # merge queue, so it cannot rule out a fork PR.
+    queue = event == "merge_group" or os.environ.get("REF", "").removeprefix("refs/heads/").startswith("gh-readonly-queue/")
+    route = "hosted" if queue else "pool"
     expect = {
         "trusted": "true",
         "route-heavy": route,

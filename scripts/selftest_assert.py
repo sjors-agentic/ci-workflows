@@ -460,9 +460,9 @@ def runner_expectations() -> None:
 
     blacksmith: 'true' picks Blacksmith only for an organization owner on an odd run number. An
     untrusted run takes its fallback. A trusted run takes the pool labels under POOL_FORCE, else
-    its fallback (no key). A merge group may go either way, by the live queue; runner-modes checks
-    each queue answer, so here the result must match one of the two. Only runner-trust checks the
-    reason."""
+    its fallback (no key). In a merge group only runner-trust can read the queue: it may go
+    either way, by the live queue, and runner-modes checks each queue answer. The others fall
+    back. Only runner-trust checks the reason."""
     org = os.environ.get("OWNER_TYPE") == "Organization"
     odd = int(os.environ.get("RUN_NUMBER") or "0") % 2 == 1
     event, repo, ref = os.environ.get("EVENT", ""), os.environ.get("REPO", ""), os.environ.get("REF", "")
@@ -496,12 +496,12 @@ def runner_expectations() -> None:
                 **hosted,
                 **({"reason": f"{untrusted} never uses the pool: fallback (blacksmith disabled)"} if check_reason else {}),
             }
+        elif event == "merge_group" and not check_reason:
+            # These calls grant permissions: {}, so the queue read fails and the group falls back.
+            exp = hosted
         elif event == "merge_group":
-            selected = {
-                **hosted,
-                **({"reason": f"^{no_key}; every PR in the merge group is from this repository: #"} if check_reason else {}),
-            }
-            rejected = {**hosted, **({"reason": "^merge group: "} if check_reason else {})}
+            selected = {**hosted, "reason": f"^{no_key}; every PR in the merge group is from this repository: #"}
+            rejected = {**hosted, "reason": "^merge group: "}
             exp = {"any": [forced if force else selected, rejected]}
         elif force:
             exp = forced

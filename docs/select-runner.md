@@ -199,8 +199,8 @@ Go, just, prek, sccache and gh. It has no Docker.
 
 ## Self-test
 
-The `self-test.yml` workflow calls the selector without an App key, so each call takes its
-computed fallback. The `runner-trust` call passes the documented grant and checks the trust part
+The `self-test.yml` workflow calls the selector without an App key. Each call takes its computed
+fallback, unless POOL_FORCE is on: a trusted call then gets the pool labels. The `runner-trust` call passes the documented grant and checks the trust part
 of `reason`. The `runner-modes` job runs
 [scripts/selftest_runner.py](../scripts/selftest_runner.py) with the env the workflow sets. Its
 cases cover POOL_FORCE on trusted and untrusted runs. They also cover merge groups against a
