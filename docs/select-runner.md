@@ -5,8 +5,8 @@ Chooses the runner for a caller's job. `class: light` maps to `self-hosted, linu
 (4 CPU / 6 GB). Keep `min-idle` at 1:
 
 - **Heavy jobs.** For each heavy job, call the selector once. A job goes to the pool when its
-  selector sees an idle runner. A selector that looks after that job holds the runner sees none
-  idle, and its job goes to the fallback.
+  selector sees an idle runner. A selector that looks after that job holds the runner sees one
+  idle runner fewer. When it sees none, its job goes to the fallback.
 - **Light jobs.** One call can serve a class of cheap light jobs, such as lint and docs. One idle
   runner then sends the whole class to the pool, where its jobs share the light slots.
 
@@ -51,7 +51,7 @@ jobs:
       runs-on: >-
         ${{ vars.POOL_FORCE == 'true' && github.actor != 'dependabot[bot]'
         && github.event_name != 'pull_request_target'
-        && (!github.event.pull_request
+        && (!startsWith(github.event_name, 'pull_request')
         || github.event.pull_request.head.repo.full_name == github.repository)
         && '["self-hosted","linux","x64","pool-x86"]'
         || needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
@@ -62,7 +62,7 @@ jobs:
     runs-on: >-
       ${{ vars.POOL_FORCE == 'true' && github.actor != 'dependabot[bot]'
       && github.event_name != 'pull_request_target'
-      && (!github.event.pull_request
+      && (!startsWith(github.event_name, 'pull_request')
       || github.event.pull_request.head.repo.full_name == github.repository)
       && fromJSON('["self-hosted","linux","x64","pool-x86"]')
       || fromJSON(needs.select-light.outputs.runs-on || '"ubuntu-latest"') }}
@@ -81,7 +81,7 @@ jobs:
     runs-on: >-
       ${{ vars.POOL_FORCE == 'true' && github.actor != 'dependabot[bot]'
       && github.event_name != 'pull_request_target'
-      && (!github.event.pull_request
+      && (!startsWith(github.event_name, 'pull_request')
       || github.event.pull_request.head.repo.full_name == github.repository)
       && fromJSON('["self-hosted","linux","x64","pool-x86-large"]')
       || fromJSON(needs.select-test.outputs.runs-on || '"ubuntu-latest"') }}
@@ -115,7 +115,7 @@ applies the switch in two places:
    runs-on: >-
      ${{ vars.POOL_FORCE == 'true' && github.actor != 'dependabot[bot]'
      && github.event_name != 'pull_request_target'
-     && (!github.event.pull_request
+     && (!startsWith(github.event_name, 'pull_request')
      || github.event.pull_request.head.repo.full_name == github.repository)
      && fromJSON('["self-hosted","linux","x64","pool-x86-large"]')
      || fromJSON(needs.select-test.outputs.runs-on || '"ubuntu-latest"') }}
@@ -128,10 +128,16 @@ The consumer keeps `!cancelled()` in its `if:`. When a job in `needs` skips, Act
 consumer too, unless its `if:` calls a status function such as `!cancelled()`.
 
 The `github.actor`, `github.event_name` and `github.event.pull_request` terms repeat the trust
-rule of the selector's `untrusted` default. A Dependabot
-run, a `pull_request_target` run, and a pull request whose head is another repository or a
-deleted fork never get the pool labels. The switch skips their selector too, so their output is
-empty and they run on `ubuntu-latest`, not on Blacksmith.
+rule of the selector's `untrusted` default. Every `pull_request*` event needs a head from this
+repository. These runs never get the pool labels:
+
+- a Dependabot run;
+- a `pull_request_target` run;
+- a pull request event whose head is another repository, a deleted fork, or missing from the
+  payload.
+
+The switch skips their selector too, so their output is empty and they run on `ubuntu-latest`,
+not on Blacksmith.
 
 Each forced job waits for a pool slot, because nothing checks for idle runners. Delete the
 variable to return to selector routing: `gh variable delete POOL_FORCE -R <owner>/<repo>`.
