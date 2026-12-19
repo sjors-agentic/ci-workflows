@@ -240,6 +240,15 @@ SCENARIOS = [
         fails_with="the fallback must never reach the pool",
     ),
     Scenario(
+        "fallback-x64-refused",
+        "pull_request",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {},
+        payload=pr(head_repo="someone/fixture"),
+        env={"CIWF_FALLBACK": "x64"},
+        fails_with="fallback x64 is not one hosted runner label",
+    ),
+    Scenario(
         "fallback-blacksmith-even-run",
         "schedule",
         {},
@@ -258,27 +267,11 @@ SCENARIOS = [
         run_number=9,
     ),
     Scenario(
-        "min-idle-below-count",
-        "schedule",
-        {},
-        {},
-        env={"CIWF_MIN_IDLE_HEAVY": "1"},
-        fails_with="min-idle 1 is below the 4 heavy jobs this run",
-    ),
-    Scenario(
         "pool-cap",
         "schedule",
         {},
         {"n-heavy": "7", "route-heavy": "hosted"},
         env={"CIWF_LANES": json.dumps({"lanes": {"big": {"class": "heavy", "jobs": 7}}})},
-    ),
-    Scenario(
-        "min-idle-over-cap",
-        "schedule",
-        {},
-        {},
-        env={"CIWF_MIN_IDLE_LIGHT": "8"},
-        fails_with="min-idle 8 exceeds the 6 registered light runners per org",
     ),
     Scenario(
         "hosted-only-override",

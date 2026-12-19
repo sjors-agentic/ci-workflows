@@ -330,6 +330,18 @@ jobs:
       config: '{"serve": "python3 -m http.server 8765 --bind 127.0.0.1 --directory site-bad", "url": "http://127.0.0.1:8765/", "config": "playwright.config.js", "working-directory": "fixtures/e2e/web", "name": "e-web-bad", "project": "chromium"}'
       dry-run: true
 
+  # A pool label in os must not schedule a web leg on the pool: it runs hosted and fails the type check.
+  e-web-pool-os:
+    uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      type: web
+      os: '["pool-x86"]'
+      setup: '{"install": "none"}'
+      config: '{"url": "http://127.0.0.1:8765/"}'
+      dry-run: true
+
   e-desktop-macos:
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     permissions:
@@ -384,7 +396,7 @@ jobs:
 
   # --- assertions and the gate.
   assert-blocks-e:
-    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events]
+    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

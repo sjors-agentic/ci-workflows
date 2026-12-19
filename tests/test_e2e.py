@@ -55,3 +55,23 @@ def test_unknown_archive(tmp_path: Path):
 def test_install_mode_checked(tmp_path: Path):
     with pytest.raises(CiwfError, match="install must be"):
         e2e.install_cli("pipx", "", str(tmp_path))
+
+
+def test_prepare_app_restores_execute_and_stays_inside(tmp_path: Path, monkeypatch):
+    ws = tmp_path / "ws"
+    temp = tmp_path / "temp"
+    (temp / "ciwf-app").mkdir(parents=True)
+    ws.mkdir()
+    app = temp / "ciwf-app" / "app"
+    app.write_text("#!/bin/sh\n")
+    app.chmod(0o644)
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(ws))
+    monkeypatch.setenv("RUNNER_TEMP", str(temp))
+    assert e2e.prepare_app(str(app)) == str(app.resolve())
+    assert app.stat().st_mode & 0o100
+    outside = tmp_path / "elsewhere"
+    outside.write_text("")
+    with pytest.raises(CiwfError, match="resolves outside"):
+        e2e.prepare_app(str(outside))
+    with pytest.raises(CiwfError, match="is not a file"):
+        e2e.prepare_app(str(temp / "ciwf-app" / "missing"))

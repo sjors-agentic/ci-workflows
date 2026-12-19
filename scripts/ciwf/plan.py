@@ -37,6 +37,8 @@ DEFAULT_RELEASE_FILES = ["CHANGELOG.md", "**/CHANGELOG.md", ".release-please-man
 HOSTED_ONLY = ("docker", "sudo", "secrets", "id-token", "attestations", "packages", "contents-write", "signing", "publishing")
 BLACKSMITH = {"light": "blacksmith-2vcpu-ubuntu-2404", "heavy": "blacksmith-4vcpu-ubuntu-2404"}
 HOSTED = "ubuntu-latest"
+# The only labels a fallback may name: GitHub-hosted images and Blacksmith (never a pool label such as x64).
+HOSTED_LABEL = re.compile(r"^(ubuntu|windows|macos)-[A-Za-z0-9.-]+$|^blacksmith-[0-9]+vcpu-[a-z0-9-]+$")
 DEFAULT_CAPS = {"light": 6, "heavy": 6}
 CONTRACT_EXCLUDE = ["specs/**", ".specify/**", "research/**", "archive/**", "**/fixtures/**", "**/node_modules/**"]
 # Detection without a contracts manifest (contracts: auto and no `contracts` section).
@@ -275,8 +277,11 @@ def fallbacks(*, blacksmith: bool, run_number: int, override: str) -> dict[str, 
     skipped (an untrusted run), so the fallback must never reach the pool. An override must be one
     hosted label; a Blacksmith override follows the odd-run rule like the computed one, and
     check_blacksmith_labels refuses it when the rule is false."""
-    if override and (override.startswith(("[", "{")) or "self-hosted" in override or "pool-x86" in override or "," in override):
-        raise CiwfError(f"fallback {override} is not one hosted runner label; the fallback must never reach the pool")
+    if override and not HOSTED_LABEL.match(override):
+        raise CiwfError(
+            f"fallback {override} is not one hosted runner label (ubuntu-*, windows-*, macos-* or blacksmith-*); "
+            "the fallback must never reach the pool"
+        )
     odd = blacksmith and run_number % 2 == 1
     out = {}
     for cls in ("light", "heavy"):
@@ -440,32 +445,20 @@ def counts(lanes: dict[str, Lane], sel: Selection, event: str) -> dict[str, int]
     return n
 
 
-def routes(n: dict[str, int], caps: dict[str, int], min_idle: dict[str, int], is_trusted: bool) -> tuple[dict, dict, list[str]]:
-    """(route per class, min-idle per class, notices). Rule V1 (T7): min-idle = n, n <= cap."""
-    route, idle, notes = {}, {}, []
+def routes(n: dict[str, int], caps: dict[str, int], is_trusted: bool) -> tuple[dict, list[str]]:
+    """(route per class, notices). Rule V1 (T7): min-idle = n and n <= cap. min-idle is always the
+    job count; there is no override, so n jobs never route to fewer idle runners."""
+    route, notes = {}, []
     for cls in ("light", "heavy"):
         cap = caps[cls]
-        want = min_idle.get(cls) or n[cls]
-        if min_idle.get(cls) and min_idle[cls] > cap:
-            raise CiwfError(
-                f"min-idle {min_idle[cls]} exceeds the {cap} registered {cls} runners per org (presets/pool/capacity.yml)"
-            )
-        if min_idle.get(cls) and min_idle[cls] < n[cls]:
-            # T7 rule V1: min-idle = n, so n jobs never route to fewer idle runners.
-            raise CiwfError(
-                f"min-idle {min_idle[cls]} is below the {n[cls]} {cls} jobs this run; it must be at least the job count"
-            )
-        idle[cls] = want
-        if n[cls] == 0:
+        if n[cls] == 0 or not is_trusted:
             route[cls] = "hosted"
         elif n[cls] > cap:
             route[cls] = "hosted"
             notes.append(f"pool-cap: {cls} needs {n[cls]}, {cap} registered per org")
-        elif not is_trusted:
-            route[cls] = "hosted"
         else:
             route[cls] = "pool"
-    return route, idle, notes
+    return route, notes
 
 
 # --- git -----------------------------------------------------------------------------------------
@@ -574,13 +567,6 @@ def json_list(raw: str, name: str, default: list[str]) -> list[str]:
     return str_list(value, name) if value else []
 
 
-def int_input(name: str) -> int:
-    raw = gha.env("CIWF_" + name.upper().replace("-", "_"), "0") or "0"
-    if not raw.isdigit():
-        raise CiwfError(f"{name} must be a whole number, not '{raw}'")
-    return int(raw)
-
-
 def read_event() -> Event:
     path = gha.env("GITHUB_EVENT_PATH")
     payload = {}
@@ -673,7 +659,7 @@ def main() -> int:
     is_trusted, trust_why = trusted(ev)
     n = counts(lanes, sel, ev.name)
     caps = load_caps(gha.env("CIWF_CAPACITY_FILE"))
-    route, idle, notes = routes(n, caps, {"light": int_input("min-idle-light"), "heavy": int_input("min-idle-heavy")}, is_trusted)
+    route, notes = routes(n, caps, is_trusted)
     for note in notes:
         gha.annotate("notice", note)
 
@@ -700,8 +686,8 @@ def main() -> int:
         "release-pr": str(release_only).lower(),
         "n-light": str(n["light"]),
         "n-heavy": str(n["heavy"]),
-        "min-idle-light": str(idle["light"]),
-        "min-idle-heavy": str(idle["heavy"]),
+        "min-idle-light": str(n["light"]),
+        "min-idle-heavy": str(n["heavy"]),
         "route-light": route["light"],
         "route-heavy": route["heavy"],
         "fallback-light": json.dumps(fb["light"]),

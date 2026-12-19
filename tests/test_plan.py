@@ -81,10 +81,19 @@ def test_force_unknown_lane():
     ],
 )
 def test_routes_follow_t7(n, trusted, want, note):
-    route, idle, notes = plan.routes(n, dict(plan.DEFAULT_CAPS), {}, trusted)
+    route, notes = plan.routes(n, dict(plan.DEFAULT_CAPS), trusted)
     assert route == want
-    assert idle == n
     assert bool(notes) is note
+
+
+@pytest.mark.parametrize("label", ["x64", "self-hosted", "linux", "pool-x86-large", '["ubuntu-latest"]', "ubuntu-latest,x64"])
+def test_fallback_refuses_non_hosted_labels(label):
+    with pytest.raises(CiwfError, match="not one hosted runner label"):
+        plan.fallbacks(blacksmith=False, run_number=1, override=label)
+
+
+def test_fallback_accepts_hosted_labels():
+    assert plan.fallbacks(blacksmith=False, run_number=1, override="ubuntu-24.04")["heavy"] == "ubuntu-24.04"
 
 
 def test_capabilities_private_free_and_personal():

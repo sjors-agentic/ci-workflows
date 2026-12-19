@@ -67,14 +67,6 @@ on:
         description: Fallback runner label for both classes. Empty computes it (design §17.1).
         type: string
         default: ""
-      min-idle-light:
-        description: Override of the light selector's min-idle; 0 uses the job count. Above the T7 cap fails.
-        type: number
-        default: 0
-      min-idle-heavy:
-        description: Override of the heavy selector's min-idle; 0 uses the job count. Above the T7 cap fails.
-        type: number
-        default: 0
     secrets:
       RUNNER_SELECT_APP_KEY:
         description: Private key of the runner-select App. Without it every class falls back.
@@ -221,8 +213,6 @@ jobs:
           CIWF_BLACKSMITH_ENABLED: ${{ inputs.blacksmith-enabled }}
           CIWF_BLACKSMITH_PUBLIC: ${{ inputs.blacksmith-public }}
           CIWF_FALLBACK: ${{ inputs.fallback }}
-          CIWF_MIN_IDLE_LIGHT: ${{ inputs.min-idle-light }}
-          CIWF_MIN_IDLE_HEAVY: ${{ inputs.min-idle-heavy }}
           CIWF_CAPACITY_FILE: .ci-workflows/presets/pool/capacity.yml
         run: PYTHONPATH=.ci-workflows/scripts python3 -P -m ciwf.plan
 

@@ -319,6 +319,21 @@ def web() -> int:
 # --- desktop --------------------------------------------------------------------------------------
 
 
+def prepare_app(app: str) -> str:
+    """The app binary, resolved inside the workspace or a download directory, with owner-execute
+    restored: download-artifact drops the mode bits that a zip does not keep."""
+    path = os.path.realpath(app if os.path.isabs(app) else os.path.join(workspace(), app))
+    tmp = os.environ.get("RUNNER_TEMP") or workspace()
+    roots = [os.path.realpath(r) for r in (workspace(), os.path.join(tmp, "ciwf-app"), os.path.join(tmp, "ciwf-artifact"))]
+    if not any(path == r or path.startswith(r + os.sep) for r in roots):
+        raise CiwfError(f"app-path {app} resolves outside the workspace and the downloaded artifacts")
+    if not os.path.isfile(path):
+        raise CiwfError(f"app-path {app} is not a file; check app-artifact and app-path")
+    if os.name != "nt":
+        os.chmod(path, os.stat(path).st_mode | 0o100)
+    return path
+
+
 def desktop() -> int:
     os_name = gha.env("CIWF_RUNNER_OS")
     if os_name == "macOS":
@@ -349,9 +364,7 @@ def desktop() -> int:
     env = dict(os.environ)
     app = gha.env("CIWF_APP_PATH")
     if app:
-        env[gha.env("CIWF_APP_ENV", "E2E_APP_BIN") or "E2E_APP_BIN"] = (
-            os.path.join(workspace(), app) if not os.path.isabs(app) else app
-        )
+        env[gha.env("CIWF_APP_ENV", "E2E_APP_BIN") or "E2E_APP_BIN"] = prepare_app(app)
     display = gha.env("CIWF_DISPLAY", "xvfb")
     if os_name == "Linux" and display == "xvfb":
         if shutil.which("xvfb-run") is None:
