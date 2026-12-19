@@ -58,6 +58,24 @@ SOURCES: dict[str, tuple[str, str]] = {
     "yamllint.json": (f"{SCHEMASTORE}/yamllint.json", "2371e0b94d758494f45536ae74cf5ddfd8dd6fa553728104dcf9b0e9fac36024"),
     "taplo.json": (f"{SCHEMASTORE}/taplo.json", "828ee0e53b6810cf84d6891ba0a5f44b4df5296550988435b093e9d72cecf1fe"),
     "gitleaks.json": (f"{SCHEMASTORE}/gitleaks.json", "ad85199ac65d6c994f0b574b0a176268bf9ba8ba0308506b0278590b5000e5ae"),
+    "cargo.json": (f"{SCHEMASTORE}/cargo.json", "1c6fe69729cb1dd2afb3602a4c91d82a6ed3b4800bf98119766dec1f7877105f"),
+    "cargo-lints-cargo.json": (
+        f"{SCHEMASTORE}/cargo-lints-cargo.json",
+        "e4c740358d80c1b55813f46f1c2efb2be3b2d601faf225eb84fb967602bb878f",
+    ),
+    "cargo-lints-clippy.json": (
+        f"{SCHEMASTORE}/cargo-lints-clippy.json",
+        "04abe3d52acab397293eb731ed8f7ea4b66b009ccd7bd043823590525463421b",
+    ),
+    "cargo-lints-rust.json": (
+        f"{SCHEMASTORE}/cargo-lints-rust.json",
+        "04b97252b58ad9e743279dbc57fbad464233df04ce74a0a7ee0b5cfa4c4450e4",
+    ),
+    "cargo-lints-rustdoc.json": (
+        f"{SCHEMASTORE}/cargo-lints-rustdoc.json",
+        "e72ee0e97e214d0c3c6340a4dd0406628062c85aa20fdb907876a7beacfabcfc",
+    ),
+    "quikrun.json": (f"{SCHEMASTORE}/quikrun.json", "67cf4391e674bd17b77e893e97860d6d0c12f815a777251b65563c72e522b646"),
     "compose-spec.json": (f"{COMPOSE_GO}/compose-spec.json", "49eb9a1e1de41315949f302f8e6221bb42acd6038977f7c0974e38596ec4cdf6"),
     "release-please-config.json": (
         f"{RELEASE_PLEASE}/config.json",

@@ -102,4 +102,4 @@ runs:
         mise exec "uv@$CIWF_UV_VERSION" "aqua:sourcemeta/jsonschema@$CIWF_JSONSCHEMA_VERSION" "aqua:tamasfe/taplo@$CIWF_TAPLO_VERSION" -- sh -c '
           test "$(jsonschema --version)" = "$CIWF_JSONSCHEMA_VERSION" || { echo "::error::jsonschema $(jsonschema --version), expected $CIWF_JSONSCHEMA_VERSION"; exit 1; }
           taplo --version | grep -qx "taplo $CIWF_TAPLO_VERSION" || { echo "::error::$(taplo --version), expected taplo $CIWF_TAPLO_VERSION"; exit 1; }
-          exec uv run --no-project --python ">=3.11" --with "yamllint==$CIWF_YAMLLINT_VERSION" python -m ciwf.validate_config'
+          exec uv run --no-project --python ">=3.11" --with "yamllint==$CIWF_YAMLLINT_VERSION" python -P -m ciwf.validate_config'

@@ -2,8 +2,10 @@ import json
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
+import yaml
 from ciwf import setup_ci
 from ciwf.gha import CiwfError
 
@@ -211,3 +213,19 @@ def test_the_module_runs_as_a_script(tmp_path):
     env = {**os.environ, "PYTHONPATH": os.path.join(os.path.dirname(__file__), "..", "scripts")}
     p = subprocess.run(["python3", "-m", "ciwf.setup_ci", "nope"], check=False, capture_output=True, text=True, env=env)
     assert p.returncode == 1 and "usage" in p.stdout
+
+
+ACTION = Path(__file__).resolve().parent.parent / "actions" / "setup-ci" / "action.yml"
+
+
+def test_every_ciwf_step_runs_python_with_P_so_a_caller_ciwf_cannot_shadow_it():
+    runs = [s.get("run", "") for s in yaml.safe_load(ACTION.read_text())["runs"]["steps"]]
+    calls = [line for r in runs for line in r.splitlines() if "-m ciwf." in line]
+    assert calls and all(" -P -m ciwf." in line for line in calls)
+
+
+def test_cache_key_also_namespaces_the_mise_cache():
+    mise = next(
+        s for s in yaml.safe_load(ACTION.read_text())["runs"]["steps"] if s.get("uses", "").startswith("jdx/mise-action@")
+    )
+    assert "inputs.cache-key" in mise["with"]["cache_key_prefix"]

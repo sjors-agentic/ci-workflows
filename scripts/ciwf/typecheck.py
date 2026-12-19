@@ -21,6 +21,8 @@ from ciwf import gha, languages
 from ciwf.cargo import cargo_metadata
 from ciwf.gha import CiwfError
 from ciwf.lint import js_install, rust_workspaces
+from ciwf.setup_ci import cargo_metadata as setup_cargo_metadata
+from ciwf.setup_ci import check_target_dirs
 
 LANGS = ("ts", "python", "rust", "go", "shell", "terraform")
 RANK = {"pass": 0, "covered": 0, "not-run": 1, "fail": 2, "error": 3}
@@ -98,33 +100,54 @@ def referenced(root_abs: str, project_dirs: list[str]) -> set[str]:
     return refs
 
 
-def vacuous_script(script: str, cfg: dict) -> bool:
-    """`tsc --noEmit` on a solution config (`"files": []` plus references) checks nothing."""
-    words = script.split()
-    if "tsc" not in words or "--noEmit" not in words or {"-b", "--build", "-p", "--project"} & set(words):
-        return False
+def solution(cfg: dict) -> bool:
+    """A solution config: no files of its own, only references."""
     return cfg.get("files") == [] and bool(cfg.get("references"))
 
 
+def project_config(at: str, words: list[str]) -> dict:
+    """The tsconfig a tsc command line checks: `-p`/`--project <file or dir>`, else tsconfig.json."""
+    target = "tsconfig.json"
+    for i, w in enumerate(words[:-1]):
+        if w in ("-p", "--project"):
+            target = words[i + 1]
+    path = os.path.join(at, target)
+    if os.path.isdir(path):
+        path = os.path.join(path, "tsconfig.json")
+    return jsonc(_read(path))
+
+
+def vacuous_script(script: str, at: str) -> bool:
+    """`tsc --noEmit` on a solution config (`"files": []` plus references) checks nothing, with or
+    without `-p`. `tsc -b` builds the references and is not vacuous."""
+    words = script.split()
+    if "tsc" not in words or "--noEmit" not in words or {"-b", "--build"} & set(words):
+        return False
+    return solution(project_config(at, words))
+
+
 def ts_project(d: str, at: str, files: list[str], pm: str) -> list[dict]:
-    """The checks of one tsconfig.json project: the package's typecheck script, else tsc and the
-    framework checkers."""
+    """The checks of one tsconfig.json project: the package's typecheck script or tsc, plus the
+    framework checkers the script does not already call."""
     cfg = jsonc(_read(os.path.join(at, "tsconfig.json")))
     script = (jsonc(_read(os.path.join(at, "package.json"))).get("scripts") or {}).get("typecheck")
-    if isinstance(script, str):
-        if vacuous_script(script, cfg):
-            reason = (
-                f'{d}/package.json typecheck runs `tsc --noEmit` on a tsconfig with "files": [] and references, '
-                "which checks nothing; use `tsc -b`"
-            )
-            return [refusal("typecheck-script", at, reason)]
-        return [check("typecheck-script", [*PM_RUN[pm], "typecheck"], at)]
-    tsc = ["-b"] if cfg.get("references") else ["--noEmit", "-p", "tsconfig.json"]
-    checks = [check("tsc", ["npx", "--no-install", "tsc", *tsc], at)]
+    if isinstance(script, str) and vacuous_script(script, at):
+        reason = (
+            f'{d}/package.json typecheck runs `tsc --noEmit` on a tsconfig with "files": [] and references, '
+            "which checks nothing; use `tsc -b`"
+        )
+        checks = [refusal("typecheck-script", at, reason)]
+    elif isinstance(script, str):
+        checks = [check("typecheck-script", [*PM_RUN[pm], "typecheck"], at)]
+    else:
+        tsc = ["-b"] if cfg.get("references") else ["--noEmit", "-p", "tsconfig.json"]
+        checks = [check("tsc", ["npx", "--no-install", "tsc", *tsc], at)]
+    words = script.split() if isinstance(script, str) else []
     prefix = "" if d == "." else d + "/"
-    if any(p.startswith(prefix) and p.endswith(".vue") for p in files):
+    if "vue-tsc" not in words and any(p.startswith(prefix) and p.endswith(".vue") for p in files):
         checks.append(check("vue-tsc", ["npx", "--no-install", "vue-tsc", "--noEmit"], at))
-    if any((os.path.dirname(p) or ".") == d and os.path.basename(p).startswith("astro.config.") for p in files):
+    astro = any((os.path.dirname(p) or ".") == d and os.path.basename(p).startswith("astro.config.") for p in files)
+    if astro and "astro" not in words:
         checks.append(check("astro-check", ["npx", "--no-install", "astro", "check"], at))
     return checks
 
@@ -212,17 +235,35 @@ def plan_python(root: str, versions: dict[str, str]) -> tuple[list[dict], str]:
 
 
 def plan_rust(
-    root: str, files: list[str], covered: bool, metadata: Callable[[str], dict] = cargo_metadata
+    root: str,
+    files: list[str],
+    covered: bool,
+    metadata: Callable[[str], dict] = cargo_metadata,
+    guard: Callable[[list[str]], None] | None = None,
 ) -> tuple[list[dict], str]:
     if covered:
         return [], "covered by clippy (lang part)"
+    workspaces = rust_workspaces(root, files, metadata)
+    if guard is not None:
+        # §20.5: never compile into a target directory outside the workspace.
+        try:
+            guard([ws["target"] for ws in workspaces if "error" not in ws])
+        except CiwfError as exc:
+            return [refusal("cargo-target-dir", root, str(exc))], ""
     checks = []
-    for ws in rust_workspaces(root, files, metadata):
+    for ws in workspaces:
         if "error" in ws:
             gha.annotate("warning", ws["error"])
         locked = ["--locked"] if ws.get("locked") else []
         checks.append(check("cargo-check", ["cargo", "check", "--workspace", "--all-targets", *locked], ws["target"]))
     return checks, "" if checks else "no Cargo workspace"
+
+
+def target_guard(roots: list[str]) -> None:
+    """setup-ci's CARGO_TARGET_DIR check (the variables, then Cargo's resolved target_directory)."""
+    ws = os.environ.get("GITHUB_WORKSPACE") or os.getcwd()
+    rels = [os.path.relpath(os.path.realpath(r), os.path.realpath(ws)) for r in roots]
+    check_target_dirs(ws, rels, dict(os.environ), setup_cargo_metadata)
 
 
 def plan_go(root: str, files: list[str]) -> tuple[list[dict], str]:
@@ -363,7 +404,7 @@ def main() -> int:
     planners: dict[str, Callable[[], tuple[list[dict], str]]] = {
         "ts": lambda: plan_ts(root, files),
         "python": lambda: plan_python(root, versions),
-        "rust": lambda: plan_rust(root, files, covered),
+        "rust": lambda: plan_rust(root, files, covered, guard=target_guard),
         "go": lambda: plan_go(root, files),
         "shell": lambda: plan_shell(root, files),
         "terraform": lambda: plan_terraform(root, files),

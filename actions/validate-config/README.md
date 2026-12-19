@@ -22,7 +22,7 @@ Each sub-check has an input of the same name that turns it off.
 | Sub-check | Files | Tool |
 |---|---|---|
 | `yamllint` | every `*.yml` and `*.yaml` under `root` | yamllint 1.38.0, with the root's `.yamllint`, `.yamllint.yml` or `.yamllint.yaml`, else [presets/yamllint/yamllint.yml](../../presets/yamllint/yamllint.yml) |
-| `schemastore` | the catalog's YAML and JSON globs | Sourcemeta `jsonschema validate` 17.3.3 |
+| `schemastore` | the catalog's YAML and JSON globs, and `Cargo.toml` | Sourcemeta `jsonschema validate` 17.3.3 |
 | `taplo` | the catalog's TOML globs | `taplo lint --schema` 0.10.0 |
 | `cargo-target-dir` | `.github/workflows/*.y*ml` and `action.y*ml` | the `env:` of the workflow, each job and each step |
 
@@ -53,15 +53,21 @@ schema to a commit or tag and checks its sha256. The vendored files are never ed
 | `compose.yml`, `compose.*.yml`, `docker-compose.yml`, `docker-compose.*.yml`, in any directory and with either extension | compose-go v2.18.0 `compose-spec.json` |
 | `.pre-commit-config.{yml,yaml}` | SchemaStore `pre-commit-config.json` |
 | `**/.pre-commit-hooks.{yml,yaml}` | SchemaStore `pre-commit-hooks.json` |
+| `Cargo.toml`, in any directory | SchemaStore `cargo.json`, with the 5 schemas it references |
 | `release-please-config.json` | release-please v17.13.1 `config.json` |
 | `.yamllint.{yml,yaml}` | SchemaStore `yamllint.json` |
 | `mise.toml`, `.mise.toml`, `mise.*.toml`, `.mise.*.toml`, `.config/mise.toml`, `.config/mise/config.toml`, `**/.mise/config.toml` | mise v2026.12.12 `mise.json` |
 | `taplo.toml`, `.taplo.toml` | SchemaStore `taplo.json` |
 | `gitleaks.toml`, `.gitleaks.toml` | SchemaStore `gitleaks.json` |
 
-`Cargo.toml` and `pyproject.toml` are not in the catalog. Their SchemaStore schemas reference
-seven other schemas by URL, which taplo would fetch over the network. Cargo and uv validate
-their own manifests when they run. The catalog also leaves out `biome.json`, `tspconfig.yaml`,
+`cargo.json` references 5 other SchemaStore schemas by URL, which taplo would fetch over the
+network. So the action parses each `Cargo.toml` with Python's `tomllib` and validates the result
+with Sourcemeta, which loads the vendored copies with `--resolve`. Those annotations name the
+file but no line.
+
+`pyproject.toml` is not in the catalog. Its SchemaStore schema references 37 others. One of them,
+`maturin.json`, uses `$defs`, a JSON Schema 2019-09 keyword, in a JSON Schema 7 schema.
+Sourcemeta rejects it. uv validates `pyproject.toml` when it runs. The catalog also leaves out `biome.json`, `tspconfig.yaml`,
 `buf.yaml` and `redocly.yaml`, because each tool validates its own config.
 
 ## Tools

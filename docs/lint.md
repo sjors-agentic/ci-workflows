@@ -25,16 +25,20 @@ listed in `.git/info/exclude`.
   and go vet out of `lang`:
   - ts: the `typecheck` script when `package.json` defines it. Otherwise `tsc -b` when
     `tsconfig.json` has `references`, else `tsc --noEmit -p tsconfig.json`, plus `vue-tsc
-    --noEmit` for `.vue` files and `astro check` beside an `astro.config.*`. A `typecheck` script
-    of `tsc --noEmit` on a config with `"files": []` and `references` fails, because it checks
-    nothing. A lockfile directory without `node_modules` gets a frozen install first;
+    --noEmit` for `.vue` files and `astro check` beside an `astro.config.*`. The framework
+    checkers also run beside a `typecheck` script that does not call them. A `typecheck` script
+    of `tsc --noEmit` on a config with `"files": []` and `references` fails, with or without
+    `-p`, because it checks nothing. A lockfile directory without `node_modules` gets a frozen
+    install first;
   - python: `uv sync --locked` (with `--all-packages` in a uv workspace), then pyright when
     `pyrightconfig.json` or `[tool.pyright]` exists, and mypy when `[tool.mypy]`, `mypy.ini`,
     `.mypy.ini` or a `setup.cfg` `[mypy]` section exists. A checker in `uv.lock` runs from the
     lock (`uv run --locked pyright`). Otherwise the pinned version runs (`PYRIGHT_VERSION`,
     `MYPY_VERSION`). mypy gets `.` unless its config names `files`;
-  - rust: `cargo check --workspace --all-targets --locked` per workspace. When the `lang` part
-    ran clippy, the language is `covered` instead, because clippy type-checks every target;
+  - rust: `cargo check --workspace --all-targets --locked` per workspace. The setup-ci target
+    guard runs first: a target directory outside the workspace fails the language, and nothing
+    compiles. When the `lang` part ran clippy, the language is `covered` instead, because clippy
+    type-checks every target;
   - go: `go build ./...` then `go vet ./...` per module, or `go build work` and `go vet work` in a
     `go.work` root;
   - shell: `bash -n`, `sh -n` or `zsh -n`, chosen by the shebang or the `.sh`, `.bash` or `.zsh`
@@ -51,6 +55,10 @@ listed in `.git/info/exclude`.
 
 With either part on, the verdict covers every part, and the job fails at the end when `enforce`
 is true.
+
+A TypeScript monorepo where `tsc -b` takes most of the lint time can give the type check a job of
+its own. Call lint.yml twice, once with `parts: '["prek","lang"]'` and once with
+`parts: '["typecheck"]'`.
 
 With `toolchain: auto`, a `mise.toml` under `root` installs the tools through mise. Otherwise
 the tools come from pinned and checksummed installs.

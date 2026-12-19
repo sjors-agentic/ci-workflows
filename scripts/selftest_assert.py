@@ -49,6 +49,8 @@ SETUP_FAMILIES = {
 }
 SETUP_TOOLS = {"rust": {"rust"}, "python": {"uv", "python"}, "npm": {"node"}, "pnpm": {"node"}, "bun": {"bun"}, "go": {"go"}}
 SETUP_TOOLS["everything"] = {"uv", "python", "node", "go", "rust"}
+SETUP_FAMILIES["python-macos"], SETUP_TOOLS["python-macos"] = SETUP_FAMILIES["python"], SETUP_TOOLS["python"]
+SETUP_FAMILIES["npm-windows"], SETUP_TOOLS["npm-windows"] = SETUP_FAMILIES["npm"], SETUP_TOOLS["npm"]
 
 
 EXPECT: dict[str, dict[str, dict]] = {
@@ -104,6 +106,7 @@ EXPECT: dict[str, dict[str, dict]] = {
         "tc-ts-bad": tc("fail", ts="fail", checks={"tsc": "fail"}),
         "tc-ts-solution": tc("pass", ts="pass", checks={"tsc": "pass"}),
         "tc-ts-vacuous": tc("fail", ts="fail", checks={"typecheck-script": "fail"}),
+        "tc-ts-vacuous-p": tc("fail", ts="fail", checks={"typecheck-script": "fail"}),
         "tc-py-pyright-ok": tc("pass", python="pass", checks={"pyright": "pass"}),
         "tc-py-pyright-bad": tc("fail", python="fail", checks={"pyright": "fail"}),
         "tc-py-mypy-ok": tc("pass", python="pass", checks={"mypy": "pass"}),
@@ -112,6 +115,7 @@ EXPECT: dict[str, dict[str, dict]] = {
         "tc-py-required": tc("fail", python="fail"),
         "tc-rust-ok": tc("pass", rust="pass", checks={"cargo-check": "pass"}),
         "tc-rust-bad": tc("fail", rust="fail", checks={"cargo-check": "fail"}),
+        "tc-rust-target-outside": tc("fail", rust="fail", checks={"cargo-target-dir": "fail"}),
         "tc-rust-covered": tc("pass", rust="covered"),
         "tc-go-ok": tc("pass", go="pass", checks={"go-build": "pass", "go-vet": "pass"}),
         "tc-go-bad": tc("fail", go="fail", checks={"go-build": "pass", "go-vet": "fail"}),
@@ -131,7 +135,10 @@ EXPECT: dict[str, dict[str, dict]] = {
                     "verdict": "fail",
                     "config": {
                         "yamllint": ("fail", ["fixtures/config/bad-other/dup.yml"]),
-                        "schemastore": ("fail", ["fixtures/config/bad-other/multi/two.yml"]),
+                        "schemastore": (
+                            "fail",
+                            ["fixtures/config/bad-other/Cargo.toml", "fixtures/config/bad-other/multi/two.yml"],
+                        ),
                         "taplo": ("fail", ["fixtures/config/bad-other/mise.toml"]),
                         "cargo-target-dir": ("fail", ["fixtures/config/bad-other/.github/workflows/target.yml"]),
                     },
@@ -302,7 +309,8 @@ def check_setup() -> list[str]:
         errs.append(f"caches on {sorted(on)}, expected {sorted(SETUP_FAMILIES[case] | {'mise'})}")
     for name in SETUP_FAMILIES[case] - {"rust"}:
         key = report["caches"].get(name, {}).get("key", "")
-        if not key.startswith(f"ciwf-v1-{name}-Linux-X64-"):
+        prefix = f"ciwf-v1-{name}-{os.environ.get('RUNNER_OS', 'Linux')}-{os.environ.get('RUNNER_ARCH', 'X64')}-"
+        if not key.startswith(prefix):
             errs.append(f"{name} key {key!r} does not follow ciwf-v1-<family>-<os>-<arch>-...")
     if not want_save and any(r.get("saved") for r in report.get("caches", {}).values()):
         errs.append(f"a {os.environ.get('EVENT')} run saved a cache: {report}")

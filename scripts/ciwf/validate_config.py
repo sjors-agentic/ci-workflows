@@ -17,8 +17,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
+import tomllib
 from collections.abc import Callable, Iterable
 
 from ciwf import gha, languages
@@ -134,13 +137,20 @@ Runner = Callable[[list[str], str], tuple[int, str]]
 def run_schemastore(paths: dict[str, str], entries: list[dict], workspace: str, run: Runner = capture) -> dict:
     """paths: workspace-relative path (for the tool and the annotation) -> root-relative path (for the globs)."""
     failed, errors, checked = [], 0, 0
+    tmp = tempfile.mkdtemp(prefix="ciwf-config-")
     for path, rel in paths.items():
         for e in entries:
             if not selects(e, rel, toml=False):
                 continue
             checked += 1
+            instance = path
+            if e["format"] == "toml-json":
+                instance = toml_as_json(os.path.join(workspace, path), tmp)
+                if instance is None:
+                    failed.append(path)
+                    continue
             resolve = [a for r in e["resolve"] for a in ("--resolve", r)]
-            rc, out = run(["jsonschema", "validate", "--json", *resolve, e["schema"], path], workspace)
+            rc, out = run(["jsonschema", "validate", "--json", *resolve, e["schema"], instance], workspace)
             if rc == 0:
                 continue
             if rc == 127:
@@ -148,9 +158,26 @@ def run_schemastore(paths: dict[str, str], entries: list[dict], workspace: str, 
                 gha.annotate("error", "validate-config: jsonschema (Sourcemeta) is not on PATH")
                 continue
             msg, line = first_error(out)
+            # A converted TOML file has no line numbers of its own; name the file only.
+            line = None if instance != path else line
             gha.annotate("error", f"schema {os.path.basename(e['schema'])}: {msg}", file=path, line=line)
             failed.append(path)
+    shutil.rmtree(tmp, ignore_errors=True)
     return summarize(checked, failed, errors)
+
+
+def toml_as_json(path: str, tmp: str) -> str | None:
+    """A TOML file as a JSON instance for Sourcemeta, or None (annotated) when it does not parse."""
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        gha.annotate("error", f"TOML parse error: {exc}", file=os.path.relpath(path))
+        return None
+    out = os.path.join(tmp, f"{len(os.listdir(tmp))}.json")
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(data, f, default=str)  # TOML dates become strings, as in JSON documents
+    return out
 
 
 def run_taplo(paths: dict[str, str], entries: list[dict], workspace: str, run: Runner = capture) -> dict:
@@ -185,6 +212,10 @@ def run_yamllint(paths: list[str], config: str, workspace: str, run: Runner = ca
         gha.annotate("error", f"validate-config: yamllint could not run (exit {rc})")
         return {"status": "error", "files": len(paths), "failed": []}
     failed = sorted({m.group(1) for m in re.finditer(r"^::error file=([^,]+),", out, re.MULTILINE)})
+    if rc == 1 and not failed:
+        # yamllint itself failed (a missing or broken config): no file was checked.
+        gha.annotate("error", f"validate-config: yamllint failed without a file finding (exit {rc}); see its output above")
+        return {"status": "error", "files": len(paths), "failed": []}
     return summarize(len(paths), failed, 0)
 
 

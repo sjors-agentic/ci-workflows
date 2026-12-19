@@ -501,6 +501,15 @@ jobs:
       toolchain: builtin
       parts: '["typecheck"]'
 
+  tc-ts-vacuous-p:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/typecheck/ts-vacuous-p
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
   tc-py-pyright-ok:
     uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
@@ -560,6 +569,16 @@ jobs:
     permissions: {contents: read}
     with:
       root: fixtures/typecheck/rust/bad
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  # .cargo/config.toml sends the target outside the workspace: cargo check must not run (§20.5).
+  tc-rust-target-outside:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/setup/target-outside
       enforce: false
       toolchain: builtin
       parts: '["typecheck"]'
@@ -657,6 +676,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A caller package named ciwf must not shadow the action's own scripts.
+      - run: mkdir -p ciwf && touch ciwf/__init__.py && echo 'raise SystemExit("the caller ciwf package ran")' > ciwf/validate_config.py
       # This repository's own config, with the default catalog and excludes; it must pass.
       - uses: ./actions/validate-config # zizmor: ignore[self-repository]
       - id: ok
@@ -688,7 +709,7 @@ jobs:
   # input check, which must fail. Each leg uses the tools it installed and asserts its outputs.
   setup-ci:
     name: setup-ci (${{ matrix.case }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -718,6 +739,14 @@ jobs:
           - case: everything
             dirs: '["fixtures/setup/python", "fixtures/setup/npm", "fixtures/setup/go", "fixtures/setup/rust-nested", "fixtures/setup/rust-nested/tools"]'
             tools: uv@0.13.16 python@3.12.16 node@24.24.0 go@1.27.5 rust@1.100.1
+          - case: python-macos
+            os: macos-latest
+            dirs: '["fixtures/setup/python"]'
+            tools: uv@0.13.16 python@3.12.16
+          - case: npm-windows
+            os: windows-latest
+            dirs: '["fixtures/setup/npm"]'
+            tools: node@24.24.0
           - case: target-config
             dirs: '["fixtures/setup/target-outside"]'
             tools: rust@1.100.1
@@ -742,8 +771,11 @@ jobs:
       - name: Arrange
         env:
           CASE: ${{ matrix.case }}
+        shell: bash
         run: |
           set -euo pipefail
+          # A caller package named ciwf must not shadow the action's own scripts.
+          mkdir -p ciwf && : > ciwf/__init__.py && echo 'raise SystemExit("the caller ciwf package ran")' > ciwf/setup_ci.py
           case "$CASE" in
             target-symlink) mkdir -p "$RUNNER_TEMP/elsewhere"; ln -s "$RUNNER_TEMP/elsewhere" fixtures/setup/target-symlink/target ;;
             target-env) echo "CARGO_TARGET_DIR=$RUNNER_TEMP/shared-target" >> "$GITHUB_ENV" ;;
@@ -757,12 +789,13 @@ jobs:
           cache-save: ${{ matrix.cache-save || 'auto' }}
       - name: Use the tools
         if: ${{ matrix.expect != 'fail' }}
+        shell: bash
         env:
           CASE: ${{ matrix.case }}
         run: |
           set -euo pipefail
           s=fixtures/setup
-          has() { [ "$CASE" = "$1" ] || [ "$CASE" = everything ]; }
+          has() { [ "${CASE%-*}" = "$1" ] || [ "$CASE" = "$1" ] || [ "$CASE" = everything ]; }
           if has rust; then (cd $s/rust-nested && cargo build --locked) && (cd $s/rust-nested/tools && cargo build --locked); fi
           if has python; then (cd $s/python && uv run --locked python -c "import idna, packaging; print('python ok')"); fi
           if has npm; then $s/npm/node_modules/.bin/tsc --version; fi
@@ -785,7 +818,10 @@ jobs:
           OUTCOME: ${{ steps.setup.outcome }}
           OUT: ${{ toJSON(steps.setup.outputs) }}
           EVENT: ${{ github.event_name }}
-        run: python3 scripts/selftest_assert.py setup-ci
+        shell: bash
+        run: |
+          py=python3; command -v python3 >/dev/null && python3 -c '' 2>/dev/null || py=python
+          "$py" scripts/selftest_assert.py setup-ci
 
   gate-pass:
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
@@ -1085,7 +1121,7 @@ jobs:
         run: python3 scripts/selftest_assert.py smoke
 
   assert-typecheck:
-    needs: [tc-ts-ok, tc-ts-bad, tc-ts-solution, tc-ts-vacuous, tc-py-pyright-ok, tc-py-pyright-bad, tc-py-mypy-ok, tc-py-mypy-bad, tc-py-unconfigured, tc-rust-ok, tc-rust-bad, tc-go-ok, tc-go-bad, tc-shell, tc-py-required, tc-rust-covered]
+    needs: [tc-ts-ok, tc-ts-bad, tc-ts-solution, tc-ts-vacuous, tc-ts-vacuous-p, tc-py-pyright-ok, tc-py-pyright-bad, tc-py-mypy-ok, tc-py-mypy-bad, tc-py-unconfigured, tc-rust-ok, tc-rust-bad, tc-rust-target-outside, tc-go-ok, tc-go-bad, tc-shell, tc-py-required, tc-rust-covered]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

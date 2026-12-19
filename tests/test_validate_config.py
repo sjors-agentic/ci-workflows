@@ -1,6 +1,7 @@
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 from ciwf import validate_config
@@ -117,3 +118,19 @@ def test_default_excludes_match_at_the_root_too():
     for path in ("fixtures/a.yml", "x/fixtures/b.yml", "archive/c.yml", "web/node_modules/p/action.yml"):
         assert validate_config.matches(path, excludes), path
     assert not validate_config.matches("src/fixtures.yml", excludes)
+
+
+def test_yamllint_failing_without_a_file_finding_is_an_error():
+    r = validate_config.run_yamllint(["a.yml"], "missing.yml", "/ws", lambda cmd, cwd: (1, "FileNotFoundError: missing.yml"))
+    assert r["status"] == "error"
+    assert validate_config.verdict({"yamllint": r}) == "error"
+
+
+def test_toml_as_json_parses_or_fails(tmp_path, capsys):
+    good, bad = tmp_path / "a.toml", tmp_path / "b.toml"
+    good.write_text('[package]\nname = "x"\n')
+    bad.write_text("[package\n")
+    out = validate_config.toml_as_json(str(good), str(tmp_path))
+    assert out is not None and json.loads(Path(out).read_text()) == {"package": {"name": "x"}}
+    assert validate_config.toml_as_json(str(bad), str(tmp_path)) is None
+    assert "TOML parse error" in capsys.readouterr().out

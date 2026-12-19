@@ -46,7 +46,10 @@ def test_the_package_typecheck_script_wins_with_its_package_manager(tmp_path):
     assert checks[-1]["cmd"] == ["pnpm", "run", "typecheck"]
 
 
-@pytest.mark.parametrize(("script", "refused"), [("tsc --noEmit", True), ("tsc -b", False), ("tsc --noEmit -p app", False)])
+@pytest.mark.parametrize(
+    ("script", "refused"),
+    [("tsc --noEmit", True), ("tsc --noEmit -p tsconfig.json", True), ("tsc -b", False), ("tsc --noEmit -p app", False)],
+)
 def test_tsc_noemit_on_a_solution_config_is_refused(tmp_path, script, refused):
     files = write(
         tmp_path,
@@ -163,3 +166,30 @@ def test_shell_with_no_scripts_records_nothing_but_python_without_a_checker_is_n
 )
 def test_merge(entries, required, want):
     assert typecheck.merge(entries, required)["status"] == want
+
+
+def test_framework_checkers_run_beside_a_script_that_does_not_call_them(tmp_path):
+    files = write(
+        tmp_path,
+        {
+            "package-lock.json": "{}",
+            "tsconfig.json": "{}",
+            "package.json": json.dumps({"scripts": {"typecheck": "tsc --noEmit"}}),
+            "src/App.vue": "",
+            "astro.config.mjs": "",
+        },
+    )
+    names = [c["name"] for c in typecheck.plan_ts(str(tmp_path), files)[0]]
+    assert names == ["js-install", "typecheck-script", "vue-tsc", "astro-check"]
+    (tmp_path / "package.json").write_text(json.dumps({"scripts": {"typecheck": "vue-tsc --noEmit && astro check"}}))
+    names = [c["name"] for c in typecheck.plan_ts(str(tmp_path), files)[0]]
+    assert names == ["js-install", "typecheck-script"]
+
+
+def test_rust_refuses_to_compile_when_the_target_guard_fails():
+    def guard(roots):
+        raise typecheck.CiwfError("target outside")
+
+    meta = lambda _m: {"workspace_root": "/ws"}
+    checks, _ = typecheck.plan_rust("/ws", ["Cargo.toml"], covered=False, metadata=meta, guard=guard)
+    assert [(c["name"], c.get("refuse")) for c in checks] == [("cargo-target-dir", "target outside")]

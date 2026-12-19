@@ -113,7 +113,7 @@ runs:
         # pwd -W gives a Windows path in Git Bash, which Windows Python needs in PYTHONPATH.
         lib=$(cd "$CIWF_ACTION/../../scripts" && { pwd -W 2>/dev/null || pwd; })
         { echo "CIWF_SETUP_PYTHON=$py"; echo "CIWF_SETUP_LIB=$lib"; } >> "$GITHUB_ENV"
-        PYTHONPATH="$lib" "$py" -m ciwf.setup_ci plan
+        PYTHONPATH="$lib" "$py" -P -m ciwf.setup_ci plan
 
     - name: setup-ci / mise
       id: mise
@@ -125,7 +125,8 @@ runs:
         mise_toml: ${{ steps.plan.outputs.mise-toml }}
         cache: ${{ steps.plan.outputs.hosted }}
         cache_save: ${{ steps.plan.outputs.may-save }}
-        cache_key_prefix: ciwf-v1-mise
+        # cache-key namespaces the mise entry too, so a new value forces a cold mise install.
+        cache_key_prefix: ${{ inputs.cache-key != '' && format('ciwf-v1-mise-{0}', inputs.cache-key) || 'ciwf-v1-mise' }}
 
     - name: setup-ci / hide the generated mise.toml
       if: ${{ steps.plan.outputs.mise-generated == 'true' }}
@@ -140,7 +141,7 @@ runs:
       shell: bash
       env:
         CIWF_FAMILIES: ${{ steps.plan.outputs.families }}
-      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -m ciwf.setup_ci probe
+      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -P -m ciwf.setup_ci probe
 
     - name: setup-ci / pnpm
       if: ${{ steps.probe.outputs.pnpm-missing == 'true' }}
@@ -166,7 +167,7 @@ runs:
         CIWF_CACHE_KEY: ${{ inputs.cache-key }}
         CIWF_OS: ${{ runner.os }}
         CIWF_ARCH: ${{ runner.arch }}
-      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -m ciwf.setup_ci keys
+      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -P -m ciwf.setup_ci keys
 
     - name: setup-ci / restore uv
       id: restore-uv
@@ -235,7 +236,7 @@ runs:
         CIWF_FAMILIES: ${{ steps.plan.outputs.families }}
         CIWF_INSTALL: ${{ inputs.install }}
         CIWF_INSTALL_ARGS: ${{ inputs.install-args }}
-      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -m ciwf.setup_ci install
+      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -P -m ciwf.setup_ci install
 
     - name: setup-ci / system packages
       if: ${{ inputs.system-packages != '' }}
@@ -244,7 +245,7 @@ runs:
         CIWF_SYSTEM_PACKAGES: ${{ inputs.system-packages }}
         CIWF_POOL: ${{ steps.plan.outputs.pool }}
         CIWF_RUNNER_OS: ${{ runner.os }}
-      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -m ciwf.setup_ci system-packages
+      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -P -m ciwf.setup_ci system-packages
 
     - name: setup-ci / Playwright plan
       id: playwright
@@ -258,7 +259,7 @@ runs:
         CIWF_CACHE_KEY: ${{ inputs.cache-key }}
         CIWF_OS: ${{ runner.os }}
         CIWF_ARCH: ${{ runner.arch }}
-      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -m ciwf.setup_ci playwright
+      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -P -m ciwf.setup_ci playwright
     - name: setup-ci / restore Playwright browsers
       id: restore-playwright
       if: ${{ steps.playwright.outputs.key != '' }}
@@ -272,14 +273,15 @@ runs:
       env:
         CIWF_PLAYWRIGHT_CMD: ${{ steps.playwright.outputs.cmd }}
         CIWF_PLAYWRIGHT_DIR: ${{ steps.playwright.outputs.dir }}
-      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -m ciwf.setup_ci playwright-install
+      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -P -m ciwf.setup_ci playwright-install
 
     # T4: separate save steps, each gated on may-save and a missed exact key. The combined
     # actions/cache is never used: its post step saves on any successful job.
     - name: setup-ci / start saving
       id: mark-save
       shell: bash
-      run: echo "t=$(date +%s.%N)" >> "$GITHUB_OUTPUT"
+      # The timestamp comes from Python: BSD date (macOS) has no %N.
+      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -P -m ciwf.setup_ci mark
     - name: setup-ci / prune the uv cache
       if: ${{ steps.plan.outputs.may-save == 'true' && steps.keys.outputs.uv-key != '' && steps.restore-uv.outputs.cache-hit != 'true' }}
       shell: bash
@@ -336,7 +338,7 @@ runs:
         CIWF_MISE_VERSIONS: ${{ steps.mise.outputs.versions }}
         CIWF_TIMES: '{"keys": "${{ steps.keys.outputs.t }}", "install": "${{ steps.install.outputs.t }}", "save": "${{ steps.mark-save.outputs.t }}"}'
         CIWF_CACHES: >-
-          {"mise": {"key": "${{ steps.plan.outputs.hosted == 'true' && 'mise-action' || '' }}", "hit": "${{ steps.mise.outputs.cache-hit }}"},
+          {"mise": {"key": "${{ steps.plan.outputs.hosted == 'true' && (inputs.cache-key != '' && format('ciwf-v1-mise-{0}', inputs.cache-key) || 'ciwf-v1-mise') || '' }}", "hit": "${{ steps.mise.outputs.cache-hit }}"},
           "uv": {"key": "${{ steps.keys.outputs.uv-key }}", "hit": "${{ steps.restore-uv.outputs.cache-hit }}", "matched": "${{ steps.restore-uv.outputs.cache-matched-key }}", "path": ${{ toJSON(steps.keys.outputs.uv-path) }}, "saved": "${{ steps.save-uv.outcome }}"},
           "pnpm": {"key": "${{ steps.keys.outputs.pnpm-key }}", "hit": "${{ steps.restore-pnpm.outputs.cache-hit }}", "matched": "${{ steps.restore-pnpm.outputs.cache-matched-key }}", "path": ${{ toJSON(steps.keys.outputs.pnpm-path) }}, "saved": "${{ steps.save-pnpm.outcome }}"},
           "npm": {"key": "${{ steps.keys.outputs.npm-key }}", "hit": "${{ steps.restore-npm.outputs.cache-hit }}", "matched": "${{ steps.restore-npm.outputs.cache-matched-key }}", "path": ${{ toJSON(steps.keys.outputs.npm-path) }}, "saved": "${{ steps.save-npm.outcome }}"},
@@ -345,4 +347,4 @@ runs:
           "go-build": {"key": "${{ steps.keys.outputs.go-build-key }}", "hit": "${{ steps.restore-go-build.outputs.cache-hit }}", "matched": "", "path": ${{ toJSON(steps.keys.outputs.go-build-path) }}},
           "rust": {"key": "${{ steps.plan.outputs.rust-cache == 'true' && 'rust-cache' || '' }}", "hit": "${{ steps.rust-cache.outputs.cache-hit }}"},
           "playwright": {"key": "${{ steps.playwright.outputs.key }}", "hit": "${{ steps.restore-playwright.outputs.cache-hit }}", "matched": "", "path": ${{ toJSON(steps.playwright.outputs.path) }}, "saved": "${{ steps.save-playwright.outcome }}"}}
-      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -m ciwf.setup_ci report
+      run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -P -m ciwf.setup_ci report

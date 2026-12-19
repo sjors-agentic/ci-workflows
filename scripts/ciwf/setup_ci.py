@@ -243,6 +243,8 @@ def check_target_dirs(ws: str, roots: list[str], environ: dict[str, str], metada
 
 
 def cargo_metadata(directory: str) -> dict:
+    if shutil.which("cargo") is None:
+        raise CiwfError(f"{directory}/Cargo.toml needs cargo on PATH; add rust to mise.toml or the tools input")
     try:
         out = subprocess.run(
             ["cargo", "metadata", "--offline", "--no-deps", "--format-version", "1"],
@@ -251,8 +253,6 @@ def cargo_metadata(directory: str) -> dict:
             capture_output=True,
             text=True,
         ).stdout
-    except FileNotFoundError as exc:
-        raise CiwfError(f"{directory}/Cargo.toml needs cargo on PATH; add rust to mise.toml or the tools input") from exc
     except subprocess.CalledProcessError as exc:
         raise CiwfError(f"cargo metadata failed in {directory}: {exc.stderr.strip()[-400:]}") from exc
     return json.loads(out)
@@ -319,9 +319,15 @@ def lock_hash(ws: str, dirs: list[str], locks: tuple[str, ...]) -> str:
     return h.hexdigest()[:16]
 
 
+def resolve(cmd: list[str] | tuple[str, ...]) -> list[str]:
+    """The command with its program found on PATH. Windows needs the full name of a .cmd shim
+    (npm.cmd, pnpm.cmd), because CreateProcess does not apply PATHEXT."""
+    return [shutil.which(cmd[0]) or cmd[0], *cmd[1:]]
+
+
 def output_of(cmd: tuple[str, ...], cwd: str) -> str:
     try:
-        return subprocess.run(list(cmd), cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+        return subprocess.run(resolve(cmd), cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return ""
 
@@ -405,7 +411,7 @@ def install() -> int:
         return 0
     fams = json.loads(gha.env("CIWF_FAMILIES", "{}") or "{}")
     for cmd, d in install_commands(fams, gha.env("CIWF_INSTALL_ARGS")):
-        rc = gha.run(cmd, cwd=os.path.join(ws, d))
+        rc = gha.run(resolve(cmd), cwd=os.path.join(ws, d))
         if rc:
             raise CiwfError(f"{' '.join(cmd)} failed in {d} (exit {rc})")
     gha.write_outputs({"t": t0})
@@ -485,7 +491,7 @@ def playwright() -> int:
 def playwright_install() -> int:
     ws = os.environ.get("GITHUB_WORKSPACE") or os.getcwd()
     cmd = json.loads(gha.env("CIWF_PLAYWRIGHT_CMD"))
-    rc = gha.run(cmd, cwd=os.path.join(ws, gha.env("CIWF_PLAYWRIGHT_DIR", ".")))
+    rc = gha.run(resolve(cmd), cwd=os.path.join(ws, gha.env("CIWF_PLAYWRIGHT_DIR", ".")))
     if rc:
         raise CiwfError(f"{' '.join(cmd)} failed (exit {rc})")
     return 0
@@ -579,7 +585,13 @@ def report() -> int:
     return 0
 
 
+def mark() -> int:
+    gha.write_outputs({"t": f"{time.time():.3f}"})
+    return 0
+
+
 COMMANDS = {
+    "mark": mark,
     "plan": plan,
     "probe": probe,
     "keys": keys,
