@@ -237,6 +237,49 @@ jobs:
       dependency-review: off
       sarif: false
 
+  # zizmor offline (the default) must not fail on an empty GH_TOKEN; online mode keeps the token.
+  supply-actions-vulnerable:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/actions/vulnerable
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-actions-clean:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/actions/clean
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-actions-online-vulnerable:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/actions/vulnerable
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+      zizmor-online: true
+
+  supply-actions-online-clean:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/actions/clean
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+      zizmor-online: true
+
   supply-exclude:
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
@@ -565,7 +608,7 @@ jobs:
       dry-run: true
 
   assert-supply:
-    needs: [supply-rust-vulnerable, supply-rust-clean, supply-python-vulnerable, supply-python-clean, supply-ts-vulnerable, supply-ts-clean, supply-go-vulnerable, supply-go-clean, supply-ruby-vulnerable, supply-waiver-expired, supply-waiver-scoped, supply-mixed-rust, supply-forced-empty, supply-exclude]
+    needs: [supply-rust-vulnerable, supply-rust-clean, supply-python-vulnerable, supply-python-clean, supply-ts-vulnerable, supply-ts-clean, supply-go-vulnerable, supply-go-clean, supply-ruby-vulnerable, supply-waiver-expired, supply-waiver-scoped, supply-mixed-rust, supply-forced-empty, supply-exclude, supply-actions-vulnerable, supply-actions-clean, supply-actions-online-vulnerable, supply-actions-online-clean]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
