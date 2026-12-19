@@ -66,6 +66,7 @@ class Case:
     head_repo: str = ""
     answer: tuple[int, bytes] | None = None  # the merge queue server's reply; None: no server
     reason: str = ""  # a substring of mode-reason
+    summary: str = ""  # a substring the step summary must hold
     ref: str = ""  # github.ref; empty: refs/heads/main, or the queue ref for merge_group
     queries: int | None = None  # queries the server must have seen; a failed one is tried twice
     env: dict[str, str] = field(default_factory=dict)
@@ -108,15 +109,32 @@ CASES = [
         reason="other than the default branch",
     ),
     Case("force-queue-branch-push", "push", {"mode": "fallback"}, force="true", ref=HEAD_REF, reason="merge queue branch"),
-    Case("off-pr", "pull_request", {"mode": "fallback"}, off="true", head_repo=OWNER_REPO, reason="pool off (POOL_OFF)"),
-    Case("off-push", "push", {"mode": "fallback"}, off="true", reason="pool off (POOL_OFF)"),
+    Case(
+        "off-pr",
+        "pull_request",
+        {"mode": "fallback"},
+        off="true",
+        head_repo=OWNER_REPO,
+        reason="pool off (POOL_OFF)",
+        summary="pool off (POOL_OFF)",
+    ),
+    Case("off-push", "push", {"mode": "fallback"}, off="true", reason="pool off (POOL_OFF)", summary="pool off (POOL_OFF)"),
     Case("off-mixed-case", "push", {"mode": "fallback"}, off="True", reason="pool off (POOL_OFF)"),
     Case("off-padded", "push", {"mode": "select"}, off=" true"),
     Case("off-false", "push", {"mode": "select"}, off="false"),
     Case("off-beats-force", "push", {"mode": "fallback"}, force="true", off="true", reason="pool off (POOL_OFF)"),
     Case("off-dispatch-main", "workflow_dispatch", {"mode": "fallback"}, off="true", reason="pool off (POOL_OFF)"),
-    # No server and no query: POOL_OFF never reads the merge queue.
-    Case("off-group", "merge_group", {"mode": "fallback"}, off="true", reason="pool off (POOL_OFF)", queries=0),
+    # A server answers, and it must see no query: POOL_OFF never reads the merge queue.
+    Case(
+        "off-group",
+        "merge_group",
+        {"mode": "fallback"},
+        off="true",
+        answer=SAME_REPO,
+        reason="pool off (POOL_OFF)",
+        summary="pool off (POOL_OFF)",
+        queries=0,
+    ),
     Case(
         "off-group-beats-force",
         "merge_group",
@@ -198,10 +216,12 @@ def closed_port() -> str:
 def run(case: Case, tmp: Path) -> list[str]:
     server = Server(case.answer) if case.answer else None
     out = tmp / f"{case.name}.out"
+    summary_file = tmp / f"{case.name}.summary"
     env = {
         "PATH": os.environ.get("PATH", ""),
         "PYTHONPATH": str(REPO / "scripts"),
         "GITHUB_OUTPUT": str(out),
+        "GITHUB_STEP_SUMMARY": str(summary_file),
         "GITHUB_API_URL": server.url if server else closed_port(),
         "GH_TOKEN": "selftest-token",
         "CIWF_CLASS": "heavy",
@@ -235,6 +255,10 @@ def run(case: Case, tmp: Path) -> list[str]:
         errs.append(f"fallback-json {got.get('fallback-json')!r}")
     if case.reason and case.reason not in got.get("mode-reason", ""):
         errs.append(f"mode-reason {got.get('mode-reason')!r} lacks {case.reason!r}")
+    if case.summary:
+        text = summary_file.read_text(encoding="utf-8") if summary_file.exists() else ""
+        if case.summary not in text:
+            errs.append(f"step summary {text!r} lacks {case.summary!r}")
     seen = server.queries if server else 0
     want = case.queries if case.queries is not None else (1 if server else 0)
     if seen != want:

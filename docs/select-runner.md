@@ -160,8 +160,9 @@ it too, and so does every job that needs it. A caller can then skip the selector
 name the pool labels in each consumer:
 
 1. The calling job gets this condition:
-   `if: vars.POOL_FORCE != 'true' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'`.
-   A merge group still runs the selector, because only the selector checks the queue's trust. A
+   `if: vars.POOL_FORCE != 'true' || vars.POOL_OFF == 'true' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'`.
+   With `POOL_OFF` on, the selector runs and returns the fallback, so the switch still works. A
+   merge group still runs the selector, because only the selector checks the queue's trust. A
    dispatch still runs it too: only the selector compares the ref with the default branch
    exactly, and Actions expressions compare strings without case.
 2. Each consumer names the pool labels of its class when the switch is on, outside a merge group
@@ -170,7 +171,7 @@ name the pool labels in each consumer:
 
    ```yaml
    runs-on: >-
-     ${{ vars.POOL_FORCE == 'true' && github.event_name != 'merge_group'
+     ${{ vars.POOL_FORCE == 'true' && vars.POOL_OFF != 'true' && github.event_name != 'merge_group'
      && github.event_name != 'workflow_dispatch'
      && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
      && github.actor != 'dependabot[bot]'
@@ -194,7 +195,7 @@ change. Set the variable on a repository, or on an organization to cover all its
 
 ```sh
 gh variable set POOL_OFF --body true -R <owner>/<repo>
-gh variable set POOL_OFF --body true --org <org>
+gh variable set POOL_OFF --body true --org <org> --visibility all
 ```
 
 With the switch on, the selector returns the fallback on every event, the merge queue included.
