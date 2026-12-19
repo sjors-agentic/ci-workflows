@@ -1,0 +1,241 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/contracts: the contract gates per kind (typespec, jsonschema, openapi, proto, jsonrpc,
+# cel) for the kinds plan found or the caller named (design §15, docs/contracts.md, README.md
+# beside this file).
+#
+# The steps run ciwf.contracts from this action's own tree ($GITHUB_ACTION_PATH/../../scripts), so
+# the action works as a direct composite call and from contracts.yml's .ci-workflows checkout.
+# Pinned tools come through mise and resolve from $RUNNER_TEMP, so the repository's own mise
+# config does not change their versions: Sourcemeta jsonschema, buf, cosign and slsa-verifier
+# from aqua; oasdiff from mise's github backend (it has no aqua entry); Node from core, which runs
+# the pinned @redocly/cli and json-schema-diff through npx. TypeSpec runs from the repository's
+# own node_modules (install them first, for example with setup-ci) and must match typespec-version.
+name: contracts
+description: Contract gates for TypeSpec, JSON Schema, OpenAPI, protobuf, JSON-RPC and CEL.
+
+inputs:
+  kinds:
+    description: "auto: the kinds present at the base or the head, plus required. Or a JSON list of typespec, jsonschema, openapi, proto, jsonrpc, cel."
+    default: auto
+  required:
+    description: "JSON list of the kinds required this run (plan's contracts-required). One that did not run fails required-not-run: <kind>."
+    default: "[]"
+  base-sha:
+    description: "auto: the PR base, the merge-group base or the commit before a push; the last stable vX.Y.Z tag on a release-please PR, schedule or dispatch. Or a SHA (plan's base-sha)."
+    default: auto
+  head-sha:
+    description: The commit the checkout must be at (plan's head-sha). Empty uses HEAD.
+    default: ""
+  plan-digest:
+    description: plan's contracts-plan-digest. A different recomputed digest fails plan-mismatch. Empty skips the check with a notice.
+    default: ""
+  working-directory:
+    description: The repository checkout, absolute or relative to the workspace.
+    default: .
+  lanes-file:
+    description: The lane file whose contracts section is the manifest, read at both commits.
+    default: .github/ci-lanes.yml
+  exclude:
+    description: JSON list of globs no kind reads. Empty uses the manifest's contracts.exclude, else specs/**, .specify/**, research/**, archive/**, **/fixtures/**, **/node_modules/**.
+    default: ""
+  allow-file:
+    description: "The allow-file for intentional breaks: allow: [{schema | operation, rule, reason, version, expires}]. An entry without a reason fails."
+    default: contracts/breaking-allow.yml
+  typespec-projects:
+    description: JSON list of TypeSpec project directories. Empty uses the manifest, else every directory with a tspconfig.yaml.
+    default: ""
+  generated-dirs:
+    description: JSON list of the TypeSpec generated directories that gate 3 checks with git status --porcelain.
+    default: ""
+  generate-command:
+    description: 'JSON map of kind to the command that regenerates its outputs before gate 3, for example {"jsonschema": "just check-contracts-ts"}.'
+    default: ""
+  conformance-command:
+    description: Gate 10 for TypeSpec, the repository's labeled corpus harness. Required unless the allow-file records conformance-exempt.
+    default: ""
+  docs-output:
+    description: Gate 9, the generated reference docs of a published JSON Schema. Required in a TypeSpec repository that publishes JSON Schema. generate-command writes it, and gate 3 checks it.
+    default: ""
+  typespec-version:
+    description: The @typespec/compiler version that tsp --version must print (toolchain-api pin).
+    default: 1.18.0
+  jsonschema-paths:
+    description: JSON list of globs of owned, published JSON Schemas. Empty uses the manifest, else **/*.schema.json.
+    default: ""
+  jsonschema-meta-only:
+    description: JSON list of globs checked by gate 7 only (metaschema and lint).
+    default: ""
+  jsonschema-lint-exclude:
+    description: JSON list of Sourcemeta lint rules to skip. Empty uses the manifest's lint-exclude, else empty_object_as_true (the TypeSpec seal form).
+    default: ""
+  openapi-paths:
+    description: JSON list of OpenAPI globs. Empty uses the manifest, else **/openapi*.{json,yaml,yml} and **/*.openapi.{json,yaml,yml}.
+    default: ""
+  redocly-config:
+    description: The committed redocly.yaml that gate 4 uses.
+    default: ""
+  oasdiff-severity:
+    description: The oasdiff severity file. Empty uses oasdiff-severity.txt, else ciwf's presets/contracts/oasdiff-severity.txt.
+    default: ""
+  openapi-docs:
+    description: "Gate 5 output, required for every HTTP contract: redocly build-docs writes it. {stem} stands for the document's file name without its extension."
+    default: ""
+  buf-modules:
+    description: JSON list of buf module directories. Empty uses the manifest, else every directory with a buf.yaml.
+    default: ""
+  buf-generated-dirs:
+    description: JSON list of the directories buf generate writes, checked by git status --porcelain.
+    default: ""
+  openrpc-paths:
+    description: JSON list of OpenRPC document globs.
+    default: ""
+  mcp-snapshots:
+    description: JSON list of committed MCP tools/list snapshot globs.
+    default: ""
+  jsonrpc-test-command:
+    description: The repository's scripted-peer test over its committed frame corpus.
+    default: ""
+  cel-recipes:
+    description: 'JSON map from step (drift, check, bundle, suite, conformance, cli-tests) to a just recipe; an empty value skips the step. Defaults: the business-rules-ci names (rules-drift, ...).'
+    default: ""
+  cel-engines:
+    description: JSON list of CEL engines. Empty uses the manifest's engines; none at all fails no-engines.
+    default: ""
+  cel-engine:
+    description: Run only the supported-profile suite on this engine (a cel-engines matrix cell).
+    default: ""
+  cel-expr-version:
+    description: The cel-expr release that the cli-tests step runs. The action verifies its checksum, cosign bundle and SLSA provenance first.
+    default: 0.4.0
+  cel-bundle:
+    description: The bundle directory the bundle step writes. Empty uses the manifest's bundle. contracts.yml hands it to each cel-engines cell.
+    default: ""
+  mutations:
+    description: Apply ciwf's schema and HTTP mutations to the head documents; each one must fail the gates.
+    default: "true"
+  enforce:
+    description: false reports the verdict but never fails the step.
+    default: "true"
+
+outputs:
+  verdict:
+    description: pass or fail.
+    value: ${{ steps.run.outputs.verdict }}
+  results:
+    description: 'JSON: kind -> {"status": pass|fail|error|not run, "gates", "base_paths", "head_paths", "findings", "allowed", "notes"}.'
+    value: ${{ steps.run.outputs.results }}
+  required:
+    description: The required input, as JSON.
+    value: ${{ steps.run.outputs.required }}
+  ran:
+    description: JSON list of the kinds that ran.
+    value: ${{ steps.run.outputs.ran }}
+  problems:
+    description: JSON list of run-level failures (plan-mismatch, required-not-run, allow-file errors).
+    value: ${{ steps.run.outputs.problems }}
+  cel-engines:
+    description: JSON list of the CEL engines, for a cel-engines matrix.
+    value: ${{ steps.run.outputs.cel-engines }}
+  cel-bundle:
+    description: The CEL bundle directory the check verified; empty when CEL did not run or names none.
+    value: ${{ steps.run.outputs.cel-bundle }}
+  base-sha:
+    description: The base commit the gates compared with; empty when the event has none.
+    value: ${{ steps.run.outputs.base-sha }}
+  plan-digest:
+    description: The recomputed contracts plan digest.
+    value: ${{ steps.run.outputs.plan-digest }}
+
+runs:
+  using: composite
+  steps:
+    - name: contracts / find mise
+      id: mise
+      shell: bash
+      run: |
+        if command -v mise >/dev/null; then echo "found=true" >> "$GITHUB_OUTPUT"; else echo "found=false" >> "$GITHUB_OUTPUT"; fi
+    - name: contracts / install mise
+      if: ${{ steps.mise.outputs.found != 'true' }}
+      uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      with:
+        # renovate: datasource=github-releases depName=jdx/mise extractVersion=^v(?<version>.+)$
+        version: 2026.12.12
+        install: false
+        cache: false
+    - name: contracts / check
+      id: run
+      shell: bash
+      env:
+        CIWF_ACTION: ${{ github.action_path }}
+        CIWF_WORKDIR: ${{ inputs.working-directory }}
+        CIWF_KINDS: ${{ inputs.kinds }}
+        CIWF_REQUIRED: ${{ inputs.required }}
+        CIWF_BASE_SHA: ${{ inputs.base-sha }}
+        CIWF_HEAD_SHA: ${{ inputs.head-sha }}
+        CIWF_PLAN_DIGEST: ${{ inputs.plan-digest }}
+        CIWF_LANES_FILE: ${{ inputs.lanes-file }}
+        CIWF_EXCLUDE: ${{ inputs.exclude }}
+        CIWF_ALLOW_FILE: ${{ inputs.allow-file }}
+        CIWF_TYPESPEC_PROJECTS: ${{ inputs.typespec-projects }}
+        CIWF_GENERATED_DIRS: ${{ inputs.generated-dirs }}
+        CIWF_GENERATE_COMMAND: ${{ inputs.generate-command }}
+        CIWF_CONFORMANCE_COMMAND: ${{ inputs.conformance-command }}
+        CIWF_DOCS_OUTPUT: ${{ inputs.docs-output }}
+        CIWF_TSP_VERSION: ${{ inputs.typespec-version }}
+        CIWF_JSONSCHEMA_PATHS: ${{ inputs.jsonschema-paths }}
+        CIWF_JSONSCHEMA_META_ONLY: ${{ inputs.jsonschema-meta-only }}
+        CIWF_JSONSCHEMA_LINT_EXCLUDE: ${{ inputs.jsonschema-lint-exclude }}
+        CIWF_OPENAPI_PATHS: ${{ inputs.openapi-paths }}
+        CIWF_REDOCLY_CONFIG: ${{ inputs.redocly-config }}
+        CIWF_OASDIFF_SEVERITY: ${{ inputs.oasdiff-severity }}
+        CIWF_OPENAPI_DOCS: ${{ inputs.openapi-docs }}
+        CIWF_BUF_MODULES: ${{ inputs.buf-modules }}
+        CIWF_BUF_GENERATED_DIRS: ${{ inputs.buf-generated-dirs }}
+        CIWF_OPENRPC_PATHS: ${{ inputs.openrpc-paths }}
+        CIWF_MCP_SNAPSHOTS: ${{ inputs.mcp-snapshots }}
+        CIWF_JSONRPC_TEST_COMMAND: ${{ inputs.jsonrpc-test-command }}
+        CIWF_CEL_RECIPES: ${{ inputs.cel-recipes }}
+        CIWF_CEL_ENGINES: ${{ inputs.cel-engines }}
+        CIWF_CEL_ENGINE: ${{ inputs.cel-engine }}
+        CIWF_CEL_EXPR_VERSION: ${{ inputs.cel-expr-version }}
+        CIWF_CEL_BUNDLE: ${{ inputs.cel-bundle }}
+        CIWF_MUTATIONS: ${{ inputs.mutations }}
+        CIWF_ENFORCE: ${{ inputs.enforce }}
+        # Contract tool pins: the toolchain-api Contract tooling table.
+        # renovate: datasource=github-releases depName=sourcemeta/jsonschema extractVersion=^v(?<version>.+)$
+        CIWF_JSONSCHEMA_VERSION: 17.3.3
+        # Bump only after the breaking-change mutations pass (toolchain-api).
+        # renovate: datasource=github-releases depName=oasdiff/oasdiff extractVersion=^v(?<version>.+)$
+        CIWF_OASDIFF_VERSION: 1.40.0
+        # renovate: datasource=github-releases depName=bufbuild/buf extractVersion=^v(?<version>.+)$
+        CIWF_BUF_VERSION: 1.75.0
+        # renovate: datasource=npm depName=@redocly/cli
+        CIWF_REDOCLY_VERSION: 2.83.0
+        # renovate: datasource=npm depName=json-schema-diff
+        CIWF_JSON_SCHEMA_DIFF_VERSION: 1.0.0
+        # renovate: datasource=node-version depName=node
+        CIWF_NODE_VERSION: 24.24.0
+        # renovate: datasource=github-releases depName=casey/just
+        CIWF_JUST_VERSION: 1.59.0
+        # renovate: datasource=github-releases depName=sigstore/cosign extractVersion=^v(?<version>.+)$
+        CIWF_COSIGN_VERSION: 3.1.6
+        # renovate: datasource=github-releases depName=slsa-framework/slsa-verifier extractVersion=^v(?<version>.+)$
+        CIWF_SLSA_VERIFIER_VERSION: 2.7.1
+        # renovate: datasource=pypi depName=uv
+        CIWF_UV_VERSION: 0.13.16
+        # renovate: datasource=pypi depName=pyyaml
+        CIWF_PYYAML_VERSION: 6.0.4
+        # The repository's mise.lock does not list these tools.
+        MISE_LOCKED: "0"
+        UV_NO_PROGRESS: "1"
+        npm_config_update_notifier: "false"
+      run: |
+        set -euo pipefail
+        top=$(cd "$CIWF_ACTION/../.." && { pwd -W 2>/dev/null || pwd; })
+        export PYTHONPATH="$top/scripts"
+        cd "$RUNNER_TEMP"
+        case "$CIWF_WORKDIR" in /*) ;; *) CIWF_WORKDIR="$GITHUB_WORKSPACE/$CIWF_WORKDIR" ;; esac
+        export CIWF_WORKDIR
+        exec mise exec "uv@$CIWF_UV_VERSION" -- uv run --no-project --python ">=3.11" --with "pyyaml==$CIWF_PYYAML_VERSION" python -P -m ciwf.contracts

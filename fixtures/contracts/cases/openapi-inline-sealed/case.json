@@ -1,0 +1,22 @@
+{
+  "description": "an optional property added to a sealed inline request schema fails gate 8; gate 7 validates the payload projection",
+  "inputs": {
+    "openapi-docs": "docs/{stem}.html",
+    "mutations": "false"
+  },
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "openapi": {
+        "status": "fail",
+        "gates": {
+          "metaschema": "pass",
+          "compat": "fail"
+        },
+        "rules": [
+          "sealed-property-added"
+        ]
+      }
+    }
+  }
+}

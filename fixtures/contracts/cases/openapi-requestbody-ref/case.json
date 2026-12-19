@@ -1,0 +1,21 @@
+{
+  "description": "an optional property added to a sealed schema behind a referenced requestBody fails gate 8",
+  "inputs": {
+    "openapi-docs": "docs/{stem}.html",
+    "mutations": "false"
+  },
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "openapi": {
+        "status": "fail",
+        "gates": {
+          "compat": "fail"
+        },
+        "rules": [
+          "sealed-property-added"
+        ]
+      }
+    }
+  }
+}

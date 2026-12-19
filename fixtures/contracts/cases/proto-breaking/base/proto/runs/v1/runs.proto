@@ -1,0 +1,11 @@
+syntax = "proto3";
+
+package runs.v1;
+
+// A run.
+message Run {
+  // The run id.
+  string id = 1;
+  // The repository.
+  string repo = 2;
+}

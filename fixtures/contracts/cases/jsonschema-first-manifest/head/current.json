@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/a.schema.json",
+  "title": "A record",
+  "description": "A record the fixture publishes",
+  "examples": [
+    {
+      "id": "r1"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "The id"
+    },
+    "kind": {
+      "enum": [
+        "a",
+        "b"
+      ],
+      "description": "The kind"
+    },
+    "label": {
+      "type": "string",
+      "description": "A label"
+    }
+  },
+  "required": [
+    "id"
+  ]
+}

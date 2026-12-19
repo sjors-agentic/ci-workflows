@@ -1,0 +1,20 @@
+{
+  "description": "a required MCP-only kind reads an unchanged snapshot, so it runs",
+  "inputs": {
+    "required": [
+      "jsonrpc"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "problems": [],
+    "kinds": {
+      "jsonrpc": {
+        "status": "pass",
+        "gates": {
+          "mcp-snapshot": "pass"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "description": "a cel-engines cell runs the supported-profile suite on its engine",
+  "inputs": {
+    "cel-engine": "python"
+  },
+  "expect": {
+    "verdict": "pass",
+    "kinds": {
+      "cel": {
+        "status": "pass",
+        "gates": {
+          "suite:python": "pass"
+        }
+      }
+    }
+  }
+}

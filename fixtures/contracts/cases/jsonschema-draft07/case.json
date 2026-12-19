@@ -1,0 +1,20 @@
+{
+  "description": "a draft-07 schema runs json-schema-diff beside schema-compat; a narrowed type fails both",
+  "inputs": {},
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "jsonschema": {
+        "status": "fail",
+        "gates": {
+          "compat": "fail",
+          "json-schema-diff": "fail"
+        },
+        "rules": [
+          "type-narrowed",
+          "json-schema-diff"
+        ]
+      }
+    }
+  }
+}

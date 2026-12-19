@@ -61,11 +61,12 @@ HOSTED_IMAGES = frozenset(
 BLACKSMITH_LABEL = re.compile(r"^blacksmith-[0-9]+vcpu-ubuntu-(2204|2404)(-arm)?$")
 DEFAULT_CAPS = {"light": 6, "heavy": 6}
 CONTRACT_EXCLUDE = ["specs/**", ".specify/**", "research/**", "archive/**", "**/fixtures/**", "**/node_modules/**"]
-# Detection without a contracts manifest (contracts: auto and no `contracts` section).
+# Detection without a contracts manifest (contracts: auto and no `contracts` section). The globs match
+# ciwf.contracts_plan.DEFAULTS (design §15.2, rev 3; tests/test_contracts_plan.py checks the parity).
 CONTRACT_DEFAULTS = {
     "typespec": {"paths": ["**/*.tsp", "**/tspconfig.yaml"]},
     "jsonschema": {"paths": ["**/*.schema.json"]},
-    "openapi": {"paths": ["**/openapi.{yaml,yml,json}", "**/openapi/*.{yaml,yml,json}"]},
+    "openapi": {"paths": ["**/openapi*.{json,yaml,yml}", "**/*.openapi.{json,yaml,yml}"]},
     "proto": {"paths": ["**/*.proto", "**/buf.yaml", "**/buf.gen.yaml"]},
 }
 CONTRACT_KINDS = ("typespec", "jsonschema", "openapi", "proto", "jsonrpc", "cel")

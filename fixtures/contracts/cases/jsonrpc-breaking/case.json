@@ -1,0 +1,26 @@
+{
+  "description": "a removed method, a removed tool, a tightened input schema and a reply that differs fail",
+  "inputs": {},
+  "setup": [
+    "chmod +x peer.sh"
+  ],
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "jsonrpc": {
+        "status": "fail",
+        "gates": {
+          "compat": "fail",
+          "mcp-snapshot": "fail",
+          "stdio": "fail"
+        },
+        "rules": [
+          "method-removed",
+          "tool-removed",
+          "bound-narrowed",
+          "jsonrpc-test"
+        ]
+      }
+    }
+  }
+}

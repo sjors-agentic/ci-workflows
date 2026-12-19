@@ -1,0 +1,16 @@
+{
+  "description": "an allow-file entry with a reason and a new version accepts a removed property",
+  "inputs": {},
+  "expect": {
+    "verdict": "pass",
+    "problems": [],
+    "kinds": {
+      "jsonschema": {
+        "status": "pass",
+        "allowed": [
+          "property-removed"
+        ]
+      }
+    }
+  }
+}

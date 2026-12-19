@@ -1,0 +1,20 @@
+{
+  "description": "a removed property, a new required field and a narrowed enum fail gate 8",
+  "inputs": {},
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "jsonschema": {
+        "status": "fail",
+        "gates": {
+          "compat": "fail"
+        },
+        "rules": [
+          "property-removed",
+          "required-added",
+          "enum-narrowed"
+        ]
+      }
+    }
+  }
+}

@@ -22,3 +22,6 @@ paths:
   .github/workflows/self-test-blocks-e.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/contracts.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'

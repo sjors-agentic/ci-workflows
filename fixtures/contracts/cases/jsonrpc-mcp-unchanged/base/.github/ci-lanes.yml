@@ -1,0 +1,7 @@
+contracts:
+  kinds:
+    jsonrpc:
+      paths:
+        - mcp/**
+      mcp:
+        - mcp/tools.json

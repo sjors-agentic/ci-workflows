@@ -1,0 +1,5 @@
+contracts:
+  kinds:
+    jsonrpc:
+      paths:
+        - peer.py

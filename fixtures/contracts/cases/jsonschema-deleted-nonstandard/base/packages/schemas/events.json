@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/events.json",
+  "title": "A record",
+  "description": "A record the fixture publishes",
+  "examples": [
+    {
+      "type": "x"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "type": "string",
+      "description": "The event type"
+    }
+  },
+  "required": [
+    "type"
+  ]
+}
