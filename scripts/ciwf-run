@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#
+# ciwf-run <module> <command>: run python -m ciwf.<module> <command> for a composite action.
+# It needs Python 3.11+ with PyYAML. It uses the runner's python3 when that imports yaml (GitHub's
+# Ubuntu images ship python3-yaml), else uv, else mise's uv, so a job that ran setup-ci always works.
+set -euo pipefail
+module=$1
+shift
+lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && { pwd -W 2>/dev/null || pwd; })
+export PYTHONPATH="$lib"
+pyyaml="pyyaml==6.0.3"
+for c in python3 python; do
+  if command -v "$c" >/dev/null && "$c" -c 'import sys, yaml; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+    exec "$c" -P -m "ciwf.$module" "$@"
+  fi
+done
+if command -v uv >/dev/null; then
+  exec uv run --no-project --quiet --python ">=3.11" --with "$pyyaml" python -P -m "ciwf.$module" "$@"
+fi
+if command -v mise >/dev/null; then
+  exec mise exec uv@0.13.16 -- uv run --no-project --quiet --python ">=3.11" --with "$pyyaml" python -P -m "ciwf.$module" "$@"
+fi
+echo "::error::ciwf.$module needs Python 3.11+ with PyYAML, uv, or mise on the runner; run actions/setup-ci first"
+exit 1

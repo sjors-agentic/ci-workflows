@@ -1,0 +1,4 @@
+# The release assets of the self-test fixture, one name per line (release-publish stage).
+ciwf-selftest-{version}.tar.gz
+ciwf-selftest-{version}.tar.gz.spdx.json
+SHA256SUMS

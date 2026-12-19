@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/release-certify: the release and merge-gate state machine T8 (design §6.11) with the
+# certification evidence T3 (§6.9) as its guard. rc-gate.yml runs it in two jobs, `pr` (W1) and
+# `reconcile` (W2); README.md beside this file has the table of verdicts.
+#
+# It reads through `read-token` (the job's GITHUB_TOKEN with contents, actions, checks and
+# pull-requests read) and writes check runs and `release/rc-gate` statuses through `app-token`
+# (the release App, checks: write and statuses: write). It never checks out or runs PR code: the
+# families file and the release-please config are read through the API at `config-ref`.
+name: release-certify
+description: Issue and revoke RC certificates and post release/rc-gate on release-PR and merge-queue heads (T8).
+
+inputs:
+  mode:
+    description: "pr: W1, a non-release PR head (pull_request_target). reconcile: W2, every release-PR and queue head."
+    required: true
+  app-token:
+    description: The release App installation token (actions/create-github-app-token output).
+    required: true
+  app-slug:
+    description: The release App's slug; only its check runs count as certificates. Empty takes bot-login without [bot].
+    default: ""
+  bot-login:
+    description: The release App's bot login (vars.RELEASE_APP_BOT_LOGIN); the release-PR author and the release author.
+    required: true
+  read-token:
+    description: Token for reads.
+    default: ${{ github.token }}
+  families-file:
+    description: The tag-family table.
+    default: .github/release-families.yml
+  config-ref:
+    description: Ref to read the families file and release-please config at. Empty is the default branch.
+    default: ""
+  base-branch:
+    description: Branch whose release PRs and merge queue are judged. Empty takes base-branch from the families file.
+    default: ""
+  run-id:
+    description: "reconcile on workflow_dispatch: a release run to certify (owner recovery, T8 B6)."
+    default: ""
+
+outputs:
+  verdict:
+    description: "pr mode: the posted state (success, failure or pending)."
+    value: ${{ steps.certify.outputs.verdict }}
+
+runs:
+  using: composite
+  steps:
+    - name: release-certify / ${{ inputs.mode }}
+      id: certify
+      shell: bash
+      env:
+        CIWF_MODE: ${{ inputs.mode }}
+        CIWF_APP_TOKEN: ${{ inputs.app-token }}
+        CIWF_APP_SLUG: ${{ inputs.app-slug }}
+        CIWF_BOT_LOGIN: ${{ inputs.bot-login }}
+        CIWF_READ_TOKEN: ${{ inputs.read-token }}
+        CIWF_FAMILIES_FILE: ${{ inputs.families-file }}
+        CIWF_CONFIG_REF: ${{ inputs.config-ref }}
+        CIWF_BASE_BRANCH: ${{ inputs.base-branch }}
+        CIWF_RUN_ID: ${{ inputs.run-id }}
+        CIWF_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: |
+        set -euo pipefail
+        case "$CIWF_MODE" in pr|reconcile) ;; *) echo "::error::mode must be pr or reconcile, not $CIWF_MODE"; exit 1 ;; esac
+        bash "$CIWF_RUN" certify "$CIWF_MODE"

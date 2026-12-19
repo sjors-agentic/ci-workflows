@@ -59,3 +59,14 @@ see a passing, a failed, a timed-out and a skipped lane. The failed and timed-ou
 failures, so they run on `workflow_dispatch` only. Its gate job is `self-test-blocks-e`.
 release-please runs as the release App. Its release PR therefore triggers
 self-test like any other PR.
+
+The release blocks have two more self-test files:
+
+- `self-test-build.yml` calls `build.yml` for Rust, Python and JS fixtures in `fixtures/build/`
+  and checks the artifacts with `scripts/selftest_build.py`.
+- `self-test-release.yml` runs one release candidate end to end on a disposable fixture
+  (`fixtures/release/`), through the release App. It creates a base branch and an App-authored
+  release PR, cuts an RC and certifies it. It then tags the stable version and checks that the
+  stable run stages an unpublished release. It deletes every branch, tag and release it made.
+  `self-test-release-fixture.yml` is the fixture's `release.yml`. It starts only on
+  `ciwf-selftest-v*` tags.

@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/build-python: uv build, then a smoke install (README.md beside this file, design §6.5).
+# The build logic is scripts/ciwf/build.py; it writes BUILD-SHA256SUMS beside the artifacts.
+name: build-python
+description: Build Python wheels and sdists with uv, smoke-test the wheels, and checksum them.
+
+inputs:
+  packages:
+    description: --all-packages, or a space list of package directories, each built with `uv build <dir>`.
+    default: --all-packages
+  sdist:
+    description: Build the sdist too. false builds wheels only.
+    default: "true"
+  smoke:
+    description: Install each new wheel into a fresh uv venv and run smoke-command, or import its top-level module.
+    default: "true"
+  smoke-command:
+    description: A shell command run with the venv first on PATH, in a temporary directory. CIWF_WHEEL holds the wheel path. Empty imports the top-level module.
+    default: ""
+  out-dir:
+    description: Output directory, relative to working-directory.
+    default: dist
+  working-directory:
+    description: Directory of the project, relative to the repository root.
+    default: .
+
+outputs:
+  artifacts:
+    description: JSON list of the artifact paths, relative to the repository root.
+    value: ${{ steps.build.outputs.artifacts }}
+  dist-dir:
+    description: The output directory, relative to the repository root. It holds BUILD-SHA256SUMS.
+    value: ${{ steps.build.outputs.dist-dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: build-python / build
+      id: build
+      shell: bash
+      env:
+        CIWF_ACTION: ${{ github.action_path }}
+        CIWF_PACKAGES: ${{ inputs.packages }}
+        CIWF_SDIST: ${{ inputs.sdist }}
+        CIWF_SMOKE: ${{ inputs.smoke }}
+        CIWF_SMOKE_COMMAND: ${{ inputs.smoke-command }}
+        CIWF_OUT_DIR: ${{ inputs.out-dir }}
+        CIWF_WORKDIR: ${{ inputs.working-directory }}
+      run: |
+        set -euo pipefail
+        # ciwf needs Python 3.11+: the runner's, else uv's.
+        py=""
+        for c in python3 python; do
+          if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+        done
+        if [ -z "$py" ] && command -v uv >/dev/null; then py=$(uv python find '>=3.11' 2>/dev/null || true); fi
+        if [ -z "$py" ]; then echo "::error::build-python needs Python 3.11+ or uv on the runner; run setup-ci first"; exit 1; fi
+        # pwd -W gives a Windows path in Git Bash, which Windows Python needs in PYTHONPATH.
+        lib=$(cd "$CIWF_ACTION/../../scripts" && { pwd -W 2>/dev/null || pwd; })
+        PYTHONPATH="$lib" "$py" -P -m ciwf.build python

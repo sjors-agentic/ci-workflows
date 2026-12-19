@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/release-publish: the GitHub release of one tag (design §6.9 steps 1-4, §6.10; README.md
+# beside this file). Every write uses the release App token, so the release is App-authored and
+# never created by GITHUB_TOKEN.
+#
+#   stage   - create (RC) or adopt (release-please's stable or component draft) the unpublished
+#             release, check the assets against .github/release-assets/<component>.txt, upload
+#             them in order, then release-manifest.json. A rerun compares digests, never clobbers.
+#   verify  - pre-publication: download the staged bytes, check digests and attestations, run the
+#             smoke command; with `gate`, upload gate-evidence-<gate>-a<attempt> (T3 row 7).
+#   publish - flip the draft to published (a prerelease for RCs). Immutable from here.
+#   public  - post-publication: unauthenticated download of every asset against the manifest.
+name: release-publish
+description: Stage, verify and publish the App-authored GitHub release of a tag.
+
+inputs:
+  mode:
+    description: stage, verify, publish or public.
+    required: true
+  token:
+    description: The release App installation token (contents write). public mode needs only read.
+    required: true
+  bot-login:
+    description: The release App's bot login (vars.RELEASE_APP_BOT_LOGIN); only its releases are adopted.
+    required: true
+  tag:
+    description: The tag. Defaults to the pushed tag.
+    default: ${{ github.ref_name }}
+  dist-dir:
+    description: stage only. Flat directory of the final assets (final-* artifacts, SBOMs, SHA256SUMS, signatures, attest-record.json).
+    default: dist
+  assets-file:
+    description: stage only. Expected asset names, one per line, with {version}, {pep440} and {tag} placeholders. Empty takes the component's assets entry.
+    default: ""
+  pep440:
+    description: stage only. The value of the {pep440} placeholder.
+    default: ""
+  families-file:
+    description: The tag-family table.
+    default: .github/release-families.yml
+  config-ref:
+    description: Ref to read the families file and the asset list at. Empty is the default branch.
+    default: ""
+  create-release:
+    description: "stage only. auto: an RC family creates the release, and other families wait for release-please. true or false forces it."
+    default: auto
+  wait-draft:
+    description: stage only. Minutes to wait for the unpublished release that release-please creates (§6.9 step 8).
+    default: "10"
+  notes:
+    description: stage only. Body of a release that stage creates.
+    default: ""
+  signed:
+    description: stage only. Recorded per asset in release-manifest.json; false for a component with signing none.
+    default: "false"
+  attestations:
+    description: "stage, verify and public. false neither requires nor checks attestations (no attestations capability, design §17.4)."
+    default: "true"
+  smoke-command:
+    description: verify only. Shell command run against the staged bytes (CIWF_STAGED_DIR, CIWF_VERSION).
+    default: ""
+  gate:
+    description: verify only. Gate id to write evidence for (the gate's id in the families file).
+    default: ""
+  job-id:
+    description: verify with gate. This job's id; empty finds it through the jobs API.
+    default: ""
+  read-token:
+    description: verify with gate. Token for the jobs API (actions read), so the App token needs no actions grant.
+    default: ${{ github.token }}
+  make-latest:
+    description: "publish only. auto: the root component's stable family moves GitHub's latest release. false never."
+    default: auto
+
+outputs:
+  release-id:
+    description: The release id.
+    value: ${{ steps.run.outputs.release-id }}
+  release-url:
+    description: The release page.
+    value: ${{ steps.run.outputs.release-url }}
+  manifest-sha256:
+    description: SHA-256 of release-manifest.json.
+    value: ${{ steps.run.outputs.manifest-sha256 }}
+  staged-dir:
+    description: verify only. Where the staged bytes were downloaded.
+    value: ${{ steps.run.outputs.staged-dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: release-publish / ${{ inputs.mode }}
+      id: run
+      shell: bash
+      env:
+        CIWF_MODE: ${{ inputs.mode }}
+        CIWF_TOKEN: ${{ inputs.token }}
+        GH_TOKEN: ${{ inputs.token }}
+        CIWF_BOT_LOGIN: ${{ inputs.bot-login }}
+        CIWF_TAG: ${{ inputs.tag }}
+        CIWF_DIST_DIR: ${{ inputs.dist-dir }}
+        CIWF_ASSETS_FILE: ${{ inputs.assets-file }}
+        CIWF_PEP440: ${{ inputs.pep440 }}
+        CIWF_FAMILIES_FILE: ${{ inputs.families-file }}
+        CIWF_CONFIG_REF: ${{ inputs.config-ref }}
+        CIWF_CREATE: ${{ inputs.create-release }}
+        CIWF_WAIT_DRAFT: ${{ inputs.wait-draft }}
+        CIWF_NOTES: ${{ inputs.notes }}
+        CIWF_SIGNED: ${{ inputs.signed }}
+        CIWF_ATTESTATIONS: ${{ inputs.attestations }}
+        CIWF_SMOKE_COMMAND: ${{ inputs.smoke-command }}
+        CIWF_GATE: ${{ inputs.gate }}
+        CIWF_JOB_ID: ${{ inputs.job-id }}
+        CIWF_READ_TOKEN: ${{ inputs.read-token }}
+        CIWF_MAKE_LATEST: ${{ inputs.make-latest }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: |
+        set -euo pipefail
+        case "$CIWF_MODE" in stage|verify|publish|public) ;; *) echo "::error::mode must be stage, verify, publish or public, not $CIWF_MODE"; exit 1 ;; esac
+        bash "$CIWF_RUN" publish "$CIWF_MODE"
+
+    - name: release-publish / upload gate evidence
+      if: ${{ inputs.mode == 'verify' && inputs.gate != '' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.run.outputs.evidence-name }}
+        path: ${{ steps.run.outputs.evidence }}
+        retention-days: 30
+        if-no-files-found: error

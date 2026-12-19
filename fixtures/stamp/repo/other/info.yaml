@@ -1,0 +1,6 @@
+# kept
+app:
+  version: "0.1.0"  # quoted
+  tags: [a, b]
+plain:
+  version: 0.1.0

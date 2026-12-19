@@ -1,0 +1,5 @@
+{
+  "packages": {
+    "fixtures/release/pkg": {"release-type": "simple", "component": "selftest"}
+  }
+}

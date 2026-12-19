@@ -1,0 +1,8 @@
+# Workspace root: formatting and comments here must survive a stamp.
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"  # the release version
+edition = "2021"

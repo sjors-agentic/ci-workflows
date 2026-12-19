@@ -8,6 +8,17 @@ paths:
   .github/workflows/lint.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/build.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/rc-gate.yml:
+    ignore:
+      # concurrency.queue (design §6.11 F6) is newer than actionlint.
+      - 'unexpected key "queue" for "concurrency" section'
+      - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/release-candidate.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
   .github/workflows/test.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'

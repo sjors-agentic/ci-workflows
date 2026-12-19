@@ -1,0 +1,175 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# rc-gate.yml: the release and merge gate, T8 (docs/rc-gate.md; design §6.9, §6.11).
+#
+#   pr         W1. pull_request_target for a PR that is not a release PR: posts release/rc-gate
+#              (V1-V3) on its head. Concurrency rc-gate-pr-<number>, superseding (T5).
+#   reconcile  W2. Every other trigger: release PRs, workflow_run of release (in_progress and
+#              completed), merge_group and workflow_dispatch (run-id). Issues and revokes RC
+#              certificates, then posts release/rc-gate on every release-PR and merge-queue head.
+#              One repository-wide group, rc-reconcile, never cancelled, queue: max (T5, F6).
+#
+# Neither job checks out the caller: on pull_request_target the PR's code is untrusted. The
+# families file and the release-please config are read through the API at the default branch.
+# Reads use GITHUB_TOKEN; the release App token writes check runs and statuses (§17).
+# Both jobs hold a secret and a write token, so they run on GitHub-hosted runners (§1).
+name: rc-gate
+
+on:
+  workflow_call:
+    inputs:
+      app-client-id:
+        description: The release App's client ID (vars.RELEASE_APP_CLIENT_ID).
+        type: string
+        required: true
+      bot-login:
+        description: The release App's bot login (vars.RELEASE_APP_BOT_LOGIN).
+        type: string
+        required: true
+      families-file:
+        description: The tag-family table, read at the default branch.
+        type: string
+        default: .github/release-families.yml
+      release-head-prefix:
+        description: Head-ref prefix of release PRs, to route their pull_request_target events to reconcile. The families file's release-pr.head-ref decides identity.
+        type: string
+        default: release-please--
+      run-id:
+        description: "workflow_dispatch: a release run to certify (owner recovery, T8 B6)."
+        type: string
+        default: ""
+      config-ref:
+        description: Ref for the families file and release-please config. Empty is the default branch; only self-tests set it.
+        type: string
+        default: ""
+      base-branch:
+        description: Branch whose release PRs and queue are judged. Empty takes the families file's base-branch.
+        type: string
+        default: ""
+    secrets:
+      app-private-key:
+        description: The release App's private key (secrets.RELEASE_APP_PRIVATE_KEY).
+        required: true
+    outputs:
+      verdict:
+        description: "pr job only: the posted state."
+        value: ${{ jobs.pr.outputs.verdict }}
+
+permissions: {}
+
+jobs:
+  pr:
+    name: rc-gate / pr
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      !(github.event.pull_request.user.login == inputs.bot-login &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        startsWith(github.event.pull_request.head.ref, inputs.release-head-prefix))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      checks: read
+      statuses: read
+    concurrency:
+      group: rc-gate-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    outputs:
+      verdict: ${{ steps.certify.outputs.verdict }}
+    steps:
+      # Only ci-workflows' own actions and scripts, at the caller's pin; never the PR's code.
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            scripts
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.16"
+          enable-cache: false
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          permission-checks: write
+          permission-statuses: write
+      - name: release-certify
+        id: certify
+        uses: ./.ci-workflows/actions/release-certify # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          mode: pr
+          app-token: ${{ steps.app.outputs.token }}
+          bot-login: ${{ inputs.bot-login }}
+          families-file: ${{ inputs.families-file }}
+          config-ref: ${{ inputs.config-ref }}
+          base-branch: ${{ inputs.base-branch }}
+          run-id: ${{ inputs.run-id }}
+
+  reconcile:
+    name: rc-gate / reconcile
+    if: >-
+      github.event_name != 'pull_request_target' ||
+      (github.event.pull_request.user.login == inputs.bot-login &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.event.pull_request.head.ref, inputs.release-head-prefix))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      checks: read
+      statuses: read
+    concurrency:
+      group: rc-reconcile
+      cancel-in-progress: false
+      queue: max
+    steps:
+      # Only ci-workflows' own actions and scripts, at the caller's pin; never the PR's code.
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            scripts
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.16"
+          enable-cache: false
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          permission-checks: write
+          permission-statuses: write
+      - name: release-certify
+        id: certify
+        uses: ./.ci-workflows/actions/release-certify # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          mode: reconcile
+          app-token: ${{ steps.app.outputs.token }}
+          bot-login: ${{ inputs.bot-login }}
+          families-file: ${{ inputs.families-file }}
+          config-ref: ${{ inputs.config-ref }}
+          base-branch: ${{ inputs.base-branch }}
+          run-id: ${{ inputs.run-id }}

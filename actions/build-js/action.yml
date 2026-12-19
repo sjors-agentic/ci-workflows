@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/build-js: build script, then pack (README.md beside this file, design §6.5).
+# The build logic is scripts/ciwf/build.py; it writes BUILD-SHA256SUMS beside the artifacts.
+name: build-js
+description: Run a JavaScript package build script, pack the tarball, and checksum it.
+
+inputs:
+  working-directory:
+    description: Directory of the package, relative to the repository root.
+    default: .
+  build-script:
+    description: package.json script to run. Skipped with a notice when the package has no such script.
+    default: build
+  pack:
+    description: "true: pack the package into a tarball with pnpm, or npm when there is no pnpm-lock.yaml."
+    default: "true"
+  out-dir:
+    description: Output directory, relative to working-directory.
+    default: dist
+
+outputs:
+  artifacts:
+    description: JSON list of the artifact paths, relative to the repository root.
+    value: ${{ steps.build.outputs.artifacts }}
+  dist-dir:
+    description: The output directory, relative to the repository root. It holds BUILD-SHA256SUMS.
+    value: ${{ steps.build.outputs.dist-dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: build-js / build
+      id: build
+      shell: bash
+      env:
+        CIWF_ACTION: ${{ github.action_path }}
+        CIWF_WORKDIR: ${{ inputs.working-directory }}
+        CIWF_BUILD_SCRIPT: ${{ inputs.build-script }}
+        CIWF_PACK: ${{ inputs.pack }}
+        CIWF_OUT_DIR: ${{ inputs.out-dir }}
+      run: |
+        set -euo pipefail
+        # ciwf needs Python 3.11+: the runner's, else uv's.
+        py=""
+        for c in python3 python; do
+          if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+        done
+        if [ -z "$py" ] && command -v uv >/dev/null; then py=$(uv python find '>=3.11' 2>/dev/null || true); fi
+        if [ -z "$py" ]; then echo "::error::build-js needs Python 3.11+ or uv on the runner; run setup-ci first"; exit 1; fi
+        # pwd -W gives a Windows path in Git Bash, which Windows Python needs in PYTHONPATH.
+        lib=$(cd "$CIWF_ACTION/../../scripts" && { pwd -W 2>/dev/null || pwd; })
+        PYTHONPATH="$lib" "$py" -P -m ciwf.build js
