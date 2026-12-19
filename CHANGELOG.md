@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.0](https://github.com/srobroek/ci-workflows/compare/v1.0.1...v1.1.0) (2026-12-19)
+
+
+### Features
+
+* **presets:** shared config presets and remote prek hooks ([6da7b29](https://github.com/srobroek/ci-workflows/commit/6da7b29ec327dc9ae8054e8c0b2d33cd14a70fc0))
+* v2 setup-ci, type check and config check blocks ([6b80b33](https://github.com/srobroek/ci-workflows/commit/6b80b338dc7fbccd95c9419c2267e6ae936f146a))
+
 ## [1.0.1](https://github.com/srobroek/ci-workflows/compare/v1.0.0...v1.0.1) (2026-12-19)
 
 
