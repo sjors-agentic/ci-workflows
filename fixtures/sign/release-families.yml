@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+---
+# The tag-family table of the signing self-test (self-test-sign.yml):
+# one component that requires signing, with a stable and an RC family.
+# Only the signing policy reads it.
+version: 1
+base-branch: main
+immutable-releases: false
+release-workflow: .github/workflows/self-test-sign.yml
+components:
+  - name: signed-demo
+    path: fixtures/sign
+    require-rc: true
+    latest: false
+    signing: required
+    families:
+      - {kind: stable, prefix: ""}
+      - {kind: rc, prefix: "", cut: true}
