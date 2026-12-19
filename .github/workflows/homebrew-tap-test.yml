@@ -1,0 +1,385 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# homebrew-tap-test.yml: style, audit, install and uninstall the formulae or casks of a Homebrew tap
+# (docs/homebrew-tap-test.md; design §8.4). Callers run it on pull_request, so a tap PR that
+# publish-homebrew opened is installed before it merges.
+#
+# The files under tap-dir are copied into a throwaway git repository and tapped as ciwf-test/tap.
+# A tap's real name does not matter to brew style, brew audit or brew install, and the copy keeps
+# the caller's checkout untouched. HOMEBREW_NO_INSTALL_FROM_API stays unset on purpose: it only
+# switches homebrew/core and homebrew/cask to local clones (large and slow), and a tap file needs
+# neither to be checked.
+name: homebrew-tap-test
+
+on:
+  workflow_call:
+    inputs:
+      kind:
+        description: "formula or cask. Casks are checked with --cask."
+        type: string
+        required: true
+      paths:
+        description: "Space-separated globs of the files to check, relative to tap-dir (`**` crosses `/`). Empty: Formula/** for a formula, Casks/** for a cask."
+        type: string
+        default: ""
+      install:
+        description: Install each file with brew and uninstall it again (a formula also runs brew test).
+        type: boolean
+        default: true
+      tap-dir:
+        description: The tap root inside the caller's checkout. The self-test points it at a fixture.
+        type: string
+        default: .
+      changed-only:
+        description: On a pull request or merge group, check only the files the change touched. Any other event checks every file.
+        type: boolean
+        default: true
+      timeout-minutes:
+        description: Job timeout.
+        type: number
+        default: 30
+
+permissions: {}
+
+jobs:
+  audit:
+    name: audit
+    runs-on: macos-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+      HOMEBREW_NO_ENV_HINTS: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - name: Check out the tap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Unpack ciwf scripts
+        run: |
+          set -euo pipefail
+          # >>> embed ciwf homebrew_tap
+          CIWF_LIB="$RUNNER_TEMP/ciwf-lib"
+          mkdir -p "$CIWF_LIB/ciwf"
+          : > "$CIWF_LIB/ciwf/__init__.py"
+          cat > "$CIWF_LIB/ciwf/gha.py" <<'CIWF_PY'
+          """GitHub Actions I/O shared by the ciwf scripts: annotations, step outputs, the summary, git paths and tool runs."""
+
+          from __future__ import annotations
+
+          import contextlib
+          import os
+          import re
+          import subprocess
+          import sys
+
+
+          class CiwfError(Exception):
+              """An input or environment problem the caller must fix; printed as ::error:: and exit 1."""
+
+
+          def escape(msg: str) -> str:
+              return msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+          def annotate(level: str, msg: str, file: str | None = None, line: int | None = None) -> None:
+              props = ""
+              if file:
+                  props = f" file={file}" + (f",line={line}" if line else "")
+              print(f"::{level}{props}::{escape(msg)}", flush=True)
+
+
+          def write_outputs(values: dict[str, str]) -> None:
+              """Append to $GITHUB_OUTPUT (multi-line values use a delimiter); print when unset (local runs)."""
+              path = os.environ.get("GITHUB_OUTPUT")
+              lines = []
+              for key, value in values.items():
+                  if "\n" in value:
+                      lines.append(f"{key}<<CIWF_EOF\n{value}\nCIWF_EOF")
+                  else:
+                      lines.append(f"{key}={value}")
+              if path:
+                  with open(path, "a", encoding="utf-8") as f:
+                      f.write("\n".join(lines) + "\n")
+              else:
+                  print("\n".join(lines))
+
+
+          def write_summary(markdown: str) -> None:
+              path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if path:
+                  with open(path, "a", encoding="utf-8") as f:
+                      f.write(markdown.rstrip("\n") + "\n")
+
+
+          def env(name: str, default: str = "") -> str:
+              return os.environ.get(name, default).strip()
+
+
+          def env_bool(name: str, default: bool = False) -> bool:
+              value = env(name, "true" if default else "false").lower()
+              if value not in ("true", "false"):
+                  raise CiwfError(f"{name.lower().removeprefix('ciwf_').replace('_', '-')} must be true or false, not '{value}'")
+              return value == "true"
+
+
+          def git(*args: str, cwd: str | None = None) -> str:
+              return subprocess.run(["git", *args], check=True, capture_output=True, text=True, cwd=cwd).stdout
+
+
+          def normalize_root(root: str) -> str:
+              root = os.path.normpath(root or ".").replace(os.sep, "/")
+              if os.path.isabs(root) or root == ".." or root.startswith("../"):
+                  raise CiwfError(f"root must be a directory inside the repository, not '{root}'")
+              return root
+
+
+          def to_root(path: str, root: str) -> str | None:
+              """Repository-relative path -> root-relative path, or None when it lies outside the root."""
+              if root == ".":
+                  return path
+              prefix = root + "/"
+              return path[len(prefix) :] if path.startswith(prefix) else None
+
+
+          def from_root(path: str, root: str) -> str:
+              return path if root == "." else f"{root}/{path}"
+
+
+          def tracked_files(root: str, cwd: str | None = None) -> list[str]:
+              """Repository-relative paths git tracks under root, read NUL-delimited so no name is split."""
+              out = git("ls-files", "-z", "--", root, cwd=cwd)
+              return [p for p in out.split("\0") if p]
+
+
+          def run_main(main) -> None:
+              try:
+                  code = main()
+              except CiwfError as exc:
+                  annotate("error", str(exc))
+                  sys.exit(1)
+              sys.exit(code or 0)
+
+
+          def slug(path: str) -> str:
+              return re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-") or "root"
+
+
+          def run(cmd: list[str], *, cwd: str | None = None, stdout: str | None = None, stderr: str | None = None, env=None) -> int:
+              print(f"::group::{' '.join(cmd)}" + (f" (in {cwd})" if cwd else ""), flush=True)
+              with contextlib.ExitStack() as stack:
+                  out = stack.enter_context(open(stdout, "w", encoding="utf-8")) if stdout else None
+                  err = stack.enter_context(open(stderr, "w", encoding="utf-8")) if stderr else None
+                  try:
+                      rc = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=err, env=env, check=False).returncode
+                  except FileNotFoundError:
+                      rc = 127
+              print("::endgroup::", flush=True)
+              print(f"exit {rc}", flush=True)
+              return rc
+          CIWF_PY
+          cat > "$CIWF_LIB/ciwf/homebrew_tap.py" <<'CIWF_PY'
+          """homebrew-tap-test.yml: choose the tap files to check.
+
+              python -m ciwf.homebrew_tap select   # CIWF_* -> outputs names (JSON list) and count
+
+          A tap file is a `.rb` file under tap-dir that one of `paths` (globs relative to tap-dir, `**`
+          crosses `/`) matches. With changed-only and a base commit, only the files the change touched are
+          chosen. The name of a file is its stem; `brew tap` gives it the name `<tap>/<stem>`.
+          """
+
+          from __future__ import annotations
+
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          from pathlib import PurePosixPath
+
+          from ciwf import gha
+          from ciwf.gha import CiwfError
+
+          DEFAULT_PATHS = {"formula": "Formula/**", "cask": "Casks/**"}
+
+
+          def glob_regex(pattern: str) -> re.Pattern[str]:
+              out, i = [], 0
+              while i < len(pattern):
+                  ch = pattern[i]
+                  if pattern[i : i + 3] == "**/":
+                      out.append("(?:.*/)?")
+                      i += 3
+                      continue
+                  if pattern[i : i + 2] == "**":
+                      out.append(".*")
+                      i += 2
+                      continue
+                  out.append("[^/]*" if ch == "*" else "[^/]" if ch == "?" else re.escape(ch))
+                  i += 1
+              return re.compile("".join(out))
+
+
+          def matches(path: str, patterns: list[str]) -> bool:
+              return any(glob_regex(p).fullmatch(path) for p in patterns)
+
+
+          def all_files(tap_dir: str) -> list[str]:
+              found = []
+              for root, dirs, files in os.walk(tap_dir):
+                  dirs[:] = [d for d in dirs if d != ".git"]
+                  for f in files:
+                      if f.endswith(".rb"):
+                          found.append(os.path.relpath(os.path.join(root, f), tap_dir).replace(os.sep, "/"))
+              return sorted(found)
+
+
+          def changed_files(tap_dir: str, base: str) -> list[str]:
+              """Paths relative to tap-dir that changed from `base` to HEAD and still exist."""
+              try:
+                  out = gha.git("diff", "--name-only", "-z", "--relative", "--diff-filter=ACMR", base, "HEAD", "--", ".", cwd=tap_dir)
+              except (subprocess.CalledProcessError, OSError) as exc:
+                  raise CiwfError(f"cannot diff {base}..HEAD ({exc}); check out with fetch-depth: 0") from None
+              return sorted(p for p in out.split("\0") if p.endswith(".rb"))
+
+
+          def select(kind: str, tap_dir: str, patterns: str, changed_only: bool, base: str) -> list[str]:
+              if kind not in DEFAULT_PATHS:
+                  raise CiwfError(f"kind must be formula or cask, not '{kind}'")
+              tap_dir = gha.normalize_root(tap_dir)
+              if not os.path.isdir(tap_dir):
+                  raise CiwfError(f"tap-dir {tap_dir} is not a directory")
+              globs = patterns.split() or [DEFAULT_PATHS[kind]]
+              files = changed_files(tap_dir, base) if changed_only and base else all_files(tap_dir)
+              names = []
+              for f in files:
+                  if matches(f, globs):
+                      names.append(PurePosixPath(f).stem)
+              dupes = sorted({n for n in names if names.count(n) > 1})
+              if dupes:
+                  raise CiwfError(f"several files are named {', '.join(dupes)}; a tap needs unique names")
+              return names
+
+
+          def cmd_select() -> int:
+              kind = gha.env("CIWF_KIND")
+              base = gha.env("CIWF_BASE_SHA")
+              changed_only = gha.env_bool("CIWF_CHANGED_ONLY", True)
+              tap_dir = gha.normalize_root(gha.env("CIWF_TAP_DIR", "."))
+              names = select(kind, tap_dir, gha.env("CIWF_PATHS"), changed_only, base)
+              scope = "changed" if changed_only and base else "all"
+              print(f"{len(names)} {kind} file(s) to check ({scope}): {', '.join(names) or 'none'}")
+              if not names:
+                  gha.annotate("notice", f"no {kind} files to check ({scope}); nothing to audit")
+              gha.write_outputs({"names": json.dumps(names), "count": str(len(names)), "tap-dir": tap_dir})
+              return 0
+
+
+          COMMANDS = {"select": cmd_select}
+
+
+          def main() -> int:
+              if len(sys.argv) != 2 or sys.argv[1] not in COMMANDS:
+                  raise CiwfError(f"usage: python -m ciwf.homebrew_tap {{{','.join(COMMANDS)}}}")
+              return COMMANDS[sys.argv[1]]()
+
+
+          if __name__ == "__main__":
+              gha.run_main(main)
+          CIWF_PY
+          py=""
+          for c in python3 python; do
+            if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+          done
+          if [ -z "$py" ] && command -v uv >/dev/null; then
+            py=$(uv python find '>=3.11' 2>/dev/null || { uv python install 3.12 >/dev/null && uv python find '>=3.11'; })
+          fi
+          if [ -z "$py" ]; then echo "::error::ci-workflows needs Python 3.11+ or uv on the runner"; exit 1; fi
+          echo "CIWF_PYTHON=$py" >> "$GITHUB_ENV"
+          echo "CIWF_LIB=$CIWF_LIB" >> "$GITHUB_ENV"
+          # <<< embed
+
+      - name: Choose the files
+        id: select
+        env:
+          CIWF_KIND: ${{ inputs.kind }}
+          CIWF_PATHS: ${{ inputs.paths }}
+          CIWF_TAP_DIR: ${{ inputs.tap-dir }}
+          CIWF_CHANGED_ONLY: ${{ inputs.changed-only }}
+          CIWF_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.homebrew_tap select
+
+      - name: Tap a copy as ciwf-test/tap
+        if: ${{ steps.select.outputs.count != '0' }}
+        env:
+          TAP_DIR: ${{ steps.select.outputs.tap-dir }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/ciwf-tap"
+          rm -rf "$work"
+          mkdir -p "$work"
+          (cd "$TAP_DIR" && tar -cf - --exclude=.git .) | (cd "$work" && tar -xf -)
+          git -C "$work" init -q -b main
+          git -C "$work" add -A
+          git -C "$work" -c user.name=ciwf -c user.email=ciwf@example.invalid -c commit.gpgsign=false commit -q -m "ciwf tap test"
+          brew tap ciwf-test/tap "$work"
+
+      - name: brew style
+        if: ${{ steps.select.outputs.count != '0' }}
+        env:
+          KIND: ${{ inputs.kind }}
+          NAMES: ${{ steps.select.outputs.names }}
+        run: |
+          set -uo pipefail
+          rc=0
+          for name in $(jq -r '.[]' <<<"$NAMES"); do
+            echo "::group::brew style $name"
+            brew style "--$KIND" "ciwf-test/tap/$name" || { rc=1; echo "::error::brew style failed for $name"; }
+            echo "::endgroup::"
+          done
+          exit "$rc"
+
+      - name: brew audit
+        if: ${{ steps.select.outputs.count != '0' }}
+        env:
+          KIND: ${{ inputs.kind }}
+          NAMES: ${{ steps.select.outputs.names }}
+        run: |
+          set -uo pipefail
+          rc=0
+          for name in $(jq -r '.[]' <<<"$NAMES"); do
+            echo "::group::brew audit $name"
+            brew audit --online "--$KIND" "ciwf-test/tap/$name" || { rc=1; echo "::error::brew audit failed for $name"; }
+            echo "::endgroup::"
+          done
+          exit "$rc"
+
+      - name: brew install and uninstall
+        if: ${{ inputs.install && steps.select.outputs.count != '0' }}
+        env:
+          KIND: ${{ inputs.kind }}
+          NAMES: ${{ steps.select.outputs.names }}
+        run: |
+          set -uo pipefail
+          rc=0
+          for name in $(jq -r '.[]' <<<"$NAMES"); do
+            ref="ciwf-test/tap/$name"
+            echo "::group::brew install $name"
+            if brew install "--$KIND" "$ref"; then
+              if [ "$KIND" = formula ]; then brew test "$ref" || { rc=1; echo "::error::brew test failed for $name"; }; fi
+              brew uninstall "--$KIND" "$ref" || { rc=1; echo "::error::brew uninstall failed for $name"; }
+            else
+              rc=1
+              echo "::error::brew install failed for $name"
+            fi
+            echo "::endgroup::"
+          done
+          exit "$rc"

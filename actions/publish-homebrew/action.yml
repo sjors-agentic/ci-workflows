@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/publish-homebrew: render a formula or cask from release assets and open a PR on the tap
+# (design §8.4; README.md beside this file).
+#
+# Order: render (no secret) -> mint a tap-scoped App token (not on dry-run) -> open-pr. The caller
+# job runs on a GitHub-hosted runner with contents: read, from release.yml on a stable tag, after
+# the release is published (§8.3: Homebrew never gets a candidate). The token is scoped to the tap
+# repository only, as PlateVault's homebrew-bump.yml does.
+name: publish-homebrew
+description: Render a Homebrew formula or cask from release assets and open a PR on the tap.
+
+inputs:
+  tap:
+    description: The tap repository, owner/repo (for example platevault/homebrew-tap).
+    required: true
+  kind:
+    description: formula or cask.
+    required: true
+  name:
+    description: Formula or cask name. The file is Formula/<name>.rb or Casks/<name>.rb.
+    required: true
+  template:
+    description: "Path of a template with {{version}}, {{tag}}, {{url:<asset>}} and {{sha256:<asset>}} placeholders. Empty: use formula-file. One of the two is required."
+    default: ""
+  formula-file:
+    description: "Path of a cargo-dist formula, published as is after a version, URL and sha256 check against the checksums. Empty: use template."
+    default: ""
+  checksums:
+    description: Path of the SHA256SUMS file of the release.
+    default: dist/SHA256SUMS
+  tag:
+    description: The stable release tag. A prerelease tag fails.
+    required: true
+  version:
+    description: "Version to publish. Empty: taken from the tag (the family prefix is removed when families-file exists, else a leading v)."
+    default: ""
+  base-url:
+    description: "Base URL of the release assets. Empty: https://github.com/<repository>/releases/download/<tag>."
+    default: ""
+  families-file:
+    description: Tag-family table used to read the version from the tag. Ignored when the file does not exist.
+    default: .github/release-families.yml
+  app-client-id:
+    description: Client ID of the GitHub App that is installed on the tap.
+    default: ""
+  app-private-key:
+    description: Private key of that App. Not needed on a dry-run.
+    default: ""
+  auto-merge:
+    description: "true enables auto-merge (squash) on the PR. A tap that does not allow it gets a warning."
+    default: "false"
+  dry-run:
+    description: "true renders the file and prints it with the branch and PR a real run would open. It mints no token and calls no API."
+    default: "false"
+
+outputs:
+  pr-url:
+    description: URL of the tap PR. Empty on a dry-run, or when the tap already has the file.
+    value: ${{ steps.pr.outputs.pr-url }}
+  file:
+    description: Path of the rendered file.
+    value: ${{ steps.render.outputs.file }}
+  tap-path:
+    description: Path of the file in the tap (Formula/<name>.rb or Casks/<name>.rb).
+    value: ${{ steps.render.outputs.tap-path }}
+  version:
+    description: The published version.
+    value: ${{ steps.render.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - name: publish-homebrew / render
+      id: render
+      shell: bash
+      env:
+        CIWF_TAP: ${{ inputs.tap }}
+        CIWF_KIND: ${{ inputs.kind }}
+        CIWF_NAME: ${{ inputs.name }}
+        CIWF_TEMPLATE: ${{ inputs.template }}
+        CIWF_FORMULA_FILE: ${{ inputs.formula-file }}
+        CIWF_CHECKSUMS: ${{ inputs.checksums }}
+        CIWF_TAG: ${{ inputs.tag }}
+        CIWF_VERSION: ${{ inputs.version }}
+        CIWF_BASE_URL: ${{ inputs.base-url }}
+        CIWF_FAMILIES_FILE: ${{ inputs.families-file }}
+        CIWF_DRY_RUN: ${{ inputs.dry-run }}
+        CIWF_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" homebrew render
+
+    - name: publish-homebrew / tap token
+      id: token
+      if: ${{ inputs.dry-run != 'true' }}
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      with:
+        client-id: ${{ inputs.app-client-id }}
+        private-key: ${{ inputs.app-private-key }}
+        owner: ${{ steps.render.outputs.tap-owner }}
+        repositories: ${{ steps.render.outputs.tap-repo }}
+        permission-contents: write
+        permission-pull-requests: write
+
+    - name: publish-homebrew / open PR
+      id: pr
+      shell: bash
+      env:
+        CIWF_TOKEN: ${{ steps.token.outputs.token }}
+        CIWF_TAP: ${{ inputs.tap }}
+        CIWF_FILE: ${{ steps.render.outputs.file }}
+        CIWF_TAP_PATH: ${{ steps.render.outputs.tap-path }}
+        CIWF_NAME: ${{ inputs.name }}
+        CIWF_VERSION: ${{ steps.render.outputs.version }}
+        CIWF_AUTO_MERGE: ${{ inputs.auto-merge }}
+        CIWF_DRY_RUN: ${{ inputs.dry-run }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" homebrew open-pr

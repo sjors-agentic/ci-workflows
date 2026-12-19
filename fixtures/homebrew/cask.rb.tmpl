@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+cask "selftest" do
+  version "{{version}}"
+  sha256 "{{sha256:Selftest-{version}.dmg}}"
+
+  url "{{url:Selftest-{version}.dmg}}"
+  name "Selftest"
+  desc "Fixture for publish-homebrew"
+  homepage "https://example.com/selftest"
+
+  app "Selftest.app"
+end

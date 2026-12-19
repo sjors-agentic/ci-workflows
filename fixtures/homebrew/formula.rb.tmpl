@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+class Selftest < Formula
+  desc "Fixture for publish-homebrew"
+  homepage "https://example.com/selftest"
+  version "{{version}}"
+  license "Apache-2.0"
+
+  on_arm do
+    url "{{url:selftest-{version}-arm64.tar.gz}}"
+    sha256 "{{sha256:selftest-{version}-arm64.tar.gz}}"
+  end
+  on_intel do
+    url "{{url:selftest-{version}.tar.gz}}"
+    sha256 "{{sha256:selftest-{version}.tar.gz}}"
+  end
+
+  def install
+    bin.install "selftest"
+  end
+end
