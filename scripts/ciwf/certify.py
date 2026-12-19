@@ -284,7 +284,8 @@ class Gate:
         jobs = list(self.ro.paginate(f"/repos/{{repo}}/actions/runs/{rid}/jobs", {"filter": "all"}, key="jobs"))
         comp = self.fams.component(cand.component)
         gates = []
-        for gate, required in [(g, True) for g in comp.required_gates] + [(g, False) for g in comp.optional_gates]:
+        required_gates = self.fams.required_gates(comp, prerelease=True)
+        for gate, required in [(g, True) for g in required_gates] + [(g, False) for g in comp.optional_gates]:
             job = effective_job(jobs, gate.name, att)
             if job is None:
                 if required:
@@ -378,6 +379,36 @@ class Gate:
             raise
 
     # -- RC tags of a version (B7 step 1b) --
+
+    def heavy_result(self, sha: str) -> tuple[str, str]:
+        """The heavy tier on a release-PR head, for a require-rc false component (V5-V7): the gate
+        job `heavy.job` in the newest `pull_request` run of `heavy.workflow` on `sha`, read from the
+        Actions API, so a same-named job of another workflow, event or commit never counts.
+        Returns (success|pending|failure, description)."""
+        h = self.fams.heavy
+        if h is None:
+            return "success", ""
+        wf = h.workflow.rsplit("/", 1)[-1]
+        runs = self.ro.get(
+            f"/repos/{{repo}}/actions/workflows/{wf}/runs", {"head_sha": sha, "event": "pull_request", "per_page": 100}
+        )["workflow_runs"]
+        runs = [r for r in runs if r.get("path") == h.workflow and r.get("head_sha") == sha and r.get("event") == "pull_request"]
+        if not runs:
+            return "pending", f"heavy: no {wf} run on {sha[:12]} yet"
+        rid = max(r["id"] for r in runs)
+        live = self.ro.get(f"/repos/{{repo}}/actions/runs/{rid}")
+        latest = live["run_attempt"]
+        jobs = list(self.ro.paginate(f"/repos/{{repo}}/actions/runs/{rid}/jobs", {"filter": "all"}, key="jobs"))
+        job = effective_job(jobs, h.job, latest)
+        if live["status"] != "completed":
+            # An older attempt's result never stands in while a newer attempt may rerun the job.
+            if not job or job.get("run_attempt") != latest or job.get("status") != "completed":
+                return "pending", f"heavy {h.job} running in run {rid}"
+        elif job is None:
+            return "failure", f"heavy {h.job} did not run in run {rid}; the release PR must run the heavy tier"
+        if job.get("conclusion") != "success":
+            return "failure", f"heavy {h.job} {job.get('conclusion')} in run {rid}"
+        return "success", f"heavy passed in run {rid}"
 
     def candidates_for(self, comp: Component, version: str, tree: str) -> list[Candidate]:
         out = []
@@ -508,7 +539,7 @@ class Judge:
                     return Verdict("success", "not a release PR", "V2")
                 labels = next(iter(changed.values()))
                 return Verdict("failure", _desc(f"release-owned field {labels[0]} changes only through the release PR"), "V3")
-            return self.release(before, after)
+            return self.release(before, after, heavy_sha=t.head_sha)
         members = self.members(t)
         if members is None:
             return Verdict("failure", "unresolved queue membership", "V8")
@@ -519,10 +550,13 @@ class Judge:
             return Verdict("success", "ordinary group", "V9")
         if len(members) > 1:
             return Verdict("failure", "queue the release PR alone", "V11")
-        v = self.release(t.base_sha, t.head_sha)
+        member_head = self.pull(members[0]["pullRequest"]["number"])["head"]["sha"]
+        v = self.release(t.base_sha, t.head_sha, heavy_sha=member_head)
         return Verdict(v.state, v.description, f"V12/{v.row}")
 
-    def release(self, before: str, after: str) -> Verdict:
+    def release(self, before: str, after: str, heavy_sha: str = "") -> Verdict:
+        """V4-V7 for the pair. heavy_sha is the release-PR head whose heavy run counts; for a queue
+        head it is the member PR's head, and its tree must equal tree(after)."""
         changed = self.affected(before, after)
         if not changed:
             return Verdict("failure", "release PR changes no release-owned field", "V4")
@@ -547,11 +581,26 @@ class Judge:
                 waiting.append(f"candidate {c.tag} " + ("running" if c.state == A1 else "awaiting certification"))
             else:
                 missing.append(name)
-        if missing:
-            return Verdict("failure", _desc(f"cut a candidate for {', '.join(missing)}"), "V7")
+        failures = [f"cut a candidate for {', '.join(missing)}"] if missing else []
+        heavy_note = ""
+        if free and self.g.fams.heavy:
+            # require-rc false: the heavy tier on the release PR's head stands in for the RC run.
+            sha = heavy_sha or after
+            if self.g.repo.tree(sha) != tree:
+                state, heavy_note = "failure", f"heavy ran on {sha[:12]}, another tree; wait for the release PR to update"
+            else:
+                state, heavy_note = self.g.heavy_result(sha)
+            if state == "failure":
+                failures.append(heavy_note)
+            elif state == "pending":
+                waiting.append(heavy_note)
+        if failures:
+            return Verdict("failure", _desc("; ".join(failures)), "V7")
         if waiting:
             return Verdict("pending", _desc("; ".join(waiting)), "V6")
         parts = [f"certified {t}" for t in ok] + ([f"require-rc false: {', '.join(free)}"] if free else [])
+        if heavy_note:
+            parts.append(heavy_note)
         return Verdict("success", _desc("; ".join(parts)), "V5")
 
 

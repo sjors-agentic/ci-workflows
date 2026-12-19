@@ -268,7 +268,7 @@ def cmd_stage() -> int:
             }
             for n in local
         ],
-        "required_gates": [g.name for g in c.comp.required_gates],
+        "required_gates": [g.name for g in c.fams.required_gates(c.comp, c.parsed.prerelease)],
         "optional_gates": [g.name for g in c.comp.optional_gates],
     }
     if MANIFEST in existing:

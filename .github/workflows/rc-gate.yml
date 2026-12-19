@@ -11,6 +11,8 @@
 #              completed), merge_group and workflow_dispatch (run-id). Issues and revokes RC
 #              certificates, then posts release/rc-gate on every release-PR and merge-queue head.
 #              One repository-wide group, rc-reconcile, never cancelled, queue: max (T5, F6).
+#              A workflow_run of the PR workflow that carries the heavy tier (docs/test-tiers.md)
+#              starts it only for a release-PR branch; other workflow_run events skip the job.
 #
 # Neither job checks out the caller: on pull_request_target the PR's code is untrusted. The
 # families file and the release-please config are read through the API at the default branch.
@@ -37,6 +39,10 @@ on:
         description: Head-ref prefix of release PRs, to route their pull_request_target events to reconcile. The families file's release-pr.head-ref decides identity.
         type: string
         default: release-please--
+      release-workflow:
+        description: The release workflow's path, as in the families file. A workflow_run of any other workflow starts reconcile only for a release-PR branch.
+        type: string
+        default: .github/workflows/release.yml
       run-id:
         description: "workflow_dispatch: a release run to certify (owner recovery, T8 B6)."
         type: string
@@ -121,8 +127,12 @@ jobs:
   reconcile:
     name: rc-gate / reconcile
     if: >-
-      github.event_name != 'pull_request_target' ||
-      (github.event.pull_request.user.login == inputs.bot-login &&
+      (github.event_name != 'pull_request_target' && github.event_name != 'workflow_run') ||
+      (github.event_name == 'workflow_run' &&
+       (github.event.workflow_run.path == inputs.release-workflow ||
+        startsWith(github.event.workflow_run.head_branch, inputs.release-head-prefix))) ||
+      (github.event_name == 'pull_request_target' &&
+       github.event.pull_request.user.login == inputs.bot-login &&
        github.event.pull_request.head.repo.full_name == github.repository &&
        startsWith(github.event.pull_request.head.ref, inputs.release-head-prefix))
     runs-on: ubuntu-latest
