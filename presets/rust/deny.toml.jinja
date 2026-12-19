@@ -1,0 +1,34 @@
+# cargo-deny settings (the shared supply-chain.yml runs `cargo deny check`). cargo-deny has no
+# extends: the template renders this file from its answers. Change the answers, not the file.
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+
+[licenses]
+version = 2
+allow = {{ ([license | default("Apache-2.0"), "Apache-2.0", "MIT", "MPL-2.0", "Unicode-3.0"] | unique | list) | tojson }}
+{%- if deny_licence_exceptions | default([]) %}
+exceptions = [
+{%- for e in deny_licence_exceptions %}
+  { crate = {{ e.crate | tojson }}, allow = {{ e.allow | tojson }} },
+{%- endfor %}
+]
+{%- endif %}
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+{%- if deny_skip | default([]) %}
+skip = [
+{%- for s in deny_skip %}
+  { crate = {{ s.crate | tojson }}, reason = {{ s.reason | tojson }} },
+{%- endfor %}
+]
+{%- endif %}
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

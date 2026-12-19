@@ -1,0 +1,94 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# self-test-presets.yml: runs scripts/preset_selftest.py, which checks every shared config preset
+# (presets/) and every remote prek hook (.pre-commit-hooks.yaml) against a consumer fixture under
+# fixtures/presets/: the clean fixture must pass, and the bad one must fail with a rule only the
+# preset enables (docs/presets/README.md#self-test). `self-test-presets` is the gate job.
+#
+# A separate file from self-test.yml, so the v2 blocks that edit self-test.yml merge without
+# conflicts; fold it into self-test.yml's gate once they have landed.
+name: self-test-presets
+
+on:
+  pull_request:
+  merge_group:
+  schedule:
+    - cron: "41 5 * * 2"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: self-test-presets-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Best-effort routing to the light pool class (one job). Without the App key, or when the pool
+  # has no idle runner, the job runs on ubuntu-latest. This repository is user-owned, so there is
+  # no Blacksmith fallback.
+  select-light:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on }}
+    steps:
+      - name: Select a runner
+        id: select
+        continue-on-error: true
+        uses: meabed/select-runner@3ca913ac6067da12e02b01cf4b522178f258bf29 # v3.0.0
+        with:
+          labels: self-hosted, linux, x64, pool-x86
+          min-idle: 1
+          fallback: ubuntu-latest
+          app-client-id: Iv23liL0O77mmlrJuQgw
+          app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
+
+  presets:
+    needs: [select-light]
+    if: ${{ !cancelled() }}
+    runs-on: ${{ fromJSON(needs.select-light.outputs.runs-on || '"ubuntu-latest"') }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          # renovate: datasource=github-releases depName=jdx/mise extractVersion=^v(?<version>.+)$
+          version: 2026.12.12
+          working_directory: fixtures/presets
+          # Tool downloads only; no cache keeps this job off the cache save rule (docs/caching.md).
+          cache: false
+      - name: Rust components
+        run: rustup component add clippy rustfmt
+      - name: Lint the hooks
+        run: |
+          set -euo pipefail
+          eval "$(mise -C fixtures/presets env -s bash)"
+          uvx ruff@0.17.7 check hooks scripts/preset_selftest.py tests/test_hooks.py
+          uvx ruff@0.17.7 format --check hooks scripts/preset_selftest.py tests/test_hooks.py
+      - name: Presets self-test
+        run: |
+          set -euo pipefail
+          eval "$(mise -C fixtures/presets env -s bash)"
+          uv run --frozen scripts/preset_selftest.py
+
+  self-test-presets:
+    needs: [select-light, presets]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      # select-light may fail (no App key): its consumer falls back, so only presets must pass.
+      - env:
+          RESULT: ${{ needs.presets.result }}
+        run: |
+          if [ "$RESULT" != success ]; then echo "::error::presets: $RESULT"; exit 1; fi
+          echo "presets self-test passed"

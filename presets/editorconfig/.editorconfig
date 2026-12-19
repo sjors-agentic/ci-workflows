@@ -1,0 +1,27 @@
+# ci-workflows EditorConfig. EditorConfig has no extends: the template copies this file to the
+# repository root, and the ciwf-presets-drift hook checks it against .config/ciwf/MANIFEST.json.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.{rs,py,go.mod}]
+indent_size = 4
+
+[*.go]
+indent_style = tab
+
+[{justfile,*.just}]
+indent_size = 4
+
+# shfmt reads these keys.
+[*.{sh,bash,bats}]
+switch_case_indent = true
+
+[*.md]
+trim_trailing_whitespace = false

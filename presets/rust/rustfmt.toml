@@ -1,0 +1,6 @@
+# ci-workflows rustfmt settings. rustfmt has no extends: the template copies this file to the
+# repository root, and the ciwf-presets-drift hook checks it against .config/ciwf/MANIFEST.json.
+edition = "2024"
+newline_style = "Unix"
+use_field_init_shorthand = true
+use_try_shorthand = true

@@ -1,0 +1,6 @@
+{
+  "reportUnnecessaryTypeIgnoreComment": "error",
+  "reportUnusedImport": "error",
+  "reportUnusedVariable": "error",
+  "reportMissingTypeStubs": "warning"
+}

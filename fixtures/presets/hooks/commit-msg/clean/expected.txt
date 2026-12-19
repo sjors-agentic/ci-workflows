@@ -1,0 +1,5 @@
+feat: add the presets
+
+The Claude client wrapper gets a retry; generated code stays out of git.
+
+Closes #1, closes #2 and closes owner/repo#3

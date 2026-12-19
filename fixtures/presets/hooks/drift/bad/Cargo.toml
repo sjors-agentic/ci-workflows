@@ -1,0 +1,21 @@
+[package]
+name = "fixture"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Stricter than the baseline, plus a key of the repository's own: both are fine.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+allow_attributes_without_reason = "deny"
+clone_on_ref_ptr = "warn"
+dbg_macro = "allow"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"

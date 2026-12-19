@@ -1,0 +1,2 @@
+# The repository's own threshold beside the shared keys.
+too-many-arguments-threshold = 9

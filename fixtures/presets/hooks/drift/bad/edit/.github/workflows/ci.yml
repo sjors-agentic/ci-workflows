@@ -1,0 +1,11 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# ciwf: template v2.0.0 (copier update to regenerate)
+name: ci
+on: [pull_request]
+permissions: {}
+jobs:
+  lint:
+    uses: srobroek/ci-workflows/.github/workflows/lint.yml@7c7e0e3b0000000000000000000000000000000a # v1.0.1
+    with:
+      enforce: true
+    secrets: inherit

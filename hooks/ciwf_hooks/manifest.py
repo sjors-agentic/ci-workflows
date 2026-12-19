@@ -1,0 +1,123 @@
+"""`.config/ciwf/MANIFEST.json`: what the template wrote into a repository, and how to check it.
+
+Format (docs/presets/README.md#manifest):
+
+    {
+      "ciwf": "v2.1.0",
+      "files": [
+        {"path": ".editorconfig", "mode": "synced", "sha256": "<hex>"},
+        {"path": ".github/workflows/ci.yml", "mode": "rendered", "shape": "<hex>"},
+        {"path": "Cargo.toml", "mode": "verified", "preset": "rust/lints.toml"},
+        {"path": "rustfmt.toml", "mode": "local"}
+      ]
+    }
+
+- synced and rendered with `sha256`: the file must be byte-identical;
+- rendered with `shape`: a workflow whose `with:` values are parameters; everything else must match;
+- verified: the repository owns the file, and it must hold every key of the named preset;
+- local: the repository owns the file; nothing is checked.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+PATH = Path(".config/ciwf/MANIFEST.json")
+MODES = ("synced", "rendered", "verified", "local")
+
+
+class ManifestError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Entry:
+    path: str
+    mode: str
+    sha256: str = ""
+    shape: str = ""
+    preset: str = ""
+    override: str = ""
+
+
+@dataclass(frozen=True)
+class Manifest:
+    version: str
+    entries: tuple[Entry, ...]
+
+    def managed(self) -> set[str]:
+        return {e.path for e in self.entries if e.mode in ("synced", "rendered")}
+
+
+def load(root: Path) -> Manifest | None:
+    path = root / PATH
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ManifestError(f"{PATH} is not valid JSON: {exc}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("files"), list) or not isinstance(data.get("ciwf"), str):
+        raise ManifestError(f'{PATH} needs a "ciwf" version string and a "files" list')
+    entries = []
+    for i, raw in enumerate(data["files"]):
+        if not isinstance(raw, dict) or not isinstance(raw.get("path"), str) or raw.get("mode") not in MODES:
+            raise ManifestError(f"{PATH} files[{i}] needs a path and a mode ({', '.join(MODES)})")
+        known = {k: raw[k] for k in ("sha256", "shape", "preset", "override") if isinstance(raw.get(k), str)}
+        entry = Entry(path=raw["path"], mode=raw["mode"], **known)
+        if entry.mode in ("synced", "rendered") and not (entry.sha256 or entry.shape):
+            raise ManifestError(f"{PATH} {entry.path}: a {entry.mode} file needs sha256 or shape")
+        if entry.mode == "synced" and entry.shape:
+            raise ManifestError(f"{PATH} {entry.path}: only a rendered workflow may use shape")
+        if entry.mode == "verified" and not entry.preset:
+            raise ManifestError(f"{PATH} {entry.path}: a verified file needs a preset")
+        entries.append(entry)
+    return Manifest(version=data["ciwf"], entries=tuple(entries))
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _strip_with(node):
+    """The workflow with every `with:` mapping emptied: what stays is job logic."""
+    if isinstance(node, dict):
+        return {str(k): ({} if k == "with" and isinstance(v, dict) else _strip_with(v)) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_strip_with(v) for v in node]
+    return node
+
+
+def shape(path: Path) -> str:
+    """sha256 of the workflow's job logic: its parsed YAML with the `with:` values removed.
+
+    Comments, key order and formatting are ignored as well. YAML 1.1 reads `on:` as true; keys are
+    stringified, so the canonical JSON is stable.
+    """
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ManifestError(f"{path} is not valid YAML: {exc}") from exc
+    canonical = json.dumps(_strip_with(doc), sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def build(root: Path, version: str, specs: list[tuple[str, str, str]]) -> dict:
+    """A manifest for the files as they are now. specs: (mode, path, preset-or-empty)."""
+    files = []
+    for mode, rel, preset in specs:
+        entry: dict[str, str] = {"path": rel, "mode": mode}
+        if mode == "synced":
+            entry["sha256"] = sha256(root / rel)
+        elif mode == "rendered":
+            is_workflow = rel.startswith(".github/workflows/") and rel.endswith((".yml", ".yaml"))
+            entry["shape" if is_workflow else "sha256"] = (shape if is_workflow else sha256)(root / rel)
+        elif mode == "verified":
+            entry["preset"] = preset
+        files.append(entry)
+    return {"ciwf": version, "files": files}

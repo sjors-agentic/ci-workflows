@@ -1,0 +1,4 @@
+title = "fixture"
+
+[extend]
+path = ".config/ciwf/gitleaks.toml"
