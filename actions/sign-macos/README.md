@@ -45,7 +45,10 @@ For the self-signed identity, set `mode: self-signed` and pass `self-signed-p12`
    leaves `dir` as it is and sets `signed: false`.
 3. `import` decodes the p12 into a temporary keychain with a random password and adds the
    keychain to the search list. For a self-signed identity, it also trusts the certificate for
-   code signing on the runner. **Positive identity check:** an empty secret, an import that
+   code signing on the runner. macOS asks for a password before it changes admin trust settings,
+   so the action allows `com.apple.trust-settings.admin` for that one command and then restores
+   it. Every command has a 5-minute limit, so a prompt fails the step instead of hanging the job.
+   **Positive identity check:** an empty secret, an import that
    yields no identity, or more than one identity fails the job. PlateVault's import script
    accepted absent secrets as ad-hoc signing. This action does not, while `enabled` is `true`.
    A Developer ID identity must be a `Developer ID Application:` certificate of `team-id`.

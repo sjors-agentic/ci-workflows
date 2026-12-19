@@ -540,3 +540,35 @@ def test_notarisation_staples_an_app_and_refuses_a_rejected_submission(tmp_path)
 
     with pytest.raises(CiwfError, match="did not accept dist/A.dmg: status Invalid"):
         sign_macos.notarize_one("dist/A.dmg", "me@example.com", "pw", "ABCDE12345", str(tmp_path), run=rejected)
+
+
+def test_trust_changes_run_with_the_right_allowed_and_then_restored():
+    calls: list[tuple[list[str], str | None]] = []
+
+    def fake(cmd, *, show=True, check=True, stdin=None):
+        calls.append((cmd, stdin))
+        if cmd[:3] == ["security", "authorizationdb", "read"]:
+            return SimpleNamespace(returncode=0, stdout="<plist>saved</plist>\n", stderr="")
+        if "add-trusted-cert" in cmd:
+            raise CiwfError("boom")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    with pytest.raises(CiwfError, match="boom"):
+        sign_macos.with_trust_admin(["sudo", "security", "add-trusted-cert", "-d", "c.pem"], run=fake)
+    assert [c[0][:5] for c in calls] == [
+        ["security", "authorizationdb", "read", sign_macos.TRUST_RIGHT],
+        ["sudo", "security", "authorizationdb", "write", sign_macos.TRUST_RIGHT],
+        ["sudo", "security", "add-trusted-cert", "-d", "c.pem"],
+        ["sudo", "security", "authorizationdb", "write", sign_macos.TRUST_RIGHT],
+    ]
+    assert calls[1][0][-1] == "allow"
+    assert calls[3][1] == "<plist>saved</plist>\n"
+
+
+def test_a_hung_command_fails_with_its_name(monkeypatch):
+    def hang(*a, **k):
+        raise subprocess.TimeoutExpired(cmd="security", timeout=1)
+
+    monkeypatch.setattr(sign_macos.subprocess, "run", hang)
+    with pytest.raises(CiwfError, match=r"`security find-identity` did not finish"):
+        sign_macos.sh(["security", "find-identity"])

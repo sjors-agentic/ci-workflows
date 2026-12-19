@@ -36,15 +36,35 @@ STATE_NAME = "ciwf-sign-macos"
 IDENTITY_LINE = re.compile(r'^\s*\d+\)\s+([0-9A-F]{40})\s+"(.+)"\s*$')
 TEAM_ID = re.compile(r"^[A-Z0-9]{10}$")
 DEVELOPER_ID = "Developer ID Application:"
+COMMAND_TIMEOUT = 300
+NOTARY_TIMEOUT = 3600
 
 
 def sh(cmd: list[str], *, show: bool = True, check: bool = True, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
-    """Run a command and capture its output. `show=False` keeps a secret-bearing command line out of the log."""
+    """Run a command and capture its output. `show=False` keeps a secret-bearing command line out of the log.
+
+    stdin is never the job's: a command that wants a password or a keychain prompt fails instead of
+    waiting. Every command has a timeout, so a GUI prompt (keychain access, trust settings) fails
+    the step with the command's name and the log is kept."""
     if show:
         print("$ " + " ".join(cmd), flush=True)
-    proc = subprocess.run(cmd, capture_output=True, text=True, input=stdin, check=False)
+    label = " ".join(cmd) if show else cmd[0] + " " + cmd[1]
+    limit = NOTARY_TIMEOUT if "notarytool" in cmd else COMMAND_TIMEOUT
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            input=stdin,
+            stdin=None if stdin is not None else subprocess.DEVNULL,
+            check=False,
+            timeout=limit,
+        )
+    except subprocess.TimeoutExpired:
+        raise CiwfError(
+            f"`{label}` did not finish in {limit} seconds; a macOS prompt (keychain access or trust settings) may block it"
+        ) from None
     if check and proc.returncode != 0:
-        label = " ".join(cmd) if show else cmd[0] + " " + cmd[1]
         raise CiwfError(f"`{label}` failed (exit {proc.returncode}): {(proc.stderr or proc.stdout).strip()[-600:]}")
     return proc
 
@@ -141,6 +161,27 @@ def write_private(path: str, data: bytes) -> None:
         os.umask(old)
 
 
+TRUST_RIGHT = "com.apple.trust-settings.admin"
+
+
+def with_trust_admin(cmd: list[str], run=sh, check: bool = True) -> subprocess.CompletedProcess[str]:
+    """Run a `security add-trusted-cert -d` or `remove-trusted-cert -d` command without the dialog.
+
+    Changing admin trust settings asks for a password in a GUI dialog, which waits forever on a
+    hosted runner. The right is set to `allow` for this one command, then restored from the copy
+    read before (Apple developer forums thread 671582). Signing jobs run only on GitHub-hosted,
+    throwaway runners (design §7)."""
+    saved = run(["security", "authorizationdb", "read", TRUST_RIGHT], check=False)
+    run(["sudo", "security", "authorizationdb", "write", TRUST_RIGHT, "allow"])
+    try:
+        return run(cmd, check=check)
+    finally:
+        if saved.returncode == 0 and saved.stdout.strip():
+            run(["sudo", "security", "authorizationdb", "write", TRUST_RIGHT], stdin=saved.stdout, check=False)
+        else:
+            run(["sudo", "security", "authorizationdb", "remove", TRUST_RIGHT], check=False)
+
+
 def import_identity(mode: str, environ: dict[str, str], team_id: str, state: str, run=sh) -> tuple[str, str]:
     """Import the p12 into a temporary keychain and return (keychain, identity). Exactly one identity must result."""
     p12_b64, p12_password = secrets_for(mode, environ)
@@ -185,7 +226,9 @@ def import_identity(mode: str, environ: dict[str, str], team_id: str, state: str
             raise CiwfError("the self-signed p12 must hold exactly one certificate")
         cert = os.path.join(state, "cert.pem")
         write_private(cert, pem.encode())
-        run(["sudo", "security", "add-trusted-cert", "-d", "-r", "trustRoot", "-p", "codeSign", "-k", keychain, cert])
+        with_trust_admin(
+            ["sudo", "security", "add-trusted-cert", "-d", "-r", "trustRoot", "-p", "codeSign", "-k", keychain, cert], run=run
+        )
     found = parse_identities(run(["security", "find-identity", "-v", "-p", "codesigning", keychain]).stdout)
     if len(found) != 1:
         raise CiwfError(
@@ -315,7 +358,10 @@ def cmd_cleanup() -> int:
     keychain_file = os.path.join(state, "keychain")
     cert = os.path.join(state, "cert.pem")
     if os.path.isfile(cert):
-        sh(["sudo", "security", "remove-trusted-cert", "-d", cert], check=False)
+        try:
+            with_trust_admin(["sudo", "security", "remove-trusted-cert", "-d", cert], check=False)
+        except CiwfError as exc:
+            gha.annotate("warning", f"could not remove the code-signing trust of the throwaway identity: {exc}")
     if os.path.isfile(keychain_file):
         try:
             with open(keychain_file, encoding="utf-8") as f:
