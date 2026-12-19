@@ -2618,8 +2618,12 @@ jobs:
         if: ${{ steps.plan.outputs.run-zizmor == 'true' }}
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ inputs.zizmor-online && github.token || '' }}
-        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.supply_run zizmor
+          ZIZMOR_TOKEN: ${{ inputs.zizmor-online && github.token || '' }}
+        # zizmor reads GH_TOKEN even with --offline and rejects an empty value, so export it only online.
+        run: |
+          unset GH_TOKEN
+          if [ -n "$ZIZMOR_TOKEN" ]; then export GH_TOKEN="$ZIZMOR_TOKEN"; fi
+          PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.supply_run zizmor
 
       - name: Verdict
         id: verdict
