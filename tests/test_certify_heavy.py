@@ -184,6 +184,15 @@ def test_another_pr_on_the_same_head_never_replaces_the_release_prs_run():
     assert w.lib_verdict().row == "V5"
 
 
+def test_a_newer_run_that_names_no_pull_request_hides_an_older_green():
+    w = HeavyWorld()
+    w.ci_run(300)
+    w.ci_job(300, "success")
+    w.ci_run(301, prs=())
+    w.ci_job(301, "failure")
+    assert (w.lib_verdict().row, w.lib_verdict().state) == ("V6", "pending")
+
+
 def test_a_run_that_names_no_pull_request_waits():
     w = HeavyWorld()
     w.ci_run(300, prs=())

@@ -395,14 +395,20 @@ class Gate:
             return "success", ""
         wf = h.workflow.rsplit("/", 1)[-1]
         head_ref = (pull.get("head") or {}).get("ref", "")
-        runs = self.ro.get(
+        listed = self.ro.paginate(
             f"/repos/{{repo}}/actions/workflows/{wf}/runs",
-            {"head_sha": sha, "event": "pull_request", "branch": head_ref, "per_page": 100},
-        )["workflow_runs"]
-        runs = [r for r in runs if self._heavy_run_of(r, sha, head_ref, pull.get("number"))]
-        if not runs:
+            {"head_sha": sha, "event": "pull_request", "branch": head_ref},
+            key="workflow_runs",
+        )
+        # Runs of this workflow, commit and branch; each names this PR, another PR, or none.
+        same = [r for r in listed if self._heavy_run_of(r, sha, head_ref)]
+        mine = [r for r in same if pull.get("number") in [p.get("number") for p in r.get("pull_requests") or []]]
+        if not mine:
             return "pending", f"heavy: no {wf} run for #{pull.get('number')} on {sha[:12]} yet"
-        rid = max(r["id"] for r in runs)
+        rid = max(r["id"] for r in mine)
+        if any(r["id"] > rid and not r.get("pull_requests") for r in same):
+            # A newer run that names no PR may be this PR's; an older result never stands in for it.
+            return "pending", f"heavy: a newer {wf} run on {sha[:12]} names no pull request"
         live = self.ro.get(f"/repos/{{repo}}/actions/runs/{rid}")
         latest = live["run_attempt"]
         jobs = list(self.ro.paginate(f"/repos/{{repo}}/actions/runs/{rid}/jobs", {"filter": "all"}, key="jobs"))
@@ -417,12 +423,10 @@ class Gate:
             return "failure", f"heavy {h.job} {job.get('conclusion')} in run {rid}"
         return "success", f"heavy passed in run {rid}"
 
-    def _heavy_run_of(self, run: dict[str, Any], sha: str, head_ref: str, number: Any) -> bool:
-        """A pull_request run of heavy.workflow for this release PR: same commit, same-repo head
-        branch, and the PR among the run's pull requests. A run that names no PR stays unmatched,
-        so the verdict waits rather than trusting a run it cannot attribute."""
+    def _heavy_run_of(self, run: dict[str, Any], sha: str, head_ref: str) -> bool:
+        """A pull_request run of heavy.workflow on the release PR's commit and same-repo branch.
+        heavy_result then requires the run to name the PR, and waits when a newer run names none."""
         h = self.fams.heavy
-        prs = [p.get("number") for p in run.get("pull_requests") or []]
         return (
             h is not None
             and run.get("path") == h.workflow
@@ -430,7 +434,6 @@ class Gate:
             and run.get("head_sha") == sha
             and run.get("head_branch") == head_ref
             and (run.get("head_repository") or {}).get("full_name") == self.repo_name
-            and number in prs
         )
 
     def candidates_for(self, comp: Component, version: str, tree: str) -> list[Candidate]:

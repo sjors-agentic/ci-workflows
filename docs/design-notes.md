@@ -36,7 +36,8 @@ The gate name
 #### Tiers in the lane file
 
 The lane key `tier: pr|queue|heavy`, or a list of tiers, extends the existing lane file. The key
-`heavy: true` stays as an alias. The planner adds the `tiers`, `heavy` and `heavy-reason`
+A `heavy: true` lane without `tier` keeps its old selection, so its callers see no change; an
+unchanged nightly skips it too. The planner adds the `tiers`, `heavy` and `heavy-reason`
 outputs. The `force` map overrides paths only, so a forced nightly still skips T3 when nothing
 changed.
 
@@ -76,8 +77,9 @@ starts it as before, so a custom `release-workflow` in the families file keeps w
 #### Which run counts for a release PR
 
 The run must be a `pull_request` run of `heavy.workflow` on the head SHA, from the release PR's
-own branch in this repository. When GitHub lists the run's pull requests, the list must hold the
-release PR. Another PR that shares the head SHA therefore cannot replace its result. A certificate
+own branch in this repository. Its list of pull requests must hold the release PR. A newer run
+that names no PR keeps the verdict pending. Another PR that shares the head SHA therefore cannot
+replace its result. A certificate
 issued before the families file declared `heavy` no longer counts, because its record names no
 heavy gate.
 

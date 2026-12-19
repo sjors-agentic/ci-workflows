@@ -479,6 +479,7 @@ def select(
     changed: list[str] | None,
     release_lanes: list[str] | None,
     event_heavy: bool = False,
+    nightly_skip: bool = False,
 ) -> Selection:
     """changed None means no diff (schedule, dispatch, a new branch): every eligible lane runs.
     tiers is the set of active tiers (active_tiers). release_lanes is set on a release-please PR
@@ -492,7 +493,13 @@ def select(
             sel.lanes[name], sel.why[name] = False, f"not on {event}"
         elif lane.legacy:
             on, why = legacy_heavy(
-                lane, forced, event=event, event_heavy=event_heavy, changed=changed, release_lanes=release_lanes
+                lane,
+                forced,
+                event=event,
+                event_heavy=event_heavy,
+                changed=changed,
+                release_lanes=release_lanes,
+                nightly_skip=nightly_skip,
             )
             sel.lanes[name], sel.why[name] = on, why
         elif not tiers.intersection(lane.tiers):
@@ -522,11 +529,15 @@ def legacy_heavy(
     event_heavy: bool,
     changed: list[str] | None,
     release_lanes: list[str] | None,
+    nightly_skip: bool = False,
 ) -> tuple[bool, str]:
-    """A `heavy: true` lane, selected as before tiers existed, so its callers keep their results."""
+    """A `heavy: true` lane, selected as before tiers existed, so its callers keep their results.
+    The one new rule: an unchanged nightly (nightly-changed: false) skips it, even when forced."""
     if release_lanes is not None:
         on = lane.name in release_lanes
         return on, "release PR lane" if on else "release PR: not a release-pr lane"
+    if nightly_skip:
+        return False, "schedule: no commit since the last successful nightly"
     if lane.name in forced:
         return True, f"forced on {event}"
     if not event_heavy:
@@ -835,8 +846,18 @@ def main() -> int:
     if unknown:
         raise CiwfError(f"release-pr-lanes: unknown lanes {', '.join(unknown)}")
     # A legacy heavy lane follows the event alone, as before; nightly-changed: false still skips it.
-    event_heavy = ev.name in heavy_events and not (ev.name == "schedule" and nightly_changed == "false")
-    sel = select(lanes, force, event=ev.name, tiers=tiers, changed=changed, release_lanes=release_lanes, event_heavy=event_heavy)
+    nightly_skip = ev.name == "schedule" and nightly_changed == "false"
+    event_heavy = ev.name in heavy_events and not nightly_skip
+    sel = select(
+        lanes,
+        force,
+        event=ev.name,
+        tiers=tiers,
+        changed=changed,
+        release_lanes=release_lanes,
+        event_heavy=event_heavy,
+        nightly_skip=nightly_skip,
+    )
 
     base_manifest = contract_manifest(base_doc, contracts_mode) if base_doc else {}
     manifest = union_manifests(base_manifest, contract_manifest(head_doc, contracts_mode))
@@ -850,7 +871,7 @@ def main() -> int:
     )
     if "contracts" in lanes:
         lane = lanes["contracts"]
-        if (lane.events is None or ev.name in lane.events) and tiers.intersection(lane.tiers):
+        if (lane.events is None or ev.name in lane.events) and (lane.legacy or tiers.intersection(lane.tiers)):
             sel.lanes["contracts"] = bool(contracts["required"])
             sel.why["contracts"] = f"required {','.join(contracts['required']) or 'none'}"
 

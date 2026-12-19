@@ -42,7 +42,8 @@ Rules for all three tiers:
 lane file or with the outputs.
 
 - **In the lane file:** give a lane `tier: pr`, `tier: queue` or `tier: heavy`, or a list. A lane
-  without `tier` runs in T1 and T2. `heavy: true` is the older spelling of `tier: heavy`.
+  without `tier` runs in T1 and T2. A `heavy: true` lane without `tier` keeps its old selection
+  rules ([plan.md](plan.md#the-lane-file)), so use `tier: heavy` for the triggers on this page.
 
   ```yaml
   lanes:
@@ -56,7 +57,7 @@ lane file or with the outputs.
   `contains(fromJSON(needs.plan.outputs.tiers), 'queue')`.
 
 `force` in the lane file overrides path filters, never tiers. A forced schedule therefore skips a
-heavy lane when the nightly found no new commits.
+heavy lane when the nightly found no new commits. The skip also applies to a `heavy: true` lane.
 
 ## One heavy workflow, three callers
 
