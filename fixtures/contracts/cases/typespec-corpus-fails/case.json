@@ -1,0 +1,50 @@
+{
+  "description": "a corpus document whose verdict differs from its label fails gate 10",
+  "inputs": {
+    "generated-dirs": [
+      "api/generated"
+    ],
+    "redocly-config": "api/redocly.yaml",
+    "openapi-docs": "docs/{stem}.html",
+    "docs-output": "api/generated/docs/runs.md",
+    "generate-command": {
+      "typespec": "cd api && python3 docs.py"
+    },
+    "conformance-command": "cd api && ./conformance.sh",
+    "jsonschema-lint-exclude": [
+      "empty_object_as_true",
+      "enum_with_type",
+      "const_with_type",
+      "orphan_definitions",
+      "top_level_title",
+      "top_level_description",
+      "top_level_examples"
+    ],
+    "required": [
+      "typespec"
+    ]
+  },
+  "copy": {
+    "api": "fixtures/contracts/typespec/ok"
+  },
+  "setup": [
+    "cd api && mise exec node@24.24.0 -- npm ci --ignore-scripts --no-audit --no-fund"
+  ],
+  "head-copy": {
+    "api/corpus/valid/wrong-label.json": "fixtures/contracts/typespec/wrong-label.json"
+  },
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "typespec": {
+        "status": "fail",
+        "gates": {
+          "conformance": "fail"
+        },
+        "rules": [
+          "conformance"
+        ]
+      }
+    }
+  }
+}

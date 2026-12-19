@@ -1,0 +1,19 @@
+{
+  "description": "a generator-only change (no schema edited) fires the lane, and gate 3 catches the drift",
+  "inputs": {},
+  "plan-digest": "match",
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "jsonschema": {
+        "status": "fail",
+        "gates": {
+          "drift": "fail"
+        },
+        "rules": [
+          "generated-drift"
+        ]
+      }
+    }
+  }
+}

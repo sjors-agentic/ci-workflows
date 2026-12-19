@@ -1,0 +1,22 @@
+{
+  "description": "a required kind that did not run fails required-not-run",
+  "inputs": {
+    "kinds": [
+      "jsonschema"
+    ],
+    "required": [
+      "proto"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "problems": [
+      "required-not-run: proto"
+    ],
+    "kinds": {
+      "jsonschema": {
+        "status": "pass"
+      }
+    }
+  }
+}

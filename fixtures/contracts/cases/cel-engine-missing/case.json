@@ -1,0 +1,17 @@
+{
+  "description": "a cell for an engine the suite cannot run fails",
+  "inputs": {
+    "cel-engine": "ruby"
+  },
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "cel": {
+        "status": "fail",
+        "gates": {
+          "suite:ruby": "fail"
+        }
+      }
+    }
+  }
+}

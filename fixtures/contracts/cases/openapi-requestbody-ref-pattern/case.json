@@ -1,0 +1,21 @@
+{
+  "description": "a shorthand pattern behind a referenced requestBody fails the gate 7 pattern lint",
+  "inputs": {
+    "openapi-docs": "docs/{stem}.html",
+    "mutations": "false"
+  },
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "openapi": {
+        "status": "fail",
+        "gates": {
+          "pattern-lint": "fail"
+        },
+        "rules": [
+          "pattern-dialect"
+        ]
+      }
+    }
+  }
+}

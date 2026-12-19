@@ -1,0 +1,15 @@
+{
+  "description": "a path input that drops a planned deletion fails plan-not-covered",
+  "inputs": {
+    "jsonschema-paths": [
+      "a.schema.json"
+    ]
+  },
+  "plan-digest": "match",
+  "expect": {
+    "verdict": "fail",
+    "problems": [
+      "plan-not-covered: jsonschema D b.schema.json"
+    ]
+  }
+}

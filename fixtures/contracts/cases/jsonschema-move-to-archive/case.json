@@ -1,0 +1,17 @@
+{
+  "description": "an allowed move into the excluded archive/ needs only its removal checked",
+  "inputs": {},
+  "plan-digest": "match",
+  "expect": {
+    "verdict": "pass",
+    "problems": [],
+    "kinds": {
+      "jsonschema": {
+        "status": "pass",
+        "allowed": [
+          "schema-removed"
+        ]
+      }
+    }
+  }
+}

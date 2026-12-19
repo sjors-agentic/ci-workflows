@@ -1,0 +1,14 @@
+{
+  "description": "a required kind with no document stays not run and fails required-not-run",
+  "inputs": {
+    "required": [
+      "jsonschema"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "problems": [
+      "required-not-run: jsonschema"
+    ]
+  }
+}

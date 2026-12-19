@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/test: one runner, one shard, JUnit results and coverage (README.md beside this file,
+# docs/test.md). Call actions/setup-ci first: it installs the tools and owns every cache, the Rust
+# ones included (rust-cache on hosted runners, the host's sccache on the pool), so a caller keeps
+# no cache-plan, rust-cache or sccache steps of its own.
+#
+# Order: run (ciwf.testrun: command, shard, JUnit, summary, outputs) -> JUnit artifact (on failure,
+# or always with junit: artifact) -> coverage artifact or Codecov (hosted only, OIDC).
+name: test
+description: Run one test runner on one shard, report failed tests, and upload JUnit and coverage.
+
+inputs:
+  runner:
+    description: nextest, pytest, vitest, bun, go, playwright or custom.
+    required: true
+  command:
+    description: Replaces the runner's default command. For custom it is the whole command, with {k} and {n} replaced by the shard.
+    default: ""
+  args:
+    description: Extra arguments, shell-split and appended to the command.
+    default: ""
+  shard:
+    description: This job's shard as k/n.
+    default: 1/1
+  shard-strategy:
+    description: "native: the runner's own partition, where the runner offers one. hash: hash test files (Go: packages) into n buckets."
+    default: native
+  junit:
+    description: "summary: failed tests to the step summary, the XML uploaded only on failure. artifact: always upload. off: neither."
+    default: summary
+  coverage:
+    description: off, lcov or cobertura (Go writes a cover profile).
+    default: "off"
+  coverage-upload:
+    description: "artifact: upload coverage-<id>. codecov: codecov-action with OIDC; hosted runners only, and the job needs id-token: write."
+    default: artifact
+  working-directory:
+    description: Directory to run in, relative to the repository root.
+    default: .
+  doctests:
+    description: nextest only. Also run `cargo test --doc --locked` on shard 1, because nextest does not run doctests.
+    default: "false"
+  features:
+    description: "nextest only. Cargo features: all-features, or a comma list such as serde,std."
+    default: ""
+  archive:
+    description: nextest only. Path of a `cargo nextest archive` file to run instead of building.
+    default: ""
+  junit-path:
+    description: custom only. Where the command writes its JUnit report, relative to working-directory.
+    default: ""
+  coverage-path:
+    description: custom only. Where the command writes its coverage file, relative to working-directory.
+    default: ""
+  name:
+    description: Artifact name prefix. Default <runner>-<working-directory>; set it when one job runs the same runner twice.
+    default: ""
+
+outputs:
+  failed:
+    description: true when a test failed, the runner failed, or no tests ran.
+    value: ${{ steps.run.outputs.failed }}
+  tests:
+    description: Number of test cases in the JUnit report.
+    value: ${{ steps.run.outputs.tests }}
+  junit-path:
+    description: The JUnit file (one per line with doctests).
+    value: ${{ steps.run.outputs.junit-path }}
+  coverage-path:
+    description: The coverage file, when one was written.
+    value: ${{ steps.run.outputs.coverage-path }}
+  id:
+    description: The artifact suffix, <name>-<os>-<arch>-<k>of<n>.
+    value: ${{ steps.run.outputs.id }}
+
+runs:
+  using: composite
+  steps:
+    - name: test / run
+      id: run
+      shell: bash
+      env:
+        CIWF_ACTION: ${{ github.action_path }}
+        CIWF_RUNNER: ${{ inputs.runner }}
+        CIWF_COMMAND: ${{ inputs.command }}
+        CIWF_ARGS: ${{ inputs.args }}
+        CIWF_SHARD: ${{ inputs.shard }}
+        CIWF_SHARD_STRATEGY: ${{ inputs.shard-strategy }}
+        CIWF_JUNIT: ${{ inputs.junit }}
+        CIWF_COVERAGE: ${{ inputs.coverage }}
+        CIWF_COVERAGE_UPLOAD: ${{ inputs.coverage-upload }}
+        CIWF_WORKDIR: ${{ inputs.working-directory }}
+        CIWF_DOCTESTS: ${{ inputs.doctests }}
+        CIWF_FEATURES: ${{ inputs.features }}
+        CIWF_ARCHIVE: ${{ inputs.archive }}
+        CIWF_JUNIT_PATH: ${{ inputs.junit-path }}
+        CIWF_COVERAGE_PATH: ${{ inputs.coverage-path }}
+        CIWF_NAME: ${{ inputs.name }}
+        CIWF_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        CIWF_OS: ${{ runner.os }}
+        CIWF_ARCH: ${{ runner.arch }}
+      run: |
+        set -euo pipefail
+        # ciwf needs Python 3.11+: the runner's, else uv's (setup-ci exports the one it found).
+        py="${CIWF_SETUP_PYTHON:-}"
+        if [ -z "$py" ]; then
+          for c in python3 python; do
+            if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+          done
+        fi
+        if [ -z "$py" ] && command -v uv >/dev/null; then py=$(uv python find '>=3.11' 2>/dev/null || true); fi
+        if [ -z "$py" ]; then echo "::error::actions/test needs Python 3.11+ or uv on the runner"; exit 1; fi
+        lib=$(cd "$CIWF_ACTION/../../scripts" && { pwd -W 2>/dev/null || pwd; })
+        PYTHONPATH="$lib" "$py" -P -m ciwf.testrun run
+
+    - name: test / upload JUnit
+      if: ${{ !cancelled() && steps.run.outputs.upload-junit == 'true' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: junit-${{ steps.run.outputs.id }}
+        path: ${{ steps.run.outputs.junit-path }}
+        retention-days: 7
+        if-no-files-found: warn
+
+    - name: test / upload coverage
+      if: ${{ !cancelled() && steps.run.outputs.upload-coverage == 'true' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: coverage-${{ steps.run.outputs.id }}
+        path: ${{ steps.run.outputs.coverage-path }}
+        retention-days: 3
+        if-no-files-found: error
+
+    # ciwf.testrun refuses codecov on any runner that is not GitHub-hosted; the if checks it again.
+    - name: test / Codecov
+      if: ${{ !cancelled() && steps.run.outputs.codecov == 'true' && runner.environment == 'github-hosted' }}
+      uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      with:
+        use_oidc: true
+        files: ${{ steps.run.outputs.coverage-path }}
+        flags: ${{ inputs.runner }}
+        fail_ci_if_error: true

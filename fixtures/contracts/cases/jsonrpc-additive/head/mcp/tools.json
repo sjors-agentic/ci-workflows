@@ -1,0 +1,35 @@
+{
+  "tools": [
+    {
+      "name": "start_run",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo"
+        ]
+      }
+    },
+    {
+      "name": "cancel_run",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "list_runs",
+      "inputSchema": {
+        "type": "object"
+      }
+    }
+  ]
+}

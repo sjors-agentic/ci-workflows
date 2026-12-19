@@ -1,0 +1,18 @@
+{
+  "description": "an added field passes buf format, lint and breaking against the base commit",
+  "inputs": {},
+  "expect": {
+    "verdict": "pass",
+    "problems": [],
+    "kinds": {
+      "proto": {
+        "status": "pass",
+        "gates": {
+          "buf-format": "pass",
+          "buf-lint": "pass",
+          "buf-breaking": "pass"
+        }
+      }
+    }
+  }
+}

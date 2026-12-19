@@ -1,0 +1,14 @@
+[package]
+name = "ciwf-test-fixture"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+# extra adds one passing test (the skymath serde case: a test behind an optional feature).
+extra = []
+# fail adds one failing test, for the self-test's red cases.
+fail = []
+
+[lib]
+path = "src/lib.rs"

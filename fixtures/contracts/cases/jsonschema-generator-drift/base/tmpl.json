@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/a.schema.json",
+  "title": "A record",
+  "description": "A record the fixture publishes",
+  "examples": [
+    {
+      "id": "r1"
+    }
+  ],
+  "type": "object",
+  "required": [
+    "id"
+  ]
+}

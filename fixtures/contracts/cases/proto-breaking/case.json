@@ -1,0 +1,18 @@
+{
+  "description": "a deleted field fails buf breaking (WIRE_JSON) against the base commit",
+  "inputs": {},
+  "expect": {
+    "verdict": "fail",
+    "kinds": {
+      "proto": {
+        "status": "fail",
+        "gates": {
+          "buf-breaking": "fail"
+        },
+        "rules": [
+          "FIELD_NO_DELETE_UNLESS_NAME_RESERVED"
+        ]
+      }
+    }
+  }
+}

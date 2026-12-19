@@ -1,0 +1,21 @@
+{
+  "description": "a new OpenRPC method and a new MCP tool pass; the scripted peer passes",
+  "inputs": {},
+  "setup": [
+    "chmod +x peer.sh"
+  ],
+  "expect": {
+    "verdict": "pass",
+    "problems": [],
+    "kinds": {
+      "jsonrpc": {
+        "status": "pass",
+        "gates": {
+          "openrpc-meta": "pass",
+          "mcp-snapshot": "pass",
+          "stdio": "pass"
+        }
+      }
+    }
+  }
+}

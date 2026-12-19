@@ -1,0 +1,138 @@
+{
+  "openapi": "3.2.0",
+  "info": {
+    "title": "Runs",
+    "contact": {
+      "name": "ciwf",
+      "url": "https://github.com/srobroek/ci-workflows"
+    },
+    "license": {
+      "name": "Apache-2.0",
+      "identifier": "Apache-2.0"
+    },
+    "description": "A fixture API for the ciwf contracts check",
+    "version": "0.0.0"
+  },
+  "tags": [
+    {
+      "name": "runs",
+      "description": "Runs and their state"
+    }
+  ],
+  "paths": {
+    "/runs": {
+      "post": {
+        "operationId": "start",
+        "summary": "Start a run",
+        "description": "Start a run",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A problem report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "runs"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunRequest"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ],
+  "components": {
+    "schemas": {
+      "Problem": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "What went wrong"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        },
+        "description": "A problem report"
+      },
+      "Run": {
+        "type": "object",
+        "required": [
+          "id",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The run id"
+          },
+          "state": {
+            "$ref": "#/components/schemas/State",
+            "description": "The current state"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        },
+        "description": "A run"
+      },
+      "RunRequest": {
+        "$ref": "./schemas/RunRequest.json"
+      },
+      "State": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "done"
+        ],
+        "description": "The state of a run"
+      }
+    },
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "Bearer"
+      }
+    }
+  },
+  "servers": [
+    {
+      "url": "https://runs.example.invalid",
+      "description": "The fixture server",
+      "variables": {}
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "description": "an allow-file entry without a reason fails the run",
+  "inputs": {},
+  "expect": {
+    "verdict": "fail",
+    "problems": [
+      "no reason"
+    ]
+  }
+}
