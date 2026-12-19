@@ -45,6 +45,34 @@ The tag message is a JSON record. Its fields are `component`, `version`, `releas
 check 2). The record must name the tagged commit as the release-PR head. An RC tag that a
 person created has no record, so `release-provenance` refuses it.
 
+## Channels in the families file
+
+A component names where its candidates publish with `channels` (design §8.5):
+
+```yaml
+components:
+  - name: benchhand
+    channels: {pypi: pypi-rc, npm: next}
+```
+
+- `pypi` is `pypi-rc` or `none`. `pypi-rc` is a separate environment, so a candidate never runs in
+  `pypi`.
+- `npm` is `next` or `none`.
+- `crates` is `none`, and is the only value, because a published candidate stays in the index.
+- Every registry defaults to `none`, so a candidate publishes nowhere until the owner sets a channel.
+  Any other value fails the families file check and names the allowed ones.
+
+The `classify` command of `ciwf.families` and `ciwf.provenance` turns the channels into outputs.
+
+| Output | Stable tag | Candidate tag |
+|---|---|---|
+| `pypi-environment` | `pypi` | the `pypi` channel, or `none` |
+| `npm-dist-tag` | `latest` | the `npm` channel, or `none` |
+| `crates` | `publish` | `none` |
+
+The `publish-*` actions fail on a candidate whose channel is `none`. A caller skips the job when
+the matching output is `none`.
+
 ## Interface
 
 <!-- interface:begin -->

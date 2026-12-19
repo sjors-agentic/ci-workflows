@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/publish-crates: crates.io trusted publishing from the caller's job (design §8.1, §8.2;
+# README.md beside this file).
+#
+# Order: guard (hosted Linux) -> channel (stable tags only: crates.io has no RC channel) -> plan
+# (the component's crates from cargo metadata, in dependency order, minus versions crates.io
+# already has) -> crates-io-auth-action (a short-lived token from OIDC) -> one cargo publish for
+# the set. The job needs id-token: write and, where the repository has environments, environment
+# crates. The caller installs Rust (cargo >= 1.90) first.
+name: publish-crates
+description: Publish a component's crates to crates.io with trusted publishing, in dependency order.
+
+inputs:
+  packages:
+    description: "auto: the crates under the component's path that crates.io accepts, at the tag's version. The others get a notice. Or crate names, one per line."
+    default: auto
+  tag:
+    description: The release tag, such as `github.ref_name` on a tag push.
+    required: true
+  component:
+    description: Component of the families file. Empty reads it from the tag.
+    default: ""
+  families-file:
+    description: The tag-family table.
+    default: .github/release-families.yml
+  working-directory:
+    description: Directory of the cargo workspace, relative to the repository root.
+    default: .
+  environment:
+    description: "Auto checks the job's OIDC token for environment crates. None is for a repository without environments (design §17.4)."
+    default: auto
+  dry-run:
+    description: "Exactly true or false. true runs cargo publish --dry-run and skips the token and the environment claim check."
+    default: "false"
+
+outputs:
+  published:
+    description: JSON list of the crates published. Empty with dry-run. A version already on crates.io is left out.
+    value: ${{ steps.publish.outputs.published }}
+  planned:
+    description: JSON list of the crates a real run would publish, in order, for a dry run to inspect.
+    value: ${{ steps.publish.outputs.planned }}
+
+runs:
+  using: composite
+  steps:
+    - name: publish-crates / guard
+      shell: bash
+      env:
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" registry guard
+
+    - name: publish-crates / channel
+      id: channel
+      shell: bash
+      env:
+        CIWF_REGISTRY: crates
+        CIWF_TAG: ${{ inputs.tag }}
+        CIWF_COMPONENT: ${{ inputs.component }}
+        CIWF_FAMILIES_FILE: ${{ inputs.families-file }}
+        CIWF_ENVIRONMENT: ${{ inputs.environment }}
+        CIWF_DRY_RUN: ${{ inputs.dry-run }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" registry channel
+
+    - name: publish-crates / plan
+      id: plan
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CIWF_REGISTRY: crates
+        CIWF_PACKAGES: ${{ inputs.packages }}
+        CIWF_TAG: ${{ inputs.tag }}
+        CIWF_COMPONENT: ${{ inputs.component }}
+        CIWF_FAMILIES_FILE: ${{ github.workspace }}/${{ inputs.families-file }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" registry crates-plan
+
+    - name: publish-crates / token
+      id: auth
+      if: ${{ steps.channel.outputs.dry-run == 'false' && steps.plan.outputs.todo == 'true' }}
+      uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+    - name: publish-crates / publish
+      id: publish
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CIWF_PLAN: ${{ steps.plan.outputs.plan }}
+        CIWF_DRY_RUN: ${{ steps.channel.outputs.dry-run }}
+        CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" registry crates-publish

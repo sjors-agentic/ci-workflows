@@ -1,0 +1,180 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# self-test-homebrew.yml: homebrew-tap-test.yml against fixtures/homebrew/tap, and publish-homebrew
+# in dry-run mode against fixtures/homebrew/ (docs/homebrew-tap-test.md, actions/publish-homebrew).
+# `self-test-homebrew` is the gate job.
+#
+#   tap-test   brew style, brew audit --online, install and uninstall of the fixture formula
+#   render     a formula and a cask from templates, and a cargo-dist formula, against a fixture
+#              SHA256SUMS with tag v1.2.3, compared byte for byte with fixtures/homebrew/expected;
+#              then a candidate tag, a missing asset, a wrong digest and empty inputs must fail
+#
+# Not exercised: the tap PR against a real tap with the App, and auto-merge (no owner credential).
+name: self-test-homebrew
+
+on:
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('self-test-homebrew-pr-{0}', github.event.pull_request.number) || format('self-test-homebrew-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tap-test:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/homebrew-tap-test.yml # zizmor: ignore[self-repository]
+    with:
+      kind: formula
+      tap-dir: fixtures/homebrew/tap
+      changed-only: false
+
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Render the formula
+        id: formula
+        uses: ./actions/publish-homebrew # zizmor: ignore[self-repository]
+        with:
+          tap: ciwf-selftest/homebrew-tap
+          kind: formula
+          name: selftest
+          template: fixtures/homebrew/formula.rb.tmpl
+          checksums: fixtures/homebrew/SHA256SUMS
+          tag: v1.2.3
+          base-url: https://example.com/releases/download/v1.2.3
+          families-file: ""
+          dry-run: true
+      - name: Render the cask
+        id: cask
+        uses: ./actions/publish-homebrew # zizmor: ignore[self-repository]
+        with:
+          tap: ciwf-selftest/homebrew-tap
+          kind: cask
+          name: selftest
+          template: fixtures/homebrew/cask.rb.tmpl
+          checksums: fixtures/homebrew/SHA256SUMS
+          tag: v1.2.3
+          base-url: https://example.com/releases/download/v1.2.3
+          families-file: ""
+          dry-run: true
+      - name: Take a cargo-dist formula as is
+        id: dist
+        uses: ./actions/publish-homebrew # zizmor: ignore[self-repository]
+        with:
+          tap: ciwf-selftest/homebrew-tap
+          kind: formula
+          name: selftest-dist
+          formula-file: fixtures/homebrew/dist-formula.rb
+          checksums: fixtures/homebrew/SHA256SUMS
+          tag: v1.2.3
+          base-url: https://example.com/releases/download/v1.2.3
+          families-file: ""
+          dry-run: true
+      - name: A candidate tag is refused
+        id: rc
+        continue-on-error: true
+        uses: ./actions/publish-homebrew # zizmor: ignore[self-repository]
+        with:
+          tap: ciwf-selftest/homebrew-tap
+          kind: cask
+          name: selftest
+          template: fixtures/homebrew/cask.rb.tmpl
+          checksums: fixtures/homebrew/SHA256SUMS
+          tag: v1.2.3-rc.1
+          base-url: https://example.com/releases/download/v1.2.3
+          families-file: ""
+          dry-run: true
+      - name: An asset missing from SHA256SUMS is refused
+        id: missing
+        continue-on-error: true
+        uses: ./actions/publish-homebrew # zizmor: ignore[self-repository]
+        with:
+          tap: ciwf-selftest/homebrew-tap
+          kind: cask
+          name: selftest
+          template: fixtures/homebrew/missing-asset.rb.tmpl
+          checksums: fixtures/homebrew/SHA256SUMS
+          tag: v1.2.3
+          base-url: https://example.com/releases/download/v1.2.3
+          families-file: ""
+          dry-run: true
+      - name: A formula with a wrong digest is refused
+        id: badsha
+        continue-on-error: true
+        uses: ./actions/publish-homebrew # zizmor: ignore[self-repository]
+        with:
+          tap: ciwf-selftest/homebrew-tap
+          kind: formula
+          name: selftest-bad
+          formula-file: fixtures/homebrew/dist-formula-bad.rb
+          checksums: fixtures/homebrew/SHA256SUMS
+          tag: v1.2.3
+          base-url: https://example.com/releases/download/v1.2.3
+          families-file: ""
+          dry-run: true
+      - name: Neither template nor formula-file is refused
+        id: noinput
+        continue-on-error: true
+        uses: ./actions/publish-homebrew # zizmor: ignore[self-repository]
+        with:
+          tap: ciwf-selftest/homebrew-tap
+          kind: cask
+          name: selftest
+          checksums: fixtures/homebrew/SHA256SUMS
+          tag: v1.2.3
+          base-url: https://example.com/releases/download/v1.2.3
+          families-file: ""
+          dry-run: true
+
+      - name: Assert the rendered files and the refusals
+        env:
+          FORMULA: ${{ steps.formula.outputs.file }}
+          FORMULA_PATH: ${{ steps.formula.outputs.tap-path }}
+          CASK: ${{ steps.cask.outputs.file }}
+          CASK_PATH: ${{ steps.cask.outputs.tap-path }}
+          DIST: ${{ steps.dist.outputs.file }}
+          VERSION: ${{ steps.formula.outputs.version }}
+          OUTCOMES: ${{ toJSON(steps) }}
+        run: |
+          set -euo pipefail
+          cmp "$FORMULA" fixtures/homebrew/expected/formula.rb
+          cmp "$CASK" fixtures/homebrew/expected/cask.rb
+          cmp "$DIST" fixtures/homebrew/dist-formula.rb
+          [ "$FORMULA_PATH" = Formula/selftest.rb ]
+          [ "$CASK_PATH" = Casks/selftest.rb ]
+          [ "$VERSION" = 1.2.3 ]
+          for id in rc missing badsha noinput; do
+            outcome=$(jq -r --arg id "$id" '.[$id].outcome' <<<"$OUTCOMES")
+            echo "$id: $outcome"
+            [ "$outcome" = failure ] || { echo "::error::step $id should have failed, it was $outcome"; exit 1; }
+          done
+
+  # The required check. It fails unless every job above succeeded.
+  self-test-homebrew:
+    needs: [tap-test, render]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' >/dev/null || { echo "::error::a self-test-homebrew job did not succeed; see the jobs above"; exit 1; }

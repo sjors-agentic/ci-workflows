@@ -1,0 +1,195 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/sign-macos: import an identity into a temporary keychain, codesign, check the identity,
+# optionally notarise (design §7; README.md beside this file).
+#
+# Order: refuse a runner that is not GitHub-hosted or not macOS -> policy -> (download, and refuse a dir with a subdirectory when uploading) -> import the p12 into a temporary
+# keychain (an empty secret, or an import that yields no identity, is an error) -> codesign each
+# path, then codesign --verify and check the authority -> notarise and staple (Developer ID) ->
+# delete the keychain -> (upload final-*). With enabled: false the policy step decides whether the
+# release may ship unsigned, and the files are uploaded unchanged. The job runs in environment
+# `signing` on a GitHub-hosted macOS runner, with runs-on fixed in the caller.
+name: sign-macos
+description: Sign macOS apps, binaries and disk images with a temporary keychain, then optionally notarise them.
+
+inputs:
+  mode:
+    description: "developer-id (Apple certificate, notarisation) or self-signed (a long-lived self-signed certificate)."
+    required: true
+  paths:
+    description: Newline or space separated .app, binary or .dmg paths inside dir. A .dmg must be built from an app that is already signed.
+    required: true
+  dir:
+    description: Directory holding the paths.
+    default: dist
+  entitlements:
+    description: Path of an entitlements plist applied to apps and binaries. Empty applies none.
+    default: ""
+  notarize:
+    description: "auto notarises a Developer ID signature only. true or false forces it; true needs mode developer-id."
+    default: auto
+  team-id:
+    description: The 10-character Apple team id. Required for mode developer-id; checked against the certificate and used for notarisation.
+    default: ""
+  certificate:
+    description: Base64 of the Developer ID .p12, from secret APPLE_CERTIFICATE of environment signing.
+    default: ""
+  certificate-password:
+    description: Password of that .p12, from secret APPLE_CERTIFICATE_PASSWORD of environment signing.
+    default: ""
+  apple-id:
+    description: Apple ID used for notarisation, from secret APPLE_ID of environment signing.
+    default: ""
+  apple-password:
+    description: App-specific password for notarisation, from secret APPLE_PASSWORD of environment signing.
+    default: ""
+  self-signed-p12:
+    description: Base64 of the self-signed .p12, from secret MACOS_SELF_SIGNED_P12 of environment signing.
+    default: ""
+  self-signed-p12-password:
+    description: Password of that .p12, from secret MACOS_SELF_SIGNED_P12_PASSWORD of environment signing.
+    default: ""
+  enabled:
+    description: "false skips signing. A stable tag of a component with signing: required then fails unless allow-unsigned is true."
+    default: "true"
+  allow-unsigned:
+    description: "true lets a stable release of a component with signing: required ship unsigned when enabled is false."
+    default: "false"
+  tag:
+    description: Tag being released. Read only when enabled is false, to tell a candidate from a stable release.
+    default: ${{ github.ref_name }}
+  families-file:
+    description: Path of release-families.yml. Read only when enabled is false.
+    default: .github/release-families.yml
+  download-artifact:
+    description: Name of the artifact to download into dir first, for example build-rust-<target>. Empty uses the files already in dir.
+    default: ""
+  upload-artifact:
+    description: "Artifact name for dir, such as final-<component>-<target>. Empty uploads nothing. A subdirectory or an executable file fails."
+    default: ""
+
+outputs:
+  signed:
+    description: "true when the paths were signed, false when the signer was disabled and the release may ship unsigned."
+    value: ${{ steps.policy.outputs.signed }}
+  identity:
+    description: Name of the code signing identity that signed the paths. Empty when the signer was disabled.
+    value: ${{ steps.import.outputs.identity }}
+
+runs:
+  using: composite
+  steps:
+    - name: sign-macos / refuse a runner that is not GitHub-hosted
+      shell: bash
+      env:
+        CIWF_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+      run: |
+        if [ "$CIWF_RUNNER_ENVIRONMENT" != github-hosted ]; then
+          echo "::error::sign-macos handles signing keys and runs only on a GitHub-hosted runner, not on '${CIWF_RUNNER_ENVIRONMENT:-unknown}'. Signing jobs never run on the self-hosted pool (design §7): set runs-on in the caller to a GitHub-hosted label such as macos-latest"
+          exit 1
+        fi
+
+    - name: sign-macos / refuse a runner that is not macOS
+      if: ${{ runner.os != 'macOS' }}
+      shell: bash
+      run: |
+        echo "::error::sign-macos runs only on a GitHub-hosted macOS runner (runs-on: macos-latest, fixed in the caller); this job runs on ${RUNNER_OS}"
+        exit 1
+
+    - name: sign-macos / policy
+      id: policy
+      shell: bash
+      env:
+        CIWF_ENABLED: ${{ inputs.enabled }}
+        CIWF_ALLOW_UNSIGNED: ${{ inputs.allow-unsigned }}
+        CIWF_TAG: ${{ inputs.tag }}
+        CIWF_FAMILIES_FILE: ${{ inputs.families-file }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" sign policy
+
+    - name: sign-macos / download
+      if: ${{ inputs.download-artifact != '' }}
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.download-artifact }}
+        path: ${{ inputs.dir }}
+
+    # upload-artifact keeps no file modes or symbolic links, so it would break a bundle's signature.
+    - name: sign-macos / refuse to upload a bundle
+      if: ${{ inputs.upload-artifact != '' }}
+      shell: bash
+      env:
+        CIWF_DIR: ${{ inputs.dir }}
+        CIWF_UPLOAD_ARTIFACT: ${{ inputs.upload-artifact }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" sign_macos check-upload
+
+    - name: sign-macos / finalize (unsigned)
+      if: ${{ steps.policy.outputs.signed != 'true' }}
+      shell: bash
+      env:
+        CIWF_DIR: ${{ inputs.dir }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" sign finalize
+
+    - name: sign-macos / import the identity
+      id: import
+      if: ${{ steps.policy.outputs.signed == 'true' }}
+      shell: bash
+      env:
+        CIWF_MODE: ${{ inputs.mode }}
+        CIWF_TEAM_ID: ${{ inputs.team-id }}
+        CIWF_CERTIFICATE: ${{ inputs.certificate }}
+        CIWF_CERTIFICATE_PASSWORD: ${{ inputs.certificate-password }}
+        CIWF_SELF_SIGNED_P12: ${{ inputs.self-signed-p12 }}
+        CIWF_SELF_SIGNED_P12_PASSWORD: ${{ inputs.self-signed-p12-password }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" sign_macos import
+
+    - name: sign-macos / codesign and verify
+      if: ${{ steps.policy.outputs.signed == 'true' }}
+      shell: bash
+      env:
+        CIWF_MODE: ${{ inputs.mode }}
+        CIWF_TEAM_ID: ${{ inputs.team-id }}
+        CIWF_DIR: ${{ inputs.dir }}
+        CIWF_PATHS: ${{ inputs.paths }}
+        CIWF_ENTITLEMENTS: ${{ inputs.entitlements }}
+        CIWF_IDENTITY: ${{ steps.import.outputs.identity }}
+        CIWF_KEYCHAIN: ${{ steps.import.outputs.keychain }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" sign_macos sign
+
+    - name: sign-macos / notarise
+      if: ${{ steps.policy.outputs.signed == 'true' }}
+      shell: bash
+      env:
+        CIWF_MODE: ${{ inputs.mode }}
+        CIWF_NOTARIZE: ${{ inputs.notarize }}
+        CIWF_TEAM_ID: ${{ inputs.team-id }}
+        CIWF_DIR: ${{ inputs.dir }}
+        CIWF_PATHS: ${{ inputs.paths }}
+        CIWF_APPLE_ID: ${{ inputs.apple-id }}
+        CIWF_APPLE_PASSWORD: ${{ inputs.apple-password }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" sign_macos notarize
+
+    - name: sign-macos / delete the keychain
+      if: ${{ always() && steps.policy.outputs.signed == 'true' }}
+      shell: bash
+      env:
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" sign_macos cleanup
+
+    - name: sign-macos / upload
+      if: ${{ inputs.upload-artifact != '' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.upload-artifact }}
+        path: |
+          ${{ inputs.dir }}
+          !${{ inputs.dir }}/BUILD-SHA256SUMS
+        retention-days: 3
+        if-no-files-found: error
+        compression-level: 0

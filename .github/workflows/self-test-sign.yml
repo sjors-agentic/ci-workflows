@@ -1,0 +1,474 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# self-test-sign.yml: exercises actions/sign-minisign, sign-macos and the disabled path of
+# sign-windows against fixtures/sign/ (scripts/selftest_sign.py). `self-test-sign` is the gate job.
+#
+#   minisign   a throwaway keypair made in the job (Ed25519, Ed25519 with a password, and the
+#              SLH-DSA default of minisign 2.x), on Linux, plus Ed25519 on macOS. It signs two files,
+#              checks every signature and a tampered copy, and checks the uploaded artifact. Negative
+#              cases: a wrong public key and an empty secret key both fail the action.
+#   policy     enabled: false on a candidate passes and leaves the bytes alone; on a stable tag of a
+#              component with signing: required it fails, unless allow-unsigned is true. A macOS
+#              signer refuses an Ubuntu runner (checked on the disabled path, so only the OS guard
+#              can fail it).
+#   macos      a throwaway self-signed identity made with openssl, a binary signed with it, and the
+#              positive identity check: an empty p12 fails. The signed binary is packaged with tar;
+#              a downstream job downloads the tarball, extracts it, and checks the executable bit and
+#              the signature. A DMG built from a signed app passes; a DMG built from an unsigned
+#              app fails; uploading a bundle or a binary fails.
+#
+# Not exercised: SignPath signing (no SignPath account) and Developer ID notarisation (no Apple
+# account). No real key and no real package are involved.
+name: self-test-sign
+
+on:
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('self-test-sign-pr-{0}', github.event.pull_request.number) || format('self-test-sign-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CIWF_FAMILIES: fixtures/sign/release-families.yml
+
+jobs:
+  minisign:
+    name: minisign (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: linux-ed25519, os: ubuntu-latest, flags: "-E -W", password: ""}
+          - {name: linux-ed25519-password, os: ubuntu-latest, flags: "-E", password: "selftest-password"}
+          - {name: linux-slh-dsa, os: ubuntu-latest, flags: "-W", password: ""}
+          - {name: macos-ed25519, os: macos-latest, flags: "-E -W", password: ""}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The macOS image's python3 has no PyYAML; ciwf-run then needs uv.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: ${{ runner.os == 'macOS' }}
+        with:
+          version: "0.13.16"
+          enable-cache: false
+
+      # The action installs minisign itself; the job needs the binary to make a keypair first.
+      - name: Install minisign and make the throwaway keys
+        id: keys
+        env:
+          FLAGS: ${{ matrix.flags }}
+          KEY_PASSWORD: ${{ matrix.password }}
+        run: |
+          set -euo pipefail
+          bash scripts/ciwf-run sign install | tee install.log
+          minisign="$(sed -n 's/^minisign .* installed at //p' install.log)"
+          keys="$RUNNER_TEMP/keys"
+          mkdir -p "$keys"
+          read -r -a flags <<< "$FLAGS"
+          if [ -n "$KEY_PASSWORD" ]; then
+            printf '%s\n%s\n' "$KEY_PASSWORD" "$KEY_PASSWORD" | "$minisign" -G "${flags[@]}" -f -p "$keys/good.pub" -s "$keys/good.key" > /dev/null
+          else
+            "$minisign" -G "${flags[@]}" -f -p "$keys/good.pub" -s "$keys/good.key" > /dev/null
+          fi
+          "$minisign" -G -E -W -f -p "$keys/other.pub" -s "$keys/other.key" > /dev/null
+          {
+            echo "minisign=$minisign"
+            echo "public-key=$keys/good.pub"
+            echo "other-public-key=$keys/other.pub"
+            echo "secret-key<<CIWF_KEY_EOF"
+            cat "$keys/good.key"
+            echo "CIWF_KEY_EOF"
+          } >> "$GITHUB_OUTPUT"
+          for d in dist dist-wrong-key dist-empty-key; do
+            mkdir "$d"
+            cp fixtures/sign/assets/* "$d"/
+          done
+
+      - name: Sign the fixture files
+        id: sign
+        uses: ./actions/sign-minisign # zizmor: ignore[self-repository] (the self-test exercises this commit's actions)
+        with:
+          dir: dist
+          public-key: ${{ steps.keys.outputs.public-key }}
+          secret-key: ${{ steps.keys.outputs.secret-key }}
+          password: ${{ matrix.password }}
+          trusted-comment: ci-workflows self-test
+          upload-artifact: minisign-${{ matrix.name }}
+
+      # The public key is the wrong one: the action must refuse to upload.
+      - name: Negative case, a public key that is not the pair
+        id: wrong-key
+        continue-on-error: true
+        uses: ./actions/sign-minisign # zizmor: ignore[self-repository] (the self-test exercises this commit's actions)
+        with:
+          dir: dist-wrong-key
+          public-key: ${{ steps.keys.outputs.other-public-key }}
+          secret-key: ${{ steps.keys.outputs.secret-key }}
+          password: ${{ matrix.password }}
+          upload-artifact: minisign-wrong-key-${{ matrix.name }}
+
+      - name: Negative case, an empty secret key
+        id: empty-key
+        continue-on-error: true
+        uses: ./actions/sign-minisign # zizmor: ignore[self-repository] (the self-test exercises this commit's actions)
+        with:
+          dir: dist-empty-key
+          public-key: ${{ steps.keys.outputs.public-key }}
+          secret-key: ""
+          upload-artifact: minisign-empty-key-${{ matrix.name }}
+
+      - name: Download what the action uploaded
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: minisign-${{ matrix.name }}
+          path: uploaded
+
+      - name: Assert
+        env:
+          MINISIGN: ${{ steps.keys.outputs.minisign }}
+          PUBLIC_KEY: ${{ steps.keys.outputs.public-key }}
+          SIGNATURES: ${{ steps.sign.outputs.signatures }}
+          SIGNED: ${{ steps.sign.outputs.signed }}
+          WRONG_KEY: ${{ steps.wrong-key.outcome }}
+          EMPTY_KEY: ${{ steps.empty-key.outcome }}
+        run: |
+          set -euo pipefail
+          python3 scripts/selftest_sign.py minisign dist "$PUBLIC_KEY" "$SIGNATURES"
+          python3 scripts/selftest_sign.py minisign uploaded "$PUBLIC_KEY" "$SIGNATURES"
+          [ "$SIGNED" = true ] || { echo "::error::signed output is '$SIGNED'"; exit 1; }
+          [ "$WRONG_KEY" = failure ] || { echo "::error::a public key that is not the pair must fail the action, got $WRONG_KEY"; exit 1; }
+          [ "$EMPTY_KEY" = failure ] || { echo "::error::an empty secret key must fail the action, got $EMPTY_KEY"; exit 1; }
+          [ ! -e "$RUNNER_TEMP/ciwf-sign-minisign" ] || { echo "::error::the temporary key directory was not deleted"; exit 1; }
+
+  # A build leg as build.yml uploads it, with its BUILD-SHA256SUMS.
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Make the build leg
+        run: |
+          set -euo pipefail
+          mkdir build
+          cp fixtures/sign/assets/* build/
+          (cd build && sha256sum -- * > BUILD-SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-sign-fixture
+          path: build
+          retention-days: 1
+          if-no-files-found: error
+
+  policy:
+    needs: [fixture]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Copy the fixture files
+        run: |
+          set -euo pipefail
+          for d in dist-stable dist-allow dist-win; do
+            mkdir "$d"
+            cp fixtures/sign/assets/* "$d"/
+          done
+
+      - name: A candidate with the signer disabled passes, from build-* to final-*
+        id: rc
+        uses: ./actions/sign-minisign # zizmor: ignore[self-repository] (the self-test exercises this commit's actions)
+        with:
+          enabled: "false"
+          tag: v1.2.3-rc.1
+          families-file: ${{ env.CIWF_FAMILIES }}
+          public-key: fixtures/sign/release-families.yml
+          dir: dist-rc
+          download-artifact: build-sign-fixture
+          upload-artifact: final-sign-rc
+
+      - name: Negative case, a stable tag that requires signing
+        id: stable
+        continue-on-error: true
+        uses: ./actions/sign-minisign # zizmor: ignore[self-repository] (the self-test exercises this commit's actions)
+        with:
+          enabled: "false"
+          tag: v1.2.3
+          families-file: ${{ env.CIWF_FAMILIES }}
+          public-key: fixtures/sign/release-families.yml
+          dir: dist-stable
+          upload-artifact: final-sign-stable
+
+      - name: allow-unsigned lets the stable tag through
+        id: allow
+        uses: ./actions/sign-minisign # zizmor: ignore[self-repository] (the self-test exercises this commit's actions)
+        with:
+          enabled: "false"
+          allow-unsigned: "true"
+          tag: v1.2.3
+          families-file: ${{ env.CIWF_FAMILIES }}
+          public-key: fixtures/sign/release-families.yml
+          dir: dist-allow
+          upload-artifact: final-sign-allow
+
+      # sign-windows takes the same policy path; SignPath itself is not called.
+      - name: sign-windows with the signer disabled
+        id: windows
+        uses: ./actions/sign-windows # zizmor: ignore[self-repository] (the self-test exercises this commit's actions)
+        with:
+          enabled: "false"
+          tag: v1.2.3-rc.1
+          families-file: ${{ env.CIWF_FAMILIES }}
+          organization-id: not-used
+          project-slug: not-used
+          signing-policy-slug: not-used
+          dir: dist-win
+          upload-artifact: final-sign-win
+
+      # The signer is disabled on a candidate, so everything else would pass: only the OS guard can fail this.
+      - name: Negative case, sign-macos on an Ubuntu runner
+        id: macos-refusal
+        continue-on-error: true
+        uses: ./actions/sign-macos # zizmor: ignore[self-repository] (the self-test exercises this commit's actions)
+        with:
+          enabled: "false"
+          tag: v1.2.3-rc.1
+          families-file: ${{ env.CIWF_FAMILIES }}
+          mode: self-signed
+          paths: demo-1.0.0.txt
+          dir: dist-allow
+
+      - name: Download the final artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: final-sign-*
+          path: finals
+
+      - name: Assert
+        env:
+          STABLE: ${{ steps.stable.outcome }}
+          REFUSAL: ${{ steps.macos-refusal.outcome }}
+          RC_SIGNED: ${{ steps.rc.outputs.signed }}
+          ALLOW_SIGNED: ${{ steps.allow.outputs.signed }}
+          WIN_SIGNED: ${{ steps.windows.outputs.signed }}
+        run: |
+          set -euo pipefail
+          [ "$STABLE" = failure ] || { echo "::error::a stable tag that requires signing must fail with the signer disabled, got $STABLE"; exit 1; }
+          [ "$REFUSAL" = failure ] || { echo "::error::sign-macos must refuse an Ubuntu runner, got $REFUSAL"; exit 1; }
+          for v in "$RC_SIGNED" "$ALLOW_SIGNED" "$WIN_SIGNED"; do
+            [ "$v" = false ] || { echo "::error::signed output is '$v', expected false"; exit 1; }
+          done
+          [ ! -e finals/final-sign-stable ] || { echo "::error::the failed stable run uploaded an artifact"; exit 1; }
+          for a in final-sign-rc final-sign-allow final-sign-win; do
+            python3 scripts/selftest_sign.py unsigned "finals/$a"
+          done
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.16"
+          enable-cache: false
+      - name: Make a throwaway self-signed identity and a binary
+        id: identity
+        run: |
+          set -euo pipefail
+          python3 scripts/selftest_sign.py p12
+          mkdir dist dist-empty
+          cc -o dist/hello fixtures/sign/hello.c
+          cp dist/hello dist-empty/hello
+          # A minimal app bundle, and a copy that stays unsigned.
+          for d in dist-app dist-app-bad; do
+            mkdir -p "$d/Demo.app/Contents/MacOS"
+            cp fixtures/sign/Info.plist "$d/Demo.app/Contents/Info.plist"
+            cp dist/hello "$d/Demo.app/Contents/MacOS/demo"
+          done
+
+      # The positive identity check: signing is enabled and the secret is empty. It must fail, not sign ad hoc.
+      - name: Negative case, an empty p12
+        id: empty
+        continue-on-error: true
+        uses: ./actions/sign-macos # zizmor: ignore[self-repository] (the self-test exercises this commit's actions)
+        with:
+          mode: self-signed
+          paths: hello
+          dir: dist-empty
+          self-signed-p12: ""
+          self-signed-p12-password: ""
+
+      - name: Sign the binary
+        id: sign
+        uses: ./actions/sign-macos # zizmor: ignore[self-repository] (the self-test exercises this commit's actions)
+        with:
+          mode: self-signed
+          paths: hello
+          dir: dist
+          self-signed-p12: ${{ steps.identity.outputs.p12-b64 }}
+          self-signed-p12-password: ${{ steps.identity.outputs.password }}
+
+      # upload-artifact drops the executable bit, so the action never uploads a binary. The signed
+      # binary is packaged with a mode-preserving archive and that archive is uploaded.
+      - name: Package the signed binary with tar
+        run: tar -czf hello.tar.gz -C dist hello
+
+      - name: Upload the tarball
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sign-macos-selftest
+          path: hello.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
+      # upload-artifact drops modes and symbolic links, so a dir with a bundle or a binary is refused (the signer is off: only this check can fail).
+      - name: Negative case, uploading a binary
+        id: binary
+        continue-on-error: true
+        uses: ./actions/sign-macos # zizmor: ignore[self-repository] (the self-test exercises this commit's actions)
+        with:
+          enabled: "false"
+          tag: v1.2.3-rc.1
+          families-file: ${{ env.CIWF_FAMILIES }}
+          mode: self-signed
+          paths: hello
+          dir: dist-empty
+          upload-artifact: sign-macos-binary-refused
+
+      - name: Negative case, uploading a bundle
+        id: bundle
+        continue-on-error: true
+        uses: ./actions/sign-macos # zizmor: ignore[self-repository] (the self-test exercises this commit's actions)
+        with:
+          enabled: "false"
+          tag: v1.2.3-rc.1
+          families-file: ${{ env.CIWF_FAMILIES }}
+          mode: self-signed
+          paths: Demo.app
+          dir: dist-app
+          upload-artifact: sign-macos-bundle-refused
+
+      - name: Sign the app
+        uses: ./actions/sign-macos # zizmor: ignore[self-repository] (the self-test exercises this commit's actions)
+        with:
+          mode: self-signed
+          paths: Demo.app
+          dir: dist-app
+          self-signed-p12: ${{ steps.identity.outputs.p12-b64 }}
+          self-signed-p12-password: ${{ steps.identity.outputs.password }}
+
+      - name: Build a DMG from the signed app, and one from the unsigned app
+        run: |
+          set -euo pipefail
+          mkdir stage stage-bad dist-dmg dist-dmg-bad
+          ditto dist-app/Demo.app stage/Demo.app
+          ditto dist-app-bad/Demo.app stage-bad/Demo.app
+          hdiutil create -quiet -volname Demo -srcfolder stage -format UDZO -ov dist-dmg/demo.dmg
+          hdiutil create -quiet -volname DemoBad -srcfolder stage-bad -format UDZO -ov dist-dmg-bad/demo-bad.dmg
+
+      - name: Sign the DMG of the signed app
+        id: dmg
+        uses: ./actions/sign-macos # zizmor: ignore[self-repository] (the self-test exercises this commit's actions)
+        with:
+          mode: self-signed
+          paths: demo.dmg
+          dir: dist-dmg
+          self-signed-p12: ${{ steps.identity.outputs.p12-b64 }}
+          self-signed-p12-password: ${{ steps.identity.outputs.password }}
+
+      - name: Negative case, a DMG built from an unsigned app
+        id: dmg-bad
+        continue-on-error: true
+        uses: ./actions/sign-macos # zizmor: ignore[self-repository] (the self-test exercises this commit's actions)
+        with:
+          mode: self-signed
+          paths: demo-bad.dmg
+          dir: dist-dmg-bad
+          self-signed-p12: ${{ steps.identity.outputs.p12-b64 }}
+          self-signed-p12-password: ${{ steps.identity.outputs.password }}
+
+      - name: Assert
+        env:
+          EMPTY: ${{ steps.empty.outcome }}
+          BUNDLE: ${{ steps.bundle.outcome }}
+          BINARY: ${{ steps.binary.outcome }}
+          DMG_BAD: ${{ steps.dmg-bad.outcome }}
+          IDENTITY: ${{ steps.sign.outputs.identity }}
+          EXPECTED: ${{ steps.identity.outputs.identity }}
+        run: |
+          set -euo pipefail
+          [ "$BUNDLE" = failure ] || { echo "::error::uploading a bundle must fail the action, got $BUNDLE"; exit 1; }
+          [ "$BINARY" = failure ] || { echo "::error::uploading a binary must fail the action, got $BINARY"; exit 1; }
+          [ "$DMG_BAD" = failure ] || { echo "::error::a DMG that holds an unsigned app must fail the action, got $DMG_BAD"; exit 1; }
+          python3 scripts/selftest_sign.py macos dist-dmg/demo.dmg "$IDENTITY"
+          python3 scripts/selftest_sign.py macos dist-app/Demo.app "$IDENTITY"
+          [ "$EMPTY" = failure ] || { echo "::error::an empty p12 must fail the action, got $EMPTY"; exit 1; }
+          [ "$IDENTITY" = "$EXPECTED" ] || { echo "::error::identity output is '$IDENTITY', expected '$EXPECTED'"; exit 1; }
+          python3 scripts/selftest_sign.py macos dist/hello "$IDENTITY"
+          keychains="$(security list-keychains -d user)"
+          case "$keychains" in
+            *ciwf-sign*) echo "::error::the temporary keychain is still in the search list"; exit 1 ;;
+          esac
+
+  # What upload-artifact stores must still verify: download the tarball, extract it and check the binary.
+  macos-download:
+    needs: [macos]
+    runs-on: macos-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sign-macos-selftest
+          path: uploaded
+      - name: The extracted binary is executable and verifies
+        run: |
+          set -euo pipefail
+          tar -xzf uploaded/hello.tar.gz -C uploaded
+          test -x uploaded/hello
+          codesign --verify --strict --verbose=2 uploaded/hello
+          python3 scripts/selftest_sign.py macos uploaded/hello "ciwf self-test signer"
+
+  # The required check. It fails unless every job above succeeded.
+  self-test-sign:
+    needs: [minisign, fixture, policy, macos, macos-download]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' >/dev/null || { echo "::error::a self-test-sign job did not succeed; see the jobs above"; exit 1; }

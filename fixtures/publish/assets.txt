@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+# The distributions of the pure-Python fixture, one name per line (publish-pypi verify-metadata).
+ciwf_pubfix-{pep440}-py3-none-any.whl
+ciwf_pubfix-{pep440}.tar.gz

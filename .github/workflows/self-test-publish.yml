@@ -1,0 +1,295 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# self-test-publish.yml: runs actions/publish-pypi, publish-npm and publish-crates in dry-run
+# against fixtures/publish/ (scripts/selftest_publish.py). It publishes nothing, holds no
+# id-token and signs nothing. `self-test-publish` is the gate job.
+#
+#   pypi     uv build of a pure-Python package at 1.2.3rc1; an RC tag with channel pypi-rc passes;
+#            an extra file, a misnamed wheel, a version that does not match the tag and an RC tag
+#            whose channel is none all fail; an inventory with other assets passes; a padded
+#            dry-run value is a dry run, and a malformed one fails
+#   npm      Node 24 with npm >= 11.5.1; an RC tag publishes to dist-tag next; channel none and an
+#            explicit dist-tag latest or beta fail on an RC tag
+#   crates   Rust stable; a stable tag plans ciwf-pubfix-a then ciwf-pubfix-b; an RC tag fails
+#
+# Not exercised: the upload itself, the registries' trust entries and the OIDC environment claim
+# check, which need an owner credential and a real environment.
+name: self-test-publish
+
+on:
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('self-test-publish-pr-{0}', github.event.pull_request.number) || format('self-test-publish-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FAMILIES: fixtures/publish/families.yml
+  RC_TAG: pubfix-v1.2.3-rc.1
+  STABLE_TAG: pubfix-v1.2.3
+  NO_CHANNEL_TAG: nochan-v1.2.3-rc.1
+
+jobs:
+  pypi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.16"
+          enable-cache: false
+      - name: Build the fixture and the bad variants
+        run: |
+          set -euo pipefail
+          uv build --out-dir dist fixtures/publish/py
+          python3 scripts/selftest_publish.py bad-dists dist bad
+      - name: Candidate with channel pypi-rc
+        id: good
+        uses: ./actions/publish-pypi # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          tag: ${{ env.RC_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          assets-file: fixtures/publish/assets.txt
+          dry-run: "true"
+      - name: Extra file in dist-dir
+        id: extra
+        continue-on-error: true
+        uses: ./actions/publish-pypi # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          dist-dir: bad/extra
+          tag: ${{ env.RC_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          assets-file: fixtures/publish/assets.txt
+          dry-run: "true"
+      - name: Misnamed wheel
+        id: misnamed
+        continue-on-error: true
+        uses: ./actions/publish-pypi # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          dist-dir: bad/misnamed
+          tag: ${{ env.RC_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          assets-file: fixtures/publish/assets.txt
+          dry-run: "true"
+      - name: Stable tag over an RC build
+        id: version
+        continue-on-error: true
+        uses: ./actions/publish-pypi # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          tag: ${{ env.STABLE_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          assets-file: fixtures/publish/assets.txt
+          dry-run: "true"
+      - name: Candidate with channel none
+        id: nochan
+        continue-on-error: true
+        uses: ./actions/publish-pypi # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          tag: ${{ env.NO_CHANNEL_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          assets-file: fixtures/publish/assets.txt
+          dry-run: "true"
+      - name: Inventory with other release assets
+        id: mixed
+        uses: ./actions/publish-pypi # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          tag: ${{ env.RC_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          assets-file: fixtures/publish/assets-mixed.txt
+          dry-run: "true"
+      - name: Padded dry-run value is still a dry run
+        id: padded
+        uses: ./actions/publish-pypi # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          tag: ${{ env.RC_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          assets-file: fixtures/publish/assets.txt
+          dry-run: "true "
+      - name: Malformed dry-run value
+        id: malformed
+        continue-on-error: true
+        uses: ./actions/publish-pypi # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          tag: ${{ env.RC_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          assets-file: fixtures/publish/assets.txt
+          dry-run: "TRUE"
+      - name: Assert the outcomes
+        env:
+          MIXED: ${{ steps.mixed.outcome }}
+          PADDED: ${{ steps.padded.outcome }}
+          MALFORMED: ${{ steps.malformed.outcome }}
+          GOOD: ${{ steps.good.outcome }}
+          EXTRA: ${{ steps.extra.outcome }}
+          MISNAMED: ${{ steps.misnamed.outcome }}
+          VERSION: ${{ steps.version.outcome }}
+          NOCHAN: ${{ steps.nochan.outcome }}
+          URLS: ${{ steps.good.outputs.urls }}
+        run: |
+          set -euo pipefail
+          python3 scripts/selftest_publish.py outcome "good candidate" "$GOOD" success
+          python3 scripts/selftest_publish.py outcome "extra file" "$EXTRA" failure
+          python3 scripts/selftest_publish.py outcome "misnamed wheel" "$MISNAMED" failure
+          python3 scripts/selftest_publish.py outcome "version mismatch" "$VERSION" failure
+          python3 scripts/selftest_publish.py outcome "channel none" "$NOCHAN" failure
+          python3 scripts/selftest_publish.py outcome "mixed inventory" "$MIXED" success
+          python3 scripts/selftest_publish.py outcome "padded dry-run" "$PADDED" success
+          python3 scripts/selftest_publish.py outcome "malformed dry-run" "$MALFORMED" failure
+          test "$URLS" = '["https://pypi.org/project/ciwf-pubfix/1.2.3rc1/"]' || { echo "::error::urls output is $URLS"; exit 1; }
+
+  npm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Trusted publishing needs npm 11.5.1 or newer
+        run: |
+          set -euo pipefail
+          npm --version
+          if [ "$(printf '%s\n' 11.5.1 "$(npm --version)" | sort -V | head -n1)" != 11.5.1 ]; then
+            npm install --global npm@11.6.2 # adhoc-package: npm at one exact version; the registry checks its integrity
+            npm --version
+          fi
+      - name: Candidate to dist-tag next
+        id: next
+        uses: ./actions/publish-npm # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          packages: fixtures/publish/npm
+          tag: ${{ env.RC_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          dry-run: "true"
+      - name: Candidate with channel none
+        id: nochan
+        continue-on-error: true
+        uses: ./actions/publish-npm # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          packages: fixtures/publish/npm
+          tag: ${{ env.NO_CHANNEL_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          dry-run: "true"
+      - name: Candidate to latest
+        id: latest
+        continue-on-error: true
+        uses: ./actions/publish-npm # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          packages: fixtures/publish/npm
+          dist-tag: latest
+          tag: ${{ env.RC_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          dry-run: "true"
+      - name: Candidate to another dist-tag
+        id: beta
+        continue-on-error: true
+        uses: ./actions/publish-npm # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          packages: fixtures/publish/npm
+          dist-tag: beta
+          tag: ${{ env.RC_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          dry-run: "true"
+      - name: Stable tag over an RC package version
+        id: version
+        continue-on-error: true
+        uses: ./actions/publish-npm # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          packages: fixtures/publish/npm
+          tag: ${{ env.STABLE_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          dry-run: "true"
+      - name: Assert the outcomes
+        env:
+          NEXT: ${{ steps.next.outcome }}
+          PUBLISHED: ${{ steps.next.outputs.planned }}
+          NOCHAN: ${{ steps.nochan.outcome }}
+          LATEST: ${{ steps.latest.outcome }}
+          BETA: ${{ steps.beta.outcome }}
+          VERSION: ${{ steps.version.outcome }}
+        run: |
+          set -euo pipefail
+          python3 scripts/selftest_publish.py outcome "candidate to next" "$NEXT" success
+          python3 scripts/selftest_publish.py npm-published "$PUBLISHED" ciwf-pubfix-npm 1.2.3-rc.1 next
+          python3 scripts/selftest_publish.py outcome "channel none" "$NOCHAN" failure
+          python3 scripts/selftest_publish.py outcome "candidate to latest" "$LATEST" failure
+          python3 scripts/selftest_publish.py outcome "candidate to another dist-tag" "$BETA" failure
+          python3 scripts/selftest_publish.py outcome "version mismatch" "$VERSION" failure
+
+  crates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust stable on the hosted image
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          cargo --version
+      - name: Stable tag plans a then b
+        id: stable
+        uses: ./actions/publish-crates # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          tag: ${{ env.STABLE_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          working-directory: fixtures/publish/crates
+          dry-run: "true"
+      - name: Candidate tag
+        id: rc
+        continue-on-error: true
+        uses: ./actions/publish-crates # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          tag: ${{ env.RC_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          working-directory: fixtures/publish/crates
+          dry-run: "true"
+      - name: Assert the outcomes
+        env:
+          STABLE: ${{ steps.stable.outcome }}
+          PUBLISHED: ${{ steps.stable.outputs.planned }}
+          RC: ${{ steps.rc.outcome }}
+        run: |
+          set -euo pipefail
+          python3 scripts/selftest_publish.py outcome "stable tag" "$STABLE" success
+          python3 scripts/selftest_publish.py crates-published "$PUBLISHED" ciwf-pubfix-a ciwf-pubfix-b
+          python3 scripts/selftest_publish.py outcome "candidate tag" "$RC" failure
+
+  # The required check. It fails unless every job above succeeded.
+  self-test-publish:
+    needs: [pypi, npm, crates]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' >/dev/null || { echo "::error::a self-test-publish job did not succeed; see the jobs above"; exit 1; }

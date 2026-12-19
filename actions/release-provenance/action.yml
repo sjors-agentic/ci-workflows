@@ -74,6 +74,15 @@ outputs:
   signing:
     description: The component's signing (none or required).
     value: ${{ steps.run.outputs.signing }}
+  pypi-environment:
+    description: The PyPI environment for this tag (pypi, the component's RC channel, or none).
+    value: ${{ steps.run.outputs.pypi-environment }}
+  npm-dist-tag:
+    description: The npm dist-tag for this tag (latest, the component's RC channel, or none).
+    value: ${{ steps.run.outputs.npm-dist-tag }}
+  crates:
+    description: publish for a stable tag, none for an RC.
+    value: ${{ steps.run.outputs.crates }}
   candidate-tag:
     description: production, stable or component tag of a require-rc component; the certified RC it was rebuilt from.
     value: ${{ steps.run.outputs.candidate-tag }}

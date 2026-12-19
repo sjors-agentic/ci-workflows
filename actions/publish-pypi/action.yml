@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/publish-pypi: PyPI trusted publishing from the caller's job (design §8.1, §8.2; README.md
+# beside this file).
+#
+# Order: guard (hosted Linux) -> channel (the tag's environment, checked against the job's OIDC
+# environment claim) -> verify-metadata (dist-dir holds exactly the distributions of
+# .github/release-assets/<component>.txt, with matching metadata) -> the PyPA publish action, which
+# also writes PEP 740 attestations. The PyPA action runs a container, so the job is GitHub-hosted
+# Linux. The job needs id-token: write and, where the repository has environments, environment pypi
+# (pypi-rc for a candidate).
+name: publish-pypi
+description: Publish the wheels and sdist in dist-dir to PyPI with trusted publishing, after checking their metadata.
+
+inputs:
+  dist-dir:
+    description: Directory holding exactly the wheels and sdist to publish, flat.
+    default: dist
+  repository:
+    description: pypi or testpypi.
+    default: pypi
+  skip-existing:
+    description: "true skips a file PyPI already has, so a re-run after a partial upload succeeds."
+    default: "false"
+  verify-metadata:
+    description: "true requires dist-dir to hold exactly the .whl and .tar.gz files of the asset list, with matching metadata."
+    default: "true"
+  component:
+    description: Component of the families file. Empty reads it from the tag.
+    default: ""
+  tag:
+    description: The release tag, such as `github.ref_name` on a tag push.
+    required: true
+  families-file:
+    description: The tag-family table.
+    default: .github/release-families.yml
+  assets-file:
+    description: Asset list with {version}, {pep440} and {tag} placeholders. Empty uses the component's `assets`, default .github/release-assets/<component>.txt.
+    default: ""
+  python-packages:
+    description: "One name per line, for a package whose sdist <name>-{pep440}.tar.gz is in the asset list without a wheel."
+    default: ""
+  environment:
+    description: "Auto checks the job's OIDC token for pypi, or pypi-rc for a candidate. None is for a repository without environments (design §17.4)."
+    default: auto
+  dry-run:
+    description: "Exactly true or false. true runs every check and skips the upload and the environment claim check."
+    default: "false"
+
+outputs:
+  urls:
+    description: JSON list of the project release URLs on the registry.
+    value: ${{ steps.verify.outputs.urls }}
+
+runs:
+  using: composite
+  steps:
+    - name: publish-pypi / guard
+      shell: bash
+      env:
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" registry guard
+
+    - name: publish-pypi / channel
+      id: channel
+      shell: bash
+      env:
+        CIWF_REGISTRY: pypi
+        CIWF_TAG: ${{ inputs.tag }}
+        CIWF_COMPONENT: ${{ inputs.component }}
+        CIWF_FAMILIES_FILE: ${{ inputs.families-file }}
+        CIWF_REPOSITORY: ${{ inputs.repository }}
+        CIWF_ENVIRONMENT: ${{ inputs.environment }}
+        CIWF_DRY_RUN: ${{ inputs.dry-run }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" registry channel
+
+    - name: publish-pypi / verify metadata
+      id: verify
+      shell: bash
+      env:
+        CIWF_REGISTRY: pypi
+        CIWF_DIST_DIR: ${{ inputs.dist-dir }}
+        CIWF_TAG: ${{ inputs.tag }}
+        CIWF_COMPONENT: ${{ inputs.component }}
+        CIWF_FAMILIES_FILE: ${{ inputs.families-file }}
+        CIWF_ASSETS_FILE: ${{ inputs.assets-file }}
+        CIWF_REPOSITORY: ${{ inputs.repository }}
+        CIWF_VERIFY: ${{ inputs.verify-metadata }}
+        CIWF_PYTHON_PACKAGES: ${{ inputs.python-packages }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" registry pypi-verify
+
+    - name: publish-pypi / upload
+      if: ${{ steps.channel.outputs.dry-run == 'false' }}
+      uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+      with:
+        packages-dir: ${{ inputs.dist-dir }}
+        repository-url: ${{ inputs.repository == 'testpypi' && 'https://test.pypi.org/legacy/' || 'https://upload.pypi.org/legacy/' }}
+        skip-existing: ${{ inputs.skip-existing }}
+        attestations: true

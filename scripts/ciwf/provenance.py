@@ -46,6 +46,7 @@ def outputs(fams: Families, p: Parsed) -> dict[str, str]:
         "make-latest": str(comp.latest and p.kind == "stable").lower(),
         "require-rc": str(comp.require_rc).lower(),
         "signing": comp.signing,
+        **comp.registry_targets(p.kind),
     }
 
 

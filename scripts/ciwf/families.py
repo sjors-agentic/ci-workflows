@@ -32,6 +32,8 @@ RELEASE_KINDS = ("stable", "component", "crate")
 RC_KINDS = ("rc", "rc-legacy")
 OTHER_KINDS = ("plugin",)
 KINDS = RELEASE_KINDS + RC_KINDS + OTHER_KINDS
+# The RC channel each component may name per registry (design §8.5): the allowed values, the default first.
+CHANNELS: dict[str, tuple[str, ...]] = {"pypi": ("none", "pypi-rc"), "npm": ("none", "next"), "crates": ("none",)}
 SEMVER = re.compile(rf"^(?P<core>{VERSION})(?:-rc\.(?P<rc>{RC_N}))?$")
 
 
@@ -84,9 +86,22 @@ class Component:
     optional_gates: tuple[Gate, ...]
     assets: str
     release_owned: tuple[dict[str, str], ...] = field(default=())
+    channels: dict[str, str] = field(default_factory=lambda: {r: v[0] for r, v in CHANNELS.items()})
 
     def family(self, kind: str) -> Family | None:
         return next((f for f in self.families if f.kind == kind), None)
+
+    def registry_targets(self, kind: str) -> dict[str, str]:
+        """Where a tag of family `kind` publishes (design §8.3, §8.5): the PyPI environment, the npm
+        dist-tag and whether crates.io takes it. A candidate goes only where the component names an
+        RC channel; `none` means no publish."""
+        if kind in RC_KINDS:
+            return {
+                "pypi-environment": self.channels["pypi"],
+                "npm-dist-tag": self.channels["npm"],
+                "crates": "none",
+            }
+        return {"pypi-environment": "pypi", "npm-dist-tag": "latest", "crates": "publish"}
 
     @property
     def rc_families(self) -> tuple[Family, ...]:
@@ -208,6 +223,23 @@ def _gates(raw: Any, where: str) -> tuple[Gate, ...]:
     return tuple(out)
 
 
+def _channels(raw: Any, where: str) -> dict[str, str]:
+    """`channels:` of a component: the RC channel per registry. Unset registries are `none`."""
+    out = {registry: allowed[0] for registry, allowed in CHANNELS.items()}
+    if raw is None:
+        return out
+    if not isinstance(raw, dict):
+        raise CiwfError(f"{where}.channels must be a mapping of registry to channel")
+    for registry, value in raw.items():
+        if registry not in CHANNELS:
+            raise CiwfError(f"{where}.channels: unknown registry '{registry}'; use {', '.join(CHANNELS)}")
+        if value is None or str(value) not in CHANNELS[registry]:
+            allowed = ", ".join(CHANNELS[registry])
+            raise CiwfError(f"{where}.channels.{registry} must be one of {allowed}, not '{value}'")
+        out[registry] = str(value)
+    return out
+
+
 def parse(text: str, source: str = "release-families.yml") -> Families:
     try:
         data = yaml.safe_load(text) or {}
@@ -263,6 +295,7 @@ def parse(text: str, source: str = "release-families.yml") -> Families:
         signing = str(c.get("signing", "none"))
         if signing not in ("none", "required"):
             raise CiwfError(f"{where}: signing must be none or required")
+        channels = _channels(c.get("channels"), where)
         gates = c.get("gates") or {}
         owned = tuple(
             {"file": str(o["file"]), "type": str(o.get("type", "json")), "path": str(o.get("path", ""))}
@@ -280,6 +313,7 @@ def parse(text: str, source: str = "release-families.yml") -> Families:
                 optional_gates=_gates(gates.get("optional"), f"{where}.gates.optional"),
                 assets=str(c.get("assets") or f".github/release-assets/{name}.txt"),
                 release_owned=owned,
+                channels=channels,
             )
         )
     if not comps:
@@ -406,6 +440,7 @@ def cmd_classify() -> int:
         "require-rc": str(comp.require_rc).lower(),
         "signing": comp.signing,
         "classified": json.dumps(parsed.as_json()),
+        **comp.registry_targets(parsed.kind),
     }
     gha.write_outputs(out)
     gha.write_summary(f"classify: `{tag}` is {parsed.component}/{parsed.kind} {out['stamp-version']}")

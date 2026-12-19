@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+# The tag-family table of the publish fixtures (self-test-publish.yml).
+# pubfix names the RC channels pypi-rc and next. nochan names none.
+# Fixture versions: 1.2.3rc1 (PyPI), 1.2.3-rc.1 (npm), 1.2.3 (crates).
+version: 1
+components:
+  - name: pubfix
+    path: fixtures/publish
+    latest: false
+    assets: fixtures/publish/assets.txt
+    channels: {pypi: pypi-rc, npm: next}
+    families:
+      - {kind: stable, prefix: "pubfix-"}
+      - {kind: rc, prefix: "pubfix-"}
+  - name: nochan
+    path: fixtures/publish
+    latest: false
+    assets: fixtures/publish/assets.txt
+    families:
+      - {kind: stable, prefix: "nochan-"}
+      - {kind: rc, prefix: "nochan-"}
