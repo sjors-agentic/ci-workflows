@@ -65,7 +65,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      outcome: ${{ (steps.type.outcome == 'failure' || steps.web.outcome == 'failure' || steps.cli.outcome == 'failure' || steps.desktop.outcome == 'failure') && 'failure' || 'success' }}
+      outcome: ${{ (steps.type.outcome == 'failure' || steps.web-dry.outcome == 'failure' || steps.cli-dry.outcome == 'failure' || steps.desktop-dry.outcome == 'failure') && 'failure' || 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -138,8 +138,25 @@ jobs:
 
       - name: e2e-web
         id: web
-        if: ${{ steps.type.outcome == 'success' && inputs.type == 'web' }}
-        continue-on-error: ${{ inputs.dry-run }}
+        if: ${{ steps.type.outcome == 'success' && inputs.type == 'web' && !inputs.dry-run }}
+        uses: ./.ci-workflows/actions/e2e-web # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          serve: ${{ fromJSON(inputs.config).serve || '' }}
+          url: ${{ fromJSON(inputs.config).url || '' }}
+          project: ${{ fromJSON(inputs.config).project || '' }}
+          shard: ${{ matrix.shard }}/${{ inputs.shards }}
+          browsers: ${{ fromJSON(inputs.config).browsers || 'chromium' }}
+          config: ${{ fromJSON(inputs.config).config || 'playwright.config.ts' }}
+          trace: ${{ fromJSON(inputs.config).trace || 'on-first-retry' }}
+          args: ${{ fromJSON(inputs.config).args || '' }}
+          wait-seconds: ${{ fromJSON(inputs.config)['wait-seconds'] || '60' }}
+          working-directory: ${{ fromJSON(inputs.config)['working-directory'] || '.' }}
+          name: ${{ fromJSON(inputs.config).name || 'e2e-web' }}
+
+      - name: e2e-web (dry-run)
+        id: web-dry
+        if: ${{ steps.type.outcome == 'success' && inputs.type == 'web' && inputs.dry-run }}
+        continue-on-error: true
         uses: ./.ci-workflows/actions/e2e-web # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
         with:
           serve: ${{ fromJSON(inputs.config).serve || '' }}
@@ -156,8 +173,20 @@ jobs:
 
       - name: e2e-cli
         id: cli
-        if: ${{ steps.type.outcome == 'success' && inputs.type == 'cli' }}
-        continue-on-error: ${{ inputs.dry-run }}
+        if: ${{ steps.type.outcome == 'success' && inputs.type == 'cli' && !inputs.dry-run }}
+        uses: ./.ci-workflows/actions/e2e-cli # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          install: ${{ fromJSON(inputs.config).install || 'none' }}
+          artifact: ${{ fromJSON(inputs.config).artifact && (inputs.build-artifact != '' && format('{0}/ciwf-artifact/{1}', runner.temp, fromJSON(inputs.config).artifact) || fromJSON(inputs.config).artifact) || (inputs.build-artifact != '' && format('{0}/ciwf-artifact/*', runner.temp) || '') }}
+          golden-dir: ${{ fromJSON(inputs.config)['golden-dir'] || 'tests/golden' }}
+          update-command: ${{ fromJSON(inputs.config)['update-command'] || '' }}
+          script: ${{ fromJSON(inputs.config).script || '' }}
+          isolate: ${{ toJSON(fromJSON(inputs.config).isolate) == 'false' && 'false' || 'true' }}
+
+      - name: e2e-cli (dry-run)
+        id: cli-dry
+        if: ${{ steps.type.outcome == 'success' && inputs.type == 'cli' && inputs.dry-run }}
+        continue-on-error: true
         uses: ./.ci-workflows/actions/e2e-cli # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
         with:
           install: ${{ fromJSON(inputs.config).install || 'none' }}
@@ -169,8 +198,26 @@ jobs:
 
       - name: e2e-desktop
         id: desktop
-        if: ${{ steps.type.outcome == 'success' && inputs.type == 'desktop' }}
-        continue-on-error: ${{ inputs.dry-run }}
+        if: ${{ steps.type.outcome == 'success' && inputs.type == 'desktop' && !inputs.dry-run }}
+        uses: ./.ci-workflows/actions/e2e-desktop # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          driver: ${{ fromJSON(inputs.config).driver || 'tauri-plugin-webdriver' }}
+          driver-version: ${{ fromJSON(inputs.config)['driver-version'] || '' }}
+          features: ${{ fromJSON(inputs.config).features || 'e2e' }}
+          archive: ${{ fromJSON(inputs.config).archive && (inputs.build-artifact != '' && format('{0}/ciwf-artifact/{1}', runner.temp, fromJSON(inputs.config).archive) || fromJSON(inputs.config).archive) || '' }}
+          app-artifact: ${{ inputs.build-artifact }}
+          app-path: ${{ fromJSON(inputs.config)['app-path'] && (inputs.build-artifact != '' && format('{0}/ciwf-artifact/{1}', runner.temp, fromJSON(inputs.config)['app-path']) || fromJSON(inputs.config)['app-path']) || '' }}
+          app-env: ${{ fromJSON(inputs.config)['app-env'] || 'E2E_APP_BIN' }}
+          nextest-profile: ${{ fromJSON(inputs.config)['nextest-profile'] || 'e2e' }}
+          filter: ${{ fromJSON(inputs.config).filter && (startsWith(toJSON(fromJSON(inputs.config).filter), '{') && toJSON(fromJSON(inputs.config).filter) || fromJSON(inputs.config).filter) || '' }}
+          args: ${{ fromJSON(inputs.config).args || '' }}
+          display: ${{ fromJSON(inputs.config).display || 'xvfb' }}
+          window-manager: ${{ fromJSON(inputs.config)['window-manager'] || '' }}
+
+      - name: e2e-desktop (dry-run)
+        id: desktop-dry
+        if: ${{ steps.type.outcome == 'success' && inputs.type == 'desktop' && inputs.dry-run }}
+        continue-on-error: true
         uses: ./.ci-workflows/actions/e2e-desktop # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
         with:
           driver: ${{ fromJSON(inputs.config).driver || 'tauri-plugin-webdriver' }}

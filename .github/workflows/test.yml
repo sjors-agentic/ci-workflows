@@ -112,7 +112,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      outcome: ${{ steps.test.outcome }}
+      outcome: ${{ steps.test-dry.outcome }}
     strategy:
       fail-fast: false
       matrix:
@@ -182,7 +182,29 @@ jobs:
 
       - name: test
         id: test
-        continue-on-error: ${{ inputs.dry-run }}
+        if: ${{ !inputs.dry-run }}
+        uses: ./.ci-workflows/actions/test # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          runner: ${{ inputs.runner }}
+          command: ${{ inputs.command }}
+          args: ${{ inputs.args }}
+          shard: ${{ matrix.shard }}/${{ inputs.shards }}
+          shard-strategy: ${{ inputs.shard-strategy }}
+          junit: ${{ inputs.junit }}
+          coverage: ${{ inputs.coverage }}
+          coverage-upload: artifact
+          working-directory: ${{ inputs.working-directory }}
+          doctests: ${{ inputs.doctests }}
+          features: ${{ inputs.features }}
+          archive: ${{ (inputs.artifact != '' && inputs.runner == 'nextest') && format('{0}/ciwf-artifact/{1}', runner.temp, inputs.archive) || '' }}
+          name: ${{ inputs.name }}
+
+      # dry-run: a literal continue-on-error, because the runner evaluates an expression there in
+      # the composite's context, where inputs.dry-run is empty.
+      - name: test (dry-run)
+        id: test-dry
+        if: ${{ inputs.dry-run }}
+        continue-on-error: true
         uses: ./.ci-workflows/actions/test # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
         with:
           runner: ${{ inputs.runner }}
