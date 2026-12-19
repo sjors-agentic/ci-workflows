@@ -89,14 +89,18 @@ on:
         description: Job timeout on hosted runners.
         type: number
         default: 30
+      dry-run:
+        description: Self-test only. A failing test step does not fail the leg; the failed output still reports it.
+        type: boolean
+        default: false
       pool-timeout-minutes:
         description: Job timeout when runs-on is a pool runner; it includes the wait for a slot (design §20.7).
         type: number
         default: 45
     outputs:
       failed:
-        description: true unless every leg succeeded.
-        value: ${{ jobs.test.result != 'success' }}
+        description: true unless every leg succeeded (with dry-run, when a test step failed).
+        value: ${{ jobs.test.result != 'success' || jobs.test.outputs.outcome == 'failure' }}
 
 permissions: {}
 
@@ -107,6 +111,8 @@ jobs:
     timeout-minutes: ${{ (matrix.os == 'ubuntu-latest' && contains(inputs.runs-on, 'self-hosted')) && inputs.pool-timeout-minutes || inputs.timeout-minutes }}
     permissions:
       contents: read
+    outputs:
+      outcome: ${{ steps.test.outcome }}
     strategy:
       fail-fast: false
       matrix:
@@ -176,6 +182,7 @@ jobs:
 
       - name: test
         id: test
+        continue-on-error: ${{ inputs.dry-run }}
         uses: ./.ci-workflows/actions/test # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
         with:
           runner: ${{ inputs.runner }}

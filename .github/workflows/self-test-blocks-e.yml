@@ -7,8 +7,10 @@
 # under fixtures/test, fixtures/e2e and fixtures/plan, then asserts every result and output with
 # scripts/selftest_blocks_e.py (docs/README.md#self-test). `self-test-blocks-e` is the gate job.
 #
-# Red cases (a failing test, no tests, a timeout, a golden diff, a failing page, macOS desktop,
-# the unbuilt service type) must end in failure; their gates must say fail. A separate file from
+# Red cases (a failing test, no tests, a golden diff, a failing page, macOS desktop, the unbuilt
+# service type) run with dry-run, so the run stays green and their `failed` output must be true.
+# The gate cases that need a real failed or timed-out job (g-*) run on workflow_dispatch only;
+# the passing and the skipped gate cases run on every event. A separate file from
 # self-test.yml, which is near GitHub's workflow size limit; fold it into self-test.yml's gate
 # once the v2 blocks have landed.
 name: self-test-blocks-e
@@ -50,6 +52,20 @@ jobs:
       setup: '{"tools": "rust@1.100.1", "install-dirs": ["fixtures/test/rust"]}'
       features: extra,fail
       name: st-rust-fail
+      dry-run: true
+
+  g-rust-fail:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner: nextest
+      working-directory: fixtures/test/rust
+      setup: '{"tools": "rust@1.100.1", "install-dirs": ["fixtures/test/rust"]}'
+      features: extra,fail
+      name: st-g-rust-fail
+
   t-python:
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
@@ -72,6 +88,8 @@ jobs:
       setup: '{"tools": "uv@0.13.16 python@3.12.16", "install-dirs": ["fixtures/test/python"]}'
       command: env CIWF_FIXTURE_FAIL=1 uv run pytest -q
       name: st-python-fail
+      dry-run: true
+
   t-python-empty:
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
@@ -82,6 +100,8 @@ jobs:
       setup: '{"tools": "uv@0.13.16 python@3.12.16", "install-dirs": ["fixtures/test/python"]}'
       args: -k no_such_test
       name: st-python-empty
+      dry-run: true
+
   t-vitest:
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
@@ -103,6 +123,8 @@ jobs:
       setup: '{"tools": "node@24.24.0", "install-dirs": ["fixtures/test/vitest"]}'
       command: env CIWF_FIXTURE_FAIL=1 pnpm exec vitest run
       name: st-vitest-fail
+      dry-run: true
+
   t-bun:
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
@@ -124,6 +146,8 @@ jobs:
       setup: '{"tools": "bun@1.4.5", "install-dirs": ["fixtures/test/bun"]}'
       command: env CIWF_FIXTURE_FAIL=1 bun test
       name: st-bun-fail
+      dry-run: true
+
   t-go:
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
@@ -145,7 +169,10 @@ jobs:
       setup: '{"tools": "go@1.27.5", "install-dirs": ["fixtures/test/go"]}'
       args: -tags=fail
       name: st-go-fail
-  t-timeout:
+      dry-run: true
+
+  g-timeout:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -185,23 +212,23 @@ jobs:
       planner: gate-planner
       dry-run: true
   gate-rust-fail:
-    needs: [gate-planner, t-rust-fail]
-    if: ${{ always() }}
+    needs: [gate-planner, g-rust-fail]
+    if: ${{ always() && github.event_name == 'workflow_dispatch' }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
       needs: ${{ toJSON(needs) }}
-      plan: '{"t-rust-fail": true}'
+      plan: '{"g-rust-fail": true}'
       planner: gate-planner
       dry-run: true
   gate-timeout:
-    needs: [gate-planner, t-timeout]
-    if: ${{ always() }}
+    needs: [gate-planner, g-timeout]
+    if: ${{ always() && github.event_name == 'workflow_dispatch' }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
       needs: ${{ toJSON(needs) }}
-      plan: '{"t-timeout": true}'
+      plan: '{"g-timeout": true}'
       planner: gate-planner
       dry-run: true
   gate-skipped:
@@ -265,6 +292,8 @@ jobs:
       build-artifact: st-e2e-cli-wheel
       setup: '{"tools": "uv@0.13.16 python@3.12.16", "install": "none"}'
       config: '{"install": "wheel", "artifact": "*.whl", "golden-dir": "fixtures/e2e/cli/golden-bad", "update-command": "just golden-update"}'
+      dry-run: true
+
   e-cli-archive:
     needs: build-e2e-cli
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
@@ -291,6 +320,8 @@ jobs:
       type: web
       setup: '{"tools": "node@24.24.0", "install-dirs": ["fixtures/e2e/web"], "playwright": "chromium"}'
       config: '{"serve": "python3 -m http.server 8765 --bind 127.0.0.1 --directory site-bad", "url": "http://127.0.0.1:8765/", "config": "playwright.config.js", "working-directory": "fixtures/e2e/web", "name": "e-web-bad"}'
+      dry-run: true
+
   e-desktop-macos:
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     permissions:
@@ -300,12 +331,15 @@ jobs:
       os: '["macos-latest"]'
       setup: '{"install": "none"}'
       config: '{"driver-version": "0.1.1"}'
+      dry-run: true
+
   e-service:
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
     with:
       type: service
+      dry-run: true
 
   # --- plan.yml: a live call on this event (selectors without the App key fall back), a consumer
   # that decodes the route, and every event against built git histories.
@@ -342,7 +376,7 @@ jobs:
 
   # --- assertions and the gate.
   assert-blocks-e:
-    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-timeout, t-skipped, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-bad, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events]
+    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-bad, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

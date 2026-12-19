@@ -58,12 +58,13 @@ A real Tauri desktop run is not exercised.
 | `shards` | number | `1` | Number of shards, 1 to 16 (web only; Playwright --shard). |
 | `runs-on` | string | `"ubuntu-latest"` | JSON runs-on for the Linux legs. Keep it hosted for web and desktop. |
 | `timeout-minutes` | number | `30` | Job timeout. |
+| `dry-run` | boolean | `false` | Self-test only. A failing type check or e2e step does not fail the leg; the failed output still reports it. |
 
 #### Outputs
 
 | Output | Description |
 |---|---|
-| `failed` | true unless every leg succeeded. |
+| `failed` | true unless every leg succeeded (with dry-run, when the type check or the e2e step failed). |
 
 #### Secrets
 

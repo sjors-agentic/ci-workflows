@@ -26,7 +26,8 @@ PASS = [
     "plan-consumer",
     "plan-events",
 ]
-FAIL = [
+# Red cases run with dry-run: the job succeeds and its `failed` output must be true.
+RED = [
     "t-rust-fail",
     "t-python-fail",
     "t-python-empty",
@@ -38,9 +39,11 @@ FAIL = [
     "e-desktop-macos",
     "e-service",
 ]
-# GitHub ends a job that passes timeout-minutes as cancelled or failure; either must fail the gate.
-TIMEOUT = ("failure", "cancelled")
-GATES = {"gate-rust": "pass", "gate-rust-fail": "fail", "gate-timeout": "fail", "gate-skipped": "fail"}
+# Real failures for the gate, on workflow_dispatch only. GitHub ends a job that passes
+# timeout-minutes as cancelled or failure; either must fail the gate.
+DISPATCH_ONLY = {"g-rust-fail": ("failure",), "g-timeout": ("failure", "cancelled")}
+GATES = {"gate-rust": "pass", "gate-skipped": "fail"}
+DISPATCH_GATES = {"gate-rust-fail": "fail", "gate-timeout": "fail"}
 # case -> (shards, tests in total)
 SHARDED = {"st-rust": (3, 13), "st-python": (3, 21), "st-vitest": (3, 10), "st-bun": (3, 10), "st-go": (3, 4)}
 LIVE_LANES = {
@@ -86,29 +89,33 @@ def main() -> int:
     def result(job: str) -> str:
         return needs.get(job, {}).get("result", "missing")
 
+    def failed(job: str) -> str | None:
+        return needs.get(job, {}).get("outputs", {}).get("failed")
+
     for job in PASS:
         if result(job) != "success":
             problems.append(f"{job}: result {result(job)}, expected success")
-    for job in FAIL:
-        if result(job) != "failure":
-            problems.append(f"{job}: result {result(job)}, expected failure")
-    if result("t-timeout") not in TIMEOUT:
-        problems.append(f"t-timeout: result {result('t-timeout')}, expected failure or cancelled")
-    print(f"t-timeout ended {result('t-timeout')}")
+        elif job.startswith(("t-", "e-")) and failed(job) != "false":
+            problems.append(f"{job}: output failed is {failed(job)!r}, expected 'false'")
+    for job in RED:
+        if result(job) != "success" or failed(job) != "true":
+            problems.append(f"{job}: result {result(job)}, failed {failed(job)!r}; expected success with failed 'true' (dry-run)")
     if result("t-skipped") != "skipped":
         problems.append(f"t-skipped: result {result('t-skipped')}, expected skipped")
-
-    for job in ("t-rust", "t-python", "t-go"):
-        if needs.get(job, {}).get("outputs", {}).get("failed") != "false":
-            problems.append(f"{job}: output failed is {needs.get(job, {}).get('outputs', {}).get('failed')!r}, expected 'false'")
-    for job in ("t-rust-fail", "t-python-empty"):
-        if needs.get(job, {}).get("outputs", {}).get("failed") != "true":
-            problems.append(f"{job}: output failed is not 'true'")
-
-    for job, verdict in GATES.items():
+    dispatch = event == "workflow_dispatch"
+    for job, allowed in DISPATCH_ONLY.items():
+        want = allowed if dispatch else ("skipped",)
+        if result(job) not in want:
+            problems.append(f"{job}: result {result(job)}, expected {' or '.join(want)}")
+        print(f"{job} ended {result(job)}")
+    for job, verdict in {**GATES, **(DISPATCH_GATES if dispatch else {})}.items():
         got = needs.get(job, {}).get("outputs", {}).get("verdict")
         if got != verdict:
             problems.append(f"{job}: verdict {got!r}, expected {verdict!r}")
+    if not dispatch:
+        for job in DISPATCH_GATES:
+            if result(job) != "skipped":
+                problems.append(f"{job}: result {result(job)}, expected skipped outside workflow_dispatch")
 
     out = needs.get("plan-live", {}).get("outputs", {})
     want_lanes = LIVE_LANES.get(event)

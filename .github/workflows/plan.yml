@@ -98,6 +98,12 @@ on:
       runs-on-heavy:
         description: JSON runs-on for heavy lanes.
         value: ${{ jobs.select-heavy.outputs.runs-on || jobs.plan.outputs.fallback-heavy }}
+      route-light:
+        description: pool when the light selector ran, else hosted.
+        value: ${{ jobs.plan.outputs.route-light }}
+      route-heavy:
+        description: pool when the heavy selector ran, else hosted.
+        value: ${{ jobs.plan.outputs.route-heavy }}
       route-reason:
         description: Why each class was routed as it was.
         value: ${{ jobs.plan.outputs.route-reason }}

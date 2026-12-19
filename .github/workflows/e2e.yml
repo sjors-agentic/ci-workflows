@@ -46,10 +46,14 @@ on:
         description: Job timeout.
         type: number
         default: 30
+      dry-run:
+        description: Self-test only. A failing type check or e2e step does not fail the leg; the failed output still reports it.
+        type: boolean
+        default: false
     outputs:
       failed:
-        description: true unless every leg succeeded.
-        value: ${{ jobs.e2e.result != 'success' }}
+        description: true unless every leg succeeded (with dry-run, when the type check or the e2e step failed).
+        value: ${{ jobs.e2e.result != 'success' || jobs.e2e.outputs.outcome == 'failure' }}
 
 permissions: {}
 
@@ -60,6 +64,8 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
+    outputs:
+      outcome: ${{ (steps.type.outcome == 'failure' || steps.web.outcome == 'failure' || steps.cli.outcome == 'failure' || steps.desktop.outcome == 'failure') && 'failure' || 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -71,6 +77,8 @@ jobs:
         shell: bash
     steps:
       - name: Check the type
+        id: type
+        continue-on-error: ${{ inputs.dry-run }}
         env:
           TYPE: ${{ inputs.type }}
           CONFIG: ${{ inputs.config }}
@@ -86,9 +94,11 @@ jobs:
           for j in "$CONFIG" "$SETUP"; do jq -e 'type == "object"' <<<"$j" >/dev/null || { echo "::error::config and setup must be JSON objects"; exit 1; }; done
           if [ "$TYPE" != web ] && [ "$SHARDS" != 1 ]; then echo "::error::shards is for type web (Playwright --shard)"; exit 1; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ steps.type.outcome == 'success' }}
         with:
           persist-credentials: false
       - name: Check out ci-workflows
+        if: ${{ steps.type.outcome == 'success' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
@@ -99,10 +109,12 @@ jobs:
             actions
             scripts
       - name: Hide the ci-workflows checkout
+        if: ${{ steps.type.outcome == 'success' }}
         run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
 
       - name: setup-ci
         id: setup
+        if: ${{ steps.type.outcome == 'success' }}
         uses: ./.ci-workflows/actions/setup-ci # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
         with:
           tools: ${{ fromJSON(inputs.setup).tools || '' }}
@@ -118,14 +130,16 @@ jobs:
           playwright: ${{ fromJSON(inputs.setup).playwright || (inputs.type == 'web' && 'chromium' || '') }}
 
       - name: Download the build artifact
-        if: ${{ inputs.build-artifact != '' }}
+        if: ${{ steps.type.outcome == 'success' && inputs.build-artifact != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.build-artifact }}
           path: ${{ runner.temp }}/ciwf-artifact
 
       - name: e2e-web
-        if: ${{ inputs.type == 'web' }}
+        id: web
+        if: ${{ steps.type.outcome == 'success' && inputs.type == 'web' }}
+        continue-on-error: ${{ inputs.dry-run }}
         uses: ./.ci-workflows/actions/e2e-web # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
         with:
           serve: ${{ fromJSON(inputs.config).serve || '' }}
@@ -141,7 +155,9 @@ jobs:
           name: ${{ fromJSON(inputs.config).name || 'e2e-web' }}
 
       - name: e2e-cli
-        if: ${{ inputs.type == 'cli' }}
+        id: cli
+        if: ${{ steps.type.outcome == 'success' && inputs.type == 'cli' }}
+        continue-on-error: ${{ inputs.dry-run }}
         uses: ./.ci-workflows/actions/e2e-cli # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
         with:
           install: ${{ fromJSON(inputs.config).install || 'none' }}
@@ -149,10 +165,12 @@ jobs:
           golden-dir: ${{ fromJSON(inputs.config)['golden-dir'] || 'tests/golden' }}
           update-command: ${{ fromJSON(inputs.config)['update-command'] || '' }}
           script: ${{ fromJSON(inputs.config).script || '' }}
-          isolate: ${{ fromJSON(inputs.config).isolate == false && 'false' || 'true' }}
+          isolate: ${{ toJSON(fromJSON(inputs.config).isolate) == 'false' && 'false' || 'true' }}
 
       - name: e2e-desktop
-        if: ${{ inputs.type == 'desktop' }}
+        id: desktop
+        if: ${{ steps.type.outcome == 'success' && inputs.type == 'desktop' }}
+        continue-on-error: ${{ inputs.dry-run }}
         uses: ./.ci-workflows/actions/e2e-desktop # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
         with:
           driver: ${{ fromJSON(inputs.config).driver || 'tauri-plugin-webdriver' }}

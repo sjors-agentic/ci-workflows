@@ -74,13 +74,14 @@ and actions/test from its own steps instead, because a reusable workflow cannot 
 | `name` | string | `""` | Artifact name prefix (actions/test name). Set it when a caller calls test.yml twice with one runner. |
 | `runs-on` | string | `"ubuntu-latest"` | JSON runs-on for the Linux legs, normally plan.yml's runs-on-heavy or runs-on-light. |
 | `timeout-minutes` | number | `30` | Job timeout on hosted runners. |
+| `dry-run` | boolean | `false` | Self-test only. A failing test step does not fail the leg; the failed output still reports it. |
 | `pool-timeout-minutes` | number | `45` | Job timeout when runs-on is a pool runner; it includes the wait for a slot (design §20.7). |
 
 #### Outputs
 
 | Output | Description |
 |---|---|
-| `failed` | true unless every leg succeeded. |
+| `failed` | true unless every leg succeeded (with dry-run, when a test step failed). |
 
 #### Secrets
 

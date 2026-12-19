@@ -11,11 +11,11 @@ paths:
   .github/workflows/test.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'
-      - 'property "result" is not defined in object type \{outputs: \{\}\}'
+      - 'property "result" is not defined in object type \{outputs: \{'
   .github/workflows/e2e.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'
-      - 'property "result" is not defined in object type \{outputs: \{\}\}'
+      - 'property "result" is not defined in object type \{outputs: \{'
   .github/workflows/plan.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'

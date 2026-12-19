@@ -202,6 +202,8 @@ both selectors run, fail, and fall back. A consumer job then runs on the decoded
 | `release-pr` | true on a release-please PR that changed only release files. |
 | `runs-on-light` | JSON runs-on for light lanes. |
 | `runs-on-heavy` | JSON runs-on for heavy lanes. |
+| `route-light` | pool when the light selector ran, else hosted. |
+| `route-heavy` | pool when the heavy selector ran, else hosted. |
 | `route-reason` | Why each class was routed as it was. |
 | `n-light` | Light pool jobs this run. |
 | `n-heavy` | Heavy pool jobs this run. |
