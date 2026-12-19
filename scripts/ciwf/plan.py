@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 
 from ciwf import gha
 from ciwf.gha import CiwfError
+from ciwf.globs import glob_match
 
 CLASSES = ("light", "heavy", "hosted")
 LANE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
@@ -141,6 +142,7 @@ class Lane:
     events: list[str] | None
     tiers: tuple[str, ...]
     requires: list[str]
+    legacy: bool = False  # `heavy: true` without `tier`: the selection rules from before tiers
 
     @property
     def heavy(self) -> bool:
@@ -227,6 +229,7 @@ def parse_lanes(doc) -> dict[str, Lane]:
             jobs=parse_jobs(spec.get("jobs"), where),
             events=str_list(spec["events"], f"{where}.events") if "events" in spec else None,
             tiers=tiers,
+            legacy=heavy and "tier" not in spec,
             requires=requires,
         )
     return lanes
@@ -297,7 +300,7 @@ def release_pr(ev: Event, bot_login: str, head_ref: str = DEFAULT_RELEASE_HEAD_R
     exact than the branch name)."""
     if not ev.pr:
         return False
-    if not matches((ev.pr.get("head") or {}).get("ref", ""), [head_ref]):
+    if not glob_match(head_ref, (ev.pr.get("head") or {}).get("ref", "")):
         return False
     author = (ev.pr.get("user") or {}).get("login", "")
     if not bot_login:
@@ -475,19 +478,26 @@ def select(
     tiers: set[str],
     changed: list[str] | None,
     release_lanes: list[str] | None,
+    event_heavy: bool = False,
 ) -> Selection:
     """changed None means no diff (schedule, dispatch, a new branch): every eligible lane runs.
     tiers is the set of active tiers (active_tiers). release_lanes is set on a release-please PR
     that changed only release files; a heavy-tier lane still joins it when the heavy tier is on.
-    `force` overrides paths, never tiers."""
+    `force` overrides paths, never tiers. A legacy `heavy: true` lane keeps the rules from before
+    tiers: release lanes, then force, then event_heavy (the event is a heavy event), then paths."""
     sel = Selection({})
     forced = set(force.get(event, []))
     for name, lane in lanes.items():
         if lane.events is not None and event not in lane.events:
             sel.lanes[name], sel.why[name] = False, f"not on {event}"
+        elif lane.legacy:
+            on, why = legacy_heavy(
+                lane, forced, event=event, event_heavy=event_heavy, changed=changed, release_lanes=release_lanes
+            )
+            sel.lanes[name], sel.why[name] = on, why
         elif not tiers.intersection(lane.tiers):
             sel.lanes[name], sel.why[name] = False, f"tier {','.join(lane.tiers)} is off on this run"
-        elif lane.heavy and "heavy" in tiers and lane.paths is None:
+        elif lane.heavy and "heavy" in tiers:
             sel.lanes[name], sel.why[name] = True, "heavy tier"
         elif release_lanes is not None:
             on = name in release_lanes
@@ -502,6 +512,31 @@ def select(
             hit = next((p for p in changed if matches(p, lane.paths)), None)
             sel.lanes[name], sel.why[name] = bool(hit), f"changed {hit}" if hit else "no matching change"
     return sel
+
+
+def legacy_heavy(
+    lane: Lane,
+    forced: set[str],
+    *,
+    event: str,
+    event_heavy: bool,
+    changed: list[str] | None,
+    release_lanes: list[str] | None,
+) -> tuple[bool, str]:
+    """A `heavy: true` lane, selected as before tiers existed, so its callers keep their results."""
+    if release_lanes is not None:
+        on = lane.name in release_lanes
+        return on, "release PR lane" if on else "release PR: not a release-pr lane"
+    if lane.name in forced:
+        return True, f"forced on {event}"
+    if not event_heavy:
+        return False, f"heavy lane; {event} is not a heavy event"
+    if lane.paths is None:
+        return True, "no path filter"
+    if changed is None:
+        return True, "no diff on this event"
+    hit = next((p for p in changed if matches(p, lane.paths)), None)
+    return bool(hit), f"changed {hit}" if hit else "no matching change"
 
 
 def active_tiers(event: str, *, heavy: bool, merge_queue: bool) -> set[str]:
@@ -540,8 +575,9 @@ def heavy_run(ev: Event, h: HeavyInputs) -> tuple[bool, str]:
     if ev.name in h.events:
         return True, f"{ev.name} is a heavy event"
     if ev.pr:
-        labels = [str((lb or {}).get("name", "")) for lb in ev.pr.get("labels") or []]
-        if h.label and h.label in labels:
+        # GitHub label names are unique without regard to case.
+        labels = [str((lb or {}).get("name", "")).casefold() for lb in ev.pr.get("labels") or []]
+        if h.label and h.label.casefold() in labels:
             return True, f"label {h.label}"
         if h.release_pr and h.release_pr_heavy:
             return True, "release PR"
@@ -798,7 +834,9 @@ def main() -> int:
     unknown = [n for n in release_lanes or [] if n not in lanes]
     if unknown:
         raise CiwfError(f"release-pr-lanes: unknown lanes {', '.join(unknown)}")
-    sel = select(lanes, force, event=ev.name, tiers=tiers, changed=changed, release_lanes=release_lanes)
+    # A legacy heavy lane follows the event alone, as before; nightly-changed: false still skips it.
+    event_heavy = ev.name in heavy_events and not (ev.name == "schedule" and nightly_changed == "false")
+    sel = select(lanes, force, event=ev.name, tiers=tiers, changed=changed, release_lanes=release_lanes, event_heavy=event_heavy)
 
     base_manifest = contract_manifest(base_doc, contracts_mode) if base_doc else {}
     manifest = union_manifests(base_manifest, contract_manifest(head_doc, contracts_mode))

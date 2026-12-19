@@ -11,7 +11,6 @@ release-candidate, release-provenance, rc-gate) goes through `Families.classify`
 
 from __future__ import annotations
 
-import fnmatch
 import json
 import re
 import sys
@@ -23,6 +22,7 @@ import yaml
 
 from ciwf import gha
 from ciwf.gha import CiwfError
+from ciwf.globs import glob_match
 
 N = r"(?:0|[1-9][0-9]*)"
 RC_N = r"[1-9][0-9]*"
@@ -353,16 +353,15 @@ def parse(text: str, source: str = "release-families.yml") -> Families:
         immutable_releases=data.get("immutable-releases", True) is not False,
         components=tuple(comps),
         legacy=tuple(str(x) for x in data.get("legacy") or []),
-        heavy=_heavy(data.get("heavy"), source, comps),
+        heavy=_heavy(data["heavy"], source, comps) if "heavy" in data else None,
     )
 
 
 def _heavy(raw: Any, source: str, comps: list[Component]) -> Heavy | None:
-    """`heavy: {job, workflow}` (docs/test-tiers.md). Absent: the repository has no heavy tier."""
-    if raw is None:
-        return None
+    """`heavy: {job, workflow}` (docs/test-tiers.md); `{}` takes both defaults. Without the key the
+    repository has no heavy tier. An empty `heavy:` is refused, so it never turns the gate off."""
     if not isinstance(raw, dict):
-        raise CiwfError(f"{source}: heavy must be a mapping with job and workflow")
+        raise CiwfError(f"{source}: heavy must be a mapping with job and workflow, or {{}} for the defaults")
     unknown = sorted(set(raw) - {"job", "workflow"})
     if unknown:
         raise CiwfError(f"{source}: heavy: unknown keys {', '.join(unknown)}; known: job, workflow")
@@ -385,34 +384,6 @@ def load(path: str) -> Families:
 
 
 # --- patterns --------------------------------------------------------------------------------
-
-
-def glob_match(pattern: str, name: str) -> bool:
-    """fnmatch with FNM_PATHNAME, as rulesets and environment policies evaluate: `*` never crosses `/`."""
-    regex = []
-    i = 0
-    while i < len(pattern):
-        ch = pattern[i]
-        if ch == "*":
-            if pattern[i : i + 2] == "**":
-                regex.append(".*")
-                i += 2
-                continue
-            regex.append("[^/]*")
-        elif ch == "?":
-            regex.append("[^/]")
-        elif ch == "[":
-            end = pattern.find("]", i + 1)
-            if end < 0:
-                regex.append(re.escape(ch))
-            else:
-                regex.append(fnmatch.translate(pattern[i : end + 1])[4:-3])
-                i = end + 1
-                continue
-        else:
-            regex.append(re.escape(ch))
-        i += 1
-    return re.fullmatch("".join(regex), name) is not None
 
 
 def check(fams: Families) -> list[str]:

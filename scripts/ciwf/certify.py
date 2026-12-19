@@ -396,7 +396,8 @@ class Gate:
         wf = h.workflow.rsplit("/", 1)[-1]
         head_ref = (pull.get("head") or {}).get("ref", "")
         runs = self.ro.get(
-            f"/repos/{{repo}}/actions/workflows/{wf}/runs", {"head_sha": sha, "event": "pull_request", "per_page": 100}
+            f"/repos/{{repo}}/actions/workflows/{wf}/runs",
+            {"head_sha": sha, "event": "pull_request", "branch": head_ref, "per_page": 100},
         )["workflow_runs"]
         runs = [r for r in runs if self._heavy_run_of(r, sha, head_ref, pull.get("number"))]
         if not runs:
@@ -418,7 +419,8 @@ class Gate:
 
     def _heavy_run_of(self, run: dict[str, Any], sha: str, head_ref: str, number: Any) -> bool:
         """A pull_request run of heavy.workflow for this release PR: same commit, same-repo head
-        branch, and the PR among the run's pull requests when GitHub lists them."""
+        branch, and the PR among the run's pull requests. A run that names no PR stays unmatched,
+        so the verdict waits rather than trusting a run it cannot attribute."""
         h = self.fams.heavy
         prs = [p.get("number") for p in run.get("pull_requests") or []]
         return (
@@ -428,7 +430,7 @@ class Gate:
             and run.get("head_sha") == sha
             and run.get("head_branch") == head_ref
             and (run.get("head_repository") or {}).get("full_name") == self.repo_name
-            and (not prs or number in prs)
+            and number in prs
         )
 
     def candidates_for(self, comp: Component, version: str, tree: str) -> list[Candidate]:
@@ -771,6 +773,9 @@ def run_reconcile(g: Gate, event_name: str, event: dict[str, Any], run_id: str =
         event_runs.append(event["workflow_run"])
     elif run_id:
         event_runs.append(g.ro.get(f"/repos/{{repo}}/actions/runs/{run_id}"))
+    # Only a push run of the release workflow is a candidate run; a run of another workflow (the
+    # PR workflow that carries the heavy tier) only asks for the verdicts to be recomputed.
+    event_runs = [r for r in event_runs if r.get("path") == g.fams.release_workflow and r.get("event") == "push"]
     for run in event_runs:
         try:
             cand = g.candidate(run.get("head_branch", ""), g.ro.get(f"/repos/{{repo}}/actions/runs/{run['id']}"))
@@ -793,8 +798,10 @@ def run_reconcile(g: Gate, event_name: str, event: dict[str, Any], run_id: str =
         except (ApiError, Unresolved, CiwfError) as exc:
             # The verdict below reports the same read failure as V1.
             errors.append(f"{t.kind} {t.head_sha[:12]}: {exc}")
-    # Steps 3-5: verdict, re-read, post.
+    # Steps 3-5: verdict, re-read, post. The status is per SHA, so targets that share a head get
+    # one combined verdict: a failure or a pending verdict of one of them is never overwritten.
     rows = []
+    kept: dict[str, list[tuple[Target, Verdict]]] = {}
     for t in targets:
         v = judge.verdict(t)
         keep, why = reread(g, t)
@@ -803,10 +810,14 @@ def run_reconcile(g: Gate, event_name: str, event: dict[str, Any], run_id: str =
         elif not keep:
             rows.append(f"| {t.kind} | #{t.pr} | `{t.head_sha[:12]}` | {v.row} | discarded: {why} |")
             continue
-        posted = post(g, t.head_sha, v)
-        rows.append(
-            f"| {t.kind} | #{t.pr} | `{t.head_sha[:12]}` | {v.row} {v.state} | {v.description}{'' if posted else ' (unchanged)'} |"
-        )
+        kept.setdefault(t.head_sha, []).append((t, v))
+    for sha, pairs in kept.items():
+        v = combine([v for _, v in pairs])
+        posted = post(g, sha, v)
+        for t, own in pairs:
+            rows.append(
+                f"| {t.kind} | #{t.pr} | `{sha[:12]}` | {own.row} {own.state} | {own.description}{'' if posted else ' (unchanged)'} |"
+            )
     summary = ["### rc-gate reconcile", "", f"Event: `{event_name}`.", ""]
     if rows:
         summary += ["| Target | PR | Head | Verdict | Result |", "|---|---|---|---|---|", *rows, ""]
@@ -815,6 +826,16 @@ def run_reconcile(g: Gate, event_name: str, event: dict[str, Any], run_id: str =
     summary += g.summary + [f"- read error: {e}" for e in errors]
     gha.write_summary("\n".join(summary))
     return 0
+
+
+def combine(verdicts: list[Verdict]) -> Verdict:
+    """One status for the targets that share a SHA: the first failure, else the first pending
+    verdict, else the first success."""
+    for state in ("failure", "pending"):
+        hit = next((v for v in verdicts if v.state == state), None)
+        if hit:
+            return hit
+    return verdicts[0]
 
 
 def reread(g: Gate, t: Target) -> tuple[bool | None, str]:

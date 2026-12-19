@@ -184,11 +184,39 @@ def test_another_pr_on_the_same_head_never_replaces_the_release_prs_run():
     assert w.lib_verdict().row == "V5"
 
 
-def test_a_run_without_listed_pull_requests_counts_by_branch_and_repo():
+def test_a_run_that_names_no_pull_request_waits():
     w = HeavyWorld()
     w.ci_run(300, prs=())
     w.ci_job(300, "success")
-    assert w.lib_verdict().row == "V5"
+    assert (w.lib_verdict().row, w.lib_verdict().state) == ("V6", "pending")
+
+
+@pytest.mark.parametrize("order", ["green-first", "red-first"])
+def test_release_prs_sharing_a_head_get_one_combined_status(order):
+    # Two release PRs on one SHA from two branches: #9's heavy run failed, so the SHA fails.
+    w = HeavyWorld()
+    del w.f.pulls[7]
+    pulls = [(7, "release-please--branches--main", 300, "success"), (9, "release-please--branches--main--x", 301, "failure")]
+    if order == "red-first":
+        pulls.reverse()
+    for n, ref, rid, conclusion in pulls:
+        w.f.pull(n, w.lib_head, w.base, ref=ref)
+        w.ci_run(rid, branch=ref, prs=(n,), conclusion=conclusion)
+        w.ci_job(rid, conclusion)
+    certify.run_reconcile(w.gate(), "workflow_dispatch", {})
+    assert must(w.f.status_of(w.lib_head))["state"] == "failure"
+
+
+def test_a_ci_run_on_an_rc_tag_never_stands_in_for_the_candidate_run():
+    w = HeavyWorld()
+    w.f.pull(7, w.head, w.base)  # the release PR bumps app (require-rc true)
+    w.candidate_ok()
+    w.gate_job(50, name=HEAVY, evidence=False)
+    g = w.gate()
+    g.issue(must(g.candidate("v1.1.0-rc.1")))
+    ci = w.ci_run(400, sha=w.head, event="push", branch="v1.1.0-rc.1", prs=())
+    certify.run_reconcile(w.gate(), "workflow_run", {"workflow_run": ci})
+    assert must(w.f.status_of(w.head))["state"] == "success"
 
 
 def test_without_a_heavy_tier_require_rc_false_passes_as_before():
@@ -308,6 +336,7 @@ def test_a_listed_heavy_gate_is_not_added_twice():
         ("heavy: yes\n", "heavy must be a mapping"),
         ("heavy: {job: x, workflow: ci.yml}\n", "heavy.workflow must be a file under .github/workflows/"),
         ("heavy: {job: x, jobs: y}\n", "unknown keys jobs"),
+        ("heavy:\n", "heavy must be a mapping"),
     ],
 )
 def test_a_bad_heavy_section_is_refused(extra, match):

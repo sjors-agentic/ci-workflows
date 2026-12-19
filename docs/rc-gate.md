@@ -136,8 +136,8 @@ Make `release/rc-gate` a required check after its first passing verdict on a rel
 G):
 
 - with a `require-rc: true` component, after the first v2 certificate exists;
-- when every component has `require-rc: false`, after the first release PR gets V5 with
-  `heavy passed`.
+- when every component has `require-rc: false`, after the first release PR gets V5. With `heavy`
+  in the families file, that V5 must name `heavy passed`.
 
 ## Interface
 

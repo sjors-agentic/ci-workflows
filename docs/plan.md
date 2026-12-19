@@ -113,9 +113,17 @@ contracts:
 - A lane that `requires` a hosted-only capability is `hosted`. Naming `light` or `heavy` for it
   fails with `lane <l> needs a hosted runner (<reason>); remove the pool override`.
 - Lane names are the caller's job ids, so `lanes` is the `plan` input of ci-gate.yml.
-- `tier` names the tiers a lane belongs to. `heavy: true` is the older spelling of `tier: heavy`;
-  a lane with both fails. A `tier: heavy` lane with `paths` fails with `a heavy-tier lane takes no
-  paths`. A `heavy: true` lane keeps its `paths`, as before tiers existed.
+- `tier` names the tiers a lane belongs to. A lane with `heavy: true` and another tier fails.
+  `heavy: true` together with `tier: heavy` is the same as `tier: heavy`.
+- A `tier: heavy` lane with `paths` fails with `a heavy-tier lane takes no paths`.
+- A `heavy: true` lane without `tier` keeps the rules from before tiers. Its callers see the same
+  selection as before:
+  1. the release-PR lanes;
+  2. `force`;
+  3. the event in `heavy-events`;
+  4. its `paths`.
+
+  The label, release-PR and RC-tag triggers apply to `tier: heavy` lanes only.
 - The `contracts` lane follows its `events` and `tier`. Within them, the contracts plan decides
   whether it runs.
 
@@ -142,8 +150,9 @@ this order:
    `labeled` type.
 4. A release-please PR (branch `release-pr-head-ref`, author `bot-login`), unless
    `release-pr-heavy` is false. Pass `bot-login`: without it, no PR counts as a release PR.
-5. A tag push whose tag matches `heavy-tags` (`**-rc.*`, release candidates). A stable tag never
-   runs it.
+5. A tag push whose tag matches `heavy-tags` (`**-rc.*`, release candidates). With the default
+   inputs, a stable tag runs no heavy tier. A caller that lists `push` in `heavy-events` turns it
+   on for every push, tags included.
 
 `heavy-reason` says which rule decided.
 
