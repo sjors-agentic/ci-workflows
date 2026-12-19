@@ -1126,6 +1126,8 @@ jobs:
           EVENT: ${{ github.event_name }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           REPO: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+          POOL_FORCE: ${{ vars.POOL_FORCE }}
         run: python3 scripts/selftest_assert.py runner
 
   assert-pr-title:

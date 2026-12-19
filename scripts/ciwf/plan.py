@@ -5,8 +5,8 @@ head and, when the event has one, at the base commit, diffs the two, and writes:
 
 - `lanes`: one boolean per lane (the `plan` input of ci-gate.yml);
 - `lane-class`, `n-light`, `n-heavy`: the class of each lane and the pool jobs per class this run;
-- `route-light`, `route-heavy`: `pool` when 0 < n <= cap (table T7) and the run is trusted, else
-  `hosted`; the selector job of a `hosted` class is skipped;
+- `route-light`, `route-heavy`: `pool` when 0 < n <= cap (table T7) and the run is trusted and
+  not a merge group, else `hosted`; the selector job of a `hosted` class is skipped;
 - `min-idle-light`, `min-idle-heavy`: the selector's min-idle, 1 unless the caller overrides it;
 - `fallback-light`, `fallback-heavy`: the JSON fallback label (§17.1: Blacksmith on odd runs of a
   private org repo with BLACKSMITH_ENABLED, else ubuntu-latest);
@@ -468,11 +468,17 @@ def counts(lanes: dict[str, Lane], sel: Selection, event: str) -> dict[str, int]
 
 
 def routes(
-    n: dict[str, int], caps: dict[str, int], is_trusted: bool, min_idle: dict[str, int] | None = None
+    n: dict[str, int],
+    caps: dict[str, int],
+    is_trusted: bool,
+    min_idle: dict[str, int] | None = None,
+    event: str = "",
 ) -> tuple[dict, list[str]]:
     """(route per class, notices). A class routes to the pool when it has jobs, the run is trusted
-    and its job count fits the cap of registered runners per org. A nonzero min-idle override must
-    stay within the cap; the selector's min-idle is min_idle_for()."""
+    and its job count fits the cap of registered runners per org. A merge group always routes
+    hosted: a group can hold a fork PR, and plan does not read the queue (select-runner.yml does).
+    A nonzero min-idle override must stay within the cap; the selector's min-idle is
+    min_idle_for()."""
     route, notes = {}, []
     for cls in ("light", "heavy"):
         cap = caps[cls]
@@ -481,6 +487,9 @@ def routes(
             raise CiwfError(f"min-idle {want} exceeds the {cap} registered {cls} runners per org (presets/pool/capacity.yml)")
         if n[cls] == 0 or not is_trusted:
             route[cls] = "hosted"
+        elif event == "merge_group":
+            route[cls] = "hosted"
+            notes.append(f"merge-group: {cls} runs hosted; plan checks no queue trust")
         elif n[cls] > cap:
             route[cls] = "hosted"
             notes.append(f"pool-cap: {cls} needs {n[cls]}, {cap} registered per org")
@@ -701,7 +710,7 @@ def main() -> int:
     n = counts(lanes, sel, ev.name)
     caps = load_caps(gha.env("CIWF_CAPACITY_FILE"))
     min_idle = {"light": int_input("min-idle-light"), "heavy": int_input("min-idle-heavy")}
-    route, notes = routes(n, caps, is_trusted, min_idle)
+    route, notes = routes(n, caps, is_trusted, min_idle, ev.name)
     for note in notes:
         gha.annotate("notice", note)
 

@@ -16,8 +16,9 @@
 # repository always get the fallback. A merge group gets it unless its PR and every PR queued
 # ahead of it come from this repository; an error reading the queue counts as a fork. The queue
 # read uses the caller's GITHUB_TOKEN, so grant the call contents: read and pull-requests: read.
-# POOL_FORCE: when the caller's variable vars.POOL_FORCE is 'true', a trusted run gets the
-# class's pool labels with no API call and no idle check (docs/select-runner.md, "POOL_FORCE").
+# POOL_FORCE: when the caller's variable vars.POOL_FORCE is 'true' (any case), a trusted run gets
+# the class's pool labels with no idle check and no App key; a merge group still reads the queue
+# (docs/select-runner.md, "POOL_FORCE").
 name: select-runner
 
 on:
@@ -45,7 +46,7 @@ on:
         default: Iv23liL0O77mmlrJuQgw
     secrets:
       app-private-key:
-        description: Private key of that App (RUNNER_SELECT_APP_KEY). Without it the fallback is used.
+        description: Private key of that App (RUNNER_SELECT_APP_KEY). Without it the fallback is used, unless POOL_FORCE is on.
         required: false
     outputs:
       runs-on:
@@ -510,13 +511,17 @@ jobs:
               return BLACKSMITH[cls], "odd run number"
 
 
-          def untrusted(*, event: str, actor: str, head_repo: str, repository: str) -> str | None:
+          def untrusted(*, event: str, actor: str, head_repo: str, repository: str, ref: str = "") -> str | None:
               """Why this run may never use the pool, or None. Every pull_request* event needs a head in this
-              repository; a missing head (an empty payload or a deleted fork) counts as another repository."""
+              repository; a missing head (an empty payload or a deleted fork) counts as another repository.
+              A merge queue branch can hold fork code, so only a merge_group run there gets the queue check;
+              any other event on it (a push) is untrusted."""
               if actor == "dependabot[bot]":
                   return "a Dependabot run"
               if event == "pull_request_target":
                   return "a pull_request_target run"
+              if event != "merge_group" and ref.removeprefix("refs/heads/").startswith("gh-readonly-queue/"):
+                  return f"a {event or 'unknown'} run on a merge queue branch"
               if event.startswith("pull_request") and (not head_repo or head_repo != repository):
                   return "a pull request from another repository"
               return None
@@ -527,7 +532,7 @@ jobs:
 
               `entries` is the mergeQueue.entries object of QUEUE_QUERY. The group is this PR's entry and
               every entry ahead of it. A second page, a missing or duplicate entry, an entry without a
-              position, or a cross-repository PR answers False."""
+              position, a gap in positions 1 to this entry's, or a cross-repository PR answers False."""
               if not isinstance(entries, dict) or entries.get("pageInfo", {}).get("hasNextPage") is not False:
                   return False, "the merge queue has more entries than one page"
               nodes = entries.get("nodes")
@@ -538,7 +543,9 @@ jobs:
                   return False, f"found {len(mine)} queue entries for PR #{number} at {head_sha}"
               if any(type(n["position"]) is not int for n in nodes):
                   return False, "a queue entry has no position"
-              group = [n for n in nodes if n["position"] <= mine[0]["position"]]
+              group = sorted((n for n in nodes if n["position"] <= mine[0]["position"]), key=lambda n: n["position"])
+              if [n["position"] for n in group] != list(range(1, mine[0]["position"] + 1)):
+                  return False, f"the queue entries ahead of PR #{number} are not positions 1 to {mine[0]['position']}"
               for node in group:
                   pull = node["pullRequest"]
                   if pull["isCrossRepository"] is not False:
@@ -571,7 +578,8 @@ jobs:
                   return "fallback", f"{untrusted_why} never uses the pool"
               if group is not None and not group[0]:
                   return "fallback", f"merge group: {group[1]}"
-              if force == "true":
+              # Actions compares strings without case, so a caller-side `vars.POOL_FORCE == 'true'` agrees.
+              if force.strip().lower() == "true":
                   return "force", "POOL_FORCE is 'true': the pool labels, with no idle check"
               return "select", group[1] if group else "trusted run"
 
@@ -595,7 +603,11 @@ jobs:
               event = gha.env("CIWF_EVENT")
               repository = gha.env("CIWF_REPOSITORY")
               untrusted_why = untrusted(
-                  event=event, actor=gha.env("CIWF_ACTOR"), head_repo=gha.env("CIWF_HEAD_REPO"), repository=repository
+                  event=event,
+                  actor=gha.env("CIWF_ACTOR"),
+                  head_repo=gha.env("CIWF_HEAD_REPO"),
+                  repository=repository,
+                  ref=gha.env("CIWF_REF"),
               )
               group = None
               if event == "merge_group" and not untrusted_why:
@@ -652,6 +664,7 @@ jobs:
           CIWF_EVENT: ${{ github.event_name }}
           CIWF_ACTOR: ${{ github.actor }}
           CIWF_REPOSITORY: ${{ github.repository }}
+          CIWF_REF: ${{ github.ref }}
           CIWF_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           CIWF_MG_BASE_REF: ${{ github.event.merge_group.base_ref }}
           CIWF_MG_HEAD_REF: ${{ github.event.merge_group.head_ref }}

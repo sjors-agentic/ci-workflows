@@ -81,13 +81,17 @@ def fallback_label(*, cls: str, override: str, blacksmith: bool, owner_type: str
     return BLACKSMITH[cls], "odd run number"
 
 
-def untrusted(*, event: str, actor: str, head_repo: str, repository: str) -> str | None:
+def untrusted(*, event: str, actor: str, head_repo: str, repository: str, ref: str = "") -> str | None:
     """Why this run may never use the pool, or None. Every pull_request* event needs a head in this
-    repository; a missing head (an empty payload or a deleted fork) counts as another repository."""
+    repository; a missing head (an empty payload or a deleted fork) counts as another repository.
+    A merge queue branch can hold fork code, so only a merge_group run there gets the queue check;
+    any other event on it (a push) is untrusted."""
     if actor == "dependabot[bot]":
         return "a Dependabot run"
     if event == "pull_request_target":
         return "a pull_request_target run"
+    if event != "merge_group" and ref.removeprefix("refs/heads/").startswith("gh-readonly-queue/"):
+        return f"a {event or 'unknown'} run on a merge queue branch"
     if event.startswith("pull_request") and (not head_repo or head_repo != repository):
         return "a pull request from another repository"
     return None
@@ -98,7 +102,7 @@ def group_trust(entries: Any, *, number: int, head_sha: str) -> tuple[bool, str]
 
     `entries` is the mergeQueue.entries object of QUEUE_QUERY. The group is this PR's entry and
     every entry ahead of it. A second page, a missing or duplicate entry, an entry without a
-    position, or a cross-repository PR answers False."""
+    position, a gap in positions 1 to this entry's, or a cross-repository PR answers False."""
     if not isinstance(entries, dict) or entries.get("pageInfo", {}).get("hasNextPage") is not False:
         return False, "the merge queue has more entries than one page"
     nodes = entries.get("nodes")
@@ -109,7 +113,9 @@ def group_trust(entries: Any, *, number: int, head_sha: str) -> tuple[bool, str]
         return False, f"found {len(mine)} queue entries for PR #{number} at {head_sha}"
     if any(type(n["position"]) is not int for n in nodes):
         return False, "a queue entry has no position"
-    group = [n for n in nodes if n["position"] <= mine[0]["position"]]
+    group = sorted((n for n in nodes if n["position"] <= mine[0]["position"]), key=lambda n: n["position"])
+    if [n["position"] for n in group] != list(range(1, mine[0]["position"] + 1)):
+        return False, f"the queue entries ahead of PR #{number} are not positions 1 to {mine[0]['position']}"
     for node in group:
         pull = node["pullRequest"]
         if pull["isCrossRepository"] is not False:
@@ -142,7 +148,8 @@ def decide(*, untrusted_why: str | None, group: tuple[bool, str] | None, force: 
         return "fallback", f"{untrusted_why} never uses the pool"
     if group is not None and not group[0]:
         return "fallback", f"merge group: {group[1]}"
-    if force == "true":
+    # Actions compares strings without case, so a caller-side `vars.POOL_FORCE == 'true'` agrees.
+    if force.strip().lower() == "true":
         return "force", "POOL_FORCE is 'true': the pool labels, with no idle check"
     return "select", group[1] if group else "trusted run"
 
@@ -166,7 +173,11 @@ def main() -> int:
     event = gha.env("CIWF_EVENT")
     repository = gha.env("CIWF_REPOSITORY")
     untrusted_why = untrusted(
-        event=event, actor=gha.env("CIWF_ACTOR"), head_repo=gha.env("CIWF_HEAD_REPO"), repository=repository
+        event=event,
+        actor=gha.env("CIWF_ACTOR"),
+        head_repo=gha.env("CIWF_HEAD_REPO"),
+        repository=repository,
+        ref=gha.env("CIWF_REF"),
     )
     group = None
     if event == "merge_group" and not untrusted_why:

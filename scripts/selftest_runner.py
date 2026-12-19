@@ -6,9 +6,11 @@ GITHUB_API_URL at a local server that answers the merge queue query with a fixtu
 or a body that is not JSON, or at a closed port. The cases:
 
 - POOL_FORCE on a trusted pull request gives the pool labels, with no query;
-- POOL_FORCE never reaches a fork pull request or a Dependabot run;
+- POOL_FORCE never reaches a fork pull request, a Dependabot run or a push to a merge queue branch;
+- POOL_FORCE reads its value without case, as Actions compares strings;
 - a merge group whose PRs are all from this repository may use the pool, in both modes;
-- a fork in the group, or ahead of it, gives the fallback, in both modes;
+- a fork in the group, or an entry ahead of it missing from the answer, gives the fallback, in
+  both modes;
 - a query that fails (HTTP 500, a GraphQL error, a body that is not JSON, no server) gives the
   fallback, in both modes.
 """
@@ -42,9 +44,11 @@ def queue(*nodes: dict) -> tuple[int, bytes]:
     return 200, json.dumps(data).encode()
 
 
-SAME_REPO = queue(entry(5, 0, False), entry(7, 1, False, SHA))
-FORK_AHEAD = queue(entry(5, 0, True), entry(7, 1, False, SHA))
-FORK_BEHIND = queue(entry(7, 0, False, SHA), entry(9, 1, True))
+# Positions are 1-based, as the live API answers.
+SAME_REPO = queue(entry(5, 1, False), entry(7, 2, False, SHA))
+FORK_AHEAD = queue(entry(5, 1, True), entry(7, 2, False, SHA))
+FORK_BEHIND = queue(entry(7, 1, False, SHA), entry(9, 2, True))
+GAP_AHEAD = queue(entry(7, 2, False, SHA))
 GRAPHQL_ERROR = (200, json.dumps({"errors": [{"message": "Resource not accessible by integration"}]}).encode())
 
 
@@ -58,6 +62,7 @@ class Case:
     head_repo: str = ""
     answer: tuple[int, bytes] | None = None  # the merge queue server's reply; None: no server
     reason: str = ""  # a substring of mode-reason
+    ref: str = ""  # github.ref; empty: refs/heads/main, or the queue ref for merge_group
     queries: int | None = None  # queries the server must have seen; a failed one is tried twice
     env: dict[str, str] = field(default_factory=dict)
 
@@ -78,6 +83,8 @@ CASES = [
     Case("force-empty-head", "pull_request", {"mode": "fallback"}, force="true", reason="another repository"),
     Case("force-dependabot", "pull_request", {"mode": "fallback"}, force="true", actor="dependabot[bot]", head_repo=OWNER_REPO),
     Case("force-pr-target", "pull_request_target", {"mode": "fallback"}, force="true", head_repo=OWNER_REPO),
+    Case("force-mixed-case", "push", {"mode": "force", "pool-json": HEAVY}, force="True"),
+    Case("force-queue-branch-push", "push", {"mode": "fallback"}, force="true", ref=HEAD_REF, reason="merge queue branch"),
     Case("group-trusted-auto", "merge_group", {"mode": "select"}, answer=SAME_REPO, reason="#5, #7", queries=1),
     Case("group-trusted-force", "merge_group", {"mode": "force", "pool-json": HEAVY}, force="true", answer=SAME_REPO, queries=1),
     Case("group-fork-behind", "merge_group", {"mode": "force"}, force="true", answer=FORK_BEHIND, queries=1),
@@ -88,9 +95,11 @@ CASES = [
         "merge_group",
         {"mode": "fallback"},
         force="true",
-        answer=queue(entry(5, 0, False)),
+        answer=queue(entry(5, 1, False)),
         reason="found 0",
     ),
+    Case("group-gap-auto", "merge_group", {"mode": "fallback"}, answer=GAP_AHEAD, reason="not positions 1 to 2"),
+    Case("group-gap-force", "merge_group", {"mode": "fallback"}, force="true", answer=GAP_AHEAD, reason="not positions 1 to 2"),
     Case("group-api-500", "merge_group", {"mode": "fallback"}, force="true", answer=(500, b"{}"), reason="(ApiError)", queries=2),
     Case("group-api-error", "merge_group", {"mode": "fallback"}, answer=GRAPHQL_ERROR, reason="(ApiError)", queries=2),
     Case(
@@ -160,6 +169,7 @@ def run(case: Case, tmp: Path) -> list[str]:
         "CIWF_EVENT": case.event,
         "CIWF_ACTOR": case.actor,
         "CIWF_REPOSITORY": OWNER_REPO,
+        "CIWF_REF": case.ref or (HEAD_REF if case.event == "merge_group" else "refs/heads/main"),
         "CIWF_HEAD_REPO": case.head_repo,
         "CIWF_MG_BASE_REF": "main" if case.event == "merge_group" else "",
         "CIWF_MG_HEAD_REF": HEAD_REF if case.event == "merge_group" else "",

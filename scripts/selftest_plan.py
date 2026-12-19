@@ -135,7 +135,9 @@ SCENARIOS = [
             "heavy": "true",
             "n-light": "2",
             "n-heavy": "4",
-            "route-heavy": "pool",
+            # A merge group can hold a fork PR, and plan reads no queue: hosted.
+            "route-heavy": "hosted",
+            "route-light": "hosted",
             "min-idle-heavy": "1",
             "contracts-required": '["jsonschema"]',
         },
@@ -259,10 +261,9 @@ SCENARIOS = [
     ),
     Scenario(
         "min-idle-override",
-        "merge_group",
-        {"src/lib.rs": "pub fn g() {}\n"},
+        "schedule",
+        {},
         {"min-idle-heavy": "2", "min-idle-light": "1", "route-heavy": "pool"},
-        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
         env={"CIWF_MIN_IDLE_HEAVY": "2"},
     ),
     Scenario(

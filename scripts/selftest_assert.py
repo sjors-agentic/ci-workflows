@@ -390,6 +390,9 @@ def check_setup() -> list[str]:
 
 
 def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
+    if "any" in exp:  # alternatives: the first that matches wins
+        tries = [check(group, job, out, alt) for alt in exp["any"]]
+        return [] if any(not t for t in tries) else [e for t in tries for e in t]
     if group == "typecheck":
         return check_typecheck(out, exp)
     if group == "config":
@@ -464,21 +467,29 @@ def runner_expectations() -> None:
     label = "blacksmith-4vcpu-ubuntu-2404" if org and odd else "ubuntu-latest"
     EXPECT["runner"]["runner-heavy-blacksmith"] = {"runs-on": json.dumps(label), "self-hosted": "false", "fallback": label}
     event, repo = os.environ.get("EVENT", ""), os.environ.get("REPO", "")
-    if event.startswith("pull_request") and os.environ.get("HEAD_REPO") != repo:
-        reason = "a pull request from another repository never uses the pool: fallback (blacksmith disabled)"
-    elif event == "merge_group":
-        # The group's PR numbers vary; the prefix proves that the live queue read succeeded.
-        reason = (
-            "^no app-private-key secret: fallback (blacksmith disabled); every PR in the merge group is from this repository: #"
-        )
-    else:
-        reason = "no app-private-key secret: fallback (blacksmith disabled); trusted run"
-    EXPECT["runner"]["runner-trust"] = {
-        "runs-on": '"ubuntu-latest"',
-        "self-hosted": "false",
+    force = os.environ.get("POOL_FORCE", "").strip().lower() == "true"
+    hosted = {"runs-on": '"ubuntu-latest"', "self-hosted": "false", "fallback": "ubuntu-latest"}
+    forced = {
+        "runs-on": '["self-hosted","linux","x64","pool-x86-large"]',
+        "self-hosted": "true",
         "fallback": "ubuntu-latest",
-        "reason": reason,
+        "reason": "POOL_FORCE is 'true': the pool labels, with no idle check",
     }
+    no_key = "no app-private-key secret: fallback (blacksmith disabled)"
+    if os.environ.get("ACTOR") == "dependabot[bot]":
+        exp = {**hosted, "reason": "a Dependabot run never uses the pool: fallback (blacksmith disabled)"}
+    elif event.startswith("pull_request") and os.environ.get("HEAD_REPO") != repo:
+        exp = {**hosted, "reason": "a pull request from another repository never uses the pool: fallback (blacksmith disabled)"}
+    elif event == "merge_group":
+        # The live queue decides: a trusted group selects (or is forced), any other group falls
+        # back. runner-modes checks each answer against a fixed queue; here the reason must name one.
+        trusted = forced if force else {**hosted, "reason": f"^{no_key}; every PR in the merge group is from this repository: #"}
+        exp = {"any": [trusted, {**hosted, "reason": "^merge group: "}]}
+    elif force:
+        exp = forced
+    else:
+        exp = {**hosted, "reason": f"{no_key}; trusted run"}
+    EXPECT["runner"]["runner-trust"] = exp
 
 
 def main() -> int:

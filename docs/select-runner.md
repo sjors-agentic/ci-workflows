@@ -88,8 +88,13 @@ without `fromJSON`, as the `lint` job shows.
 The `select` job has no `permissions` block of its own, so it runs with the grant of the calling
 job. Grant `contents: read` and `pull-requests: read`, as above: the merge-queue trust check reads
 the queue with that `GITHUB_TOKEN`. With a smaller grant the check fails, and every merge group
-takes the fallback. Other events need no grant. Don't grant more: the selector step is a
-third-party action.
+takes the fallback. Other events need no grant.
+
+Upgrading from v1.2.0 or earlier: the `select` job used to drop every grant (`permissions: {}`).
+It now keeps the caller's. A calling job with `permissions: {}` keeps working, and only its merge
+groups lose the pool. A calling job without a `permissions` block gets the workflow's or the
+repository's default grant, which can include write scopes. Set the two read scopes on every
+call. The `meabed/select-runner` step takes no token input, so it gets no `GITHUB_TOKEN`.
 
 ## Trust
 
@@ -101,6 +106,9 @@ fallback, with no selector call:
 - a `pull_request*` event whose head is another repository, a deleted fork, or missing from the
   payload.
 
+A merge queue branch (`gh-readonly-queue/*`) can hold fork code. Any event on such a branch other
+than `merge_group`, such as a push, gets the fallback.
+
 A merge group builds its own PR on top of every PR queued ahead of it, and the `merge_group`
 event names no head repository. For a merge group, the selector reads the queue with the GraphQL
 `mergeQueue.entries` query. It finds this group's entry by the PR number in the queue ref and by
@@ -111,6 +119,7 @@ the head commit. The group may use the pool only when that entry and every entry
 - the query fails, or its answer is not JSON;
 - the queue has no entry for the group, or two;
 - an entry has no position;
+- the answer lacks an entry at a position ahead of the group's entry (positions start at 1);
 - the queue has more than 100 entries;
 - the queue ref has an unexpected form.
 
@@ -126,10 +135,12 @@ organization. Set the variable on either one:
 gh variable set POOL_FORCE --body true -R <owner>/<repo>
 ```
 
-With the switch on, the selector outputs the class's pool labels with no API call and no App key.
-The trust rules above still apply: a fork, a Dependabot run, a `pull_request_target` run and an
-untrusted merge group keep the fallback. Each forced job waits for a pool slot, because nothing
-checks for idle runners. Any other value, or no variable, restores selector routing. Delete the
+The selector compares the value without case, as Actions expressions compare strings, so `True`
+works too. With the switch on, the selector skips the idle check. A trusted run then gets the
+class's pool labels, with or without the App key. The trust rules above still apply. A fork, a
+Dependabot run and a `pull_request_target` run keep the fallback. A merge group still reads the
+queue, and an untrusted group keeps the fallback. Each forced job waits for a pool slot, because
+nothing checks for idle runners. Any other value, or no variable, restores selector routing. Delete the
 variable with `gh variable delete POOL_FORCE -R <owner>/<repo>`.
 
 ### Skip the selector jobs
@@ -147,6 +158,7 @@ name the pool labels in each consumer:
    ```yaml
    runs-on: >-
      ${{ vars.POOL_FORCE == 'true' && github.event_name != 'merge_group'
+     && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
      && github.actor != 'dependabot[bot]'
      && github.event_name != 'pull_request_target'
      && (!startsWith(github.event_name, 'pull_request')
@@ -226,6 +238,6 @@ One more case points the selector at a closed port.
 
 | Secret | Required | Description |
 |---|---|---|
-| `app-private-key` | no | Private key of that App (RUNNER_SELECT_APP_KEY). Without it the fallback is used. |
+| `app-private-key` | no | Private key of that App (RUNNER_SELECT_APP_KEY). Without it the fallback is used, unless POOL_FORCE is on. |
 
 <!-- interface:end -->
