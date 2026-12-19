@@ -570,7 +570,7 @@ def report() -> int:
     ]
     for name, row in r.items():
         size = f"{row['size'] / 1e6:.1f}" if "size" in row else ""
-        saved = "own step" if row["saved"] is None else str(row["saved"]).lower()
+        saved = "" if row["hit"] == "off" else ("own step" if row["saved"] is None else str(row["saved"]).lower())
         lines.append(f"| {name} | {row['hit']} | {saved} | {size} | `{row['key']}` |")
     if tools:
         lines += ["", "Tools: " + ", ".join(f"{k} {v}" for k, v in sorted(tools.items()))]

@@ -96,7 +96,7 @@ runs:
         UV_NO_PROGRESS: "1"
       run: |
         set -euo pipefail
-        top=$(cd "$CIWF_ACTION/../.." && pwd)
+        top=$(cd "$CIWF_ACTION/../.." && { pwd -W 2>/dev/null || pwd; })
         export CIWF_PRESETS="$top/presets" PYTHONPATH="$top/scripts"
         cd "$RUNNER_TEMP"
         mise exec "uv@$CIWF_UV_VERSION" "aqua:sourcemeta/jsonschema@$CIWF_JSONSCHEMA_VERSION" "aqua:tamasfe/taplo@$CIWF_TAPLO_VERSION" -- sh -c '

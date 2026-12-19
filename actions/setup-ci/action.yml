@@ -110,7 +110,8 @@ runs:
         done
         if [ -z "$py" ] && command -v uv >/dev/null; then py=$(uv python find '>=3.11' 2>/dev/null || true); fi
         if [ -z "$py" ]; then echo "::error::setup-ci needs Python 3.11+ or uv on the runner"; exit 1; fi
-        lib=$(cd "$CIWF_ACTION/../../scripts" && pwd)
+        # pwd -W gives a Windows path in Git Bash, which Windows Python needs in PYTHONPATH.
+        lib=$(cd "$CIWF_ACTION/../../scripts" && { pwd -W 2>/dev/null || pwd; })
         { echo "CIWF_SETUP_PYTHON=$py"; echo "CIWF_SETUP_LIB=$lib"; } >> "$GITHUB_ENV"
         PYTHONPATH="$lib" "$py" -m ciwf.setup_ci plan
 
