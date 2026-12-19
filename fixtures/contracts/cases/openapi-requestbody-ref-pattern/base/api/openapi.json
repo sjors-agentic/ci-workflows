@@ -1,0 +1,86 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Inline",
+    "version": "1.0.0",
+    "description": "Inline payloads",
+    "license": {
+      "name": "Apache-2.0",
+      "identifier": "Apache-2.0"
+    },
+    "contact": {
+      "name": "ciwf"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://inline.example.invalid"
+    }
+  ],
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "runs",
+      "description": "Runs"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "requestBodies": {
+      "Start": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "repo": {
+                  "type": "string",
+                  "pattern": "^[a-z]+$"
+                }
+              },
+              "required": [
+                "repo"
+              ],
+              "unevaluatedProperties": {
+                "not": {}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/runs": {
+      "post": {
+        "operationId": "start",
+        "summary": "Start",
+        "description": "Start a run",
+        "tags": [
+          "runs"
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/Start"
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Bad request"
+          }
+        }
+      }
+    }
+  }
+}

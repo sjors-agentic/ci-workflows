@@ -287,8 +287,13 @@ def test_missing_base_fails(git_repo, monkeypatch):
 
 def test_uncovered_pairs():
     pair = {"kind": "jsonschema", "status": "D", "base_path": "x.json", "head_path": ""}
-    plan = cp.Plan("b", "h", {}, {}, {}, [], [], [], [], [pair], "", [])
+    manifest = {"jsonschema": {"paths": ["*.json", "archive/*.json"], "inputs": [], "emits": []}}
+    plan = cp.Plan("b", "h", {}, {}, manifest, [], [], [], [], [pair], "", [])
     ran = {"jsonschema": {"status": "pass", "base_paths": ["a.json"], "head_paths": ["a.json"]}}
-    assert contracts.uncovered(plan, ran) == ["plan-not-covered: jsonschema D x.json"]
+    assert contracts.uncovered(plan, ran, []) == ["plan-not-covered: jsonschema D x.json"]
     ran["jsonschema"]["base_paths"].append("x.json")
-    assert contracts.uncovered(plan, ran) == []
+    assert contracts.uncovered(plan, ran, []) == []
+    # A move into an excluded directory needs only its removal checked.
+    plan.pairs = [{"kind": "jsonschema", "status": "R", "base_path": "x.json", "head_path": "archive/x.json"}]
+    assert contracts.uncovered(plan, ran, ["archive/**"]) == []
+    assert contracts.uncovered(plan, ran, []) == ["plan-not-covered: jsonschema R x.json"]

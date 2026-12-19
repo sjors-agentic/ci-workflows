@@ -24,8 +24,8 @@ Rules (each one has a failing and a passing fixture in tests/test_schema_compat.
     seal-added             a model that was open is sealed, or additional properties narrowed
     ref-changed            a `$ref` added or pointing elsewhere
     branch-removed         fewer anyOf/oneOf branches
-    combinator-added       a new oneOf, a new anyOf without an always-true branch, or more allOf
-                           members
+    combinator-added       a new oneOf (other than a single always-true branch), a new anyOf
+                           without an always-true branch, or more allOf members
     id-changed             a changed `$id`
     schema-narrowed        a subschema that accepted everything now accepts nothing
     schema-removed         the whole document is gone (a deletion, or an unmapped rename)
@@ -125,8 +125,24 @@ def allowed_values(s: dict) -> list | None:
     return None
 
 
+def tagged(v):
+    """A JSON value with its type made explicit, and numbers by exact value: 0.5 equals 0.50
+    and 1 equals 1.0, but the number 0.5 never equals the string "0.5"."""
+    if isinstance(v, bool) or v is None:
+        return ["b", v]
+    if isinstance(v, (int, float, Decimal)):
+        return ["n", str(Decimal(str(v)).normalize())]
+    if isinstance(v, str):
+        return ["s", v]
+    if isinstance(v, list):
+        return ["l", [tagged(x) for x in v]]
+    if isinstance(v, dict):
+        return ["o", sorted([k, tagged(x)] for k, x in v.items())]
+    return ["?", repr(v)]
+
+
 def canon(v) -> str:
-    return json.dumps(v, sort_keys=True, separators=(",", ":"), default=str)
+    return json.dumps(tagged(v), separators=(",", ":"))
 
 
 def dict_at(s: dict, key: str) -> dict:
@@ -240,8 +256,9 @@ class Walker:
         if h.get("uniqueItems") is True and b.get("uniqueItems") is not True:
             self.add("bound-narrowed", ptr, "uniqueItems set")
         hm, bm = num(h.get("multipleOf")), num(b.get("multipleOf"))
-        # Every multiple of the base's multipleOf must stay a multiple of the head's.
-        if hm is not None and (bm is None or bm % hm != 0):
+        # Every multiple of the base's multipleOf must stay a multiple of the head's. A divisor
+        # of 0 or below is invalid: the metaschema gate reports it.
+        if hm is not None and hm > 0 and (bm is None or bm <= 0 or bm % hm != 0):
             self.add("bound-narrowed", ptr, f"multipleOf {b.get('multipleOf')!r} -> {h['multipleOf']!r}")
 
     def objects(self, b: dict, h: dict, ptr: str) -> None:
@@ -300,7 +317,7 @@ class Walker:
                 self.add("combinator-added", f"{ptr}/{key}", f"allOf {len(bl)} -> {len(hl)} members")
             elif key == "anyOf" and key not in b and key in h and not any(is_true(x) for x in hl):
                 self.add("combinator-added", f"{ptr}/{key}", f"new anyOf with {len(hl)} branches")
-            elif key == "oneOf" and key not in b and key in h:
+            elif key == "oneOf" and key not in b and key in h and not (len(hl) == 1 and is_true(hl[0])):
                 # An always-true branch does not help oneOf: a value matching two branches fails.
                 self.add("combinator-added", f"{ptr}/{key}", f"new oneOf with {len(hl)} branches")
             elif key != "allOf" and key in b and key in h and len(hl) < len(bl):

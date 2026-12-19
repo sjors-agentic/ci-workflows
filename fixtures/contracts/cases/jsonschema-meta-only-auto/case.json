@@ -1,0 +1,23 @@
+{
+  "description": "kinds auto selects JSON Schema for a file that only a meta-only glob matches",
+  "inputs": {
+    "jsonschema-meta-only": [
+      "skills/**/*.json"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "problems": [],
+    "kinds": {
+      "jsonschema": {
+        "status": "pass",
+        "gates": {
+          "metaschema": "pass"
+        },
+        "head_paths": [
+          "skills/reference.json"
+        ]
+      }
+    }
+  }
+}

@@ -237,3 +237,21 @@ def test_referenced_request_body():
         }
 
     assert [f.rule for f in sc.compare_openapi(doc({}), doc({"b": {}}))] == ["sealed-property-added"]
+
+
+def test_enum_values_compare_by_type_and_exact_value():
+    from decimal import Decimal
+
+    def load(text):
+        return json.loads(text, parse_float=Decimal)
+
+    assert [f.rule for f in sc.compare(load('{"enum": [0.5, 1]}'), load('{"enum": ["0.5", 1]}'))] == ["enum-narrowed"]
+    assert sc.compare(load('{"enum": [0.5, 1]}'), load('{"enum": [0.50, 1.0]}')) == []
+
+
+def test_invalid_multiple_of_does_not_crash():
+    assert sc.compare({"multipleOf": 1}, {"multipleOf": 0}) == []
+
+
+def test_single_always_true_oneof_branch_is_no_break():
+    assert sc.compare({"type": "string"}, {"type": "string", "oneOf": [{}]}) == []

@@ -115,8 +115,19 @@ def walk_schema(s, ptr: str) -> Iterator[tuple[str, dict]]:
 
 
 def openapi_schema_roots(doc: dict) -> Iterator[tuple[str, dict]]:
+    """components.schemas, the payload schemas behind each (resolved) requestBody and response,
+    and every other `schema` under paths and webhooks (parameters, headers); each schema once."""
+    seen: set[int] = set()
+    for root in _schema_roots(doc):
+        if id(root[1]) not in seen:
+            seen.add(id(root[1]))
+            yield root
+
+
+def _schema_roots(doc: dict) -> Iterator[tuple[str, dict]]:
     for name, s in sc.openapi_schemas(doc).items():
         yield f"/components/schemas/{sc.esc(str(name))}", s
+    yield from sc.inline_schemas(doc).items()
 
     def find(node, ptr: str):
         if isinstance(node, dict):

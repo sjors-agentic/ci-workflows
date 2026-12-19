@@ -404,12 +404,24 @@ jobs:
           install-dirs: ${{ fromJSON(inputs.setup)['install-dirs'] && toJSON(fromJSON(inputs.setup)['install-dirs']) || '["."]' }}
           cache-key: ${{ fromJSON(inputs.setup)['cache-key'] || '' }}
           cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}
+      # Staged in an empty directory, then swapped in: extracting over the checkout would keep a
+      # committed file that the verified build removed.
       - name: Download the CEL bundle
         if: ${{ needs.contracts.outputs.cel-bundle != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.contracts.outputs.artifacts }}-bundle
-          path: ${{ needs.contracts.outputs.cel-bundle }}
+          path: ${{ runner.temp }}/ciwf-cel-bundle
+      - name: Replace the bundle directory
+        if: ${{ needs.contracts.outputs.cel-bundle != '' }}
+        env:
+          DEST: ${{ needs.contracts.outputs.cel-bundle }}
+        run: |
+          set -euo pipefail
+          case "/$DEST/" in //* | */../* | */./*) echo "::error::cel-bundle must be a relative path inside the repository, not $DEST"; exit 1 ;; esac
+          rm -rf -- "$DEST"
+          mkdir -p -- "$DEST"
+          cp -a -- "$RUNNER_TEMP/ciwf-cel-bundle/." "$DEST/"
       # The suite needs no base: the base-sha is the head, so the plan has no pairs to cross-check.
       - name: contracts (${{ matrix.engine }})
         id: contracts

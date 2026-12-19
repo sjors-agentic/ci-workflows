@@ -61,8 +61,8 @@ Tool versions are the `toolchain-api` Contract tooling pins. The action checks e
 - gate 1: `tsp format --check "**/*.tsp"`;
 - gate 2: `tsp compile . --warn-as-error`;
 - gate 3: `git status --porcelain` on `generated-dirs`, after the compile and `generate-command`;
-- gate 9, when the repository publishes JSON Schema: `generate-command` writes `docs-output`, which
-  must exist and passes the drift check;
+- gate 9, when the repository publishes a JSON Schema (a file in `jsonschema-paths` that is not
+  meta-only): `generate-command` writes `docs-output`, which must exist and passes the drift check;
 - gate 10: `conformance-command`.
 
 The emitted `jsonschema` and `openapi` kinds run in the same job.
@@ -76,7 +76,7 @@ The emitted `jsonschema` and `openapi` kinds run in the same job.
 - the schema mutations.
 
 A file that matches `jsonschema-meta-only` gets gate 7 only, the pattern-dialect lint included,
-even when it also matches `jsonschema-paths`.
+even when it also matches `jsonschema-paths`. A meta-only match alone selects the kind.
 
 `openapi`:
 
@@ -88,7 +88,8 @@ even when it also matches `jsonschema-paths`.
   later), projected into one document under `$defs`. Lint skips the rules about that wrapper's
   root and the OpenAPI number formats (`int32`, `int64`, `float`, `double`);
 - gate 8: `schema-compat` on `components.schemas` and on each inline request and response schema,
-  also behind a referenced `requestBody` or response;
+  also behind a referenced `requestBody` or response. The pattern-dialect lint reads the same
+  schemas;
 - the HTTP mutations.
 
 The action bundles each document with `redocly bundle` from its own commit's tree, so relative
@@ -106,8 +107,8 @@ commits, so a change in a referenced file alone is compared too.
 
 - OpenRPC: `jsonschema validate` against the vendored OpenRPC 1.14.9 meta-schema;
 - OpenRPC: gate 8 on the params and the result of each method;
-- MCP: the `tools/list` snapshot against the base. A removed tool fails. So does a narrowed
-  input or output schema;
+- MCP: every selected `tools/list` snapshot against the base, a new one against an empty tool
+  list. A removed tool fails. So does a narrowed input or output schema;
 - stdio: `jsonrpc-test-command`.
 
 `cel` runs the `business-rules-ci` recipes through `just`. Every step needs a recipe:
@@ -115,8 +116,8 @@ commits, so a change in a referenced file alone is compared too.
 - drift, check, bundle and conformance;
 - `cli-tests`, with `cel-expr` 0.4.0 (`cel-expr-version`), verified before use;
 - one `cel-engines` cell per engine, which runs the suite on the bundle the check verified.
-  `contracts.yml` hands the `cel-bundle` directory to each cell as an artifact. With engines
-  listed, a missing `cel-bundle` fails.
+  `contracts.yml` hands the `cel-bundle` directory to each cell as an artifact and replaces the
+  checked-out directory with it. With engines listed, a missing `cel-bundle` fails.
 
 Gate 5 is required for every HTTP contract. Without `openapi-docs`, the kind fails. Gate 10 is
 required for every TypeSpec project. Without `conformance-command`, the kind fails, unless an
@@ -138,7 +139,7 @@ the head reject a document the base accepted.
 | `property-removed` | a property of the base is gone |
 | `definition-removed` | a `$defs`, `definitions` or `components.schemas` entry is gone |
 | `type-narrowed` | the head allows fewer types, or an OpenAPI 3.0 `nullable: true` was dropped |
-| `enum-narrowed` | a new `enum` or `const`, or a removed enum value |
+| `enum-narrowed` | a new `enum` or `const`, or a removed enum value. Values compare by type and exact value: `0.5` equals `0.50`, not `"0.5"` |
 | `format-narrowed`, `pattern-narrowed` | a `format` or `pattern` was added or changed |
 | `bound-narrowed` | a lower bound was raised or added, an upper bound lowered or added, or `multipleOf` or `uniqueItems` added. `minimum` and `exclusiveMinimum` count as one endpoint, and so do the maximum keywords |
 | `required-added` | a property is newly required |
@@ -146,7 +147,7 @@ the head reject a document the base accepted.
 | `seal-added` | an open model is now sealed, or its additional properties were narrowed |
 | `ref-changed` | a `$ref` was added or points elsewhere |
 | `branch-removed` | fewer `anyOf` or `oneOf` branches |
-| `combinator-added` | a new `oneOf`, a new `anyOf` without an always-true branch, or more `allOf` members |
+| `combinator-added` | a new `oneOf` (other than a single always-true branch), a new `anyOf` without an always-true branch, or more `allOf` members |
 | `id-changed` | an `$id` changed |
 | `schema-narrowed` | a subschema that accepted every value now accepts none |
 | `schema-removed` | the document is gone: a deletion, or a rename that the allow-file does not map |
@@ -215,8 +216,10 @@ mutation can change. Bump oasdiff only after these mutations pass.
 - The action recomputes the plan's path pairs from both manifests and both trees with
   `ciwf.contracts_plan`. It fails `plan-mismatch` when its digest differs from `plan-digest`. A
   base commit without a manifest counts with the default globs.
-- Every planned pair must reach the gates of its kind, at each commit it names: a rename at both.
-  A path input or an `exclude` that drops one fails `plan-not-covered: <kind> <status> <path>`.
+- Every planned pair must reach the gates of its kind, at each commit whose path plan's own
+  selection (the manifest globs and exclude) holds: a rename at both. A path input or an
+  `exclude` that drops one fails `plan-not-covered: <kind> <status> <path>`. A move into an
+  excluded directory, such as `archive/`, needs only its removal checked.
 - A deleted document fails `schema-removed` and names its base path. That includes a document
   whose manifest entry the same PR removed.
 - A required kind that did not run fails `required-not-run: <kind>`. A kind that compared no
