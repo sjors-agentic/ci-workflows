@@ -62,8 +62,8 @@ EXPECT: dict[str, dict[str, dict]] = {
         "supply-python-vulnerable": supply(
             "fail", ["python"], **{"osv-scanner": ("ran", ID["requests"]), "pip-audit": ("ran", ID["jinja2"])}
         ),
-        "supply-python-clean": supply("pass", ["python"], **{"osv-scanner": ("ran", 0), "pip-audit": ("ran", 0)}),
-        "supply-python-path-dep": supply("pass", ["python"], **{"osv-scanner": ("ran", 0), "pip-audit": ("ran", 0)}),
+        # The nested providers/app project depends on contracts/, a local path package that pip-audit skips.
+        "supply-python-clean": supply("pass", ["python"], **{"osv-scanner": ("ran", 0), "pip-audit": ("ran", "targets=3")}),
         "supply-ts-vulnerable": supply("fail", ["js"], **{"osv-scanner": ("ran", ID["lodash"])}),
         "supply-ts-clean": supply("pass", ["js"], **{"osv-scanner": ("ran", 0)}),
         "supply-go-vulnerable": supply("fail", ["go"], **{"osv-scanner": ("ran", ID["go"]), "govulncheck": ("ran", ID["go"])}),

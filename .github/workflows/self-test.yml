@@ -147,18 +147,6 @@ jobs:
       dependency-review: off
       sarif: false
 
-  # A uv project that depends on a local path package outside it: pip-audit can't assess that
-  # package (no version), so the run skips it with a notice and the job still passes.
-  supply-python-path-dep:
-    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
-    permissions: {contents: read}
-    with:
-      root: fixtures/supply/python/path-dep
-      mode: full
-      enforce: false
-      dependency-review: off
-      sarif: false
-
   supply-ts-vulnerable:
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
@@ -992,7 +980,7 @@ jobs:
       dry-run: true
 
   assert-supply:
-    needs: [supply-rust-vulnerable, supply-rust-clean, supply-python-vulnerable, supply-python-clean, supply-python-path-dep, supply-ts-vulnerable, supply-ts-clean, supply-go-vulnerable, supply-go-clean, supply-ruby-vulnerable, supply-waiver-expired, supply-waiver-scoped, supply-mixed-rust, supply-forced-empty, supply-exclude, supply-actions-vulnerable, supply-actions-clean, supply-actions-online-vulnerable, supply-actions-online-clean]
+    needs: [supply-rust-vulnerable, supply-rust-clean, supply-python-vulnerable, supply-python-clean, supply-ts-vulnerable, supply-ts-clean, supply-go-vulnerable, supply-go-clean, supply-ruby-vulnerable, supply-waiver-expired, supply-waiver-scoped, supply-mixed-rust, supply-forced-empty, supply-exclude, supply-actions-vulnerable, supply-actions-clean, supply-actions-online-vulnerable, supply-actions-online-clean]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
