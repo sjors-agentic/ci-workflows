@@ -1,0 +1,210 @@
+"""ciwf-presets-drift: the files the template wrote still match `.config/ciwf/MANIFEST.json`.
+
+Synced and rendered files must match their recorded hash (design §16.3). A verified file is the
+repository's own and must hold every shared setting of its preset:
+
+- `rust/lints.toml`: each baseline lint at its level or stricter, and a group at its priority or
+  lower;
+- any other preset: each key with the preset's value, and each preset list item present. The
+  repository's extra keys and items pass.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import tomllib
+from importlib import resources
+from pathlib import Path
+
+import yaml
+
+from ciwf_hooks import manifest as mf
+
+LEVELS = {"allow": 0, "expect": 0, "warn": 1, "deny": 2, "forbid": 3}
+
+# The repository file that takes a change to a synced base (design §16.3).
+OVERRIDES = {
+    ".config/ciwf/biome-base.json": "biome.json",
+    ".config/ciwf/ruff.toml": "pyproject.toml [tool.ruff]",
+    ".config/ciwf/gitleaks.toml": ".gitleaks.toml",
+    ".config/ciwf/markdownlint.yaml": ".markdownlint-cli2.yaml",
+    ".config/ciwf/pyright.json": "pyrightconfig.json or pyproject.toml [tool.pyright]",
+    ".config/ciwf/tsconfig.base.json": "tsconfig.json",
+}
+
+
+def presets_dir() -> Path:
+    """The presets shipped with this hook: package data when installed, the checkout otherwise."""
+    installed = Path(str(resources.files("ciwf_hooks"))) / "presets"
+    return installed if installed.is_dir() else Path(__file__).resolve().parents[2] / "presets"
+
+
+def _editorconfig(text: str) -> dict:
+    """EditorConfig as {section: {key: value}}; keys before the first section go under ""."""
+    sections: dict[str, dict[str, str]] = {"": {}}
+    current = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line[0] in "#;":
+            continue
+        if m := re.fullmatch(r"\[(.+)\]", line):
+            current = m.group(1)
+            sections.setdefault(current, {})
+        elif "=" in line:
+            key, _, value = line.partition("=")
+            sections[current][key.strip().lower()] = value.strip().lower()
+    return sections
+
+
+def load_config(path: Path) -> dict:
+    """Parse a config file by its name: TOML, JSON, YAML or EditorConfig."""
+    text = path.read_text(encoding="utf-8")
+    try:
+        if path.name == ".editorconfig":
+            data = _editorconfig(text)
+        elif path.suffix == ".toml":
+            data = tomllib.loads(text)
+        elif path.suffix == ".json":
+            data = json.loads(text)
+        elif path.suffix in (".yml", ".yaml"):
+            data = yaml.safe_load(text)
+        else:
+            raise mf.ManifestError(f"{path.name}: a verified preset must be TOML, JSON, YAML or .editorconfig")
+    except (tomllib.TOMLDecodeError, json.JSONDecodeError, yaml.YAMLError) as exc:
+        raise mf.ManifestError(f"{path.name} does not parse: {exc}") from exc
+    if not isinstance(data, dict):
+        raise mf.ManifestError(f"{path.name} is not a mapping")
+    return data
+
+
+def _level(value) -> str | None:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict) and isinstance(value.get("level"), str):
+        return value["level"]
+    return None
+
+
+def _priority(value) -> int:
+    return value.get("priority", 0) if isinstance(value, dict) else 0
+
+
+def _workspace_manifest(root: Path, member: Path, cargo: dict) -> Path | None:
+    """The workspace root's Cargo.toml for a member: `package.workspace`, else the nearest parent."""
+    explicit = cargo.get("package", {}).get("workspace")
+    if isinstance(explicit, str):
+        candidates = [member.parent / explicit / "Cargo.toml"]
+    else:
+        candidates = [d / "Cargo.toml" for d in member.parent.parents if d.is_relative_to(root)]
+    for c in candidates:
+        if c.is_file() and c.resolve().is_relative_to(root.resolve()) and "workspace" in load_config(c):
+            return c
+    return None
+
+
+def cargo_lints(root: Path, path: Path) -> tuple[dict, str]:
+    """The lint table that applies to the crate or workspace at path, and where it lives."""
+    cargo = load_config(path)
+    lints = cargo.get("lints", {})
+    rel = path.relative_to(root).as_posix()
+    if lints.get("workspace") is True:
+        ws = path if "workspace" in cargo else _workspace_manifest(root, path, cargo)
+        if ws is None:
+            raise mf.ManifestError(f"{rel}: lints.workspace = true, but no workspace root in the repository")
+        return load_config(ws).get("workspace", {}).get("lints", {}), f"{ws.relative_to(root).as_posix()} [workspace.lints]"
+    # A package gets only its own [lints]: Cargo applies [workspace.lints] to it only through
+    # `lints.workspace = true`. A virtual workspace (no [package]) is checked at [workspace.lints].
+    if "package" in cargo:
+        return lints, f"{rel} [lints]"
+    return cargo.get("workspace", {}).get("lints", {}), f"{rel} [workspace.lints]"
+
+
+def check_lints(where: str, have_all: dict, baseline: dict) -> list[str]:
+    errors = []
+    for tool, table in baseline.items():
+        have = have_all.get(tool, {})
+        for name, want in table.items():
+            want_level = _level(want) or ""
+            got = have.get(name)
+            got_level = _level(got)
+            if got_level is None:
+                errors.append(f"{where}.{tool} lacks {name} (baseline {want_level})")
+            elif LEVELS.get(got_level, -1) < LEVELS[want_level]:
+                errors.append(f"{where}.{tool}.{name} is {got_level}, below the baseline {want_level}")
+            elif isinstance(want, dict) and "priority" in want and _priority(got) > want["priority"]:
+                errors.append(f"{where}.{tool}.{name} has priority {_priority(got)}, above the baseline {want['priority']}")
+    return errors
+
+
+def check_keys(rel: str, repo, baseline, prefix: str = "") -> list[str]:
+    """Every preset key with the preset's value; every preset list item present."""
+    if isinstance(baseline, dict):
+        if not isinstance(repo, dict):
+            return [f"{rel}: {prefix or 'the file'} must be a table"]
+        errors = []
+        for key, want in baseline.items():
+            name = f"{prefix}{key}" if not prefix else f"{prefix}.{key}"
+            if key not in repo:
+                errors.append(f"{rel}: lacks {name} = {want!r}")
+            else:
+                errors += check_keys(rel, repo[key], want, name)
+        return errors
+    if isinstance(baseline, list) and isinstance(repo, list):
+        return [f"{rel}: {prefix} lacks {item!r}" for item in baseline if not any(_same(x, item) for x in repo)]
+    return [] if _same(repo, baseline) else [f"{rel}: {prefix} is {repo!r}, the shared value is {baseline!r}"]
+
+
+def _same(a, b) -> bool:
+    """Equal in value and type: `1` is not `true`, and `1` is not `1.0`."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b, strict=True))
+    return a == b
+
+
+def _check_entry(root: Path, presets: Path, entry: mf.Entry, version: str) -> list[str]:
+    path = root / entry.path
+    if not path.is_file():
+        return [f"{entry.path} is missing; {mf.PATH} lists it as {entry.mode} (run copier update)"]
+    if entry.mode in ("synced", "rendered"):
+        got = mf.shape(path) if entry.shape else mf.sha256(path)
+        if got == (entry.shape or entry.sha256):
+            return []
+        fix = entry.override or OVERRIDES.get(entry.path) or "the template answers"
+        part = " outside its with: values" if entry.shape else ""
+        return [f"{entry.path} differs{part} from ci-workflows {version}; put the change in {fix} or upstream it"]
+    if not mf.is_contained(presets, entry.preset) or not (presets / entry.preset).is_file():
+        return [f"{entry.path}: {entry.preset!r} is not a preset of ci-workflows {version}"]
+    preset = presets / entry.preset
+    baseline = load_config(preset)
+    if entry.preset == "rust/lints.toml":
+        lints, where = cargo_lints(root, path)
+        return check_lints(where, lints, baseline)
+    return check_keys(entry.path, load_config(path), baseline)
+
+
+def check(root: Path) -> list[str]:
+    manifest = mf.load(root)
+    if manifest is None:
+        return []
+    presets = presets_dir()
+    errors = []
+    for entry in manifest.entries:
+        if entry.mode != "local":
+            errors += _check_entry(root, presets, entry, manifest.version)
+    return errors
+
+
+def main(argv: list[str]) -> int:
+    del argv
+    try:
+        errors = check(Path.cwd())
+    except mf.ManifestError as exc:
+        errors = [str(exc)]
+    for e in errors:
+        print(f"::error::{e}")
+    return 1 if errors else 0

@@ -1,0 +1,9 @@
+name: bespoke
+on: [workflow_dispatch]
+permissions: {}
+jobs:
+  hello:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo hello

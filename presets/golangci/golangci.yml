@@ -1,0 +1,21 @@
+---
+# ci-workflows golangci-lint v2 settings (lang-go-quality). golangci-lint
+# has no extends: the template copies this file to the repository root as
+# .golangci.yml.
+version: "2"
+linters:
+  default: standard
+  enable:
+    - gocognit
+    - gocyclo
+    - gosec
+    - misspell
+    - revive
+  settings:
+    gocognit:
+      min-complexity: 15
+    gocyclo:
+      min-complexity: 12
+formatters:
+  enable:
+    - gofmt

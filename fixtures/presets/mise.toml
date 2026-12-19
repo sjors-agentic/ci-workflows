@@ -1,0 +1,13 @@
+# Tools for scripts/preset_selftest.py, pinned for self-test-presets.yml. Renovate's mise manager
+# bumps them. npx and uvx tools are pinned in the script itself.
+[tools]
+"aqua:biomejs/biome" = "2.6.11"
+"aqua:astral-sh/ruff" = "0.17.8"
+"aqua:gitleaks/gitleaks" = "8.30.1"
+"aqua:EmbarkStudios/cargo-deny" = "0.22.3"
+"aqua:editorconfig-checker/editorconfig-checker" = "4.0.2"
+"aqua:golangci/golangci-lint" = "2.16.0"
+"aqua:j178/prek" = "0.6.1"
+go = "1.27.4"
+node = "24"
+uv = "0.13.16"

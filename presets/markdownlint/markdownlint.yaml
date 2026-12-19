@@ -1,0 +1,9 @@
+---
+# ci-workflows markdownlint base. The repository's .markdownlint-cli2.yaml
+# extends it:
+#   config:
+#     extends: .config/ciwf/markdownlint.yaml
+default: true
+MD013: false # line length: prose wraps at sentences, not columns
+MD024:
+  siblings_only: true

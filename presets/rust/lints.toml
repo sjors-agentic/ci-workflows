@@ -1,0 +1,18 @@
+# ci-workflows Cargo lint baseline (lang-rust-quality). Cargo has no lint inheritance across
+# repositories, so the repository keeps its own [workspace.lints] or [lints] table, and the
+# ciwf-presets-drift hook checks that every key below is present at this level or stricter
+# (allow < warn < deny < forbid). Extra keys are fine.
+[rust]
+unsafe_code = "forbid"
+
+[clippy]
+pedantic = { level = "warn", priority = -1 }
+allow_attributes_without_reason = "warn"
+clone_on_ref_ptr = "warn"
+dbg_macro = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"

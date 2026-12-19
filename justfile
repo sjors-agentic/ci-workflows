@@ -26,10 +26,16 @@ generated:
 lint:
     actionlint .github/workflows/*.yml
     zizmor --offline --min-severity low .github/workflows/
-    uvx ruff@0.17.7 check scripts tests
-    uvx ruff@0.17.7 format --check scripts tests
+    uvx ruff@0.17.7 check scripts tests hooks
+    uvx ruff@0.17.7 format --check scripts tests hooks
     uv run --frozen --with pyright==1.1.414 pyright
 
 # Validate the Renovate files.
 renovate:
     npx --yes --package renovate@{{renovate_version}} -- renovate-config-validator --strict renovate.json renovate/default.json renovate/ci-workflows.json
+
+# Self-test the shared config presets and the prek hooks against their fixtures. Needs the tools
+# in fixtures/presets/mise.toml (`mise install -C fixtures/presets`), cargo with clippy, npx, uvx.
+# The hook cases install the hooks from HEAD, so commit first.
+presets *cases:
+    uv run --frozen scripts/preset_selftest.py {{cases}}
