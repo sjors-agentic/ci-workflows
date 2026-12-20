@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.2](https://github.com/srobroek/ci-workflows/compare/v1.5.1...v1.5.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **select-runner:** POOL_OFF ignores a pool-label fallback input ([d11fd16](https://github.com/srobroek/ci-workflows/commit/d11fd166c9bf7a53667812b2ffd20fe9b6347992))
+
 ## [1.5.1](https://github.com/srobroek/ci-workflows/compare/v1.5.0...v1.5.1) (2026-12-19)
 
 
