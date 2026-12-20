@@ -224,7 +224,7 @@ runs:
         # renovate: datasource=github-releases depName=slsa-framework/slsa-verifier extractVersion=^v(?<version>.+)$
         CIWF_SLSA_VERIFIER_VERSION: 2.7.1
         # renovate: datasource=pypi depName=uv
-        CIWF_UV_VERSION: 0.13.16
+        CIWF_UV_VERSION: 0.13.17
         # renovate: datasource=pypi depName=pyyaml
         CIWF_PYYAML_VERSION: 6.0.4
         # The repository's mise.lock does not list these tools.

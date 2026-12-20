@@ -139,7 +139,7 @@ env:
   # renovate: datasource=pypi depName=zizmor
   ZIZMOR_VERSION: 1.33.1
   # renovate: datasource=pypi depName=uv
-  UV_VERSION: 0.13.16
+  UV_VERSION: 0.13.17
   # renovate: datasource=pypi depName=pip-audit
   PIP_AUDIT_VERSION: 2.10.1
   # renovate: datasource=go depName=golang.org/x/vuln

@@ -84,7 +84,7 @@ runs:
         CIWF_CARGO_TARGET_DIR: ${{ inputs.cargo-target-dir }}
         CIWF_ENFORCE: ${{ inputs.enforce }}
         # renovate: datasource=pypi depName=uv
-        CIWF_UV_VERSION: 0.13.16
+        CIWF_UV_VERSION: 0.13.17
         # renovate: datasource=github-releases depName=sourcemeta/jsonschema extractVersion=^v(?<version>.+)$
         CIWF_JSONSCHEMA_VERSION: 17.3.3
         # renovate: datasource=github-releases depName=tamasfe/taplo
