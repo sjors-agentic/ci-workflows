@@ -14,7 +14,7 @@ description: Issue and revoke RC certificates and post release/rc-gate on releas
 
 inputs:
   mode:
-    description: "pr: W1, a non-release PR head (pull_request_target). reconcile: W2, every release-PR and queue head."
+    description: "pr: W1, a non-release PR head (pull_request, or the deprecated pull_request_target). reconcile: W2, every release-PR and queue head."
     required: true
   app-token:
     description: The release App installation token (actions/create-github-app-token output).

@@ -4,7 +4,8 @@ Reusable GitHub Actions workflows for srobroek's repositories. They cover depend
 security audits, secret scanning, lint, runner selection, the CI gate, releases and docs
 publishing. Callers pin each workflow by commit SHA. Each workflow keeps its logic in
 `scripts/ciwf`, tested with pytest and embedded into the workflow file. Every release runs
-against intentionally broken fixtures first (`self-test.yml`).
+against intentionally broken fixtures first (`self-test.yml` and its area shards,
+[docs/README.md](docs/README.md#self-test)).
 
 ## Catalog
 
@@ -28,7 +29,7 @@ against intentionally broken fixtures first (`self-test.yml`).
 | `release-please.yml` | release PR and releases | push | `contents, pull-requests: write` | `app-private-key` (with `app-client-id`) | [doc](docs/release-please.md) |
 | `build.yml` | one build leg per target, version-stamped, then `SHA256SUMS` | `workflow_call` from `release.yml` | `contents: read` | none | [doc](docs/build.md) |
 | `release-candidate.yml` | tag the release PR head as the next RC | dispatch, `release:rc` label | `contents, pull-requests: read` | `app-private-key` (with `app-client-id`) | [doc](docs/release-candidate.md) |
-| `rc-gate.yml` | RC certificates, the heavy tier of release PRs, and the `release/rc-gate` status (T8) | pull_request_target, merge_group, workflow_run, dispatch | `contents, pull-requests, actions, checks, statuses: read` | `app-private-key` (with `app-client-id`) | [doc](docs/rc-gate.md) |
+| `rc-gate.yml` | RC certificates, the heavy tier of release PRs, and the `release/rc-gate` status (T8) | pull_request (pull_request_target is deprecated), merge_group, workflow_run, dispatch | `contents, pull-requests, actions, checks, statuses: read` | `app-private-key` (with `app-client-id`) | [doc](docs/rc-gate.md) |
 | `homebrew-tap-test.yml` | `brew style`, `brew audit --online`, install and uninstall of a tap's changed files | pull_request | `contents: read` | none | [doc](docs/homebrew-tap-test.md) |
 | `pages-deploy.yml` | deploy a Pages artifact in the same repository | push | `pages: write, id-token: write` | none | [doc](docs/pages-deploy.md) |
 | `docs-publish.yml` | build a site and push it to another repository | push, pull_request (build only) | `contents: read` | `deploy-key` or `app-private-key` | [doc](docs/docs-publish.md) |
@@ -299,7 +300,17 @@ and nowhere else: no ruleset requires them.
   digest, pin and lock file maintenance updates, and dashboard approval for majors and 0.x minors.
   It also includes the preset below.
 - `"github>srobroek/ci-workflows//renovate/ci-workflows"` bumps the ci-workflows pins at any
-  time after one day, and automerges minor, patch and digest updates.
+  time, with no release-age wait, and automerges minor, patch and digest updates.
+
+The ci-workflows pins are a fast lane. They are our own releases, already reviewed in this repository
+and gated by its self-test, so Renovate offers a release as soon as it is out. They get their own
+`ci-workflows` branch and PR, and the default preset's generic and `github actions` groups exclude
+them, so they never wait for the weekly `github actions` PR (before 6am on Monday). A ci-workflows
+major still needs dashboard approval; a minor or patch gets `deps:routine` and a major gets `major`.
+Those labels come from the default preset only: the standalone `renovate/ci-workflows` preset sets
+no labels, so a repository that extends only it gets Renovate's own default labels. The fast lane is a
+package rule, so it also beats a repository's own top-level `schedule` and `minimumReleaseAge` (for
+example `minimumReleaseAge "7 days"` with `schedule "before 6am on monday"`).
 
 Append `#vX.Y.Z` to a preset to pin it.
 
@@ -368,6 +379,16 @@ organisation config is not relied on.
    which extends this one.
 3. A repository's `renovate.json5` extends this preset, or its organisation preset, and keeps
    only the rules that this repository needs.
+
+### Consumer rules
+
+A repository's own package rules come after both presets, so they win. Any repository rule that sets
+`groupName` or `schedule` for github-actions must exclude the pins with
+`"matchPackageNames": ["!srobroek/ci-workflows"]`. Otherwise the rule takes the pins back: they join
+its group's branch (for example `renovate/github-actions-non-major`) and the fast lane is lost. A rule
+grouping several managers, such as `"matchManagers": ["npm", "github-actions"]` with
+`"groupName": "{{manager}} non-major"`, needs the same exclusion. `scripts/renovate_rules_check.mjs`
+tests both the defeated and the excluded form.
 
 ## Versioning
 

@@ -22,6 +22,13 @@ from ciwf.gha import CiwfError, run, slug
 from ciwf.results import drop_excluded_results, read_zizmor_sarif
 
 CARGO_DENY_FINDINGS_MASK = 15
+NO_GO_CALL_ANALYSIS = "--no-call-analysis=go"
+OSV_GENERAL_ERROR = 127
+
+
+def osv_tool_error(rc: int) -> bool:
+    """osv-scanner's general error (127). Other statuses, such as a negative signal number, are not retried."""
+    return rc == OSV_GENERAL_ERROR
 
 
 def valid_sarif(path: str) -> bool:
@@ -86,17 +93,35 @@ class Runner:
         args = ["osv-scanner", "scan", "source", "-r"]
         if self.plan["ignore_file"] and os.path.isfile(self.plan["ignore_file"]):
             args += ["--config", self.plan["ignore_file"]]
-        if not shutil.which("go"):
-            args += ["--no-call-analysis=go"]
         out = self.path("osv", "results.json")
+        record: dict = {"target": root, "out": out}
+        if not (self.plan.get("osv_call_analysis", True) and shutil.which("go")):
+            args += [NO_GO_CALL_ANALYSIS]
         rc = run(args + ["--all-packages", "--format", "json", "--output-file", out, root])
+        if (
+            osv_tool_error(rc)
+            and self.plan["go_call_analysis"]
+            and NO_GO_CALL_ANALYSIS not in args
+            and shutil.which("osv-scanner")
+        ):
+            # Go call analysis needs the Go toolchain to load every package; a cgo package without its
+            # system headers (libasound2-dev, libgl1-mesa-dev) fails the whole scan. Judge the re-run.
+            gha.annotate(
+                "warning",
+                f"osv-scanner exited {rc}; Go call analysis may have failed to load a package "
+                "(for example cgo system libraries); re-running with --no-call-analysis=go",
+            )
+            args += [NO_GO_CALL_ANALYSIS]
+            record["first_rc"] = rc
+            rc = run(args + ["--all-packages", "--format", "json", "--output-file", out, root])
+        record["rc"] = rc
         sarif = self.sarif("osv-scanner", root)
         if sarif and rc in (0, 1):
             run(args + ["--format", "sarif", "--output-file", sarif, root])
             # The verdict drops findings under exclude-paths; the uploaded alerts must match it.
             if os.path.isfile(sarif):
                 drop_excluded_results(sarif, self.plan["excludes"], os.getcwd())
-        return [{"target": root, "rc": rc, "out": out}]
+        return [record]
 
     def cargo_deny(self) -> list[dict]:
         records = []
