@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.10.0](https://github.com/sjors-agentic/ci-workflows/compare/v1.9.1...v1.10.0) (2026-12-20)
+
+
+### Features
+
+* **release:** verify immutable releases end to end ([6b8007a](https://github.com/sjors-agentic/ci-workflows/commit/6b8007ac8791c4d941affe52d5ff01400b7013ea))
+
 ## [1.9.1](https://github.com/sjors-agentic/ci-workflows/compare/v1.9.0...v1.9.1) (2026-12-20)
 
 
