@@ -414,6 +414,23 @@ CASES = [
         answer=SAME_REPO,
         queries=0,
     ),
+    # A share beyond Decimal's exponent limit clamps, and it never stops POOL_OFF from giving the fallback.
+    Case(
+        "off-share-huge-exponent",
+        "push",
+        {"mode": "fallback", "route": "off"},
+        off="true",
+        share_input="1e10000000000000000000",
+        warns="outside 0..100",
+    ),
+    Case(
+        "public-heavy-huge-exponent",
+        "push",
+        {"mode": "pool", "route": "public-heavy", "share": "100"},
+        private="false",
+        share_input="1e10000000000000000000",
+        warns="outside 0..100",
+    ),
     Case(
         "share-decimal",
         "push",

@@ -604,6 +604,19 @@ jobs:
               return int(digest[:8], 16) % 100
 
 
+          def _decimal(raw: str) -> Decimal:
+              """The exact value of a number that NUMBER matched. An exponent beyond Decimal's limit has no exact
+              value, so it stands for the nearest bound: zero for a negative exponent or a zero mantissa, else
+              1000 with the sign (far outside 0..100, so the caller clamps it)."""
+              try:
+                  return Decimal(raw)
+              except ArithmeticError:
+                  mantissa = re.split("[eE]", raw)[0]
+                  if not mantissa.strip("+-.0") or re.search(r"[eE]-", raw):
+                      return Decimal(0)
+                  return Decimal(-1000 if raw.startswith("-") else 1000)
+
+
           def parse_share(from_input: str, from_var: str) -> tuple[float, str, str | None]:
               """(share, source, warning). The input wins over POOL_SHARE, which wins over the default 50.
               The value is clamped to 0..100; one that is not a number gives 50 and a warning."""
@@ -614,7 +627,7 @@ jobs:
                   if not NUMBER.fullmatch(raw):
                       return DEFAULT_SHARE, f"{source} (invalid)", f"{source} '{raw}' is not a number; using {num(DEFAULT_SHARE)}"
                   # Decimal parses any exponent exactly, so '1e999' clamps to 100 instead of overflowing.
-                  value = Decimal(raw)
+                  value = _decimal(raw)
                   clamped = min(Decimal(100), max(Decimal(0), value))
                   share = float(clamped)
                   return share, source, None if clamped == value else f"{source} {raw} is outside 0..100; using {num(share)}"
