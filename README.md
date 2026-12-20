@@ -328,7 +328,7 @@ from ones that need a person:
 Vulnerability fixes get their own PR, need no dashboard approval and automerge once CI passes,
 through the usual PR automerge and merge queue. Security fixes automerge once CI passes, including a
 major fix version or a 0.x minor; CI and the merge queue are the guard. The last rule overrides the
-major and 0.x rules, and `minimumReleaseAge` is `null`, so a fix does not wait. This covers
+major and 0.x rules, and `minimumReleaseAge` is `null` on both paths (`vulnerabilityAlerts` and the last rule), so a fix does not wait; the checker asserts it. This covers
 Renovate's `vulnerabilityAlerts` and the updates that `config:recommended`'s `security:php2shell`
 flags without `force`, through a last rule that matches `isVulnerabilityAlert`. A repository opts
 out by setting `vulnerabilityAlerts.automerge` to `false`; a `php2shell` update, which does not go
@@ -349,7 +349,9 @@ To run the same cases against another repository's preset, pass local JSON files
 order, a later file overriding an earlier one. A `github>srobroek/ci-workflows//renovate/<name>`
 extends resolves to this checkout, so a preset that extends this one needs only its own file. Any
 other `github>` extends cannot be resolved offline: it is skipped with a note, so add its file to
-the list. The cases expect this preset's behaviour, so an override (for example
+the list. The check refuses what it cannot evaluate faithfully and exits non-zero: an extends with a
+`#ref` pin (pinned presets are not supported; check against the pinned revision's checkout) and a
+non-empty `ignorePresets`. `just renovate` runs these refusals as negative cases. The cases expect this preset's behaviour, so an override (for example
 `vulnerabilityAlerts.automerge: false`) shows up as failing security cases.
 
 ```sh

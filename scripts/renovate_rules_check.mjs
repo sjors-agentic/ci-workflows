@@ -10,7 +10,7 @@
 // the same cases, pass local JSON files; they merge in order, later files overriding earlier ones.
 // A github>srobroek/ci-workflows//renovate/<name> extends resolves to this checkout, so a preset
 // that extends this one needs only its own file. Any other github> extends is skipped with a note:
-// add its file to the list.
+// add its file to the list. A #ref pin on any extends, or a non-empty ignorePresets, is an error.
 // Set RENOVATE_DIR to a renovate package directory to bypass the PATH lookup. RENOVATE_VERSION
 // (default: the version in justfile's renovate_version) must equal the loaded package's version.
 //
@@ -22,7 +22,9 @@
 //   3. Upgrades sharing a branchName are aggregated with generateBranchConfig, so a group's labels
 //      (union), automerge (all members) and dashboard approval (any member) are the real ones.
 
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -58,18 +60,23 @@ const { applyPackageRules } = await load("util/package-rules/index.js");
 const { applyUpdateConfig } = await load("workers/repository/updates/flatten.js");
 const { generateBranchConfig } = await load("workers/repository/updates/generate.js");
 
-const PRESET_REF = /^github>srobroek\/ci-workflows\/\/renovate\/([\w-]+)(?:#.*)?$/;
+const PRESET_REF = /^github>srobroek\/ci-workflows\/\/renovate\/([\w-]+)$/;
 
 // Presets come from the working tree, so the check covers uncommitted edits. config:recommended
 // and the other internal presets resolve offline. A github> extends of this repository's own
-// presets (renovate/<name>.json here) is read from this checkout and expanded recursively. Any
+// presets (renovate/<name>.json here, unpinned) is read from this checkout and expanded recursively. Any
 // other github> extends cannot be resolved offline: pass the file as an argument instead.
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
 
+// Unsupported inputs fail loudly: a silent pass would test a different config than Renovate runs.
 async function expand(file) {
   const preset = readJson(file);
+  if (preset.ignorePresets?.length)
+    throw new Error(`${file}: ignorePresets is not supported (it changes which presets resolve); remove it to check this file`);
   let acc = {};
   for (const e of preset.extends ?? []) {
+    if (e.includes("#"))
+      throw new Error(`${file}: ${e}: pinned presets are not supported; check against the pinned revision's checkout`);
     const own = PRESET_REF.exec(e);
     if (own) acc = mergeChildConfig(acc, await expand(path.join(repo, "renovate", `${own[1]}.json`)));
     else if (e.startsWith("github>")) console.warn(`note: ${file}: ${e} is not resolved offline; pass its file as an argument`);
@@ -90,7 +97,13 @@ async function buildConfig() {
   return merged;
 }
 
-const config = await buildConfig();
+let config;
+try {
+  config = await buildConfig();
+} catch (err) {
+  console.error(`error: ${err.message}`);
+  process.exit(1);
+}
 
 const UPDATE_TYPES = ["major", "minor", "patch", "pin", "digest", "lockFileMaintenance", "replacement"];
 
@@ -427,8 +440,39 @@ for (const [branch, members] of byBranch) {
     console.log(`FAIL branch ${branch} mixes ${[...kinds].join("+")}: ${members.map((m) => m.caseName).join("; ")}`);
   }
 }
+// Invariant: a security PR never waits for minimumReleaseAge, on the alert path and on php2shell.
+const waiting = evaluated.filter(({ u }) => (u.labels ?? []).includes("security") && u.minimumReleaseAge != null);
+for (const { caseName, u } of waiting) {
+  failed++;
+  console.log(`FAIL security upgrade ${u.depName} has minimumReleaseAge ${JSON.stringify(u.minimumReleaseAge)}: ${caseName}`);
+}
+if (!waiting.length) console.log("ok   invariant: every security upgrade has minimumReleaseAge null");
+
+// Negative cases: input the checker cannot evaluate faithfully must exit non-zero with a message,
+// never pass. Only in the default run; each case re-runs this script on a temporary preset file.
+if (process.argv.length === 2) {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "renovate-check-"));
+  const negatives = [
+    { name: "pinned extends (#ref) is rejected", preset: { extends: ["github>srobroek/ci-workflows//renovate/default#v1.7.0"] }, message: "pinned presets are not supported" },
+    { name: "pinned extends of another repository is rejected", preset: { extends: ["github>example/other//preset#v1"] }, message: "pinned presets are not supported" },
+    { name: "ignorePresets is rejected", preset: { extends: ["github>srobroek/ci-workflows//renovate/default"], ignorePresets: ["security:php2shell"] }, message: "ignorePresets is not supported" },
+  ];
+  try {
+    for (const n of negatives) {
+      const file = path.join(tmp, "preset.json");
+      writeFileSync(file, JSON.stringify(n.preset));
+      const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), file], { encoding: "utf8", env: process.env });
+      const ok = r.status !== 0 && r.status !== null && r.stderr.includes(n.message);
+      if (!ok) failed++;
+      console.log(`${ok ? "ok  " : "FAIL"} ${n.name}\n       exit ${r.status}${ok ? "" : `, stderr: ${r.stderr.trim()}`}`);
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 if (collisions) failed += collisions;
 else console.log(`\nok   invariant: ${byBranch.size} branches over ${evaluated.length} upgrades, none mixes deps:routine with major or security`);
 
-console.log(`\nrenovate ${version}: ${all.length - (failed - collisions)}/${all.length} cases passed, ${collisions} branch collisions`);
+console.log(`\nrenovate ${version}: ${failed ? "FAILED" : "all"} ${all.length} cases, ${failed} failures (${collisions} branch collisions)`);
 process.exit(failed ? 1 : 0);

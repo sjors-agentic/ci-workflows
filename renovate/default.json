@@ -94,6 +94,7 @@
       "groupName": null,
       "automerge": true,
       "dependencyDashboardApproval": false,
+      "minimumReleaseAge": null,
       "branchTopic": "{{{datasource}}}-{{{depNameSanitized}}}-vulnerability"
     }
   ]
