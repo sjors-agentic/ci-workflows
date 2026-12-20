@@ -1,4 +1,4 @@
-# zizmor configuration for srobroek/ci-workflows. Prefer inline
+# zizmor configuration for sjors-agentic/ci-workflows. Prefer inline
 # `# zizmor: ignore[...]` comments; this file holds only suppressions a
 # comment cannot reach.
 rules:

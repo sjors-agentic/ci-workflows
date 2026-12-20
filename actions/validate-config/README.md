@@ -7,7 +7,7 @@ points `CARGO_TARGET_DIR` outside the workspace.
 steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with: {persist-credentials: false}
-  - uses: srobroek/ci-workflows/actions/validate-config@<40-hex> # vX.Y.Z
+  - uses: sjors-agentic/ci-workflows/actions/validate-config@<40-hex> # vX.Y.Z
     with:
       extra: '[{"glob": "deploy/*.yml", "schema": "schemas/deploy.json"}]'
 ```

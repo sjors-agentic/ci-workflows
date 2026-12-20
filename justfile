@@ -1,4 +1,4 @@
-# Local checks for srobroek/ci-workflows. `just check` runs what self-test's lint job runs.
+# Local checks for sjors-agentic/ci-workflows. `just check` runs what self-test's lint job runs.
 
 renovate_version := "45.35.2"
 

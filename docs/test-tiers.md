@@ -100,10 +100,10 @@ lanes:
 ```
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 jobs:
   plan:
-    uses: srobroek/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
     with:
       bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}
@@ -113,7 +113,7 @@ jobs:
   lint:
     needs: plan
     if: ${{ !cancelled() && fromJSON(needs.plan.outputs.lanes).lint }}
-    uses: srobroek/ci-workflows/.github/workflows/lint.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/lint.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
     with:
       runs-on: ${{ needs.plan.outputs.runs-on-light }}
@@ -121,7 +121,7 @@ jobs:
   unit: # routing is best-effort: the pool when idle, else the fallback
     needs: plan
     if: ${{ !cancelled() && fromJSON(needs.plan.outputs.lanes).unit }}
-    uses: srobroek/ci-workflows/.github/workflows/test.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/test.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
     with:
       runner: nextest
@@ -131,7 +131,7 @@ jobs:
   fast-gate:
     if: ${{ always() }}
     needs: [plan, lint, unit]
-    uses: srobroek/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
     permissions: {}
     with:
       needs: ${{ toJSON(needs) }}
@@ -143,7 +143,7 @@ jobs:
   integration: # slow; routing is best-effort, the pool when idle, else the fallback
     needs: [plan, fast-gate]
     if: ${{ !cancelled() && needs.fast-gate.outputs.verdict == 'pass' && fromJSON(needs.plan.outputs.lanes).integration }}
-    uses: srobroek/ci-workflows/.github/workflows/test.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/test.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
     with:
       runner: nextest
@@ -162,7 +162,7 @@ jobs:
   ci-gate:
     if: ${{ always() }}
     needs: [plan, fast-gate, lint, unit, integration, heavy]
-    uses: srobroek/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
     permissions: {}
     with:
       needs: ${{ toJSON(needs) }}
@@ -195,7 +195,7 @@ and a gate job called `heavy-gate`. Three workflows call it, each from a job wit
 GitHub therefore names the gate job `heavy / heavy-gate` in every run.
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 name: heavy
 on:
   workflow_call:

@@ -37,7 +37,7 @@ actions/
 A caller pins one the same way as a workflow:
 
 ```yaml
-- uses: srobroek/ci-workflows/actions/<name>@<40-hex sha> # vX.Y.Z
+- uses: sjors-agentic/ci-workflows/actions/<name>@<40-hex sha> # vX.Y.Z
 ```
 
 The rules that hold for the workflows hold here too:

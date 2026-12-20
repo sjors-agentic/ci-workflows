@@ -7,7 +7,7 @@ repository that releases through a families file. The heavy tier blocks every re
 ([test-tiers.md](test-tiers.md)), with `require-rc: true` and with `require-rc: false` alike.
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 name: rc-gate
 on:
   pull_request:
@@ -24,7 +24,7 @@ on:
 permissions: {}
 jobs:
   rc-gate:
-    uses: srobroek/ci-workflows/.github/workflows/rc-gate.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/rc-gate.yml@<sha> # vX.Y.Z
     permissions:
       contents: read
       pull-requests: read

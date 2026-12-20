@@ -4,7 +4,7 @@ version = "1.2.3"
 edition = "2021"
 description = "Publish fixture crate b"
 license = "Apache-2.0"
-repository = "https://github.com/srobroek/ci-workflows"
+repository = "https://github.com/sjors-agentic/ci-workflows"
 
 [dependencies]
 ciwf-pubfix-a = { path = "../a", version = "1.2.3" }

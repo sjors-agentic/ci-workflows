@@ -1,117 +1,117 @@
 # Changelog
 
-## [1.9.1](https://github.com/srobroek/ci-workflows/compare/v1.9.0...v1.9.1) (2026-12-20)
+## [1.9.1](https://github.com/sjors-agentic/ci-workflows/compare/v1.9.0...v1.9.1) (2026-12-20)
 
 
 ### Bug Fixes
 
-* **renovate:** keep ci-workflows pins out of the weekly actions group and offer releases at once ([db57180](https://github.com/srobroek/ci-workflows/commit/db57180ee2a1ef0712abaf6570d565b933e1978e))
+* **renovate:** keep ci-workflows pins out of the weekly actions group and offer releases at once ([db57180](https://github.com/sjors-agentic/ci-workflows/commit/db57180ee2a1ef0712abaf6570d565b933e1978e))
 
-## [1.9.0](https://github.com/srobroek/ci-workflows/compare/v1.8.0...v1.9.0) (2026-12-20)
-
-
-### Features
-
-* **rc-gate:** run on pull_request; pull_request_target is deprecated ([89b47c3](https://github.com/srobroek/ci-workflows/commit/89b47c32f5b6a0e17c2cbbb03c6b14e8b09c8a1f))
-
-## [1.8.0](https://github.com/srobroek/ci-workflows/compare/v1.7.0...v1.8.0) (2026-12-20)
+## [1.9.0](https://github.com/sjors-agentic/ci-workflows/compare/v1.8.0...v1.9.0) (2026-12-20)
 
 
 ### Features
 
-* **renovate:** automerge vulnerability fixes ([19694dc](https://github.com/srobroek/ci-workflows/commit/19694dc5116e42fdfd1a1051f77bef9570f10e20))
+* **rc-gate:** run on pull_request; pull_request_target is deprecated ([89b47c3](https://github.com/sjors-agentic/ci-workflows/commit/89b47c32f5b6a0e17c2cbbb03c6b14e8b09c8a1f))
+
+## [1.8.0](https://github.com/sjors-agentic/ci-workflows/compare/v1.7.0...v1.8.0) (2026-12-20)
+
+
+### Features
+
+* **renovate:** automerge vulnerability fixes ([19694dc](https://github.com/sjors-agentic/ci-workflows/commit/19694dc5116e42fdfd1a1051f77bef9570f10e20))
 
 
 ### Bug Fixes
 
-* **supply-chain:** retry osv-scanner without Go call analysis on a tool error ([b6f4160](https://github.com/srobroek/ci-workflows/commit/b6f41606c483eae4810baca9dd08111d040e9b61))
+* **supply-chain:** retry osv-scanner without Go call analysis on a tool error ([b6f4160](https://github.com/sjors-agentic/ci-workflows/commit/b6f41606c483eae4810baca9dd08111d040e9b61))
 
-## [1.7.0](https://github.com/srobroek/ci-workflows/compare/v1.6.0...v1.7.0) (2026-12-20)
-
-
-### Features
-
-* **publish:** accept a named environment and add no-verify for crates ([6397431](https://github.com/srobroek/ci-workflows/commit/6397431834885c573f19043fe7871bbddae229f3))
-* **renovate:** label routine updates deps:routine ([6f5728b](https://github.com/srobroek/ci-workflows/commit/6f5728b0d48d8dc9a102cb830bdba3eef2ffa146))
-* **select-runner:** fixed pool split by POOL_SHARE ([2905c9e](https://github.com/srobroek/ci-workflows/commit/2905c9e4ab1aa9f3f407ab3377c5b73308345b54))
-* **select-runner:** light jobs use POOL_SHARE_LIGHT ([8883172](https://github.com/srobroek/ci-workflows/commit/8883172856c288818686b2917f7e43f0174fa976))
-
-## [1.6.0](https://github.com/srobroek/ci-workflows/compare/v1.5.2...v1.6.0) (2026-12-20)
+## [1.7.0](https://github.com/sjors-agentic/ci-workflows/compare/v1.6.0...v1.7.0) (2026-12-20)
 
 
 ### Features
 
-* **ci-gate:** run fast jobs first and skip slow jobs when a fast job fails ([6fa4fd6](https://github.com/srobroek/ci-workflows/commit/6fa4fd6b01c32237216500c4193dd615494b57ef))
+* **publish:** accept a named environment and add no-verify for crates ([6397431](https://github.com/sjors-agentic/ci-workflows/commit/6397431834885c573f19043fe7871bbddae229f3))
+* **renovate:** label routine updates deps:routine ([6f5728b](https://github.com/sjors-agentic/ci-workflows/commit/6f5728b0d48d8dc9a102cb830bdba3eef2ffa146))
+* **select-runner:** fixed pool split by POOL_SHARE ([2905c9e](https://github.com/sjors-agentic/ci-workflows/commit/2905c9e4ab1aa9f3f407ab3377c5b73308345b54))
+* **select-runner:** light jobs use POOL_SHARE_LIGHT ([8883172](https://github.com/sjors-agentic/ci-workflows/commit/8883172856c288818686b2917f7e43f0174fa976))
 
-## [1.5.2](https://github.com/srobroek/ci-workflows/compare/v1.5.1...v1.5.2) (2026-12-20)
+## [1.6.0](https://github.com/sjors-agentic/ci-workflows/compare/v1.5.2...v1.6.0) (2026-12-20)
+
+
+### Features
+
+* **ci-gate:** run fast jobs first and skip slow jobs when a fast job fails ([6fa4fd6](https://github.com/sjors-agentic/ci-workflows/commit/6fa4fd6b01c32237216500c4193dd615494b57ef))
+
+## [1.5.2](https://github.com/sjors-agentic/ci-workflows/compare/v1.5.1...v1.5.2) (2026-12-20)
 
 
 ### Bug Fixes
 
-* **lint:** one cargo check per Rust run, mixed-slash target guard, clippy features ([3331b3a](https://github.com/srobroek/ci-workflows/commit/3331b3a8ab6bd5b7a1cbd4e1670bd32bb10250df))
-* **select-runner:** POOL_OFF ignores a pool-label fallback input ([d11fd16](https://github.com/srobroek/ci-workflows/commit/d11fd166c9bf7a53667812b2ffd20fe9b6347992))
+* **lint:** one cargo check per Rust run, mixed-slash target guard, clippy features ([3331b3a](https://github.com/sjors-agentic/ci-workflows/commit/3331b3a8ab6bd5b7a1cbd4e1670bd32bb10250df))
+* **select-runner:** POOL_OFF ignores a pool-label fallback input ([d11fd16](https://github.com/sjors-agentic/ci-workflows/commit/d11fd166c9bf7a53667812b2ffd20fe9b6347992))
 
-## [1.5.1](https://github.com/srobroek/ci-workflows/compare/v1.5.0...v1.5.1) (2026-12-19)
-
-
-### Bug Fixes
-
-* **supply-chain:** skip unversioned local packages in the pip-audit input ([71bae70](https://github.com/srobroek/ci-workflows/commit/71bae70e78650064beb913e0d2b62c5ac5b50c05))
-
-## [1.5.0](https://github.com/srobroek/ci-workflows/compare/v1.4.0...v1.5.0) (2026-12-19)
-
-
-### Features
-
-* **select-runner:** POOL_OFF kill switch ([ce2edbb](https://github.com/srobroek/ci-workflows/commit/ce2edbba4ccf6b72b0a0d21f0bf1661f25aefc92))
-
-## [1.4.0](https://github.com/srobroek/ci-workflows/compare/v1.3.0...v1.4.0) (2026-12-19)
-
-
-### Features
-
-* test tiers, and the heavy tier blocks every release ([31c6702](https://github.com/srobroek/ci-workflows/commit/31c67026cc2eb5974f510c0b8b6e691670b48bc5))
-
-## [1.3.0](https://github.com/srobroek/ci-workflows/compare/v1.2.0...v1.3.0) (2026-12-19)
-
-
-### Features
-
-* **select-runner:** POOL_FORCE and merge-queue fork trust in the shared selector ([6acc15f](https://github.com/srobroek/ci-workflows/commit/6acc15fca7f05c5aa5dcdb8a68c416c4065f7cee))
+## [1.5.1](https://github.com/sjors-agentic/ci-workflows/compare/v1.5.0...v1.5.1) (2026-12-19)
 
 
 ### Bug Fixes
 
-* **select-runner:** keep a workflow_dispatch run off the default branch off the pool ([bc12f76](https://github.com/srobroek/ci-workflows/commit/bc12f76318d2601ff66e2a02990ee28e6124b8ff))
+* **supply-chain:** skip unversioned local packages in the pip-audit input ([71bae70](https://github.com/sjors-agentic/ci-workflows/commit/71bae70e78650064beb913e0d2b62c5ac5b50c05))
 
-## [1.2.0](https://github.com/srobroek/ci-workflows/compare/v1.1.0...v1.2.0) (2026-12-19)
-
-
-### Features
-
-* **contracts:** contracts check for TypeSpec, JSON Schema, OpenAPI, protobuf, JSON-RPC and CEL ([6f5067c](https://github.com/srobroek/ci-workflows/commit/6f5067cd6cb0b3ec08007589eff7315b6429d961))
-* **release:** signing, registry publishers and Homebrew (v2 blocks C, PR 2) ([b61cd4f](https://github.com/srobroek/ci-workflows/commit/b61cd4f7b0f85ab1f36c189d2b6ecb5afa4ecbc2))
-* v2 release core (release-candidate, rc-gate, build, attest, provenance) ([a955013](https://github.com/srobroek/ci-workflows/commit/a95501319f13ff0cc2dd394758618e825e79360b))
-* v2 test, e2e and plan blocks ([6afbcd8](https://github.com/srobroek/ci-workflows/commit/6afbcd826df3928e0ad863dba433094fb654f3ef))
-
-## [1.1.0](https://github.com/srobroek/ci-workflows/compare/v1.0.1...v1.1.0) (2026-12-19)
+## [1.5.0](https://github.com/sjors-agentic/ci-workflows/compare/v1.4.0...v1.5.0) (2026-12-19)
 
 
 ### Features
 
-* **presets:** shared config presets and remote prek hooks ([6da7b29](https://github.com/srobroek/ci-workflows/commit/6da7b29ec327dc9ae8054e8c0b2d33cd14a70fc0))
-* v2 setup-ci, type check and config check blocks ([6b80b33](https://github.com/srobroek/ci-workflows/commit/6b80b338dc7fbccd95c9419c2267e6ae936f146a))
+* **select-runner:** POOL_OFF kill switch ([ce2edbb](https://github.com/sjors-agentic/ci-workflows/commit/ce2edbba4ccf6b72b0a0d21f0bf1661f25aefc92))
 
-## [1.0.1](https://github.com/srobroek/ci-workflows/compare/v1.0.0...v1.0.1) (2026-12-19)
+## [1.4.0](https://github.com/sjors-agentic/ci-workflows/compare/v1.3.0...v1.4.0) (2026-12-19)
+
+
+### Features
+
+* test tiers, and the heavy tier blocks every release ([31c6702](https://github.com/sjors-agentic/ci-workflows/commit/31c67026cc2eb5974f510c0b8b6e691670b48bc5))
+
+## [1.3.0](https://github.com/sjors-agentic/ci-workflows/compare/v1.2.0...v1.3.0) (2026-12-19)
+
+
+### Features
+
+* **select-runner:** POOL_FORCE and merge-queue fork trust in the shared selector ([6acc15f](https://github.com/sjors-agentic/ci-workflows/commit/6acc15fca7f05c5aa5dcdb8a68c416c4065f7cee))
 
 
 ### Bug Fixes
 
-* **supply-chain:** export GH_TOKEN to zizmor only in online mode ([f865576](https://github.com/srobroek/ci-workflows/commit/f865576f5dd75e6a57996e46eb77b3e3fd3ad9ad))
+* **select-runner:** keep a workflow_dispatch run off the default branch off the pool ([bc12f76](https://github.com/sjors-agentic/ci-workflows/commit/bc12f76318d2601ff66e2a02990ee28e6124b8ff))
+
+## [1.2.0](https://github.com/sjors-agentic/ci-workflows/compare/v1.1.0...v1.2.0) (2026-12-19)
+
+
+### Features
+
+* **contracts:** contracts check for TypeSpec, JSON Schema, OpenAPI, protobuf, JSON-RPC and CEL ([6f5067c](https://github.com/sjors-agentic/ci-workflows/commit/6f5067cd6cb0b3ec08007589eff7315b6429d961))
+* **release:** signing, registry publishers and Homebrew (v2 blocks C, PR 2) ([b61cd4f](https://github.com/sjors-agentic/ci-workflows/commit/b61cd4f7b0f85ab1f36c189d2b6ecb5afa4ecbc2))
+* v2 release core (release-candidate, rc-gate, build, attest, provenance) ([a955013](https://github.com/sjors-agentic/ci-workflows/commit/a95501319f13ff0cc2dd394758618e825e79360b))
+* v2 test, e2e and plan blocks ([6afbcd8](https://github.com/sjors-agentic/ci-workflows/commit/6afbcd826df3928e0ad863dba433094fb654f3ef))
+
+## [1.1.0](https://github.com/sjors-agentic/ci-workflows/compare/v1.0.1...v1.1.0) (2026-12-19)
+
+
+### Features
+
+* **presets:** shared config presets and remote prek hooks ([6da7b29](https://github.com/sjors-agentic/ci-workflows/commit/6da7b29ec327dc9ae8054e8c0b2d33cd14a70fc0))
+* v2 setup-ci, type check and config check blocks ([6b80b33](https://github.com/sjors-agentic/ci-workflows/commit/6b80b338dc7fbccd95c9419c2267e6ae936f146a))
+
+## [1.0.1](https://github.com/sjors-agentic/ci-workflows/compare/v1.0.0...v1.0.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **supply-chain:** export GH_TOKEN to zizmor only in online mode ([f865576](https://github.com/sjors-agentic/ci-workflows/commit/f865576f5dd75e6a57996e46eb77b3e3fd3ad9ad))
 
 ## 1.0.0 (2026-12-18)
 
 
 ### Features
 
-* v1 shared workflows, presets and self-test ([0b23e98](https://github.com/srobroek/ci-workflows/commit/0b23e98daf283bff9f0b70f0818a4af67be58976))
+* v1 shared workflows, presets and self-test ([0b23e98](https://github.com/sjors-agentic/ci-workflows/commit/0b23e98daf283bff9f0b70f0818a4af67be58976))

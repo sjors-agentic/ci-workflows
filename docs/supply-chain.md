@@ -20,7 +20,7 @@ Call it from the CI workflow that runs on `pull_request` and `merge_group`, and 
 inside the planner what to audit. A required gate therefore never waits on a skipped check.
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 on:
   pull_request:
   merge_group:
@@ -28,7 +28,7 @@ permissions:
   contents: read
 jobs:
   supply-chain:
-    uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/supply-chain.yml@<sha> # vX.Y.Z
     permissions:
       contents: read
 ```

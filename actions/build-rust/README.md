@@ -8,10 +8,10 @@ takes no secrets.
 steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with: {persist-credentials: false}
-  - uses: srobroek/ci-workflows/actions/setup-ci@<40-hex> # vX.Y.Z
+  - uses: sjors-agentic/ci-workflows/actions/setup-ci@<40-hex> # vX.Y.Z
     with: {tools: rust@1.100.1}
   - id: build
-    uses: srobroek/ci-workflows/actions/build-rust@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/actions/build-rust@<40-hex> # vX.Y.Z
     with:
       target: x86_64-unknown-linux-gnu
       include: LICENSE,README.md

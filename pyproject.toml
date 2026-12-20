@@ -1,7 +1,7 @@
 [project]
 name = "ci-workflows-dev"
 version = "0.0.0"
-description = "Development tooling for srobroek/ci-workflows, and the ciwf-hook entry point of its remote prek hooks."
+description = "Development tooling for sjors-agentic/ci-workflows, and the ciwf-hook entry point of its remote prek hooks."
 requires-python = ">=3.11"
 license = "Apache-2.0"
 # The prek hooks (.pre-commit-hooks.yaml) install this project; uv never builds it (package = false).

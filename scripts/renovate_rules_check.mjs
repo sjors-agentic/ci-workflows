@@ -8,7 +8,7 @@
 //   npm exec --yes --package renovate@45.35.2 -- node scripts/renovate_rules_check.mjs [preset.json ...]
 // With no argument it checks renovate/default.json. To check another repository's preset against
 // the same cases, pass local JSON files; they merge in order, later files overriding earlier ones.
-// A github>srobroek/ci-workflows//renovate/<name> extends resolves to this checkout, so a preset
+// A github>sjors-agentic/ci-workflows//renovate/<name> extends resolves to this checkout, so a preset
 // that extends this one needs only its own file. Any other github> extends is skipped with a note:
 // add its file to the list. A #ref pin on any extends, or a non-empty ignorePresets, is an error.
 // Set RENOVATE_DIR to a renovate package directory to bypass the PATH lookup. RENOVATE_VERSION
@@ -60,7 +60,7 @@ const { applyPackageRules } = await load("util/package-rules/index.js");
 const { applyUpdateConfig } = await load("workers/repository/updates/flatten.js");
 const { generateBranchConfig } = await load("workers/repository/updates/generate.js");
 
-const PRESET_REF = /^github>srobroek\/ci-workflows\/\/renovate\/([\w-]+)$/;
+const PRESET_REF = /^github>sjors-agentic\/ci-workflows\/\/renovate\/([\w-]+)$/;
 
 // Presets come from the working tree, so the check covers uncommitted edits. config:recommended
 // and the other internal presets resolve offline. A github> extends of this repository's own
@@ -306,13 +306,13 @@ const cases = [
     upgrades: [babel("@babel/core", "major", "7.1.0", "8.0.0"), babel("@babel/preset-env", "major", "7.1.0", "8.0.0")],
     expect: [{ labels: MAJOR, automerge: false, approval: true, group: "babel monorepo", size: 2 }] },
   { name: "ci-workflows pin v0.2.0 -> v0.2.1 (ci-workflows.json automerge) does not automerge",
-    upgrades: [action("srobroek/ci-workflows", "patch", "v0.2.0", "v0.2.1")],
+    upgrades: [action("sjors-agentic/ci-workflows", "patch", "v0.2.0", "v0.2.1")],
     expect: [{ labels: ROUTINE, automerge: false, approval: false, group: null, size: 1 }] },
   { name: "ci-workflows pin v0.2.0 -> v0.3.0 needs approval and does not automerge",
-    upgrades: [action("srobroek/ci-workflows", "minor", "v0.2.0", "v0.3.0")],
+    upgrades: [action("sjors-agentic/ci-workflows", "minor", "v0.2.0", "v0.3.0")],
     expect: [{ labels: MAJOR, automerge: false, approval: true, group: null, size: 1 }] },
   { name: "ci-workflows pin v1.2.0 -> v1.2.1 still automerges",
-    upgrades: [action("srobroek/ci-workflows", "patch", "v1.2.0", "v1.2.1")],
+    upgrades: [action("sjors-agentic/ci-workflows", "patch", "v1.2.0", "v1.2.1")],
     expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
   { name: "GHSA alert, stable minor (force path): security, own PR, automerges",
     upgrades: [npm("lodash", "minor", "4.1.0", "4.2.0", { isVulnerabilityAlert: false })],
@@ -357,7 +357,7 @@ const cases = [
 // groups say and whatever a repository sets at the top level. packageRules win over top-level
 // settings, so benchhand-next's own schedule and minimumReleaseAge must not hold the pins back.
 // `lane` lists, per upgrade, the groupName, schedule and minimumReleaseAge the rules resolved.
-const CIWF = "srobroek/ci-workflows";
+const CIWF = "sjors-agentic/ci-workflows";
 const CIWF_BRANCH = "renovate/ci-workflows";
 const FAST = { groupName: "ci-workflows", schedule: ["at any time"], minimumReleaseAge: null, branchName: CIWF_BRANCH };
 const slow = (repo) => ({ groupName: ACTIONS_GROUP, schedule: repo?.schedule ?? ["before 6am on Monday"], minimumReleaseAge: repo?.minimumReleaseAge ?? "3 days", branchName: "renovate/github-actions" });
@@ -373,7 +373,7 @@ const BENCHHAND = { minimumReleaseAge: "7 days", schedule: ["before 6am on monda
 // The same rule once it leaves the ci-workflows pins to the fast lane.
 const BENCHHAND_FIXED = {
   ...BENCHHAND,
-  packageRules: [{ ...BENCHHAND_GROUP_RULE, matchPackageNames: ["!srobroek/ci-workflows"] }],
+  packageRules: [{ ...BENCHHAND_GROUP_RULE, matchPackageNames: ["!sjors-agentic/ci-workflows"] }],
 };
 const BENCHHAND_WITH_RULE = { ...BENCHHAND, packageRules: [BENCHHAND_GROUP_RULE] };
 const NON_MAJOR = { groupName: "github-actions non-major", schedule: ["before 6am on monday"], minimumReleaseAge: "7 days", branchName: "renovate/github-actions-non-major" };
@@ -417,7 +417,7 @@ for (const [suffix, repo] of [["", undefined], [" (repo sets minimumReleaseAge 7
 }
 // A consumer rule that groups or schedules all of a manager's updates comes after the preset, so it
 // takes the ci-workflows pins back. That is expected and documented in the README ("Consumer
-// rules"): such a rule must exclude srobroek/ci-workflows.
+// rules"): such a rule must exclude sjors-agentic/ci-workflows.
 const consumer = [
   { name: "consumer rule grouping all github-actions (benchhand-next today) defeats the lane: pins join its weekly group", repo: BENCHHAND_WITH_RULE,
     upgrades: [action(CIWF, "minor", "v1.5.1", "v1.6.0")],
@@ -442,7 +442,7 @@ cases.push(...laneCases, ...consumer);
 // branch topics differ. Each pair below must split into the expected PRs.
 const pairs = [
   { name: "same dependency, two files: 0.x minor (v0.1.0 -> v0.2.1) + 0.x patch (v0.2.0 -> v0.2.1)",
-    upgrades: [action("srobroek/ci-workflows", "minor", "v0.1.0", "v0.2.1"), action("srobroek/ci-workflows", "patch", "v0.2.0", "v0.2.1")],
+    upgrades: [action("sjors-agentic/ci-workflows", "minor", "v0.1.0", "v0.2.1"), action("sjors-agentic/ci-workflows", "patch", "v0.2.0", "v0.2.1")],
     expect: [
       { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
       { labels: ROUTINE, automerge: false, approval: false, group: null, size: 1 },
@@ -548,9 +548,9 @@ if (!waiting.length) console.log("ok   invariant: every security upgrade has min
 if (process.argv.length === 2) {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "renovate-check-"));
   const negatives = [
-    { name: "pinned extends (#ref) is rejected", preset: { extends: ["github>srobroek/ci-workflows//renovate/default#v1.7.0"] }, message: "pinned presets are not supported" },
+    { name: "pinned extends (#ref) is rejected", preset: { extends: ["github>sjors-agentic/ci-workflows//renovate/default#v1.7.0"] }, message: "pinned presets are not supported" },
     { name: "pinned extends of another repository is rejected", preset: { extends: ["github>example/other//preset#v1"] }, message: "pinned presets are not supported" },
-    { name: "ignorePresets is rejected", preset: { extends: ["github>srobroek/ci-workflows//renovate/default"], ignorePresets: ["security:php2shell"] }, message: "ignorePresets is not supported" },
+    { name: "ignorePresets is rejected", preset: { extends: ["github>sjors-agentic/ci-workflows//renovate/default"], ignorePresets: ["security:php2shell"] }, message: "ignorePresets is not supported" },
   ];
   try {
     for (const n of negatives) {

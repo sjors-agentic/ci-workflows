@@ -6,14 +6,14 @@ Call it on `pull_request` in a tap. It then installs the PR that `publish-homebr
 that PR merges.
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 name: tap-test
 on:
   pull_request:
 permissions: {}
 jobs:
   tap-test:
-    uses: srobroek/ci-workflows/.github/workflows/homebrew-tap-test.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/homebrew-tap-test.yml@<sha> # vX.Y.Z
     permissions:
       contents: read
     with:

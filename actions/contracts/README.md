@@ -9,8 +9,8 @@ describes the gates per kind, the `schema-compat` rules, the manifest and the al
 steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with: {persist-credentials: false}
-  - uses: srobroek/ci-workflows/actions/setup-ci@<40-hex> # vX.Y.Z
-  - uses: srobroek/ci-workflows/actions/contracts@<40-hex> # vX.Y.Z
+  - uses: sjors-agentic/ci-workflows/actions/setup-ci@<40-hex> # vX.Y.Z
+  - uses: sjors-agentic/ci-workflows/actions/contracts@<40-hex> # vX.Y.Z
     with:
       required: ${{ needs.plan.outputs.contracts-required }}
       base-sha: ${{ needs.plan.outputs.base-sha }}

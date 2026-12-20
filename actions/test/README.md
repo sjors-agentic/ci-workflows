@@ -7,11 +7,11 @@ the JUnit report and the coverage file as artifacts. It fails when a test fails 
 steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with: {persist-credentials: false}
-  - uses: srobroek/ci-workflows/actions/setup-ci@<40-hex> # vX.Y.Z
+  - uses: sjors-agentic/ci-workflows/actions/setup-ci@<40-hex> # vX.Y.Z
     with:
       tools: rust@1.100.1
       cargo-tools: cargo-nextest
-  - uses: srobroek/ci-workflows/actions/test@<40-hex> # vX.Y.Z
+  - uses: sjors-agentic/ci-workflows/actions/test@<40-hex> # vX.Y.Z
     with:
       runner: nextest
       features: serde

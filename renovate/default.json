@@ -4,7 +4,7 @@
   "extends": [
     "config:recommended",
     "helpers:pinGitHubActionDigests",
-    "github>srobroek/ci-workflows//renovate/ci-workflows"
+    "github>sjors-agentic/ci-workflows//renovate/ci-workflows"
   ],
   "timezone": "Asia/Dubai",
   "schedule": ["before 6am on Monday"],
@@ -36,7 +36,7 @@
     },
     {
       "description": "One PR per manager for stable minor and patch updates. Only versions at 1.0 or later: a group takes its automerge and approval policy from all its members, so 0.x updates (which differ in policy) stay out and get their own PR. The ci-workflows pins are excluded: they keep their own fast-lane group from ci-workflows.json. matchCurrentVersion regexes match currentVersion, lockedVersion or currentValue, so the pattern tolerates a v prefix and range operators.",
-      "matchPackageNames": ["!srobroek/ci-workflows"],
+      "matchPackageNames": ["!sjors-agentic/ci-workflows"],
       "matchUpdateTypes": ["minor", "patch"],
       "matchCurrentVersion": "!/^[^0-9]*0(\\.|$)/",
       "groupName": "{{manager}} minor and patch"
@@ -44,7 +44,7 @@
     {
       "description": "GitHub Actions stable minor and patch updates in one PR, replacing the per-manager group above. The ci-workflows pins keep their own fast-lane group.",
       "matchManagers": ["github-actions"],
-      "matchPackageNames": ["!srobroek/ci-workflows"],
+      "matchPackageNames": ["!sjors-agentic/ci-workflows"],
       "matchUpdateTypes": ["minor", "patch"],
       "matchCurrentVersion": "!/^[^0-9]*0(\\.|$)/",
       "groupName": "github actions"
@@ -52,7 +52,7 @@
     {
       "description": "GitHub Actions digest and pin updates join the same PR. They automerge at any version, like the stable minor and patch updates, so the group has one policy.",
       "matchManagers": ["github-actions"],
-      "matchPackageNames": ["!srobroek/ci-workflows"],
+      "matchPackageNames": ["!sjors-agentic/ci-workflows"],
       "matchUpdateTypes": ["digest", "pin", "pinDigest"],
       "groupName": "github actions"
     },

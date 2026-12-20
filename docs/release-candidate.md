@@ -8,11 +8,11 @@ Call it from the `cut` job of the repository's `release-please.yml`. A `label` j
 the `release:rc` label path (§6.1).
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 jobs:
   cut:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.rc }}
-    uses: srobroek/ci-workflows/.github/workflows/release-candidate.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/release-candidate.yml@<sha> # vX.Y.Z
     permissions:
       contents: read
       pull-requests: read
@@ -60,7 +60,7 @@ the candidate's `release.yml` run carries it.
 ```yaml
 jobs:
   plan:
-    uses: srobroek/ci-workflows/.github/workflows/plan.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/plan.yml@<sha> # vX.Y.Z
     permissions:
       contents: read
     secrets:
