@@ -516,13 +516,20 @@ def runner_expectations() -> None:
         else:
             exp = {**hosted, **({"reason": f"{no_key}; trusted run"} if check_reason else {})}
         EXPECT["runner"][job] = exp
-    EXPECT["runner"]["runner-light"] = state_expectation(off=off, untrusted=untrusted, force=force, event=event)
+    EXPECT["runner"]["runner-light"] = state_expectation(
+        off=off, untrusted=untrusted, force=force, overflow=overflow, event=event
+    )
 
 
-def state_expectation(*, off: bool, untrusted: str, force: bool, event: str) -> dict:
-    """What runner-light returns: a full light class, no App key, permissions: {}."""
+def state_expectation(*, off: bool, untrusted: str, force: bool, overflow: bool, event: str) -> dict:
+    """What runner-light returns: a fixture that says the light class is full, no App key, permissions: {}.
+
+    The fixture's `ts` is its creation time, so a queue delay of 10 minutes or a rerun of the job makes
+    it stale. A stale fixture is ignored, which gives the second alternative."""
     label = "ubuntu-latest"
     hosted = {"runs-on": json.dumps(label), "self-hosted": "false", "fallback": label}
+    pool = json.dumps(["self-hosted", "linux", "x64", "pool-x86"], separators=(",", ":"))
+    forced = {"runs-on": pool, "self-hosted": "true", "fallback": label}
     if off:
         return {**hosted, "reason": "pool off (POOL_OFF): fallback (blacksmith disabled)"}
     if untrusted:
@@ -531,14 +538,16 @@ def state_expectation(*, off: bool, untrusted: str, force: bool, event: str) -> 
         # POOL_FORCE=true ignores the state, so the group's queue is read, and permissions: {} cannot read it.
         return {**hosted, "reason": "^merge group: "}
     if force:
-        pool = json.dumps(["self-hosted", "linux", "x64", "pool-x86"], separators=(",", ":"))
-        return {
-            "runs-on": pool,
-            "self-hosted": "true",
-            "fallback": label,
-            "reason": "POOL_FORCE is 'true': the pool labels, with no idle check",
-        }
-    return {**hosted, "reason": "pool full since 1, flaps 2: fallback (blacksmith disabled)"}
+        return {**forced, "reason": "POOL_FORCE is 'true': the pool labels, with no idle check"}
+    full = {**hosted, "reason": "pool full since 1, flaps 2: fallback (blacksmith disabled)"}
+    no_key = "no app-private-key secret: fallback (blacksmith disabled)"
+    if overflow:
+        stale = {**forced, "reason": "^POOL_FORCE is 'overflow': the pool labels, with no idle check; POOL_STATE is stale"}
+    elif event == "merge_group":
+        stale = {**hosted, "reason": "^merge group: "}
+    else:
+        stale = {**hosted, "reason": f"^{no_key}; trusted run; POOL_STATE is stale"}
+    return {"any": [full, stale]}
 
 
 def main() -> int:

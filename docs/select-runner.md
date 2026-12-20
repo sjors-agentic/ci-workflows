@@ -140,8 +140,8 @@ The pool hosts publish how full each class is, in the organization variable `POO
 (contract v1). A job that would wait in a full pool goes to the fallback instead. It returns to
 the pool as soon as the hosts publish room. The selector reads `vars.POOL_STATE` itself. A
 reusable workflow sees the variables of the caller's repository and organization, so the caller
-passes nothing. The `pool-state` input exists only so the self-test can pass a fixture. Leave it
-empty.
+passes nothing. The `pool-state` input exists only for the self-test. It passes a fixture, or
+the value `none` to ignore the variable. Leave it empty.
 
 The value is compact JSON:
 
@@ -154,7 +154,7 @@ The selector decides on `state` alone. `free` is for diagnostics. For the job's 
 | Published state | Result |
 |---|---|
 | `full` | The fallback, with no idle check and no queue read. The `reason` output and the step summary say `pool full since <since>, flaps <n>`. |
-| `open` | The idle check decides, as without `POOL_STATE`. |
+| `open` | The idle check decides, as without `POOL_STATE`. It can still choose the fallback. |
 | Missing or ignored | The idle check decides, as without `POOL_STATE`. The `reason` output says why the value was ignored. |
 
 The heavy class reads `heavy`. The light class is the org's own, summed over its hosts. It reads
@@ -173,8 +173,8 @@ The selector ignores the whole value, with today's behaviour, when it:
 - has no entry for the job's class, or an entry whose `state` is neither `open` nor `full`. One
   bad entry ignores the value, so a bad write never closes the pool.
 
-The selector holds no state, so the first run after the hosts publish `open` routes to the pool
-again. A job that already waits on a pool label when the pool fills keeps waiting: GitHub cannot
+The selector holds no state. After the hosts publish `open`, the next run takes the idle check
+again, and it uses the pool when a runner is idle. A job that already waits on a pool label when the pool fills keeps waiting: GitHub cannot
 move it.
 
 How it combines with the switches, strongest first:
@@ -188,9 +188,10 @@ How it combines with the switches, strongest first:
    `true` does: case does not matter, whitespace does.
 5. Otherwise a full class gives the fallback, and anything else the idle check.
 
-A `fallback` input can name a pool runner (`self-hosted` or a `pool-x86*` label). A full pool
-ignores such an input, as `POOL_OFF` does. The selector computes the hosted or Blacksmith
-fallback instead. A merge group on a full pool takes the fallback without reading the queue.
+A `fallback` input can name a pool runner: `self-hosted`, `linux`, `x64` or a `pool-x86*` label.
+Every run that takes the fallback ignores such an input: a full pool, `POOL_OFF`, an untrusted
+run and an untrusted merge group. The selector computes the hosted or Blacksmith fallback
+instead. A merge group on a full pool takes the fallback without reading the queue.
 Routing is best-effort.
 
 Set the variable by hand to try it. The hosts overwrite it on their next heartbeat, within 5
@@ -270,8 +271,8 @@ gh variable set POOL_OFF --body true --org <org> --visibility all
 
 With the switch on, the selector returns the fallback on every event, the merge queue included.
 The fallback is the hosted runner, or the Blacksmith round-robin where the caller enabled it. A
-`fallback` input that names a pool runner (`self-hosted` or a `pool-x86*` label) does not apply
-under `POOL_OFF`: the selector computes the hosted or Blacksmith fallback instead, and the `reason`
+`fallback` input that names a pool runner does not apply under `POOL_OFF`. Pool runners carry
+`self-hosted`, `linux`, `x64` or a `pool-x86*` label. The selector computes the hosted or Blacksmith fallback instead, and the `reason`
 output says so. A hosted `fallback` input still wins. The
 selector makes no API call, reads no merge queue and checks for no idle runner. It needs no App
 key. `POOL_OFF` wins over `POOL_FORCE` when both are set. The `reason` output and the step summary
@@ -337,7 +338,7 @@ every call then takes its fallback. The `runner-trust` call passes the documente
 of `reason`. The `runner-modes` job runs
 [scripts/selftest_runner.py](../scripts/selftest_runner.py) with the env the workflow sets. Its
 cases cover POOL_FORCE on trusted and untrusted runs, and POOL_OFF alone and with POOL_FORCE, with no
-API call. They cover `POOL_STATE` too: full, open, stale, invalid and unknown-version values, mixed light
+API call. They cover `POOL_STATE` too: full, open, stale, invalid and unknown-version values, `NaN`, huge numbers, mixed light
 hosts, `POOL_FORCE=overflow`, and the precedence of `POOL_OFF` and trust. They also cover merge groups against a
 local stand-in for the queue API. The stand-in answers with one of these:
 
@@ -348,7 +349,9 @@ local stand-in for the queue API. The stand-in answers with one of these:
 
 One more case points the selector at a closed port. The `runner-light` call passes a fixture
 `pool-state` input: a fresh value that says both classes are full. With no override it must
-take the fallback and report `pool full since 1, flaps 2`. The `runner-state-fixture` job writes
+take the fallback and report `pool full since 1, flaps 2`. A fixture older than 10 minutes, as
+after a rerun, is stale: the assertion then accepts the stale-state reason. The other calls pass
+`none`, so a live `POOL_STATE` cannot change their reasons. The `runner-state-fixture` job writes
 the fixture. Its `ts` must be fresh. `tests/test_runner.py` holds the unit tests of the
 parser and of each branch of the decision. They include the 10-minute age limit and the clock-skew edge.
 
@@ -366,7 +369,7 @@ parser and of each branch of the decision. They include the 10-minute age limit 
 | `fallback` | string | `""` | Fallback runner label. Empty computes it (see blacksmith). |
 | `blacksmith` | string | `false` | 'true' lets an organization repository fall back to Blacksmith on odd run numbers. Callers pass vars.BLACKSMITH_ENABLED \|\| 'false'. |
 | `app-client-id` | string | `Iv23liL0O77mmlrJuQgw` | Client ID of the GitHub App that may read the pool's runners. |
-| `pool-state` | string | `""` | Replaces vars.POOL_STATE, for self-tests. Leave it empty: the workflow reads the caller's variable. |
+| `pool-state` | string | `""` | Replaces vars.POOL_STATE, for self-tests; 'none' ignores the variable. Leave it empty: the workflow reads the caller's variable. |
 
 #### Outputs
 

@@ -877,6 +877,7 @@ jobs:
     with:
       class: heavy
       min-idle: 1
+      pool-state: none # ignore the live POOL_STATE: the expectations assume none
       blacksmith: ${{ 'true' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
 
   runner-override:
@@ -885,6 +886,7 @@ jobs:
     with:
       class: heavy
       fallback: ubuntu-24.04
+      pool-state: none
       blacksmith: ${{ 'true' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
 
   # The grant select-runner documents: on merge_group the trust check reads the live queue.
@@ -895,6 +897,7 @@ jobs:
       pull-requests: read
     with:
       class: heavy
+      pool-state: none
 
   # POOL_STATE: a fixture that says both classes are full. runner-light reads it through the `pool-state`
   # input. Its ts must be current, so a job writes it. A fifth selector call would push self-test past

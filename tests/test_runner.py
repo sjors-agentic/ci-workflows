@@ -276,7 +276,7 @@ def test_pool_state_full_without_since_or_flaps():
         (state(ts=None, **cls_state("heavy", "full")), "POOL_STATE has no numeric ts"),
         (state(ts="1797750000", **cls_state("heavy", "full")), "POOL_STATE has no numeric ts"),
         (state(ts=True, **cls_state("heavy", "full")), "POOL_STATE has no numeric ts"),
-        ('{"v":1,"ts":NaN,"heavy":{"state":"full"}}', "POOL_STATE has no numeric ts"),
+        ('{"v":1,"ts":NaN,"heavy":{"state":"full"}}', "POOL_STATE is not valid JSON"),
         # A malformed entry ignores the whole variable: a bad write must not close the pool.
         (state(heavy={"state": "closed"}), "POOL_STATE has a malformed heavy entry"),
         (state(heavy={"free": 0}), "POOL_STATE has a malformed heavy entry"),
@@ -407,3 +407,53 @@ def test_decide_overflow_reason():
         "force",
         "POOL_FORCE is 'overflow': the pool labels, with no idle check; pool open (POOL_STATE)",
     )
+
+
+BIG = "9" * 400
+DEEP = "[" * 100_000
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # NaN and Infinity are not JSON, in any field: the value is ignored, not trusted as full.
+        f'{{"v":1,"ts":{int(NOW)},"heavy":{{"state":"full","free":NaN,"since":1,"flaps":2}}}}',
+        f'{{"v":1,"ts":{int(NOW)},"heavy":{{"state":"full","free":-Infinity}}}}',
+        '{"v":1,"ts":Infinity,"heavy":{"state":"full"}}',
+        # A huge number and deep nesting must not raise.
+        f'{{"v":1,"ts":{BIG},"heavy":{{"state":"full"}}}}',
+        f'{{"v":1,"ts":{int(NOW)},"heavy":{{"state":"full","since":{BIG}}}}}',
+        f'{{"v":1,"ts":{int(NOW)},"heavy":{{"state":"full","flaps":1e999}}}}',
+        DEEP,
+        f'{{"v":1,"ts":{int(NOW)},"x":{DEEP},"heavy":{{"state":"full"}}}}',
+    ],
+)
+def test_pool_state_hostile_values_are_ignored(raw):
+    assert runner.pool_state(raw, "heavy", NOW)[0] == "ignored"
+
+
+def test_pool_state_none_ignores_the_variable_silently():
+    assert runner.pool_state("none", "heavy", NOW) == ("ignored", "")
+
+
+def test_decide_overflow_with_a_stale_state_does_not_claim_an_idle_check():
+    got = runner.decide(untrusted_why=None, group=None, force="overflow", state=STALE_STATE)
+    assert got == ("force", "POOL_FORCE is 'overflow': the pool labels, with no idle check; POOL_STATE is stale (900 s old)")
+
+
+@pytest.mark.parametrize("label", ["self-hosted", "Self-Hosted", "linux", "X64", "pool-x86", "pool-x86-large", " Pool-x86 "])
+def test_pool_labels(label):
+    assert runner.is_pool_label(label)
+
+
+@pytest.mark.parametrize("label", ["ubuntu-latest", "ubuntu-24.04", "blacksmith-4vcpu-ubuntu-2404", "macos-latest", ""])
+def test_hosted_labels(label):
+    assert not runner.is_pool_label(label)
+
+
+@pytest.mark.parametrize("override", ["linux", "x64", "self-hosted", "pool-x86"])
+def test_a_fallback_run_never_keeps_a_pool_label(override):
+    kept = runner.fallback_label(cls="heavy", override=override, blacksmith=False, owner_type="", run_number=2)
+    assert kept[0] == override
+    got = runner.fallback_label(cls="heavy", override=override, blacksmith=False, owner_type="", run_number=2, pool_off=True)
+    assert got[0] == "ubuntu-latest"

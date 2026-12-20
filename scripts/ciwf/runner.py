@@ -82,16 +82,17 @@ def pool_labels(cls: str) -> str:
 
 
 def is_pool_label(label: str) -> bool:
-    """Whether a runs-on label names a pool runner: `self-hosted` or a `pool-x86*` label. Actions
-    matches labels without case."""
+    """Whether a runs-on label names a pool runner: `self-hosted`, the pool's `linux` and `x64`
+    labels, or a `pool-x86*` label. Each of them matches a pool runner, and Actions matches labels
+    without case."""
     low = label.strip().lower()
-    return low == "self-hosted" or low.startswith("pool-x86")
+    return low in ("self-hosted", "linux", "x64") or low.startswith("pool-x86")
 
 
 def fallback_label(
     *, cls: str, override: str, blacksmith: bool, owner_type: str, run_number: int, pool_off: bool = False
 ) -> tuple[str, str]:
-    """Return (label, why). With `pool_off`, an override that names a pool runner is ignored and the
+    """Return (label, why). With `pool_off` (a run that takes the fallback), an override that names a pool runner is ignored and the
     label is computed as if the input were empty; a hosted override still wins."""
     check_class(cls)
     skipped = bool(override.strip()) and pool_off and is_pool_label(override)
@@ -204,7 +205,7 @@ def decide(
     if state[0] == "full":
         return "fallback", state[1]
     if is_overflow(force):
-        return "force", f"POOL_FORCE is 'overflow': the pool labels, with no idle check{state_note(state)}"
+        return "force", f"POOL_FORCE is 'overflow': the pool labels, with no idle check{state_note(state, idle_check=False)}"
     return "select", (group[1] if group else "trusted run") + state_note(state)
 
 
@@ -219,7 +220,27 @@ def _number(value: Any) -> float | None:
     return value
 
 
+def _reject_constant(name: str) -> Any:
+    raise ValueError(f"nonstandard JSON constant {name}")
+
+
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"number out of range: {text[:20]}")
+    return value
+
+
 def pool_state(raw: str, cls: str, now: float) -> tuple[str, str]:
+    """Read the published POOL_STATE (see `_pool_state`). Any input that makes the parser raise,
+    such as a huge number or deep nesting, is an ignored value: it never fails the step."""
+    try:
+        return _pool_state(raw, cls, now)
+    except (ValueError, OverflowError, RecursionError, TypeError):
+        return "ignored", "POOL_STATE could not be read"
+
+
+def _pool_state(raw: str, cls: str, now: float) -> tuple[str, str]:
     """Read the published POOL_STATE for one class: (status, why).
 
     `status` is `full` when the class is full, `open` when it is not, and `ignored` when the
@@ -235,11 +256,12 @@ def pool_state(raw: str, cls: str, now: float) -> tuple[str, str]:
     Heavy reads the `heavy` key. Light reads `light` and every `light_<host>` key; it is full only
     when every present key is full, since a free host can still take the job."""
     text = raw.strip()
-    if not text:
+    if not text or text == "none":  # `none` is the self-test's way to ignore the caller's variable
         return "ignored", ""
     try:
-        data = json.loads(text)
-    except ValueError:
+        # NaN, Infinity and -Infinity are not JSON; the standard parser accepts them unless told not to.
+        data = json.loads(text, parse_constant=_reject_constant, parse_float=_finite_float)
+    except (ValueError, RecursionError):
         return "ignored", "POOL_STATE is not valid JSON"
     if not isinstance(data, dict):
         return "ignored", "POOL_STATE is not a JSON object"
@@ -268,12 +290,15 @@ def pool_state(raw: str, cls: str, now: float) -> tuple[str, str]:
     return "full", f"pool full since {int(max(since)) if since else 'unknown'}, flaps {int(max(flaps)) if flaps else 'unknown'}"
 
 
-def state_note(state: tuple[str, str]) -> str:
-    """What the reason says about a state that did not decide: nothing when the variable is unset."""
+def state_note(state: tuple[str, str], *, idle_check: bool = True) -> str:
+    """What the reason says about a state that did not decide: nothing when the variable is unset.
+    `idle_check` adds that the idle check decides, which holds in `select` mode only."""
     status, why = state
     if status == "open":
         return "; pool open (POOL_STATE)"
-    return f"; {why}, so the idle check decides" if status == "ignored" and why else ""
+    if status == "ignored" and why:
+        return f"; {why}" + (", so the idle check decides" if idle_check else "")
+    return ""
 
 
 def main() -> int:
@@ -287,17 +312,12 @@ def main() -> int:
     cls = gha.env("CIWF_CLASS", "light") or "light"
     off = os.environ.get("CIWF_POOL_OFF", "")
     force = os.environ.get("CIWF_POOL_FORCE", "")
-    state = pool_state(os.environ.get("CIWF_POOL_STATE", ""), check_class(cls), time.time())
-    # POOL_FORCE=true ignores the state, so only the other values act on a full pool.
-    pool_full = state[0] == "full" and not is_on(force)
-    label, why = fallback_label(
-        cls=cls,
-        override=gha.env("CIWF_FALLBACK", ""),
-        blacksmith=blacksmith == "true",
-        owner_type=gha.env("CIWF_OWNER_TYPE", ""),
-        run_number=run_number,
-        pool_off=is_on(off) or pool_full,
-    )
+    check_class(cls)
+    # POOL_OFF and POOL_FORCE=true make the state irrelevant, so a hostile value cannot break them.
+    state: tuple[str, str] = ("ignored", "")
+    if not is_on(off) and not is_on(force):
+        state = pool_state(os.environ.get("CIWF_POOL_STATE", ""), cls, time.time())
+    pool_full = state[0] == "full"
     event = gha.env("CIWF_EVENT")
     repository = gha.env("CIWF_REPOSITORY")
     untrusted_why = untrusted(
@@ -322,6 +342,15 @@ def main() -> int:
             head_sha=gha.env("CIWF_MG_HEAD_SHA"),
         )
     mode, mode_why = decide(untrusted_why=untrusted_why, group=group, force=force, off=off, state=state)
+    # A run that takes the fallback never takes a pool runner: a `fallback` input that names one is ignored.
+    label, why = fallback_label(
+        cls=cls,
+        override=gha.env("CIWF_FALLBACK", ""),
+        blacksmith=blacksmith == "true",
+        owner_type=gha.env("CIWF_OWNER_TYPE", ""),
+        run_number=run_number,
+        pool_off=mode == "fallback",
+    )
     gha.write_outputs(
         {
             "labels": pool_labels(cls),

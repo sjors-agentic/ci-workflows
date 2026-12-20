@@ -245,7 +245,7 @@ CASES = [
     ),
     Case("state-full-pr", "pull_request", {"mode": "fallback"}, state=ps(heavy="full"), head_repo=OWNER_REPO, reason=FULL_WHY),
     Case("state-full-near-stale", "push", {"mode": "fallback"}, state=ps(590, heavy="full"), reason=FULL_WHY),
-    Case("state-full-future-edge", "push", {"mode": "fallback"}, state=ps(-60, heavy="full"), reason=FULL_WHY),
+    Case("state-full-slight-future", "push", {"mode": "fallback"}, state=ps(-30, heavy="full"), reason=FULL_WHY),
     Case("state-full-light", "push", {"mode": "fallback"}, state=ps(light="full"), cls="light", reason=FULL_WHY),
     Case(
         "state-full-light-hosts",
@@ -262,7 +262,7 @@ CASES = [
     Case("state-open", "push", {"mode": "select"}, state=ps(heavy="open"), reason="pool open (POOL_STATE)"),
     # Ignored: today's behaviour, the idle check.
     Case("state-stale", "push", {"mode": "select"}, state=ps(601, heavy="full"), reason="POOL_STATE is stale"),
-    Case("state-future", "push", {"mode": "select"}, state=ps(-61, heavy="full"), reason="in the future"),
+    Case("state-future", "push", {"mode": "select"}, state=ps(-120, heavy="full"), reason="in the future"),
     Case("state-bad-json", "push", {"mode": "select"}, state="{", reason="not valid JSON"),
     Case("state-not-an-object", "push", {"mode": "select"}, state="[]", reason="not a JSON object"),
     Case(
@@ -274,6 +274,60 @@ CASES = [
     ),
     Case("state-bad-entry", "push", {"mode": "select"}, state=ps(heavy="shut"), reason="malformed heavy entry"),
     Case("state-unset", "push", {"mode": "select"}),
+    # A hostile value is ignored, never fatal, and never reaches POOL_OFF or POOL_FORCE=true.
+    Case(
+        "state-nan",
+        "push",
+        {"mode": "select"},
+        state=f'{{"v":1,"ts":{int(time.time())},"heavy":{{"state":"full","free":NaN}}}}',
+        reason="not valid JSON",
+    ),
+    Case(
+        "state-huge-ts",
+        "push",
+        {"mode": "select"},
+        state='{"v":1,"ts":' + "9" * 400 + ',"heavy":{"state":"full"}}',
+        reason="could not be read",
+    ),
+    Case("state-deep", "push", {"mode": "select"}, state="[" * 100_000, reason="not valid JSON"),
+    Case("state-huge-off", "push", {"mode": "fallback"}, off="true", state="[" * 100_000, reason="pool off (POOL_OFF)"),
+    Case("state-huge-force", "push", {"mode": "force", "pool-json": HEAVY}, force="true", state='{"v":1,"ts":' + "9" * 400 + "}"),
+    Case(
+        "state-huge-overflow",
+        "push",
+        {"mode": "force", "pool-json": HEAVY},
+        force="overflow",
+        state='{"v":1,"ts":' + "9" * 400 + "}",
+    ),
+    # A run that takes the fallback never keeps a pool label from the `fallback` input.
+    Case("state-full-linux-fallback", "push", {"mode": "fallback"}, fallback="linux", state=ps(heavy="full")),
+    Case(
+        "state-full-group-x64-fallback",
+        "merge_group",
+        {"mode": "fallback"},
+        fallback="x64",
+        state=ps(heavy="full"),
+        answer=SAME_REPO,
+        queries=0,
+    ),
+    Case("fork-pool-fallback", "pull_request", {"mode": "fallback"}, fallback="pool-x86", head_repo="someone/fixture"),
+    Case(
+        "fork-overflow-self-hosted",
+        "pull_request",
+        {"mode": "fallback"},
+        force="overflow",
+        fallback="self-hosted",
+        head_repo="someone/fixture",
+    ),
+    Case(
+        "dependabot-linux-fallback",
+        "pull_request",
+        {"mode": "fallback"},
+        actor="dependabot[bot]",
+        fallback="linux",
+        head_repo=OWNER_REPO,
+    ),
+    Case("group-fork-pool-fallback", "merge_group", {"mode": "fallback"}, fallback="pool-x86-large", answer=FORK_AHEAD),
     # POOL_FORCE: true ignores the state; overflow is the pool unless full.
     Case("state-full-force-true", "push", {"mode": "force", "pool-json": HEAVY}, force="true", state=ps(heavy="full")),
     Case("state-overflow-open", "push", {"mode": "force", "pool-json": HEAVY}, force="overflow", state=ps(heavy="open")),
