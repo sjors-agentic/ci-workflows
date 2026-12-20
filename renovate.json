@@ -48,9 +48,10 @@
   },
   "packageRules": [
     {
-      "description": "CHECKOV_VERSION moves with UV_EXCLUDE_NEWER in security.yml; bump both by hand",
+      "description": "CHECKOV_VERSION and PIP_AUDIT_VERSION move with UV_EXCLUDE_NEWER in security.yml and supply-chain.yml; bump each pair by hand",
       "matchDepNames": [
-        "checkov"
+        "checkov",
+        "pip-audit"
       ],
       "enabled": false
     },

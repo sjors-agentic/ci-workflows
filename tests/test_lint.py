@@ -218,6 +218,7 @@ def clippy_cmd(tmp_path, **over) -> list[str]:
         ("serde", ["--features", "serde"]),
         ("serde, tokio  full", ["--features", "serde,tokio,full"]),
         ("café", ["--features", "café"]),
+        ("cafe\u0301", ["--features", "cafe\u0301"]),
         ("dep/feat,pkg:feat", ["--features", "dep/feat,pkg:feat"]),
     ],
 )
@@ -242,7 +243,9 @@ def test_clippy_takes_the_feature_flags_before_the_lint_arguments(tmp_path):
     assert cmd == ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--features", "serde", "--", "-D", "warnings"]
 
 
-def run_main(tmp_path, monkeypatch, *, features: str, recipe: str = "", listed: bool = False) -> list[list[str]]:
+def run_main(
+    tmp_path, monkeypatch, *, features: str, recipe: str = "", listed: bool = False, enforce: str = "true"
+) -> list[list[str]]:
     """lint.main() on a Rust root, with every command recorded instead of run."""
     (tmp_path / "Cargo.toml").write_text("[package]\nname='x'\n")
     ran: list[list[str]] = []
@@ -259,10 +262,11 @@ def run_main(tmp_path, monkeypatch, *, features: str, recipe: str = "", listed: 
         "CIWF_EVENT": "push",
         "CIWF_CLIPPY_FEATURES": features,
         "CIWF_RECIPE": recipe,
+        "CIWF_ENFORCE": enforce,
     }.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setattr("sys.argv", ["lint"])
-    assert lint.main() == 0
+    lint.main()
     return ran
 
 
@@ -282,6 +286,8 @@ def test_a_listed_recipe_ignores_a_bad_clippy_features_value(tmp_path, monkeypat
     assert not any(c[:2] == ["cargo", "clippy"] for c in ran)
 
 
-def test_an_unlisted_recipe_still_rejects_a_bad_clippy_features_value(tmp_path, monkeypatch):
-    with pytest.raises(CiwfError, match="clippy-features"):
-        run_main(tmp_path, monkeypatch, features="--bad;value", recipe="lint", listed=False)
+def test_a_bad_clippy_features_value_is_an_error_verdict_not_a_crash(tmp_path, monkeypatch):
+    ran = run_main(tmp_path, monkeypatch, features="--bad;value", recipe="lint", listed=False, enforce="false")
+    assert not any(c[:2] == ["cargo", "clippy"] for c in ran)
+    out = (tmp_path / "out").read_text()
+    assert "verdict=error" in out and '"clippy-features":{"status":"error"' in out

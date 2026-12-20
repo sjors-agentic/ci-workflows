@@ -216,11 +216,18 @@ def test_a_lockfile_path_with_odd_characters_stays_one_name(tmp_path):
     subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
     seen = tmp_path / "seen"
     fake = bin_dir / "pnpm"
-    fake.write_text(f"#!/bin/sh\nprintf '%s\\0' \"$PWD\" >> {seen}\necho 1.0.0\n")
+    fake.write_text('#!/bin/sh\nprintf \'%s\\0\' "$PWD" >> "$SEEN"\necho 1.0.0\n')
     fake.chmod(0o755)
     step = next(s for s in steps(WORKFLOWS / "lint.yml") if s.get("id") == "versions")
     out = tmp_path / "out"
-    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(out), "GLOB": "", "JS": "true", "HOME": str(tmp_path)}
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "GITHUB_OUTPUT": str(out),
+        "GLOB": "",
+        "JS": "true",
+        "HOME": str(tmp_path),
+        "SEEN": str(seen),
+    }
     subprocess.run(["bash", "-c", step["run"]], cwd=repo, env=env, check=True, capture_output=True)
     ran = {p for p in seen.read_text().split("\0") if p}
     assert ran == {str((repo / d).resolve()) for d in dirs}
