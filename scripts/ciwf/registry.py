@@ -431,8 +431,9 @@ def package_json(path: str) -> dict[str, Any]:
     raise CiwfError(f"package {path} is not a directory with a package.json or a .tgz file")
 
 
-def npm_has_version(name: str, version: str) -> bool:
-    r = subprocess.run(["npm", "view", f"{name}@{version}", "version"], capture_output=True, text=True, check=False)
+def npm_has_version(name: str, version: str, registry_url: str | None = None) -> bool:
+    cmd = ["npm", "view", f"{name}@{version}", "version"] + (["--registry", registry_url] if registry_url else [])
+    r = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if r.returncode == 0:
         return r.stdout.strip() == version
     if "E404" in r.stderr or "404" in r.stderr:
@@ -440,22 +441,34 @@ def npm_has_version(name: str, version: str) -> bool:
     raise CiwfError(f"npm view {name}@{version} failed: {r.stderr.strip()[:300]}")
 
 
-def npm_registry(meta: dict[str, Any]) -> str:
-    """The registry `npm publish` writes to: the package's publishConfig.registry, else npm's configured one."""
-    configured = (meta.get("publishConfig") or {}).get("registry")
-    if configured:
-        return str(configured)
-    r = subprocess.run(["npm", "config", "get", "registry"], capture_output=True, text=True, check=False)
-    if r.returncode != 0 or not r.stdout.strip():
-        raise CiwfError(f"npm config get registry failed: {r.stderr.strip()[:300]}")
-    return r.stdout.strip()
+def npm_config(key: str) -> str | None:
+    r = subprocess.run(["npm", "config", "get", key], capture_output=True, text=True, check=False)
+    if r.returncode != 0:
+        raise CiwfError(f"npm config get {key} failed: {r.stderr.strip()[:300]}")
+    value = r.stdout.strip()
+    return None if value in ("", "undefined", "null") else value
+
+
+def npm_registry(meta: dict[str, Any], name: str) -> str:
+    """The registry `npm publish` writes to. npm merges publishConfig over its configuration, then takes the
+    package scope's `@scope:registry` before `registry` (npm-registry-fetch `pickRegistry`). So a scoped
+    registry wins in either source, and only then does a publishConfig `registry` beat the configured one."""
+    publish_config = meta.get("publishConfig") or {}
+    scoped = f"{name.split('/')[0]}:registry" if name.startswith("@") and "/" in name else None
+    candidates = [lambda: publish_config.get(scoped), lambda: npm_config(scoped)] if scoped else []
+    candidates += [lambda: publish_config.get("registry"), lambda: npm_config("registry")]
+    for read in candidates:
+        value = read()
+        if value:
+            return str(value)
+    raise CiwfError("npm has no registry configured; set registry in .npmrc or publishConfig")
 
 
 def npm_latest(name: str, registry_url: str) -> str | None:
     """The version of `name@latest` on `registry_url`, or None when npm answers E404 (no such package).
 
-    `@latest` is explicit, so npm's configured default tag does not change the lookup. Any other error
-    fails: it is not proof that the package is absent."""
+    `@latest` is explicit, so npm's configured default tag does not change the lookup. Only a parsed E404
+    means absent: any other error, and a success without one version, fails."""
     cmd = ["npm", "view", f"{name}@latest", "version", "--json", "--registry", registry_url]
     r = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if r.returncode == 0:
@@ -464,9 +477,11 @@ def npm_latest(name: str, registry_url: str) -> str | None:
         except ValueError:
             raise CiwfError(f"npm view {name}@latest returned no JSON: {r.stdout.strip()[:200]}") from None
         # npm prints a string, or a list holding the one version a dist-tag resolves to.
-        if isinstance(value, list):
-            value = value[-1] if value else None
-        return str(value) if isinstance(value, str) and value else None
+        if isinstance(value, list) and len(value) == 1:
+            value = value[0]
+        if isinstance(value, str) and value:
+            return value
+        raise CiwfError(f"npm view {name}@latest printed no single version: {r.stdout.strip()[:200]}")
     try:
         code = (json.loads(r.stdout or "{}").get("error") or {}).get("code")
     except (ValueError, AttributeError):
@@ -516,11 +531,13 @@ def cmd_npm_publish() -> int:
             raise CiwfError(
                 f"{path}: package version is {version}, tag {target.parsed.tag} is {target.stamp_version}; run version-stamp before publishing"
             )
-        if npm_has_version(name, version):
+        # With protect-latest, both reads go to the registry npm publishes to, so a read mirror cannot hide it.
+        registry_url = npm_registry(meta, name) if protect_latest and dist_tag == "latest" else None
+        if npm_has_version(name, version, registry_url):
             gha.annotate("notice", f"{name}@{version} is already on the registry; skipped")
             continue
-        if protect_latest and dist_tag == "latest":
-            check_latest_moves_forward(name, version, npm_registry(meta), access)
+        if registry_url:
+            check_latest_moves_forward(name, version, registry_url, access)
         # An absolute path: npm reads `packages/web` as a git spec and `pkgdir` as a registry name.
         cmd = ["npm", "publish", str(Path(path).resolve()), "--access", access, "--tag", dist_tag]
         if provenance:
