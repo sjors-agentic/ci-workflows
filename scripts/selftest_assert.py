@@ -485,7 +485,7 @@ def runner_expectations() -> None:
         untrusted = ""
     # call: (class, the share input of its class, fallback label, check the reason)
     calls = {
-        "runner-light": ("light", "", "ubuntu-latest", False),
+        "runner-light": ("light", "100", "ubuntu-latest", False),
         "runner-heavy-blacksmith": ("heavy", "100", "blacksmith-4vcpu-ubuntu-2404" if org and odd else "ubuntu-latest", False),
         "runner-override": ("heavy", "0", "ubuntu-24.04", False),
         "runner-trust": ("heavy", "", "ubuntu-latest", True),

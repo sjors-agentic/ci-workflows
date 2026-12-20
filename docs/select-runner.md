@@ -24,7 +24,7 @@ The first rule that matches wins:
 | 7 | A **public** repository in an organization, class `heavy` | the pool (`pool-x86-large`) when `bucket < share`, else the fallback |
 
 `POOL_OFF` wins over `POOL_FORCE`, and trust comes before `POOL_FORCE`, so a fork never reaches the
-pool. A merge group that would take the pool (rules 3, 5 or 7) reads the merge queue first. It uses
+pool. A merge group that would take the pool (rules 3, 5, 6 or 7) reads the merge queue first. It uses
 the caller's `GITHUB_TOKEN`. The group keeps the pool only when every PR in it comes from this
 repository ([Trust](#trust)). Every other route makes no API call. A repository whose visibility the
 event payload does not carry counts as public.
@@ -352,8 +352,8 @@ Go, just, prek, sccache and gh. It has no Docker.
 The `self-test.yml` workflow calls the selector without an App key. Four calls take the route their
 repository and event give:
 
-- `runner-light` leaves the light share at its default (100). A public organization repository
-  sends it to the pool. The cases of `runner-modes` cover `pool-share-light: "0"`.
+- `runner-light` passes `pool-share-light: "100"`. A public organization repository sends it to the
+  pool. The cases of `runner-modes` cover `"0"` and the default.
 - `runner-heavy-blacksmith` passes `pool-share: "100"`. It goes to the pool.
 - `runner-override` passes `pool-share: "0"`. It goes to the fallback.
 - `runner-trust` has the documented grant.
