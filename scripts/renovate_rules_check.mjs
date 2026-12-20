@@ -139,11 +139,16 @@ const npm = (name, type, from, to, extra) => dep("npm", "npm", "npm", name, type
 const action = (name, type, from, to, extra) =>
   dep("github-actions", "github-tags", "docker", name, type, from, to, extra);
 
+const gomod = (name, type, from, to, extra) => dep("gomod", "go", "semver", name, type, from, to, extra);
+const BABEL = { sourceUrl: "https://github.com/babel/babel" };
+const babel = (name, type, from, to) => npm(name, type, from, to, BABEL);
+
 const ROUTINE = ["dependencies", "deps:routine"];
 const MAJOR = ["dependencies", "major"];
 const SECURITY = ["dependencies", "security"];
 const NPM_GROUP = "npm minor and patch";
 const ACTIONS_GROUP = "github actions";
+const GOMOD_GROUP = "gomod minor and patch";
 
 // expect: one entry per resulting PR branch, in order of first upgrade.
 const cases = [
@@ -213,6 +218,57 @@ const cases = [
       { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
       { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
     ] },
+  // Groups inherited from earlier presets (config:recommended's group:recommended and
+  // group:monorepos, ci-workflows.json) survive a rule that merely skips the preset's own group,
+  // so the 0.x and major rules clear them explicitly.
+  { name: "inherited go-openapi group: 0.x minor + 0.x patch split, neither automerges",
+    upgrades: [gomod("github.com/go-openapi/spec", "minor", "v0.20.0", "v0.21.0"), gomod("github.com/go-openapi/strfmt", "patch", "v0.21.0", "v0.21.1")],
+    expect: [
+      { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
+      { labels: ROUTINE, automerge: false, approval: false, group: null, size: 1 },
+    ] },
+  { name: "inherited go-openapi group: two stable updates group under the preset's name and automerge",
+    upgrades: [gomod("github.com/go-openapi/spec", "minor", "v1.20.0", "v1.21.0"), gomod("github.com/go-openapi/strfmt", "patch", "v1.21.0", "v1.21.1")],
+    expect: [{ labels: ROUTINE, automerge: true, approval: false, group: GOMOD_GROUP, size: 2 }] },
+  { name: "inherited go-openapi group: 0.x patch + stable patch split",
+    upgrades: [gomod("github.com/go-openapi/spec", "patch", "v0.20.0", "v0.20.1"), gomod("github.com/go-openapi/strfmt", "patch", "v1.21.0", "v1.21.1")],
+    expect: [
+      { labels: ROUTINE, automerge: false, approval: false, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  { name: "inherited go-openapi group: major + stable minor split",
+    upgrades: [gomod("github.com/go-openapi/spec", "major", "v1.20.0", "v2.0.0"), gomod("github.com/go-openapi/strfmt", "minor", "v1.21.0", "v1.22.0")],
+    expect: [
+      { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  { name: "inherited monorepo group (babel): stable updates group under the preset's name",
+    upgrades: [babel("@babel/core", "minor", "7.1.0", "7.2.0"), babel("@babel/preset-env", "patch", "7.1.0", "7.1.1")],
+    expect: [{ labels: ROUTINE, automerge: true, approval: false, group: NPM_GROUP, size: 2 }] },
+  { name: "inherited monorepo group (babel): 0.x minor + stable minor split",
+    upgrades: [babel("@babel/helper-x", "minor", "0.4.0", "0.5.0"), babel("@babel/core", "minor", "7.1.0", "7.2.0")],
+    expect: [
+      { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  { name: "inherited monorepo group (babel): major + stable minor split",
+    upgrades: [babel("@babel/core", "major", "7.1.0", "8.0.0"), babel("@babel/preset-env", "minor", "7.1.0", "7.2.0")],
+    expect: [
+      { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  { name: "inherited monorepo group (babel): two majors stay in one approval PR",
+    upgrades: [babel("@babel/core", "major", "7.1.0", "8.0.0"), babel("@babel/preset-env", "major", "7.1.0", "8.0.0")],
+    expect: [{ labels: MAJOR, automerge: false, approval: true, group: "babel monorepo", size: 2 }] },
+  { name: "ci-workflows pin v0.2.0 -> v0.2.1 (ci-workflows.json automerge) does not automerge",
+    upgrades: [action("srobroek/ci-workflows", "patch", "v0.2.0", "v0.2.1")],
+    expect: [{ labels: ROUTINE, automerge: false, approval: false, group: null, size: 1 }] },
+  { name: "ci-workflows pin v0.2.0 -> v0.3.0 needs approval and does not automerge",
+    upgrades: [action("srobroek/ci-workflows", "minor", "v0.2.0", "v0.3.0")],
+    expect: [{ labels: MAJOR, automerge: false, approval: true, group: null, size: 1 }] },
+  { name: "ci-workflows pin v1.2.0 -> v1.2.1 still automerges",
+    upgrades: [action("srobroek/ci-workflows", "patch", "v1.2.0", "v1.2.1")],
+    expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
   { name: "GHSA alert, stable minor (force path): security, own PR, no automerge",
     upgrades: [npm("lodash", "minor", "4.1.0", "4.2.0", { isVulnerabilityAlert: false })],
     alert: { firstPatchedVersion: "4.2.0" },

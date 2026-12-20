@@ -65,17 +65,26 @@
       "automerge": true
     },
     {
-      "description": "Majors wait for dashboard approval.",
+      "description": "Majors wait for dashboard approval. They keep an earlier preset's monorepo group, so a monorepo's majors stay in one PR; that cannot mix with routine updates, which take this preset's own group names or, for 0.x, no group.",
       "matchUpdateTypes": ["major"],
       "labels": ["dependencies", "major"],
       "dependencyDashboardApproval": true
     },
     {
-      "description": "A 0.x minor can break: treat it as a major.",
+      "description": "A 0.x minor can break: treat it as a major, and keep it out of every group (including earlier presets' monorepo groups) and out of automerge (including ci-workflows.json's).",
       "matchCurrentVersion": "/^[^0-9]*0(\\.|$)/",
       "matchUpdateTypes": ["minor"],
       "labels": ["dependencies", "major"],
+      "groupName": null,
+      "automerge": false,
       "dependencyDashboardApproval": true
+    },
+    {
+      "description": "A 0.x patch is routine but not trusted to automerge, and stays out of every group: an inherited group would mix it with stable updates that do automerge.",
+      "matchCurrentVersion": "/^[^0-9]*0(\\.|$)/",
+      "matchUpdateTypes": ["patch"],
+      "groupName": null,
+      "automerge": false
     },
     {
       "description": "Vulnerability fixes keep the security label, stay out of every group, skip dashboard approval and do not automerge, so a person sees them. Last, so it overrides every rule above. This catches updates that config:recommended's security:php2shell marks isVulnerabilityAlert without force; Renovate's vulnerabilityAlerts option covers the rest.",

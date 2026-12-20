@@ -303,10 +303,13 @@ and nowhere else: no ruleset requires them.
 Append `#vX.Y.Z` to a preset to pin it.
 
 Minor and patch updates at 1.0 or later share one PR per manager (`github actions` for GitHub
-Actions, which also takes digest and pin updates). 0.x updates are never grouped: a group's PR
-automerges only when every member does and needs approval when any member does, so a 0.x minor
-would otherwise hold back or relabel the stable updates. A 0.x patch gets its own PR, labelled
-`deps:routine`, and does not automerge. The version tests accept a `v` prefix and range operators
+Actions, which also takes digest and pin updates). 0.x minors and patches are never grouped, not
+even in a group an earlier preset sets (`config:recommended`'s monorepo groups, such as
+`go-openapi packages`, or the ci-workflows pins): a group's PR automerges only when every member
+does and needs approval when any member does, so a 0.x minor would otherwise hold back or relabel
+the stable updates. A 0.x minor needs approval and never automerges. A 0.x patch gets its own PR,
+labelled `deps:routine`, and does not automerge. Majors keep a monorepo group, so a monorepo's
+majors share one PR that needs approval. The version tests accept a `v` prefix and range operators
 (`v0.2.0`, `^0.4.0`).
 
 The default preset labels every Renovate PR, so notification filters can tell routine updates
