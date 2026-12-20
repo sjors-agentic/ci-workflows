@@ -6,6 +6,11 @@
     "customManagers:githubActionsVersions"
   ],
   "ignorePaths": [
+    "**/node_modules/**",
+    "**/vendor/**",
+    "**/.venv/**",
+    "**/third_party/**",
+    ".specify/**",
     "fixtures/**"
   ],
   "packageRules": [
