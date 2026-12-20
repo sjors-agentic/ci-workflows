@@ -41,9 +41,15 @@ publish-npm:
      `environment` claim must be `npm`. With `environment: none` the claim must be absent.
 3. `npm-check` requires npm 11.5.1 and later, and Node 22.14.0 and later.
 4. `npm publish <path> --access <access> --tag <dist-tag>` runs for each package.
-   - Before a stable publish, the action reads npm's `latest` dist-tag. It fails when `latest`
-     points at a higher version. A late re-run of an older release therefore cannot move
-     `latest` backward. npm skips its own check of this when `--tag` is explicit.
+   - With `protect-latest: true`, the action reads `<name>@latest` from the publish registry
+     before a stable publish. It fails when `latest` points at a higher version. A sequential
+     re-run of an older release therefore cannot move `latest` backward. npm skips its own check
+     of this when `--tag` is explicit.
+   - The check is a preflight, not a lock. Two stable publishes of one package that run at the
+     same time can both pass it. Serialize stable publishers of a package when that matters,
+     for example with one `concurrency` group.
+   - A restricted package with no `latest` on the registry fails the check, because the answer
+     can also mean no read access.
    - `<path>` is the absolute path of the checked directory or tarball. So npm never reads
      `packages/web` as a git spec, or `pkgdir` as a registry name.
    - The package version must equal the tag's version, which `version-stamp` writes in an earlier
@@ -77,6 +83,7 @@ describes.
 | `packages` | string | required | Package directories (with a package.json) or .tgz files, one per line. Each package version must equal the tag's version. |
 | `dist-tag` | string | `auto` | auto, or the tag's channel itself: latest for a stable tag, the component's npm channel (next) for a candidate. Any other value fails. |
 | `access` | string | `public` | public or restricted. |
+| `protect-latest` | string | `false` | true fails a stable publish when the latest dist-tag points at a higher version. |
 | `provenance` | string | `false` | true passes --provenance. Pass the npm_provenance capability (design §17.4); false from a private repository, which gets none. |
 | `tag` | string | required | The release tag, such as `github.ref_name` on a tag push. |
 | `component` | string | `""` | Component of the families file. Empty reads it from the tag. |
