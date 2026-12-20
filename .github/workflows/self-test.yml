@@ -100,6 +100,10 @@ jobs:
           restore-keys: ciwf-npm-renovate-${{ runner.os }}-${{ runner.arch }}-
       - name: renovate-config-validator
         run: npx --yes --prefer-offline --package "renovate@$RENOVATE_VERSION" -- renovate-config-validator --strict renovate.json renovate/default.json renovate/ci-workflows.json
+      - name: renovate preset rules
+        run: npx --yes --prefer-offline --package "renovate@$RENOVATE_VERSION" -- node scripts/renovate_rules_check.mjs
+        env:
+          LOG_LEVEL: fatal
       - name: Save npm cache
         if: ${{ !cancelled() && env.CIWF_SELFTEST_SAVE == 'true' && steps.npm-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

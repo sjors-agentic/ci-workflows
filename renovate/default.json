@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "srobroek default: weekly grouped updates, dev-dependency automerge, ci-workflows fast lane.",
+  "description": "srobroek default: weekly grouped updates, automerge for minor, patch and digest updates at 1.0 or later, routine/major/security labels, ci-workflows fast lane.",
   "extends": [
     "config:recommended",
     "helpers:pinGitHubActionDigests",
@@ -16,8 +16,10 @@
   "automergeType": "pr",
   "platformAutomerge": false,
   "ignorePaths": ["**/node_modules/**", "**/vendor/**", "**/.venv/**", "**/third_party/**", ".specify/**"],
+  "labels": ["dependencies"],
   "vulnerabilityAlerts": {
-    "labels": ["security"],
+    "labels": ["dependencies", "security"],
+    "automerge": false,
     "minimumReleaseAge": null
   },
   "lockFileMaintenance": {
@@ -28,21 +30,33 @@
   },
   "packageRules": [
     {
-      "description": "One PR per manager for minor and patch updates.",
+      "description": "Label routine updates deps:routine (plus dependencies), so a notification filter can hide them. labels replaces rather than merges, so every labelling rule here repeats dependencies. Majors and 0.x minors replace this with major below. Vulnerability updates replace it with security: through vulnerabilityAlerts (applied as a forced rule after all packageRules) or through the isVulnerabilityAlert rule at the end, which also catches alerts that config:recommended's security:php2shell raises without force. Use labels, never addLabels, for these: addLabels would keep deps:routine on a security PR.",
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest", "lockFileMaintenance"],
+      "labels": ["dependencies", "deps:routine"]
+    },
+    {
+      "description": "One PR per manager for stable minor and patch updates. Only versions at 1.0 or later: a group takes its automerge and approval policy from all its members, so 0.x updates (which differ in policy) stay out and get their own PR. matchCurrentVersion regexes match currentVersion, lockedVersion or currentValue, so the pattern tolerates a v prefix and range operators.",
       "matchUpdateTypes": ["minor", "patch"],
+      "matchCurrentVersion": "!/^[^0-9]*0(\\.|$)/",
       "groupName": "{{manager}} minor and patch"
     },
     {
-      "description": "GitHub Actions minor, patch, digest and pin updates in one PR.",
+      "description": "GitHub Actions stable minor and patch updates in one PR, replacing the per-manager group above.",
       "matchManagers": ["github-actions"],
-      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchCurrentVersion": "!/^[^0-9]*0(\\.|$)/",
       "groupName": "github actions"
     },
     {
-      "description": "Automerge minor and patch dev dependencies at 1.0 or later.",
-      "matchDepTypes": ["devDependencies", "dev-dependencies", "build-dependencies", "dependency-groups", "dev"],
+      "description": "GitHub Actions digest and pin updates join the same PR. They automerge at any version, like the stable minor and patch updates, so the group has one policy.",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["digest", "pin", "pinDigest"],
+      "groupName": "github actions"
+    },
+    {
+      "description": "Automerge minor and patch updates at 1.0 or later, once CI passes. A 0.x minor is treated as a major below, and a 0.x patch is neither grouped nor automerged.",
       "matchUpdateTypes": ["minor", "patch"],
-      "matchCurrentVersion": "!/^0/",
+      "matchCurrentVersion": "!/^[^0-9]*0(\\.|$)/",
       "automerge": true
     },
     {
@@ -51,17 +65,36 @@
       "automerge": true
     },
     {
-      "description": "Majors wait for dashboard approval.",
+      "description": "Majors wait for dashboard approval. They keep an earlier preset's monorepo group, so a monorepo's majors stay in one PR; that cannot mix with routine updates, which take this preset's own group names or, for 0.x, no group.",
       "matchUpdateTypes": ["major"],
-      "labels": ["major"],
+      "labels": ["dependencies", "major"],
       "dependencyDashboardApproval": true
     },
     {
-      "description": "A 0.x minor can break: treat it as a major.",
-      "matchCurrentVersion": "/^0\\./",
+      "description": "A 0.x minor can break: treat it as a major, and keep it out of every group (including earlier presets' monorepo groups) and out of automerge (including ci-workflows.json's).",
+      "matchCurrentVersion": "/^[^0-9]*0(\\.|$)/",
       "matchUpdateTypes": ["minor"],
-      "labels": ["major"],
+      "labels": ["dependencies", "major"],
+      "groupName": null,
+      "automerge": false,
       "dependencyDashboardApproval": true
+    },
+    {
+      "description": "A 0.x patch is routine but not trusted to automerge, and stays out of every group: an inherited group would mix it with stable updates that do automerge. Its branch topic includes the minor (dependency-0.2.x; separateMinorPatch is not allowed in a rule with matchUpdateTypes): a 0.x minor and a 0.x patch of one dependency otherwise share dependency-0.x, and the PR carries both major and deps:routine.",
+      "matchCurrentVersion": "/^[^0-9]*0(\\.|$)/",
+      "matchUpdateTypes": ["patch"],
+      "groupName": null,
+      "automerge": false,
+      "branchTopic": "{{{depNameSanitized}}}-{{{newMajor}}}.{{{newMinor}}}.x"
+    },
+    {
+      "description": "Vulnerability fixes keep the security label, stay out of every group, skip dashboard approval and do not automerge, so a person sees them. Last, so it overrides every rule above. This catches updates that config:recommended's security:php2shell marks isVulnerabilityAlert without force; Renovate's vulnerabilityAlerts option covers the rest. The branchTopic is Renovate's own vulnerability topic, so a fix never shares a branch with a routine update of the same dependency.",
+      "matchJsonata": ["isVulnerabilityAlert = true"],
+      "labels": ["dependencies", "security"],
+      "groupName": null,
+      "automerge": false,
+      "dependencyDashboardApproval": false,
+      "branchTopic": "{{{datasource}}}-{{{depNameSanitized}}}-vulnerability"
     }
   ]
 }

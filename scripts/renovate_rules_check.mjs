@@ -1,0 +1,408 @@
+#!/usr/bin/env node
+// Evaluate the shared Renovate preset (renovate/default.json plus renovate/ci-workflows.json) with
+// the pinned Renovate's own rule evaluator, and check each case's labels, automerge, dashboard
+// approval and group. The validator (`renovate-config-validator --strict`) only checks the schema;
+// this checks what the rules do.
+//
+// Run through `just renovate`, which puts the pinned renovate package on PATH:
+//   npm exec --yes --package renovate@45.35.2 -- node scripts/renovate_rules_check.mjs
+// Set RENOVATE_DIR to a renovate package directory to bypass the PATH lookup. RENOVATE_VERSION
+// (default: the version in justfile's renovate_version) must equal the loaded package's version.
+//
+// How a case is evaluated, mirroring renovate/workers/repository/updates/flatten.js:
+//   1. applyPackageRules, merge the update-type block, applyPackageRules again.
+//   2. A vulnerability alert from Renovate's own alert path (GHSA/OSV) is appended as a forced rule
+//      after all packageRules, as init/vulnerability.js does. The php2shell case needs no extra rule:
+//      config:recommended's security:php2shell rule marks it isVulnerabilityAlert without force.
+//   3. Upgrades sharing a branchName are aggregated with generateBranchConfig, so a group's labels
+//      (union), automerge (all members) and dashboard approval (any member) are the real ones.
+
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.resolve(here, "..");
+
+function pinnedVersion() {
+  if (process.env.RENOVATE_VERSION) return process.env.RENOVATE_VERSION;
+  const m = /^renovate_version\s*:=\s*"([^"]+)"/m.exec(readFileSync(path.join(repo, "justfile"), "utf8"));
+  if (!m) throw new Error("renovate_version not found in justfile");
+  return m[1];
+}
+
+// `npm exec --package renovate@X` adds <cache>/node_modules/.bin to PATH; follow its symlink.
+function findRenovate() {
+  if (process.env.RENOVATE_DIR) return path.resolve(process.env.RENOVATE_DIR);
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    const bin = path.join(dir, "renovate-config-validator");
+    if (existsSync(bin)) return path.resolve(path.dirname(realpathSync(bin)), "..");
+  }
+  throw new Error("renovate is not on PATH: run through `npm exec --package renovate@<version> -- node ...`");
+}
+
+const renovateDir = findRenovate();
+const version = JSON.parse(readFileSync(path.join(renovateDir, "package.json"), "utf8")).version;
+if (version !== pinnedVersion()) throw new Error(`renovate ${version} loaded, ${pinnedVersion()} pinned`);
+
+const load = (p) => import(pathToFileURL(path.join(renovateDir, "dist", p)).href);
+const { getConfig } = await load("config/defaults.js");
+const { resolveConfigPresets } = await load("config/presets/index.js");
+const { mergeChildConfig } = await load("config/utils.js");
+const { applyPackageRules } = await load("util/package-rules/index.js");
+const { applyUpdateConfig } = await load("workers/repository/updates/flatten.js");
+const { generateBranchConfig } = await load("workers/repository/updates/generate.js");
+
+const readJson = (p) => JSON.parse(readFileSync(path.join(repo, p), "utf8"));
+
+// The preset extends config:recommended and helpers:pinGitHubActionDigests (internal presets, no
+// network) and, via github>, ci-workflows.json: read that one from the working tree, so the check
+// covers uncommitted edits. Rules apply in extends order, then the preset's own rules.
+async function buildConfig() {
+  const preset = readJson("renovate/default.json");
+  const internal = preset.extends.filter((e) => !e.startsWith("github>"));
+  const { config: base } = await resolveConfigPresets({ extends: internal }, {});
+  const own = { ...preset };
+  delete own.extends;
+  own.packageRules = [...readJson("renovate/ci-workflows.json").packageRules, ...preset.packageRules];
+  return mergeChildConfig(mergeChildConfig(getConfig(), base), own);
+}
+
+const config = await buildConfig();
+
+const UPDATE_TYPES = ["major", "minor", "patch", "pin", "digest", "lockFileMaintenance", "replacement"];
+
+async function evaluate(rawUpgrade, alert) {
+  const upper = (s) => s[0].toUpperCase() + s.slice(1);
+  let cfg = { ...config, ...rawUpgrade };
+  cfg.packageName ??= cfg.depName;
+  if (alert) {
+    // init/vulnerability.js appends one forced rule per advisory, after every other packageRule.
+    cfg.packageRules = [
+      ...config.packageRules,
+      {
+        matchDatasources: [cfg.datasource],
+        matchPackageNames: [cfg.packageName],
+        matchCurrentVersion: `< ${alert.firstPatchedVersion}`,
+        vulnerabilityFixVersion: alert.firstPatchedVersion,
+        isVulnerabilityAlert: true,
+        force: { ...config.vulnerabilityAlerts },
+      },
+    ];
+  }
+  if (cfg.updateType === "lockFileMaintenance") {
+    cfg = mergeChildConfig(cfg, cfg.lockFileMaintenance);
+    cfg.isLockFileMaintenance = true;
+    cfg = await applyPackageRules(cfg, "lock-file-maintenance-merge");
+    cfg = mergeChildConfig(cfg, cfg.lockFileMaintenance);
+    cfg = await applyPackageRules(cfg, "lock-file-maintenance-merge-2");
+  } else {
+    cfg[`is${upper(cfg.updateType)}`] = true;
+    cfg = await applyPackageRules(cfg, "datasource-merge");
+    cfg = mergeChildConfig(cfg, cfg[cfg.updateType]);
+    for (const t of UPDATE_TYPES) delete cfg[t];
+    cfg = await applyPackageRules(cfg, "update-type-merge");
+  }
+  delete cfg.packageRules;
+  return applyUpdateConfig(cfg);
+}
+
+function branches(upgrades) {
+  const byBranch = new Map();
+  for (const u of upgrades) byBranch.set(u.branchName, [...(byBranch.get(u.branchName) ?? []), u]);
+  return [...byBranch.values()].map((members) => {
+    const b = generateBranchConfig(members);
+    return {
+      labels: b.labels,
+      automerge: b.automerge === true,
+      approval: b.dependencyDashboardApproval === true,
+      group: b.upgrades.length > 1 || b.isGroup ? b.groupName : null,
+      size: b.upgrades.length,
+      branch: b.branchName,
+    };
+  });
+}
+
+// Renovate's lookup sets newMajor/newMinor/newPatch from the new version; branch topics use them.
+function versionParts(value) {
+  const m = /^[^0-9]*(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(value);
+  return m ? { newMajor: Number(m[1]), newMinor: Number(m[2] ?? 0), newPatch: Number(m[3] ?? 0) } : {};
+}
+
+// Dependency factories. versioning matches what each manager uses.
+const dep = (manager, datasource, versioning, depName, updateType, currentValue, newValue, extra = {}) => ({
+  manager,
+  datasource,
+  versioning,
+  depName,
+  updateType,
+  currentValue,
+  newValue,
+  currentVersion: currentValue.replace(/^[\^~=]+/, ""),
+  newVersion: newValue.replace(/^[\^~=]+/, ""),
+  ...versionParts(newValue),
+  ...extra,
+});
+const npm = (name, type, from, to, extra) => dep("npm", "npm", "npm", name, type, from, to, extra);
+const action = (name, type, from, to, extra) =>
+  dep("github-actions", "github-tags", "docker", name, type, from, to, extra);
+
+const gomod = (name, type, from, to, extra) => dep("gomod", "go", "semver", name, type, from, to, extra);
+const BABEL = { sourceUrl: "https://github.com/babel/babel" };
+const babel = (name, type, from, to) => npm(name, type, from, to, BABEL);
+
+const ROUTINE = ["dependencies", "deps:routine"];
+const MAJOR = ["dependencies", "major"];
+const SECURITY = ["dependencies", "security"];
+const NPM_GROUP = "npm minor and patch";
+const ACTIONS_GROUP = "github actions";
+const GOMOD_GROUP = "gomod minor and patch";
+
+// expect: one entry per resulting PR branch, in order of first upgrade.
+const cases = [
+  { name: "stable minor (npm)", upgrades: [npm("lodash", "minor", "4.1.0", "4.2.0")],
+    expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+  { name: "stable patch (npm)", upgrades: [npm("lodash", "patch", "4.1.0", "4.1.1")],
+    expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+  { name: "stable minor and patch, same manager, grouped",
+    upgrades: [npm("lodash", "minor", "4.1.0", "4.2.0"), npm("chalk", "patch", "5.1.0", "5.1.1")],
+    expect: [{ labels: ROUTINE, automerge: true, approval: false, group: NPM_GROUP, size: 2 }] },
+  { name: "stable minor with range (npm ^1.2.0)", upgrades: [npm("lodash", "minor", "^1.2.0", "^1.3.0")],
+    expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+  { name: "stable minor (github-actions v4.1.0)", upgrades: [action("actions/checkout", "minor", "v4.1.0", "v4.2.0")],
+    expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+  { name: "stable minors (github-actions) grouped",
+    upgrades: [action("actions/checkout", "minor", "v4.1.0", "v4.2.0"), action("actions/cache", "patch", "v4.0.0", "v4.0.1")],
+    expect: [{ labels: ROUTINE, automerge: true, approval: false, group: ACTIONS_GROUP, size: 2 }] },
+  { name: "digest (docker)",
+    upgrades: [dep("dockerfile", "docker", "docker", "node", "digest", "22", "22", { currentDigest: "sha256:aaaaaaa", newDigest: "sha256:bbbbbbb" })],
+    expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+  { name: "pin (docker)",
+    upgrades: [dep("dockerfile", "docker", "docker", "node", "pin", "22", "22", { newDigest: "sha256:bbbbbbb" })],
+    expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+  { name: "pinDigest (github-actions) grouped with a stable minor",
+    upgrades: [
+      action("actions/checkout", "pinDigest", "v4.1.0", "v4.1.0", { currentDigest: "a".repeat(40), newDigest: "b".repeat(40) }),
+      action("actions/cache", "minor", "v4.0.0", "v4.1.0"),
+    ],
+    expect: [{ labels: ROUTINE, automerge: true, approval: false, group: ACTIONS_GROUP, size: 2 }] },
+  { name: "digest of a 0.x action (github-actions) stays in the action group",
+    upgrades: [action("example/tool", "digest", "v0.2.0", "v0.2.0", { currentDigest: "a".repeat(40), newDigest: "b".repeat(40) })],
+    expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+  { name: "lockFileMaintenance",
+    upgrades: [{ manager: "npm", datasource: "npm", versioning: "npm", depName: "lockFileMaintenance", updateType: "lockFileMaintenance" }],
+    expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+  { name: "major (npm)", upgrades: [npm("lodash", "major", "4.1.0", "5.0.0")],
+    expect: [{ labels: MAJOR, automerge: false, approval: true, group: null, size: 1 }] },
+  { name: "major (github-actions)", upgrades: [action("actions/checkout", "major", "v4.1.0", "v5.0.0")],
+    expect: [{ labels: MAJOR, automerge: false, approval: true, group: null, size: 1 }] },
+  { name: "0.x -> 1.0 is a major", upgrades: [npm("tool", "major", "0.9.0", "1.0.0")],
+    expect: [{ labels: MAJOR, automerge: false, approval: true, group: null, size: 1 }] },
+  { name: "0.x minor (npm)", upgrades: [npm("tool", "minor", "0.4.0", "0.5.0")],
+    expect: [{ labels: MAJOR, automerge: false, approval: true, group: null, size: 1 }] },
+  { name: "0.x minor with range (npm ^0.4.0)", upgrades: [npm("tool", "minor", "^0.4.0", "^0.5.0")],
+    expect: [{ labels: MAJOR, automerge: false, approval: true, group: null, size: 1 }] },
+  { name: "0.x patch (npm): ungrouped, routine, no automerge", upgrades: [npm("tool", "patch", "0.4.0", "0.4.1")],
+    expect: [{ labels: ROUTINE, automerge: false, approval: false, group: null, size: 1 }] },
+  { name: "0.x minor, v-prefixed (github-actions v0.2.0 -> v0.3.0)", upgrades: [action("example/tool", "minor", "v0.2.0", "v0.3.0")],
+    expect: [{ labels: MAJOR, automerge: false, approval: true, group: null, size: 1 }] },
+  { name: "0.x patch, v-prefixed (github-actions): ungrouped, no automerge", upgrades: [action("example/tool", "patch", "v0.2.0", "v0.2.1")],
+    expect: [{ labels: ROUTINE, automerge: false, approval: false, group: null, size: 1 }] },
+  { name: "mixed manager: 0.x minor + stable minor split into two PRs",
+    upgrades: [npm("tool", "minor", "0.4.0", "0.5.0"), npm("lodash", "minor", "4.1.0", "4.2.0")],
+    expect: [
+      { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  { name: "mixed manager: 0.x patch + stable patches; only the stable ones group",
+    upgrades: [npm("tool", "patch", "0.4.0", "0.4.1"), npm("lodash", "patch", "4.1.0", "4.1.1"), npm("chalk", "patch", "5.1.0", "5.1.1")],
+    expect: [
+      { labels: ROUTINE, automerge: false, approval: false, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: NPM_GROUP, size: 2 },
+    ] },
+  { name: "mixed github-actions: v0.x minor + stable minor split",
+    upgrades: [action("example/tool", "minor", "v0.2.0", "v0.3.0"), action("actions/checkout", "minor", "v4.1.0", "v4.2.0")],
+    expect: [
+      { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  // Groups inherited from earlier presets (config:recommended's group:recommended and
+  // group:monorepos, ci-workflows.json) survive a rule that merely skips the preset's own group,
+  // so the 0.x and major rules clear them explicitly.
+  { name: "inherited go-openapi group: 0.x minor + 0.x patch split, neither automerges",
+    upgrades: [gomod("github.com/go-openapi/spec", "minor", "v0.20.0", "v0.21.0"), gomod("github.com/go-openapi/strfmt", "patch", "v0.21.0", "v0.21.1")],
+    expect: [
+      { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
+      { labels: ROUTINE, automerge: false, approval: false, group: null, size: 1 },
+    ] },
+  { name: "inherited go-openapi group: two stable updates group under the preset's name and automerge",
+    upgrades: [gomod("github.com/go-openapi/spec", "minor", "v1.20.0", "v1.21.0"), gomod("github.com/go-openapi/strfmt", "patch", "v1.21.0", "v1.21.1")],
+    expect: [{ labels: ROUTINE, automerge: true, approval: false, group: GOMOD_GROUP, size: 2 }] },
+  { name: "inherited go-openapi group: 0.x patch + stable patch split",
+    upgrades: [gomod("github.com/go-openapi/spec", "patch", "v0.20.0", "v0.20.1"), gomod("github.com/go-openapi/strfmt", "patch", "v1.21.0", "v1.21.1")],
+    expect: [
+      { labels: ROUTINE, automerge: false, approval: false, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  { name: "inherited go-openapi group: major + stable minor split",
+    upgrades: [gomod("github.com/go-openapi/spec", "major", "v1.20.0", "v2.0.0"), gomod("github.com/go-openapi/strfmt", "minor", "v1.21.0", "v1.22.0")],
+    expect: [
+      { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  { name: "inherited monorepo group (babel): stable updates group under the preset's name",
+    upgrades: [babel("@babel/core", "minor", "7.1.0", "7.2.0"), babel("@babel/preset-env", "patch", "7.1.0", "7.1.1")],
+    expect: [{ labels: ROUTINE, automerge: true, approval: false, group: NPM_GROUP, size: 2 }] },
+  { name: "inherited monorepo group (babel): 0.x minor + stable minor split",
+    upgrades: [babel("@babel/helper-x", "minor", "0.4.0", "0.5.0"), babel("@babel/core", "minor", "7.1.0", "7.2.0")],
+    expect: [
+      { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  { name: "inherited monorepo group (babel): major + stable minor split",
+    upgrades: [babel("@babel/core", "major", "7.1.0", "8.0.0"), babel("@babel/preset-env", "minor", "7.1.0", "7.2.0")],
+    expect: [
+      { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  { name: "inherited monorepo group (babel): two majors stay in one approval PR",
+    upgrades: [babel("@babel/core", "major", "7.1.0", "8.0.0"), babel("@babel/preset-env", "major", "7.1.0", "8.0.0")],
+    expect: [{ labels: MAJOR, automerge: false, approval: true, group: "babel monorepo", size: 2 }] },
+  { name: "ci-workflows pin v0.2.0 -> v0.2.1 (ci-workflows.json automerge) does not automerge",
+    upgrades: [action("srobroek/ci-workflows", "patch", "v0.2.0", "v0.2.1")],
+    expect: [{ labels: ROUTINE, automerge: false, approval: false, group: null, size: 1 }] },
+  { name: "ci-workflows pin v0.2.0 -> v0.3.0 needs approval and does not automerge",
+    upgrades: [action("srobroek/ci-workflows", "minor", "v0.2.0", "v0.3.0")],
+    expect: [{ labels: MAJOR, automerge: false, approval: true, group: null, size: 1 }] },
+  { name: "ci-workflows pin v1.2.0 -> v1.2.1 still automerges",
+    upgrades: [action("srobroek/ci-workflows", "patch", "v1.2.0", "v1.2.1")],
+    expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+  { name: "GHSA alert, stable minor (force path): security, own PR, no automerge",
+    upgrades: [npm("lodash", "minor", "4.1.0", "4.2.0", { isVulnerabilityAlert: false })],
+    alert: { firstPatchedVersion: "4.2.0" },
+    expect: [{ labels: SECURITY, automerge: false, approval: false, group: null, size: 1 }] },
+  { name: "GHSA alert, 0.x patch (force path)",
+    upgrades: [npm("tool", "patch", "0.4.0", "0.4.1")],
+    alert: { firstPatchedVersion: "0.4.1" },
+    expect: [{ labels: SECURITY, automerge: false, approval: false, group: null, size: 1 }] },
+  { name: "GHSA alert, major (force path): no dashboard approval",
+    upgrades: [npm("lodash", "major", "4.1.0", "5.0.0")],
+    alert: { firstPatchedVersion: "5.0.0" },
+    expect: [{ labels: SECURITY, automerge: false, approval: false, group: null, size: 1 }] },
+  { name: "GHSA alert alongside a stable minor: separate PRs",
+    upgrades: [npm("lodash", "minor", "4.1.0", "4.2.0"), npm("chalk", "minor", "5.1.0", "5.2.0")],
+    alerts: { lodash: { firstPatchedVersion: "4.2.0" } },
+    expect: [
+      { labels: SECURITY, automerge: false, approval: false, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  { name: "security:php2shell (docker php 8.2.34 -> 8.2.35): security, no force",
+    upgrades: [dep("dockerfile", "docker", "docker", "php", "patch", "8.2.34", "8.2.35")],
+    expect: [{ labels: SECURITY, automerge: false, approval: false, group: null, size: 1 }] },
+  { name: "php2shell alongside a stable patch in the same manager: separate PRs",
+    upgrades: [
+      dep("dockerfile", "docker", "docker", "php", "patch", "8.2.34", "8.2.35"),
+      dep("dockerfile", "docker", "docker", "node", "patch", "22.1.0", "22.1.1"),
+    ],
+    expect: [
+      { labels: SECURITY, automerge: false, approval: false, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  { name: "replacement", upgrades: [npm("old-pkg", "replacement", "1.0.0", "1.0.0", { newName: "new-pkg" })],
+    expect: [{ labels: ["dependencies"], automerge: false, approval: false, group: null, size: 1 }] },
+];
+
+// Same dependency at two current versions (two files pinned differently) shares a branch unless the
+// branch topics differ. Each pair below must split into the expected PRs.
+const pairs = [
+  { name: "same dependency, two files: 0.x minor (v0.1.0 -> v0.2.1) + 0.x patch (v0.2.0 -> v0.2.1)",
+    upgrades: [action("srobroek/ci-workflows", "minor", "v0.1.0", "v0.2.1"), action("srobroek/ci-workflows", "patch", "v0.2.0", "v0.2.1")],
+    expect: [
+      { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
+      { labels: ROUTINE, automerge: false, approval: false, group: null, size: 1 },
+    ] },
+  { name: "same dependency, two files: 0.x minor + 0.x patch (npm)",
+    upgrades: [npm("tool", "minor", "0.1.0", "0.2.1"), npm("tool", "patch", "0.2.0", "0.2.1")],
+    expect: [
+      { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
+      { labels: ROUTINE, automerge: false, approval: false, group: null, size: 1 },
+    ] },
+  { name: "same dependency, two files: major (v1.5.0 -> v2.0.0) + stable minor (v2.0.0 -> v2.1.0)",
+    upgrades: [action("example/tool", "major", "v1.5.0", "v2.0.0"), action("example/tool", "minor", "v2.0.0", "v2.1.0")],
+    expect: [
+      { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  { name: "same dependency, two files: 0.x -> 1.0 major + stable minor to 1.1",
+    upgrades: [npm("tool", "major", "0.9.0", "1.0.0"), npm("tool", "minor", "1.0.0", "1.1.0")],
+    expect: [
+      { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  { name: "same dependency, two files: GHSA fix + routine minor of one major",
+    upgrades: [npm("lodash", "minor", "4.1.0", "4.2.0"), npm("lodash", "minor", "4.5.0", "4.6.0")],
+    alerts: { lodash: { firstPatchedVersion: "4.2.0" } },
+    expect: [
+      { labels: SECURITY, automerge: false, approval: false, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  { name: "same dependency, two files: php2shell fix + routine php patch",
+    upgrades: [
+      dep("dockerfile", "docker", "docker", "php", "patch", "8.2.34", "8.2.35"),
+      dep("dockerfile", "docker", "docker", "php", "patch", "8.2.40", "8.2.41"),
+    ],
+    expect: [
+      { labels: SECURITY, automerge: false, approval: false, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+];
+
+const show = (g) =>
+  typeof g === "string"
+    ? g
+    : g.map((b) => `${b.labels.join("+")} merge=${b.automerge} approve=${b.approval} group=${b.group ?? "-"} n=${b.size}${b.branch ? ` branch=${b.branch}` : ""}`).join(" | ");
+const noBranch = (g) => (typeof g === "string" ? g : g.map(({ branch: _branch, ...rest }) => rest));
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+let failed = 0;
+const evaluated = []; // every upgrade of every case, for the invariant below
+const all = [...cases, ...pairs];
+for (const c of all) {
+  let got;
+  try {
+    const upgrades = [];
+    for (const u of c.upgrades) {
+      const alert = c.alert ?? c.alerts?.[u.depName];
+      upgrades.push(await evaluate(u, alert));
+    }
+    evaluated.push(...upgrades.map((u) => ({ caseName: c.name, u })));
+    got = branches(upgrades);
+  } catch (err) {
+    got = `error: ${err.stack ?? err}`;
+  }
+  const ok = eq(noBranch(got), c.expect);
+  if (!ok) failed++;
+  console.log(`${ok ? "ok  " : "FAIL"} ${c.name}\n       ${show(got)}`);
+  if (!ok) console.log(`       expected: ${show(c.expect)}`);
+}
+
+// Invariant: pool every upgrade of every case and group by the final branchName Renovate computed.
+// A branch must never mix deps:routine with major or security, whatever the version pairs. Each
+// upgrade is judged by its own labels, not the union Renovate puts on the PR. Upgrades of one
+// dependency from different cases may meet here, which is exactly the two-files situation.
+const byBranch = new Map();
+for (const e of evaluated) byBranch.set(e.u.branchName, [...(byBranch.get(e.u.branchName) ?? []), e]);
+let collisions = 0;
+for (const [branch, members] of byBranch) {
+  const kinds = new Set(members.map(({ u }) => ((u.labels ?? []).includes("deps:routine") ? "routine" : (u.labels ?? []).includes("security") ? "security" : (u.labels ?? []).includes("major") ? "major" : "other")));
+  const mixed = kinds.has("routine") && (kinds.has("major") || kinds.has("security"));
+  if (mixed) {
+    collisions++;
+    console.log(`FAIL branch ${branch} mixes ${[...kinds].join("+")}: ${members.map((m) => m.caseName).join("; ")}`);
+  }
+}
+if (collisions) failed += collisions;
+else console.log(`\nok   invariant: ${byBranch.size} branches over ${evaluated.length} upgrades, none mixes deps:routine with major or security`);
+
+console.log(`\nrenovate ${version}: ${all.length - (failed - collisions)}/${all.length} cases passed, ${collisions} branch collisions`);
+process.exit(failed ? 1 : 0);
