@@ -1,7 +1,7 @@
 # ci-workflows
 
 Reusable GitHub Actions workflows for srobroek's repositories. They cover dependency and
-security audits, secret scanning, lint, runner selection, the CI gate, releases and docs
+security audits, secret scanning, lint, test planning, the CI gate, releases and docs
 publishing. Callers pin each workflow by commit SHA. Each workflow keeps its logic in
 `scripts/ciwf`, tested with pytest and embedded into the workflow file. Every release runs
 against intentionally broken fixtures first (`self-test.yml` and its area shards,
@@ -19,8 +19,7 @@ against intentionally broken fixtures first (`self-test.yml` and its area shards
 | `ci-gate.yml` | the single required check, and the fast gate of a staged caller | any | none | none | [doc](docs/ci-gate.md) |
 | `lint.yml` | prek, then a just recipe or built-in checks per language (Biome and tsc for JS and TS); opt-in `typecheck` and `config` parts | any | `contents: read` | none | [doc](docs/lint.md) |
 | `contracts.yml` | contract gates per kind (TypeSpec, JSON Schema, OpenAPI, protobuf, JSON-RPC, CEL) against the base commit | pull_request, merge_group, schedule, dispatch | `contents: read` | none | [doc](docs/contracts.md) |
-| `select-runner.yml` | pool runner, or a hosted or Blacksmith fallback | any | `contents: read`, `pull-requests: read` (merge-queue trust) | `app-private-key` (deprecated, ignored) | [doc](docs/select-runner.md) |
-| `plan.yml` | lanes, test tiers, stages and the heavy-tier switch per event, the job count per pool class, one hosted selector per class, capabilities, the contracts plan | any | `contents: read` | `RUNNER_SELECT_APP_KEY` (optional) | [doc](docs/plan.md) |
+| `plan.yml` | lanes, test tiers, stages and the heavy-tier switch per event, capabilities, the contracts plan | any | `contents: read` | none | [doc](docs/plan.md) |
 | `nightly-since.yml` | skip the nightly heavy tier when the default branch has no commit since the last successful nightly | schedule | `contents: read, actions: read` | none | [doc](docs/nightly-since.md) |
 | `test.yml` | one test runner (nextest, pytest, vitest, bun, go, playwright, custom) over an `os` by shard matrix | any | `contents: read` | none | [doc](docs/test.md) |
 | `e2e.yml` | web (Playwright), desktop (Tauri WebDriver) or cli (golden) end-to-end tests against the built artifact | any | `contents: read` | none | [doc](docs/e2e.md) |
@@ -106,23 +105,16 @@ settings.
 
 ## A full consumer
 
-`ci.yml` routes its jobs through two kinds of selector. `select-light` feeds the light jobs
-(`pool-x86`, 2 CPU / 4 GB). Each heavy job gets a selector of its own (`pool-x86-large`, 4 CPU / 6 GB)
-with its own `job-key`: here `select-test` feeds `test`. The split is fixed and makes no idle check
-or API call. A private organization repository always uses the pool. A public organization
-repository sends a share of its jobs to the pool and the rest to the hosted fallback. Heavy jobs
-take the `pool-share` input, the variable `POOL_SHARE`, or the default 50. Light jobs take the
-`pool-share-light` input, the variable `POOL_SHARE_LIGHT`, or the default 100. A repository variable
-overrides the organization value, and the input overrides both. A personal repository stays hosted. Routing is best-effort: a routed job waits
-for a pool slot when the pool is busy. Jobs that need Docker, secrets or write grants stay on
-hosted runners. The required `ci-gate` never needs a selector. Fork pull requests, Dependabot runs
-and merge groups that hold a fork PR always get the fallback. Each call grants `contents: read` and
-`pull-requests: read` for the merge-queue check. Set the variable `POOL_FORCE` to `true` to send
-trusted jobs to the pool ([docs/select-runner.md](docs/select-runner.md#pool_force)). Set
-`POOL_OFF` to `true` to stop all routing to the pool during an incident
-([docs/select-runner.md](docs/select-runner.md#pool_off)). The rules are in
-[docs/select-runner.md](docs/select-runner.md#routing). `min-idle`, `app-client-id` and the
-`app-private-key` secret are deprecated and ignored.
+Jobs run on hosted runners. A public repository needs nothing more. A private repository sets the
+repository variable `CI_RUNNER` to a JSON label list of its self-hosted runners, for example
+`["self-hosted","linux","x64","pool-x86"]`. It then writes
+`runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}` on its own jobs and passes
+`runs-on: ${{ vars.CI_RUNNER || '"ubuntu-latest"' }}` to the reusable workflows that declare a
+`runs-on` input (CodeQL stays hosted). Every `runs-on` input takes JSON; some also take a bare
+label ([docs/plan.md](docs/plan.md#runners)). Set `CI_RUNNER` on the
+repository, never on an organization that also holds public repositories, and keep fork
+workflows off in a private repository that uses it ([docs/plan.md](docs/plan.md#runners)). Jobs that need Docker, secrets or write grants stay on
+hosted runners.
 
 ```yaml
 # Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
@@ -148,35 +140,19 @@ jobs:
       - id: plan # your classifier; one boolean per gated job
         run: echo 'plan={"lint":true,"test":true,"supply-chain":true}' >> "$GITHUB_OUTPUT"
 
-  select-light:
-    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@<40-hex> # vX.Y.Z
-    permissions: {contents: read, pull-requests: read}
-    with:
-      class: light # one call for the light class
-      job-key: light
-      blacksmith: ${{ vars.BLACKSMITH_ENABLED || 'false' }}
-
-  # One selector per heavy job.
-  select-test:
-    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@<40-hex> # vX.Y.Z
-    permissions: {contents: read, pull-requests: read}
-    with:
-      class: heavy
-      job-key: test
-      blacksmith: ${{ vars.BLACKSMITH_ENABLED || 'false' }}
-
   lint:
-    needs: [changes, select-light]
+    needs: changes
     if: ${{ !cancelled() && fromJSON(needs.changes.outputs.plan).lint }}
     uses: sjors-agentic/ci-workflows/.github/workflows/lint.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
-    with:
-      runs-on: ${{ needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
+    # A private repository adds:
+    # with:
+    #   runs-on: ${{ vars.CI_RUNNER || '"ubuntu-latest"' }}
 
   test:
-    needs: [changes, select-test]
+    needs: changes
     if: ${{ !cancelled() && fromJSON(needs.changes.outputs.plan).test }}
-    runs-on: ${{ fromJSON(needs.select-test.outputs.runs-on || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest # private: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 30
     permissions: {contents: read}
     steps:
@@ -214,8 +190,7 @@ group's caches are invisible to them).
 - `since` calls [nightly-since.yml](docs/nightly-since.md). On a schedule with no commit since the
   last successful scheduled run, plan turns the heavy tier off. Any failure of that check leaves
   the heavy tier on.
-- `heavy` calls the repository's own `heavy.yml`. Routing is best-effort: the pool when a heavy
-  runner is idle, else the fallback.
+- `heavy` calls the repository's own `heavy.yml`.
 - The audit and cache-saving jobs do not need `since`, so they run every night.
 
 ```yaml
@@ -237,16 +212,11 @@ jobs:
     permissions: {contents: read}
     with:
       nightly-changed: ${{ needs.since.outputs.changed }}
-      blacksmith-enabled: ${{ vars.BLACKSMITH_ENABLED }}
-    secrets:
-      RUNNER_SELECT_APP_KEY: ${{ secrets.RUNNER_SELECT_APP_KEY }}
   heavy:
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.heavy == 'true' }}
     uses: ./.github/workflows/heavy.yml
     permissions: {contents: read}
-    with:
-      runs-on: ${{ needs.plan.outputs.runs-on-heavy }}
   lint:
     uses: sjors-agentic/ci-workflows/.github/workflows/lint.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}

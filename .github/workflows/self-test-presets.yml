@@ -44,31 +44,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Best-effort routing to the light pool class (one job). Without the App key, or when the pool
-  # has no idle runner, the job runs on ubuntu-latest. This repository is user-owned, so there is
-  # no Blacksmith fallback.
-  select-light:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    outputs:
-      runs-on: ${{ steps.select.outputs.runs-on }}
-    steps:
-      - name: Select a runner
-        id: select
-        continue-on-error: true
-        uses: meabed/select-runner@3ca913ac6067da12e02b01cf4b522178f258bf29 # v3.0.0
-        with:
-          labels: self-hosted, linux, x64, pool-x86
-          min-idle: 1
-          fallback: ubuntu-latest
-          app-client-id: Iv23liL0O77mmlrJuQgw
-          app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
-
   presets:
-    needs: [select-light]
-    if: ${{ !cancelled() }}
-    runs-on: ${{ fromJSON(needs.select-light.outputs.runs-on || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read

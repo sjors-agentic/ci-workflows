@@ -29,7 +29,7 @@ workflow.
 | `build-mode` | string | `{"go": "autobuild"}` | JSON object language -> build mode (none or autobuild). Missing languages use none; go defaults to autobuild. manual is refused: keep such a language in a local workflow. |
 | `queries` | string | `""` | Query suite (default, security-extended or security-and-quality). Empty means default. |
 | `config-file` | string | `""` | CodeQL config file in the caller's repository, for example to set paths-ignore. Empty means none. |
-| `runs-on` | string | `ubuntu-latest` | Runner label. Keep it hosted: CodeQL needs 4+ GB and preinstalled build tools. |
+| `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). Keep it hosted: CodeQL needs 4+ GB and preinstalled build tools, and the job holds security-events: write. |
 | `timeout-minutes` | number | `30` | Per-language timeout. |
 | `cache` | boolean | `true` | Sets codeql-action's dependency-caching for the build dependencies. Only trusted runs save (docs/caching.md). false disables it. |
 

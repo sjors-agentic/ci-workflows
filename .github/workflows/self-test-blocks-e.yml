@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # yamllint disable rule:line-length
 #
-# self-test-blocks-e.yml: calls test.yml, e2e.yml, plan.yml and ci-gate.yml against the fixtures
+# self-test-blocks-e.yml: calls test.yml, e2e.yml, plan.yml, ci-gate.yml and actions/ci-gate against the fixtures
 # under fixtures/test, fixtures/e2e and fixtures/plan, then asserts every result and output with
 # scripts/selftest_blocks_e.py (docs/README.md#self-test). `self-test-blocks-e` is the gate job.
 #
@@ -28,6 +28,7 @@ on:
       - ".github/workflows/plan.yml"
       - ".github/workflows/self-test-blocks-e.yml"
       - ".github/workflows/test.yml"
+      - "actions/ci-gate/**"
       - "actions/e2e-cli/**"
       - "actions/e2e-desktop/**"
       - "actions/e2e-web/**"
@@ -39,16 +40,15 @@ on:
       - "scripts/ciwf/ghapi.py"
       - "scripts/ciwf/globs.py"
       - "scripts/ciwf/plan.py"
-      - "scripts/ciwf/runner.py"
       - "scripts/ciwf/setup_ci.py"
       - "scripts/ciwf/since.py"
       - "scripts/ciwf/testrun.py"
       - "scripts/selftest_blocks_e.py"
       - "scripts/selftest_plan.py"
+      - "scripts/snippets/ci-gate.sh"
       - "fixtures/e2e/**"
       - "fixtures/plan/**"
       - "fixtures/test/**"
-      - "presets/pool/capacity.yml"
       - "pyproject.toml"
       - "uv.lock"
       - "mise.toml"
@@ -584,26 +584,23 @@ jobs:
       type: service
       dry-run: true
 
-  # --- plan.yml: a live call on this event (selectors without the App key fall back), a consumer
-  # that decodes the route, and every event against built git histories.
+  # --- plan.yml: a live call on this event, a consumer of its lanes, and every event against built
+  # git histories.
   plan-live:
     uses: ./.github/workflows/plan.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
     with:
       lanes-file: fixtures/plan/ci-lanes-live.yml
-      blacksmith-enabled: ${{ 'false' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'false' as a boolean
 
   plan-consumer:
     needs: plan-live
     if: ${{ !cancelled() && needs.plan-live.result == 'success' && fromJSON(needs.plan-live.outputs.lanes).build }}
-    runs-on: ${{ fromJSON(needs.plan-live.outputs.runs-on-heavy || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
-      - env:
-          ROUTE: ${{ needs.plan-live.outputs.route-reason }}
-        run: echo "running on $RUNNER_NAME ($RUNNER_ENVIRONMENT); $ROUTE"
+      - run: echo "running on $RUNNER_NAME ($RUNNER_ENVIRONMENT)"
 
   plan-events:
     runs-on: ubuntu-latest
@@ -646,8 +643,56 @@ jobs:
       actions: read
 
   # --- assertions and the gate.
+  # actions/ci-gate, the composite the ci-gate.yml jobs above share their script with: a retry
+  # that passed counts as passed, and a failed fast lane fails the gate. Both run in dry-run mode.
+  gate-action-pass:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      verdict: ${{ steps.gate.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            scripts
+      - id: gate
+        uses: ./actions/ci-gate # zizmor: ignore[self-repository]
+        with:
+          needs: '{"plan":{"result":"success"},"lint":{"result":"success"},"test-shard":{"result":"failure"},"test-retry-plan":{"result":"success","outputs":{"retry":"true"}},"test-retry":{"result":"success"},"e2e":{"result":"skipped"}}'
+          plan: '{"lint":true,"tests":true,"e2e":false}'
+          planner: plan
+          retries: '{"tests":{"job":"test-shard","plan":"test-retry-plan","retry":"test-retry"}}'
+          dry-run: "true"
+
+  gate-action-fail:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      verdict: ${{ steps.gate.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            scripts
+      - id: gate
+        uses: ./actions/ci-gate # zizmor: ignore[self-repository]
+        with:
+          needs: '{"plan":{"result":"success"},"lint":{"result":"failure"},"unit":{"result":"skipped"}}'
+          plan: '{"lint":true,"unit":true}'
+          planner: plan
+          stages: '{"lint":"fast","unit":"slow"}'
+          dry-run: "true"
+
   assert-blocks-e:
-    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, st-fast, stage-gate-green, st-slow, stage-required-green, st-fast-red, stage-gate-red, st-slow-red, stage-required-red, g-stage-fast, g-stage-gate, g-stage-slow, g-stage-required, g-fail-fast, assert-fail-fast, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events, since-live, since-missing, since-event]
+    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, st-fast, stage-gate-green, st-slow, stage-required-green, st-fast-red, stage-gate-red, st-slow-red, stage-required-red, g-stage-fast, g-stage-gate, g-stage-slow, g-stage-required, g-fail-fast, assert-fail-fast, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events, since-live, since-missing, since-event, gate-action-pass, gate-action-fail]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -666,8 +711,6 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
           HEAVY_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:heavy') }}
-          REF: ${{ github.ref }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           ARTIFACTS: ${{ runner.temp }}/st
         run: python3 scripts/selftest_blocks_e.py
 

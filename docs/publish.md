@@ -28,7 +28,7 @@ lines per registry, from the recipes below.
 These rules hold for `publish-crates`, `publish-npm` and `publish-pypi`. `publish-homebrew` uses a
 tap-scoped App token instead of OIDC; its README lists what it needs.
 
-- Run the job on `ubuntu-latest`, fixed in the caller and never taken from a runner selector.
+- Run the job on `ubuntu-latest`, fixed in the caller and never taken from `vars.CI_RUNNER`.
   The `guard` step fails unless the runner is GitHub-hosted Linux. The job also stays off the
   pool because it holds `id-token: write`.
 - Grant `id-token: write` and `contents: read` on the job only.

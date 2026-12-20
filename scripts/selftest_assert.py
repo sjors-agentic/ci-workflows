@@ -156,14 +156,6 @@ EXPECT: dict[str, dict[str, dict]] = {
             }
         },
     },
-    # Filled in by runner_expectations(): they depend on the event, the actor, the ref, POOL_FORCE,
-    # the owner type and the run number.
-    "runner": {
-        "runner-light": {},
-        "runner-heavy-blacksmith": {},
-        "runner-override": {},
-        "runner-trust": {},
-    },
     "pr-title": {"pr-title-accepted": {"verdict": "pass"}, "pr-title-rejected": {"verdict": "fail"}},
     "docs": {"docs": {"published": ""}},
     # cache-*-cold and cache-*-warm run the same call twice; warm needs cold. Only merge_group and
@@ -455,89 +447,6 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
     return errs
 
 
-def runner_expectations() -> None:
-    """What each select-runner call returns for this run's context (no App key is passed).
-
-    The route is the fixed split: POOL_OFF and an untrusted run take the fallback, POOL_FORCE takes
-    the class's pool labels, a user-owned repository is hosted, a private organization repository
-    takes the large pool, and a public organization repository sends jobs to the pool by share:
-    `pool-share` for heavy jobs and `pool-share-light` for light ones ('100' always, '0' never; the
-    default heavy share depends on the hash, so either answer passes; the default light share is
-    100, so a light job takes the pool). blacksmith: 'true' picks Blacksmith only for an
-    organization owner on an odd run number. In a merge group a pool route reads the queue: only
-    runner-trust has the grant, so it may go either way and runner-modes checks each queue answer;
-    the others fall back. Only runner-trust checks the reason."""
-    org = os.environ.get("OWNER_TYPE") == "Organization"
-    private = os.environ.get("PRIVATE", "").lower() == "true"
-    odd = int(os.environ.get("RUN_NUMBER") or "0") % 2 == 1
-    event, repo, ref = os.environ.get("EVENT", ""), os.environ.get("REPO", ""), os.environ.get("REF", "")
-    force = os.environ.get("POOL_FORCE", "").lower() == "true"
-    off = os.environ.get("POOL_OFF", "").lower() == "true"
-    if os.environ.get("ACTOR") == "dependabot[bot]":
-        untrusted = "a Dependabot run"
-    elif event.startswith("pull_request") and os.environ.get("HEAD_REPO") != repo:
-        untrusted = "a pull request from another repository"
-    elif event != "merge_group" and ref.removeprefix("refs/heads/").startswith("gh-readonly-queue/"):
-        untrusted = f"a {event} run on a merge queue branch"
-    elif event == "workflow_dispatch" and ref != f"refs/heads/{os.environ.get('DEFAULT_BRANCH', '')}":
-        untrusted = "a workflow_dispatch run on a branch other than the default branch"
-    else:
-        untrusted = ""
-    # call: (class, the share input of its class, fallback label, check the reason)
-    calls = {
-        "runner-light": ("light", "100", "ubuntu-latest", False),
-        "runner-heavy-blacksmith": ("heavy", "100", "blacksmith-4vcpu-ubuntu-2404" if org and odd else "ubuntu-latest", False),
-        "runner-override": ("heavy", "0", "ubuntu-24.04", False),
-        "runner-trust": ("heavy", "", "ubuntu-latest", True),
-    }
-    for job, (cls, share, label, check_reason) in calls.items():
-        hosted = {"runs-on": json.dumps(label), "self-hosted": "false", "fallback": label}
-
-        def pooled(name: str, label: str = label) -> dict:
-            return {
-                "runs-on": json.dumps(["self-hosted", "linux", "x64", name], separators=(",", ":")),
-                "self-hosted": "true",
-                "fallback": label,
-            }
-
-        def reason(text: str, check_reason: bool = check_reason) -> dict:
-            return {"reason": f"^{text}"} if check_reason else {}
-
-        if off:
-            # POOL_OFF beats everything: every call falls back, with no queue read.
-            exp = {**hosted, **reason("off: pool off (POOL_OFF): fallback (")}
-        elif untrusted:
-            exp = {**hosted, **reason(f"untrusted: {untrusted} never uses the pool: fallback (")}
-        elif force:
-            # POOL_FORCE: the class's own labels; a merge group still reads the queue.
-            forced = {**pooled("pool-x86-large" if cls == "heavy" else "pool-x86"), **reason("force: POOL_FORCE is 'true'")}
-            exp = hosted if event == "merge_group" and not check_reason else forced
-            if event == "merge_group" and check_reason:
-                exp = {"any": [forced, {**hosted, **reason("untrusted: merge group: ")}]}
-        elif not org:
-            exp = {**hosted, **reason("personal: the owner is a user account: fallback (")}
-        elif not private and share == "0":
-            exp = {**hosted, **reason(f"public-{cls}: bucket ")}
-        else:
-            route = "private-org" if private else f"public-{cls}"
-            chosen = {**pooled("pool-x86" if cls == "light" and not private else "pool-x86-large"), **reason(f"{route}: ")}
-            if not private and not share and cls == "heavy":
-                # The default share (50) depends on the hash of this run: either answer is right.
-                alternatives = [chosen, {**hosted, **reason("public-heavy: bucket ")}]
-                if event == "merge_group":
-                    # The pool route reads the queue; a failed or inconclusive read keeps the fallback.
-                    alternatives.append({**hosted, **reason("untrusted: merge group: ")})
-                exp = {"any": alternatives}
-            elif event == "merge_group" and not check_reason:
-                # These calls grant permissions: {}, so the queue read fails and the group falls back.
-                exp = hosted
-            elif event == "merge_group":
-                exp = {"any": [chosen, {**hosted, **reason("untrusted: merge group: ")}]}
-            else:
-                exp = chosen
-        EXPECT["runner"][job] = exp
-
-
 def main() -> int:
     group = sys.argv[1]
     if group == "typecheck-direct":
@@ -548,8 +457,6 @@ def main() -> int:
             print(f"::error title=setup-ci {os.environ['CASE']}::{e}")
         return 1 if errs else 0
     needs = json.loads(os.environ["NEEDS"])
-    if group == "runner":
-        runner_expectations()
     failures = 0
     for job, exp in EXPECT[group].items():
         n = needs.get(job)

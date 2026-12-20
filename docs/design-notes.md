@@ -179,11 +179,8 @@ Rules for the template and the standard:
    `stage: slow` and runs beside the other slow jobs. Chaining it after the slow stage would
    add the slow stage's length to every release PR and nightly run. It would save time only
    when a slow job fails on those rare runs.
-5. **Pool routing.** plan.yml's selectors run when the plan does, so a slow job uses an idle
-   check that is one fast stage old. Routing stays best-effort. A routed job that finds no slot
-   waits for one, as before. When a repository calls select-runner.yml once per slow job, that
-   selector also `needs:` the fast gate. It then checks the pool when the job is about to start,
-   and is skipped when the fast stage fails.
+5. **Runners.** Since v2 there is no routing: a slow job runs on the runner its caller names
+   (`ubuntu-latest`, or `vars.CI_RUNNER` in a private repository) once the fast gate passes.
 
 ### How plan and ci-gate express the stages
 

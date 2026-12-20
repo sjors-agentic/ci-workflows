@@ -71,8 +71,6 @@ jobs:
       - id: list
         run: echo "cases=$(python3 scripts/selftest_contracts.py list)" >> "$GITHUB_OUTPUT"
 
-  # The case cells stay hosted: there are more of them than the light class's registered runners
-  # per org (presets/pool/capacity.yml, table T7), so the selector would fall back anyway.
   case:
     needs: [cases-list]
     name: case (${{ matrix.case }})
@@ -147,30 +145,7 @@ jobs:
           PROBLEMS: ${{ steps.contracts.outputs.problems }}
         run: python3 scripts/selftest_contracts.py assert "$CASE"
 
-  # Best-effort routing of the two contracts.yml calls to the light pool class. Without the App
-  # key, or when the pool has no idle runner, they run on ubuntu-latest. This repository is
-  # user-owned, so there is no Blacksmith fallback.
-  select-light:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    outputs:
-      runs-on: ${{ steps.select.outputs.runs-on }}
-    steps:
-      - name: Select a runner
-        id: select
-        continue-on-error: true
-        uses: meabed/select-runner@3ca913ac6067da12e02b01cf4b522178f258bf29 # v3.0.0
-        with:
-          labels: self-hosted, linux, x64, pool-x86
-          min-idle: 1
-          fallback: ubuntu-latest
-          app-client-id: Iv23liL0O77mmlrJuQgw
-          app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
-
   workflow-pass:
-    needs: [select-light]
-    if: ${{ !cancelled() }}
     uses: ./.github/workflows/contracts.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -180,11 +155,8 @@ jobs:
       jsonschema-paths: '["fixtures/contracts/workflow/*.schema.json"]'
       exclude: '["archive/**"]'
       setup: none
-      runs-on: ${{ needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
 
   workflow-required-not-run:
-    needs: [select-light]
-    if: ${{ !cancelled() }}
     uses: ./.github/workflows/contracts.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -195,13 +167,10 @@ jobs:
       exclude: '["archive/**"]'
       setup: none
       enforce: false
-      runs-on: ${{ needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
 
   # The cel-engines matrix: a bundle built in CI (never committed) must reach each cell, and the
   # exported verdict must fail when one engine fails, also in report-only mode.
   workflow-cel:
-    needs: [select-light]
-    if: ${{ !cancelled() }}
     uses: ./.github/workflows/contracts.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -212,12 +181,9 @@ jobs:
       exclude: '["archive/**"]'
       setup: none
       enforce: false
-      runs-on: ${{ needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
 
   # A second CEL call in the same run: its artifacts must not collide with workflow-cel's.
   workflow-cel-second:
-    needs: [select-light]
-    if: ${{ !cancelled() }}
     uses: ./.github/workflows/contracts.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -228,7 +194,6 @@ jobs:
       exclude: '["archive/**"]'
       cel-engines: '["python"]'
       setup: none
-      runs-on: ${{ needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
 
   workflow-assert:
     needs: [workflow-pass, workflow-required-not-run, workflow-cel, workflow-cel-second]

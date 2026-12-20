@@ -15,7 +15,7 @@
 # needs the repository's node_modules), then the composite. The callee fails required-not-run
 # itself, so ci-gate can accept the contracts skip only when plan says contracts-skippable.
 #
-# Routing is best-effort: `runs-on` is the plan's JSON (runs-on-light for most repositories).
+# `runs-on` is JSON: ubuntu-latest unless the caller passes a runner (a private repository passes vars.CI_RUNNER).
 name: contracts
 
 on:
@@ -158,7 +158,7 @@ on:
         type: boolean
         default: false
       runs-on:
-        description: JSON runs-on, normally plan.yml's runs-on-light.
+        description: JSON runs-on, a JSON string or label list. A private repository passes vars.CI_RUNNER (docs/plan.md#runners).
         type: string
         default: '"ubuntu-latest"'
       timeout-minutes:

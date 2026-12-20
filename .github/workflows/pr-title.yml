@@ -43,7 +43,7 @@ on:
         type: boolean
         default: true
       runs-on:
-        description: Runner label.
+        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners)."
         type: string
         default: ubuntu-latest
       timeout-minutes:
@@ -60,7 +60,7 @@ permissions: {}
 jobs:
   check:
     name: check
-    runs-on: ${{ inputs.runs-on }}
+    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions: {}
     outputs:

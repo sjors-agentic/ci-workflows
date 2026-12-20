@@ -59,28 +59,19 @@ the candidate's `release.yml` run carries it.
 
 ```yaml
 jobs:
-  plan:
-    uses: sjors-agentic/ci-workflows/.github/workflows/plan.yml@<sha> # vX.Y.Z
-    permissions:
-      contents: read
-    secrets:
-      RUNNER_SELECT_APP_KEY: ${{ secrets.RUNNER_SELECT_APP_KEY }}
   heavy:
-    needs: [provenance, plan]
+    needs: [provenance]
     if: ${{ needs.provenance.outputs.prerelease == 'true' }}
     uses: ./.github/workflows/heavy.yml
     permissions:
       contents: read
-    with:
-      runs-on: ${{ needs.plan.outputs.runs-on-heavy }}
   publish:
     needs: [provenance, gate, heavy]
     if: ${{ needs.provenance.outputs.prerelease == 'true' }}
 ```
 
-plan.yml turns the heavy tier on for a tag that matches `heavy-tags` (`**-rc.*`), so its heavy
-selector counts the heavy lanes. The stable tag runs no heavy tier: the certified candidate
-already passed it. The self-test fixture (`self-test-release-fixture.yml`) has a `heavy` job with
+The `prerelease` output of provenance limits `heavy` to candidate tags. The stable tag runs no
+heavy tier: the certified candidate already passed it. The self-test fixture (`self-test-release-fixture.yml`) has a `heavy` job with
 this name, and its families file declares `heavy`, so every self-test candidate needs it.
 
 ## Immutable releases

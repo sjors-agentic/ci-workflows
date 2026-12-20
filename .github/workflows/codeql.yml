@@ -35,7 +35,7 @@ on:
         type: string
         default: ""
       runs-on:
-        description: "Runner label. Keep it hosted: CodeQL needs 4+ GB and preinstalled build tools."
+        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). Keep it hosted: CodeQL needs 4+ GB and preinstalled build tools, and the job holds security-events: write."
         type: string
         default: ubuntu-latest
       timeout-minutes:
@@ -73,7 +73,7 @@ jobs:
   analyze:
     name: analyze (${{ matrix.language }})
     needs: guard
-    runs-on: ${{ inputs.runs-on }}
+    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read # checkout

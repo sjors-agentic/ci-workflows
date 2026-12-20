@@ -19,21 +19,18 @@ jobs:
       features: all-features
       doctests: true
       setup: '{"tools": "rust@1.100.1"}'
-      runs-on: ${{ needs.plan.outputs.runs-on-heavy }}
 ```
 
 - **Shards.** `shards` (1 to 16) gives each OS the legs `1/n` to `n/n`. Set it from a
-  measurement of the suite, not by default (design §5.1). With `plan.yml`, the lane's `jobs`
-  in the lane file must equal the Linux legs, so the selector's `min-idle` matches.
+  measurement of the suite, not by default (design §5.1).
 - **Fail fast.** `fail-fast-events` lists the events on which the first failed leg cancels the
   other legs. Pass `'["merge_group"]'` for test shards: one failed shard already ejects the
   group ([test-tiers.md](test-tiers.md#stages)). The default `[]` runs every leg to the end, which
   an OS or version matrix needs.
-- **Runners.** `runs-on` is the JSON route from `plan.yml`, decoded with `fromJSON`, for the
-  `ubuntu-latest` legs. Other `os` entries run on that hosted image. A leg on a pool runner gets
+- **Runners.** `runs-on` (a label or JSON, default `ubuntu-latest`; a private repository passes
+  `vars.CI_RUNNER`) runs the `ubuntu-latest` legs. Other `os` entries run on that hosted image. A leg on a pool runner gets
   `pool-timeout-minutes` (45), which includes the wait for a slot; a hosted leg gets
-  `timeout-minutes` (30). Routing is best-effort: without an idle pool runner the plan's fallback
-  label is used.
+  `timeout-minutes` (30).
 - **Caches.** setup-ci owns them, under table T4 of the design. It runs rust-cache on hosted
   runners and the host's sccache on the pool, and it saves only on trusted events. For runner `go`, the leg saves
   the Go build cache after the tests on the same gate.
@@ -80,7 +77,7 @@ and actions/test from its own steps instead, because a reusable workflow cannot 
 | `archive` | string | `nextest-archive.tar.zst` | nextest with artifact - the archive's file name inside the artifact. |
 | `working-directory` | string | `.` | Directory to test in, relative to the repository root. |
 | `name` | string | `""` | Artifact name prefix (actions/test name). Set it when a caller calls test.yml twice with one runner. |
-| `runs-on` | string | `"ubuntu-latest"` | JSON runs-on for the Linux legs, normally plan.yml's runs-on-heavy or runs-on-light. |
+| `runs-on` | string | `"ubuntu-latest"` | JSON runs-on, a JSON string or label list. A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Used for the Linux legs. |
 | `timeout-minutes` | number | `30` | Job timeout on hosted runners. |
 | `dry-run` | boolean | `false` | Self-test only. A failing test step does not fail the leg; the failed output still reports it. |
 | `pool-timeout-minutes` | number | `45` | Job timeout when runs-on is a pool runner; it includes the wait for a slot (design §20.7). |

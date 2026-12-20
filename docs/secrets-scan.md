@@ -25,7 +25,7 @@ rotated.
 | `baseline` | string | `""` | gitleaks baseline report (JSON) of accepted historical findings. Empty means none. |
 | `enforce` | boolean | `true` | false reports the verdict but never fails the job. |
 | `sarif` | boolean | `true` | Off pull_request, save the redacted SARIF as the `sarif-secrets-scan` artifact for sarif-upload.yml. |
-| `runs-on` | string | `ubuntu-latest` | Runner label, or JSON (a select-runner output). |
+| `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). |
 | `timeout-minutes` | number | `10` | Job timeout. |
 
 #### Outputs

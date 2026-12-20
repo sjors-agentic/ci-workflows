@@ -1,18 +1,15 @@
-"""plan.yml: lanes, routing inputs and the contracts plan for one run (docs/plan.md, design §2.2, §15.3, §17).
+"""plan.yml: lanes, tiers and the contracts plan for one run (docs/plan.md, design §2.2, §15.3).
 
 `python -m ciwf.plan` reads the lane file (`.github/ci-lanes.yml`, converted to JSON by yq) at the
 head and, when the event has one, at the base commit, diffs the two, and writes:
 
 - `lanes`: one boolean per lane (the `plan` input of ci-gate.yml);
-- `lane-class`, `n-light`, `n-heavy`: the class of each lane and the pool jobs per class this run;
+- `lane-class`: the class of each lane (light, heavy or hosted; informational since v2);
 - `stages`, `staged`: the stage of each lane (fast or slow) and whether any lane is slow
   (docs/test-tiers.md#stages);
-- `route-light`, `route-heavy`: `pool` when 0 < n <= cap (table T7), the run is trusted and it is
-  not on a merge queue branch, else `hosted`; the selector job of a `hosted` class is skipped;
-- `min-idle-light`, `min-idle-heavy`: the selector's min-idle, 1 unless the caller overrides it;
-- `fallback-light`, `fallback-heavy`: the JSON fallback label (§17.1: Blacksmith on odd runs of a
-  private org repo with BLACKSMITH_ENABLED, else ubuntu-latest);
 - `profile`, `capabilities`, `heavy`, `release-pr`, `base-sha`, `head-sha` and the contracts outputs.
+
+plan does not route jobs: callers pick the runner (docs/plan.md#runners).
 
 Every function below `main` is pure, so tests/test_plan.py drives it with event payloads.
 """
@@ -27,7 +24,7 @@ import re
 import subprocess
 from dataclasses import dataclass, field
 
-from ciwf import gha, runner
+from ciwf import gha
 from ciwf.gha import CiwfError
 from ciwf.globs import glob_match
 
@@ -49,13 +46,6 @@ DEFAULT_TIERS = ("pr", "queue")
 DEFAULT_RELEASE_FILES = ["CHANGELOG.md", "**/CHANGELOG.md", ".release-please-manifest.json"]
 # Reasons a lane must stay hosted (design §17.5): no Docker daemon, no secret and no write grant on the pool.
 HOSTED_ONLY = ("docker", "sudo", "secrets", "id-token", "attestations", "packages", "contents-write", "signing", "publishing")
-BLACKSMITH = {"light": "blacksmith-2vcpu-ubuntu-2404", "heavy": "blacksmith-4vcpu-ubuntu-2404"}
-HOSTED = "ubuntu-latest"
-# The only labels a fallback may name: GitHub-hosted images and Blacksmith (never a pool label such as x64).
-# runner.py owns the list, so the planner and the selector agree.
-HOSTED_IMAGES = runner.HOSTED_IMAGES
-BLACKSMITH_LABEL = runner.BLACKSMITH_LABEL
-DEFAULT_CAPS = {"light": 6, "heavy": 6}
 CONTRACT_EXCLUDE = ["specs/**", ".specify/**", "research/**", "archive/**", "**/fixtures/**", "**/node_modules/**"]
 # Detection without a contracts manifest (contracts: auto and no `contracts` section). The globs match
 # ciwf.contracts_plan.DEFAULTS (design §15.2, rev 3; tests/test_contracts_plan.py checks the parity).
@@ -195,12 +185,11 @@ def parse_lanes(doc) -> dict[str, Lane]:
         bad = [r for r in requires if r not in HOSTED_ONLY]
         if bad:
             raise CiwfError(f"{where}.requires: {', '.join(bad)} unknown; known: {', '.join(HOSTED_ONLY)}")
-        cls = spec.get("class", "hosted" if requires else "light")
+        cls = spec.get("class", "light")
         if cls not in CLASSES:
             raise CiwfError(f"{where}.class must be one of {', '.join(CLASSES)}, not '{cls}'")
-        if requires and cls != "hosted":
-            # Hosted-only exclusions apply after overrides (design §17.5).
-            raise CiwfError(f"lane {name} needs a hosted runner ({', '.join(requires)}); remove the pool override")
+        # Since v2 the class is informational (lane-class); a hosted-only lane always reads hosted.
+        cls = "hosted" if requires else cls
         heavy = spec.get("heavy", False)
         if not isinstance(heavy, bool):
             raise CiwfError(f"{where}.heavy must be true or false")
@@ -247,16 +236,6 @@ def parse_force(doc, lanes: dict[str, Lane]) -> dict[str, list[str]]:
 class Event:
     name: str
     payload: dict
-    repository: str = ""
-    run_number: int = 0
-    actor: str = ""
-    sha: str = ""
-    ref: str = ""
-
-    @property
-    def queue_branch(self) -> bool:
-        """The run is on a merge queue branch, whose commits can hold fork PRs."""
-        return self.name == "merge_group" or self.ref.removeprefix("refs/heads/").startswith("gh-readonly-queue/")
 
     @property
     def pr(self) -> dict:
@@ -265,26 +244,6 @@ class Event:
     @property
     def repo(self) -> dict:
         return self.payload.get("repository") or {}
-
-
-def trusted(ev: Event) -> tuple[bool, str]:
-    """Trusted runs may use the pool (T6 step 4): not pull_request_target, not a fork PR, not Dependabot, not a
-    workflow_dispatch off the default branch."""
-    if ev.name == "pull_request_target":
-        return False, "pull_request_target"
-    head_repo = ((ev.pr.get("head") or {}).get("repo") or {}).get("full_name", "")
-    if ev.pr and head_repo and head_repo != ev.repository:
-        return False, f"fork PR from {head_repo}"
-    if ev.pr and not head_repo:
-        return False, "PR head repository unknown (deleted fork)"
-    author = (ev.pr.get("user") or {}).get("login", "")
-    if "dependabot[bot]" in (ev.actor, author):
-        return False, "Dependabot"
-    # A maintainer can dispatch a run on any branch, and that branch can hold changes staged from a fork.
-    default = ev.repo.get("default_branch") or ""
-    if ev.name == "workflow_dispatch" and (not default or ev.ref != f"refs/heads/{default}"):
-        return False, "workflow_dispatch off the default branch"
-    return True, "trusted"
 
 
 DEFAULT_RELEASE_HEAD_REF = "release-please--*"
@@ -305,7 +264,7 @@ def release_pr(ev: Event, bot_login: str, head_ref: str = DEFAULT_RELEASE_HEAD_R
     return author == bot_login
 
 
-# --- capabilities and fallbacks (§17.1, §17.4) ------------------------------------------------------
+# --- capabilities (§17.4) -------------------------------------------------------------------------
 
 
 def capabilities(*, private: bool, org: bool, github_plan: str, merge_queue: str) -> dict[str, bool]:
@@ -328,41 +287,6 @@ def capabilities(*, private: bool, org: bool, github_plan: str, merge_queue: str
         "npm_trusted_publishing": True,
         "npm_provenance": not private,
     }
-
-
-def blacksmith_rule(*, owner_type: str, enabled: str, private: bool, public_ok: bool) -> bool:
-    return owner_type == "Organization" and enabled == "true" and (private or public_ok)
-
-
-def fallbacks(*, blacksmith: bool, run_number: int, override: str) -> dict[str, str]:
-    """class -> fallback label (not JSON). The fallback is always a hosted label: a selector may be
-    skipped (an untrusted run), so the fallback must never reach the pool. An override must be one
-    hosted label; a Blacksmith override follows the odd-run rule like the computed one, and
-    check_blacksmith_labels refuses it when the rule is false."""
-    if override and override not in HOSTED_IMAGES and not BLACKSMITH_LABEL.match(override):
-        raise CiwfError(
-            f"fallback {override} is not one hosted runner label (ubuntu-*, windows-*, macos-* or blacksmith-*); "
-            "the fallback must never reach the pool"
-        )
-    odd = blacksmith and run_number % 2 == 1
-    out = {}
-    for cls in ("light", "heavy"):
-        if override and (odd or not override.startswith("blacksmith-")):
-            label = override
-        elif not override and odd:
-            label = BLACKSMITH[cls]
-        else:
-            label = HOSTED
-        out[cls] = label
-    return out
-
-
-def check_blacksmith_labels(labels: list[str], *, blacksmith: bool, owner_type: str, enabled: str) -> None:
-    for label in labels:
-        if "blacksmith-" in label and not blacksmith:
-            raise CiwfError(
-                f"blacksmith label {label} not allowed (owner type {owner_type or 'unknown'}, BLACKSMITH_ENABLED={enabled or 'empty'})"
-            )
 
 
 # --- contracts (§15.3) ----------------------------------------------------------------------------
@@ -594,119 +518,6 @@ def heavy_run(ev: Event, h: HeavyInputs) -> tuple[bool, str]:
     return False, f"{ev.name} runs no heavy tier"
 
 
-def counts(lanes: dict[str, Lane], sel: Selection, event: str) -> dict[str, int]:
-    n = {"light": 0, "heavy": 0}
-    for name, lane in lanes.items():
-        if sel.lanes.get(name) and lane.cls in n:
-            n[lane.cls] += lane.job_count(event)
-    return n
-
-
-def routes(
-    n: dict[str, int],
-    caps: dict[str, int],
-    is_trusted: bool,
-    min_idle: dict[str, int] | None = None,
-    queue_branch: bool = False,
-    shared_heavy: bool = False,
-) -> tuple[dict, list[str]]:
-    """(route per class, notices). A class routes to the pool when it has jobs, the run is trusted
-    and its job count fits the cap of registered runners per org. A merge group, or any run on a
-    merge queue branch, always routes hosted: its commit can hold a fork PR, and plan does not read
-    the queue (select-runner.yml does).
-    With `shared_heavy` (inline routing in a private organization repository without POOL_FORCE,
-    whose light jobs also take pool-x86-large), light jobs count against the heavy cap, alone and
-    together with the heavy jobs: when both do not fit, light runs hosted and heavy keeps the pool if
-    it fits alone.
-    A nonzero min-idle override must stay within the cap; the selector's min-idle is
-    min_idle_for()."""
-    route, notes = {}, []
-    for cls in ("light", "heavy"):
-        want = (min_idle or {}).get(cls, 0)
-        if want > caps[cls]:
-            raise CiwfError(
-                f"min-idle {want} exceeds the {caps[cls]} registered {cls} runners per org (presets/pool/capacity.yml)"
-            )
-        cap = caps["heavy"] if shared_heavy else caps[cls]
-        if n[cls] == 0 or not is_trusted:
-            route[cls] = "hosted"
-        elif queue_branch:
-            route[cls] = "hosted"
-            notes.append(f"merge-queue: {cls} runs hosted; plan checks no queue trust")
-        elif n[cls] > cap:
-            route[cls] = "hosted"
-            where = " pool-x86-large" if shared_heavy and cls == "light" else ""
-            notes.append(f"pool-cap: {cls} needs {n[cls]}, {cap}{where} registered per org")
-        else:
-            route[cls] = "pool"
-    if shared_heavy and route["light"] == route["heavy"] == "pool" and n["light"] + n["heavy"] > caps["heavy"]:
-        route["light"] = "hosted"
-        notes.append(
-            f"pool-cap: light and heavy share the {caps['heavy']} pool-x86-large runners of a private organization "
-            f"and need {n['light']} + {n['heavy']}; light runs hosted"
-        )
-    return route, notes
-
-
-def pool_context(ev: Event, *, owner_type: str, private: bool, blacksmith: bool, override: str) -> runner.Context:
-    """The run facts select-runner.yml would read, for inline routing (CIWF_ROUTING inline)."""
-    head_repo = ((ev.pr.get("head") or {}).get("repo") or {}).get("full_name", "")
-    return runner.Context(
-        run_number=ev.run_number,
-        blacksmith=blacksmith,
-        owner_type=owner_type,
-        private=str(private).lower(),
-        event=ev.name,
-        actor=ev.actor,
-        repository=ev.repository,
-        head_repo=head_repo,
-        ref=ev.ref,
-        default_branch=ev.repo.get("default_branch") or "",
-        off=os.environ.get("CIWF_POOL_OFF", ""),
-        force=os.environ.get("CIWF_POOL_FORCE", ""),
-        run_id=gha.env("GITHUB_RUN_ID"),
-        run_attempt=gha.env("GITHUB_RUN_ATTEMPT", "1"),
-        workflow=gha.env("GITHUB_WORKFLOW"),
-        fallback=override,
-        share_input="",
-        share_var=os.environ.get("CIWF_POOL_SHARE_VAR", ""),
-        share_light_input="",
-        share_light_var=os.environ.get("CIWF_POOL_SHARE_LIGHT_VAR", ""),
-        mg_base_ref="",
-        mg_head_ref="",
-        mg_head_sha="",
-        token="",
-    )
-
-
-def inline_runs_on(route: dict, fb: dict, ctx: runner.Context) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
-    """(runs-on JSON, reason, effective route) per class, decided here instead of by a select-runner job.
-
-    A class that `routes` kept hosted keeps plan's fallback label. A class that routes to the pool
-    gets the select-runner decision (the fixed split, POOL_OFF and POOL_FORCE), with the pool labels
-    when it takes the pool and plan's fallback label when it does not. The effective route is `pool`
-    only for a class that took the pool. A run on a merge queue branch is always hosted in `routes`,
-    so this makes no queue read."""
-    out, why, effective = {}, {}, {}
-    for cls in ("light", "heavy"):
-        if route[cls] != "pool":
-            out[cls], why[cls], effective[cls] = json.dumps(fb[cls]), "hosted", "hosted"
-            continue
-        decision, warning = runner.decide(ctx, cls, trust=lambda: (False, "plan makes no queue read"))
-        if warning:
-            gha.annotate("warning", f"plan: {warning}")
-        out[cls] = decision.runs_on if decision.pooled else json.dumps(fb[cls])
-        why[cls] = decision.reason
-        effective[cls] = "pool" if decision.pooled else "hosted"
-    return out, why, effective
-
-
-def min_idle_for(override: int) -> int:
-    """The selector's min-idle: 1 (one idle runner sends the class to the pool), or a nonzero
-    override."""
-    return override or 1
-
-
 # --- git -----------------------------------------------------------------------------------------
 
 
@@ -789,17 +600,6 @@ def to_json(text: str, where: str) -> dict:
     return json.loads(proc.stdout or "null") or {}
 
 
-def load_caps(path: str) -> dict[str, int]:
-    if not path or not os.path.isfile(path):
-        return dict(DEFAULT_CAPS)
-    with open(path, encoding="utf-8") as f:
-        doc = to_json(f.read(), path)
-    caps = {cls: (doc.get(cls) or {}).get("registered-per-org") for cls in ("light", "heavy")}
-    if not all(isinstance(v, int) and v >= 0 for v in caps.values()):
-        raise CiwfError(f"{path}: light and heavy need registered-per-org numbers")
-    return caps  # type: ignore[return-value]
-
-
 # --- main ----------------------------------------------------------------------------------------
 
 
@@ -813,34 +613,13 @@ def json_list(raw: str, name: str, default: list[str]) -> list[str]:
     return str_list(value, name) if value else []
 
 
-def int_input(name: str) -> int:
-    raw = gha.env("CIWF_" + name.upper().replace("-", "_"), "0") or "0"
-    if not raw.isdigit():
-        raise CiwfError(f"{name} must be a whole number, not '{raw}'")
-    return int(raw)
-
-
 def read_event() -> Event:
     path = gha.env("GITHUB_EVENT_PATH")
     payload = {}
     if path and os.path.isfile(path):
         with open(path, encoding="utf-8") as f:
             payload = json.load(f)
-    try:
-        run_number = int(gha.env("GITHUB_RUN_NUMBER", "0") or "0")
-    except ValueError:
-        run_number = 0
-    return Event(
-        name=gha.env("GITHUB_EVENT_NAME"),
-        payload=payload,
-        repository=gha.env("GITHUB_REPOSITORY"),
-        run_number=run_number,
-        actor=gha.env("GITHUB_ACTOR"),
-        sha=gha.env("GITHUB_SHA"),
-        # Unstripped: git allows trailing Unicode whitespace in a branch name, so a trimmed ref could
-        # match the default branch it is not.
-        ref=os.environ.get("GITHUB_REF") or str(payload.get("ref") or ""),
-    )
+    return Event(name=gha.env("GITHUB_EVENT_NAME"), payload=payload)
 
 
 def main() -> int:
@@ -941,51 +720,8 @@ def main() -> int:
             sel.lanes["contracts"] = bool(contracts["required"])
             sel.why["contracts"] = f"required {','.join(contracts['required']) or 'none'}"
 
-    is_trusted, trust_why = trusted(ev)
-    n = counts(lanes, sel, ev.name)
-    caps = load_caps(gha.env("CIWF_CAPACITY_FILE"))
-    min_idle = {"light": int_input("min-idle-light"), "heavy": int_input("min-idle-heavy")}
-    routing = gha.env("CIWF_ROUTING", "selectors")
-    if routing not in ("selectors", "inline"):
-        raise CiwfError(f"routing must be selectors or inline, not '{routing}'")
-    route, notes = routes(
-        n,
-        caps,
-        is_trusted,
-        min_idle,
-        ev.queue_branch,
-        shared_heavy=routing == "inline" and org and private and not runner.is_on(os.environ.get("CIWF_POOL_FORCE", "")),
-    )
-    for note in notes:
-        gha.annotate("notice", note)
-
-    enabled = gha.env("CIWF_BLACKSMITH_ENABLED")
-    if not enabled:
-        gha.annotate("notice", "plan: blacksmith-enabled is empty; read as false")
-    bs = blacksmith_rule(
-        owner_type=owner_type, enabled=enabled, private=private, public_ok=gha.env_bool("CIWF_BLACKSMITH_PUBLIC")
-    )
-    override = gha.env("CIWF_FALLBACK")
-    fb = fallbacks(blacksmith=bs, run_number=ev.run_number, override=override)
-    check_blacksmith_labels([*fb.values(), override], blacksmith=bs, owner_type=owner_type, enabled=enabled)
-
-    runs_on = {cls: json.dumps(fb[cls]) for cls in fb}
-    inline_why = {}
-    # Selectors mode: `pool` means the class's selector job runs (and may still choose the fallback).
-    # Inline mode: no selector runs, so `pool` means the class took the pool.
-    route_out = dict(route)
-    if routing == "inline":
-        ctx = pool_context(ev, owner_type=owner_type, private=private, blacksmith=bs, override=override)
-        runs_on, inline_why, route_out = inline_runs_on(route, fb, ctx)
-
     lane_class = {name: lane.cls for name, lane in lanes.items()}
     stages = {name: lane.stage for name, lane in lanes.items()}
-    reason = (
-        f"event {ev.name}; {trust_why}; light {n['light']} -> {route_out['light']}, heavy {n['heavy']} -> {route_out['heavy']}"
-        + ("; release PR" if release_only else "")
-        + (f"; {'; '.join(notes)}" if notes else "")
-        + ("; inline: " + "; ".join(f"{c}: {w}" for c, w in inline_why.items()) if inline_why else "")
-    )
     outputs = {
         "lanes": json.dumps(sel.lanes, separators=(",", ":")),
         "lane-class": json.dumps(lane_class, separators=(",", ":")),
@@ -995,24 +731,8 @@ def main() -> int:
         "heavy-reason": heavy_why,
         "tiers": json.dumps([t for t in TIERS if t in tiers]),
         "release-pr": str(release_only).lower(),
-        "n-light": str(n["light"]),
-        "n-heavy": str(n["heavy"]),
-        "min-idle-light": str(min_idle_for(min_idle["light"])),
-        "min-idle-heavy": str(min_idle_for(min_idle["heavy"])),
-        "route-light": route_out["light"],
-        "route-heavy": route_out["heavy"],
-        # The selector job runs only in selectors mode; inline mode answers in runs-on-* below.
-        "selector-light": route["light"] if routing == "selectors" else "inline",
-        "selector-heavy": route["heavy"] if routing == "selectors" else "inline",
-        "runs-on-light": runs_on["light"],
-        "runs-on-heavy": runs_on["heavy"],
-        "fallback-light": json.dumps(fb["light"]),
-        "fallback-heavy": json.dumps(fb["heavy"]),
-        "trusted": str(is_trusted).lower(),
-        "route-reason": reason,
         "profile": profile,
         "capabilities": json.dumps(caps_out, separators=(",", ":")),
-        "blacksmith": str(bs).lower(),
         "base-sha": base,
         "head-sha": head,
         "contracts-present": json.dumps(contracts["present"]),
@@ -1031,8 +751,6 @@ def main() -> int:
                 f"### plan: {ev.name}, {profile}" + (", heavy" if heavy else "") + (", release PR" if release_only else ""),
                 "",
                 f"Tiers: {', '.join(t for t in TIERS if t in tiers)} (heavy: {heavy_why}).",
-                "",
-                f"Routing (best-effort): {reason}.",
                 "",
                 "| Lane | Runs | Class | Stage | Why |",
                 "|---|---|---|---|---|",

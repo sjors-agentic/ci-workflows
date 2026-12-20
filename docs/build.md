@@ -68,7 +68,7 @@ the `kind`. The input tables are in `actions/build-rust`, `actions/build-python`
 | `build` | string | `{}` | JSON object of inputs for the build action of this kind (build-rust, build-python or build-js). The keys are the action's input names. |
 | `component` | string | required | Component name. Names the checksums and final-* artifacts. |
 | `finalize` | boolean | `false` | Also upload each leg as final-<component>-<target>, unchanged, for a component with signing none (design §7). |
-| `runs-on` | string | `"ubuntu-latest"` | JSON runs-on value for legs whose os is ubuntu-latest, and for the checksums job. Other os values use their hosted image. |
+| `runs-on` | string | `"ubuntu-latest"` | JSON runs-on, a JSON string or label list. A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Used for legs whose os is ubuntu-latest, and for the checksums job. Other os values use their hosted image. |
 | `timeout-minutes` | number | `60` | Leg timeout on a hosted runner. |
 | `pool-timeout-minutes` | number | `75` | Leg timeout on the pool, which includes the wait for a slot (design §20.7). |
 | `dry-run` | boolean | `false` | Accepted for the shared interface. build.yml publishes nothing, so it has no effect. |

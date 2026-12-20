@@ -23,7 +23,7 @@ self-test `title` input. A title that was never checked on the PR is not validat
 | `max-length` | number | `0` | Longest title allowed, 0 for no limit. |
 | `title` | string | `""` | Self-test only. Overrides the event's title, and is checked on merge_group too. |
 | `enforce` | boolean | `true` | false reports the verdict but never fails the job. |
-| `runs-on` | string | `ubuntu-latest` | Runner label. |
+| `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). |
 | `timeout-minutes` | number | `5` | Job timeout. |
 
 #### Outputs

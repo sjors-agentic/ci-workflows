@@ -47,7 +47,7 @@ The self-test calls every workflow against `fixtures/` and checks the outputs wi
 [Self-test shards](#self-test-shards):
 
 - `self-test.yml` (core, gate `self-test`): the repository's own lint job, security, secrets,
-  select-runner, pr-title, docs-publish, release-please and pages-deploy. Its Scorecard case runs
+  pr-title, docs-publish, release-please and pages-deploy. Its Scorecard case runs
   only on the weekly schedule and on a manual dispatch.
 - `self-test-lint.yml` (gate `self-test-lint`): lint.yml on `fixtures/lint/`. The `tc-*` cases call
   lint with `parts: '["typecheck"]'` on a passing and a failing fixture per checker. The `cfg-*`
