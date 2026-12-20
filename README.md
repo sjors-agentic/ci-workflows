@@ -4,7 +4,8 @@ Reusable GitHub Actions workflows for srobroek's repositories. They cover depend
 security audits, secret scanning, lint, runner selection, the CI gate, releases and docs
 publishing. Callers pin each workflow by commit SHA. Each workflow keeps its logic in
 `scripts/ciwf`, tested with pytest and embedded into the workflow file. Every release runs
-against intentionally broken fixtures first (`self-test.yml`).
+against intentionally broken fixtures first (`self-test.yml` and its area shards,
+[docs/README.md](docs/README.md#self-test)).
 
 ## Catalog
 

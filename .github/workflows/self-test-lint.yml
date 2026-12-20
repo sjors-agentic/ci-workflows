@@ -1,0 +1,413 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# self-test-lint.yml: the lint shard of the self-test (docs/README.md#self-test). It calls lint.yml
+# against the fixtures in fixtures/lint/, the typecheck and config parts, and runs the direct
+# typecheck and validate-config cases. `self-test-lint` is the gate job; list it as a required check
+# next to `self-test` (docs/README.md#self-test-shards).
+#
+# Shard rule: each self-test workflow composes at most 4,000,000 bytes of workflow text, every call
+# counted (tests/test_workflow_size.py). Add a case to the shard of its area, or add a shard.
+
+name: self-test-lint
+
+on:
+  pull_request:
+  merge_group:
+  schedule:
+    - cron: "19 5 * * 2"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: self-test-lint-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+
+  lint-rust-bad:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/rust/bad
+      enforce: false
+      toolchain: builtin
+
+  # clippy-features: all runs the built-in clippy with --all-features.
+  lint-rust-clean:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/rust/clean
+      enforce: false
+      toolchain: builtin
+      clippy-features: all
+
+  lint-python-bad:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/python/bad
+      enforce: false
+      toolchain: builtin
+
+  lint-python-clean:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/python/clean
+      enforce: false
+      toolchain: builtin
+
+  lint-ts-bad:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/ts/bad
+      enforce: false
+      toolchain: builtin
+
+  lint-ts-clean:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/ts/clean
+      enforce: false
+      toolchain: builtin
+
+  lint-go-bad:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/go/bad
+      enforce: false
+      toolchain: builtin
+
+  lint-go-clean:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/go/clean
+      enforce: false
+      toolchain: builtin
+
+  # typecheck part (design §4.4): lint.yml with parts ["typecheck"], one case per language and
+  # checker, passing and failing. tc-rust-covered runs clippy (lang), so cargo check is skipped.
+
+  tc-ts-ok:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/ts/clean
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-ts-bad:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/ts/bad
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-py-pyright-ok:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/typecheck/python/pyright-ok
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-py-pyright-bad:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/typecheck/python/pyright-bad
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-py-mypy-ok:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/typecheck/python/mypy-ok
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-py-mypy-bad:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/typecheck/python/mypy-bad
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-rust-ok:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/rust/clean
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-rust-bad:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/typecheck/rust/bad
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-go-ok:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/go/clean
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  tc-go-bad:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/go/bad
+      enforce: false
+      toolchain: builtin
+      parts: '["typecheck"]'
+
+  # lang and typecheck on a crate whose .cargo/config.toml sends the target outside the workspace:
+  # the Cargo target guard must stop the job before the Rust cache restore and clippy (§20.5).
+  tc-rust-guard:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/setup/target-outside
+      enforce: false
+      toolchain: builtin
+      recipe: lint
+      parts: '["prek","lang","typecheck"]'
+
+  # typecheck-job: lint and typecheck in two legs; the verdict and results cover both. The lint
+  # leg's clippy covers Rust, so the typecheck leg runs no cargo check.
+  tc-typecheck-job:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/typecheck/split
+      enforce: false
+      toolchain: builtin
+      parts: '["lang","typecheck"]'
+      typecheck-job: true
+
+  tc-rust-covered:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/rust/clean
+      enforce: false
+      toolchain: builtin
+      parts: '["lang","typecheck"]'
+
+  # config part (design §4.5): the same fixtures through lint.yml and as a direct composite call.
+  # Each schema-invalid workflow (.yml with an unknown key, .yaml without runs-on) must fail both ways.
+
+  cfg-lint-ok:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/config/ok
+      enforce: false
+      toolchain: builtin
+      parts: '["config"]'
+      config: '{"extra": [{"glob": "multi/*.yml", "schema": "fixtures/config/doc-schema.json"}]}'
+
+  cfg-lint-bad-yml:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/config/bad-yml
+      enforce: false
+      toolchain: builtin
+      parts: '["config"]'
+      config: '{"extra": [{"glob": "multi/*.yml", "schema": "fixtures/config/doc-schema.json"}]}'
+
+  cfg-lint-bad-yaml:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/config/bad-yaml
+      enforce: false
+      toolchain: builtin
+      parts: '["config"]'
+      config: '{"extra": [{"glob": "multi/*.yml", "schema": "fixtures/config/doc-schema.json"}]}'
+
+  # The typecheck module on its own, for the cases that need no lint.yml wiring: the solution
+  # configs, the not-run and required paths, the Rust target guard and shell. Tools come from
+  # setup-ci, which this job also exercises. (One lint.yml call per case would push self-test past
+  # GitHub's maximum workflow size.)
+  typecheck-direct:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./actions/setup-ci # zizmor: ignore[self-repository]
+        with:
+          tools: uv@0.13.16 node@24.24.0 rust@1.100.1
+          install: none
+      - name: Cases
+        env:
+          PYRIGHT_VERSION: 1.1.414
+          MYPY_VERSION: 2.5.0
+        run: python3 scripts/selftest_assert.py typecheck-direct
+
+  config-direct:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      ok: ${{ toJSON(steps.ok.outputs) }}
+      bad-yml: ${{ toJSON(steps.bad-yml.outputs) }}
+      bad-yaml: ${{ toJSON(steps.bad-yaml.outputs) }}
+      bad-other: ${{ toJSON(steps.bad-other.outputs) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Caller modules named like the action's scripts and tools must not shadow them.
+      - run: |
+          mkdir -p ciwf yamllint
+          touch ciwf/__init__.py
+          for m in ciwf/validate_config.py yamllint/__main__.py validate_pyproject.py; do
+            echo 'raise SystemExit("a caller module ran instead of the tool")' > "$m"
+          done
+          cp yamllint/__main__.py yamllint/__init__.py
+      # This repository's own config, with the default catalog and excludes; it must pass.
+      - uses: ./actions/validate-config # zizmor: ignore[self-repository]
+      - id: ok
+        uses: ./actions/validate-config # zizmor: ignore[self-repository]
+        with:
+          root: fixtures/config/ok
+          extra: '[{"glob": "multi/*.yml", "schema": "fixtures/config/doc-schema.json"}]'
+          enforce: "false"
+      - id: bad-yml
+        uses: ./actions/validate-config # zizmor: ignore[self-repository]
+        with:
+          root: fixtures/config/bad-yml
+          extra: '[{"glob": "multi/*.yml", "schema": "fixtures/config/doc-schema.json"}]'
+          enforce: "false"
+      - id: bad-yaml
+        uses: ./actions/validate-config # zizmor: ignore[self-repository]
+        with:
+          root: fixtures/config/bad-yaml
+          extra: '[{"glob": "multi/*.yml", "schema": "fixtures/config/doc-schema.json"}]'
+          enforce: "false"
+      - id: bad-other
+        uses: ./actions/validate-config # zizmor: ignore[self-repository]
+        with:
+          root: fixtures/config/bad-other
+          extra: '[{"glob": "multi/*.yml", "schema": "fixtures/config/doc-schema.json"}]'
+          enforce: "false"
+
+  assert-lint:
+    needs: [lint-rust-bad, lint-rust-clean, lint-python-bad, lint-python-clean, lint-ts-bad, lint-ts-clean, lint-go-bad, lint-go-clean]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py lint
+
+  assert-typecheck:
+    needs: [tc-ts-ok, tc-ts-bad, tc-py-pyright-ok, tc-py-pyright-bad, tc-py-mypy-ok, tc-py-mypy-bad, tc-rust-ok, tc-rust-bad, tc-go-ok, tc-go-bad, tc-rust-covered, tc-rust-guard, tc-typecheck-job]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py typecheck
+
+  assert-config:
+    needs: [cfg-lint-ok, cfg-lint-bad-yml, cfg-lint-bad-yaml, config-direct]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py config
+
+  # The pull_request cache audit (docs/caching.md#self-test), after every job of this shard: a cache
+  # written by any workflow it calls fails the shard. scripts/selftest_pr_caches.sh is shared by all shards.
+  assert-pr-caches:
+    needs: [typecheck-direct, assert-typecheck, assert-config, assert-lint]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # list this pull request's caches
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: A pull_request run saves no cache
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+          PR: ${{ github.event.pull_request.number }}
+        run: bash scripts/selftest_pr_caches.sh
+
+  self-test-lint:
+    needs: [typecheck-direct, assert-typecheck, assert-config, assert-lint, assert-pr-caches]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          bad=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key): \(.value.result)"' <<<"$NEEDS")
+          if [ -n "$bad" ]; then while IFS= read -r l; do echo "::error::$l"; done <<<"$bad"; exit 1; fi
+          echo "every self-test-lint job passed"
