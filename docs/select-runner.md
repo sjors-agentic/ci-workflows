@@ -353,9 +353,12 @@ The `self-test.yml` workflow calls the selector without an App key. Four calls t
 repository and event give:
 
 - `runner-light` passes `pool-share-light: "100"`. A public organization repository sends it to the
-  pool. The cases of `runner-modes` cover `"0"` and the default.
-- `runner-heavy-blacksmith` passes `pool-share: "100"`. It goes to the pool.
-- `runner-override` passes `pool-share: "0"`. It goes to the fallback.
+  pool. The cases of `runner-modes` cover `"0"` and the default. A private organization repository
+  sends every call to the pool whatever its share, and a personal repository stays hosted.
+- `runner-heavy-blacksmith` passes `pool-share: "100"`. A public organization repository sends it
+  to the pool.
+- `runner-override` passes `pool-share: "0"`. A public organization repository sends it to the
+  fallback.
 - `runner-trust` has the documented grant.
 
 `scripts/selftest_assert.py` mirrors the rules and compares each call's outputs, including the
