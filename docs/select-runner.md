@@ -350,7 +350,8 @@ Go, just, prek, sccache and gh. It has no Docker.
 ## Self-test
 
 The `self-test.yml` workflow calls the selector without an App key. Four calls take the route their
-repository and event give:
+repository and event give. The routes below assume a trusted run that is not a merge group, with
+`POOL_OFF` and `POOL_FORCE` unset:
 
 - `runner-light` passes `pool-share-light: "100"`. A public organization repository sends it to the
   pool. The cases of `runner-modes` cover `"0"` and the default. A private organization repository
