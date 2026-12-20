@@ -74,6 +74,21 @@ def test_a_mismatch_fails(tmp_path, needs, error):
     assert gate(tmp_path, needs, plan=PLAN) == ("fail", [error])
 
 
+# The four synthetic cases that self-test.yml ran as workflow calls, with their inputs unchanged.
+@pytest.mark.parametrize(
+    ("needs", "plan", "verdict"),
+    [
+        ({"changes": "success", "lint": "success", "rust": "skipped"}, '{"lint":true,"rust":false}', "pass"),
+        ({"changes": "success", "lint": "skipped", "rust": "skipped"}, '{"lint":true,"rust":false}', "fail"),
+        ({"changes": "success", "lint": "success"}, '{"lint":true,"rust":false}', "fail"),
+        ({"changes": "failure", "lint": "skipped"}, "", "fail"),
+    ],
+    ids=["gate-pass", "gate-unexpected-skip", "gate-extra-key", "gate-no-plan"],
+)
+def test_the_former_self_test_gate_cases(tmp_path, needs, plan, verdict):
+    assert gate(tmp_path, needs, plan=plan, planner="changes")[0] == verdict
+
+
 def test_a_draft_fails_the_required_gate(tmp_path):
     verdict, errors = gate(tmp_path, {**FAST_OK, "integration": "success", "e2e": "skipped"}, plan=PLAN, draft="true")
     assert verdict == "fail"
