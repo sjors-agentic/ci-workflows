@@ -278,7 +278,7 @@ gh variable set POOL_OFF --body true --org <org> --visibility all
 With the switch on, the selector returns the fallback on every event, the merge queue included.
 The fallback is the hosted runner. Where the caller enabled it, the Blacksmith round-robin applies.
 A `fallback` input that names a pool runner (`self-hosted` or a `pool-x86*` label) does not apply
-under `POOL_OFF`: the selector computes the hosted or Blacksmith fallback instead, and the `reason`
+under `POOL_OFF`. The selector computes the hosted or Blacksmith fallback instead, and the `reason`
 output says so. A hosted `fallback` input still wins. The
 selector makes no API call and reads no merge queue. `POOL_OFF` wins over `POOL_FORCE` and over
 every other rule when set. The `reason` output and the step summary
