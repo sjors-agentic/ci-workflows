@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/srobroek/ci-workflows/compare/v1.5.2...v1.6.0) (2026-12-20)
+
+
+### Features
+
+* **ci-gate:** run fast jobs first and skip slow jobs when a fast job fails ([6fa4fd6](https://github.com/srobroek/ci-workflows/commit/6fa4fd6b01c32237216500c4193dd615494b57ef))
+
 ## [1.5.2](https://github.com/srobroek/ci-workflows/compare/v1.5.1...v1.5.2) (2026-12-20)
 
 
