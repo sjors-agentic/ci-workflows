@@ -21,7 +21,7 @@ checked on the PR is not validated in the queue.
 | `require-scope` | boolean | `false` | Require a scope. |
 | `allow-breaking` | boolean | `true` | Allow `!` before the colon. |
 | `max-length` | number | `0` | Longest title allowed, 0 for no limit. |
-| `title` | string | `""` | Self-test only. Overrides the event's title. |
+| `title` | string | `""` | Self-test only. Overrides the event's title, and is checked on merge_group too. |
 | `enforce` | boolean | `true` | false reports the verdict but never fails the job. |
 | `runs-on` | string | `ubuntu-latest` | Runner label. |
 | `timeout-minutes` | number | `5` | Job timeout. |

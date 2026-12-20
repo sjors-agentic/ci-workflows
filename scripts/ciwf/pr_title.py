@@ -45,11 +45,14 @@ def check(title: str, *, types: str = DEFAULT_TYPES, scope_pattern: str = r"[a-z
 
 
 def main() -> int:
-    if gha.env("CIWF_EVENT") == "merge_group":
+    override = gha.env("CIWF_TITLE_OVERRIDE")
+    # A self-test title override is checked on every event, so the merge queue run of the
+    # self-test still proves that a bad title fails.
+    if gha.env("CIWF_EVENT") == "merge_group" and not override:
         print("merge_group: the title was checked on the PR")
         gha.write_outputs({"verdict": "pass"})
         return 0
-    title = gha.env("CIWF_TITLE_OVERRIDE") or gha.env("CIWF_TITLE")
+    title = override or gha.env("CIWF_TITLE")
     try:
         max_length = int(gha.env("CIWF_MAX_LENGTH", "0") or 0)
     except ValueError as exc:
