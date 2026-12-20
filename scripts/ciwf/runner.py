@@ -70,7 +70,7 @@ QUEUE_REF = re.compile(r"gh-readonly-queue/(?P<base>.+)/pr-(?P<number>\d+)-[0-9a
 SHA = re.compile(r"[0-9a-f]{40}")
 OFF_WHY = "pool off (POOL_OFF)"
 DEFAULT_SHARE = 50.0
-NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
+NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
 
 
 def check_class(cls: str) -> str:

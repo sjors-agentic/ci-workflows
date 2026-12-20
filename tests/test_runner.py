@@ -283,6 +283,9 @@ def test_bucket_spreads_jobs_of_one_run():
         ("", "nan", 50.0, "POOL_SHARE (invalid)", True),
         ("", "inf", 50.0, "POOL_SHARE (invalid)", True),
         ("1e2", "", 100.0, "pool-share input", False),
+        # Only ASCII digits count: a Unicode digit is not a number here, whatever Decimal would accept.
+        ("\uff10e10000000000000000000", "", 50.0, "pool-share input (invalid)", True),
+        ("\u0665\u0660", "", 50.0, "pool-share input (invalid)", True),
         ("1e999", "", 100.0, "pool-share input", True),
         ("1e10000000000000000000", "", 100.0, "pool-share input", True),
         ("-1e10000000000000000000", "", 0.0, "pool-share input", True),

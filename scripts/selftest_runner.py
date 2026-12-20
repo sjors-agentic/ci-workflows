@@ -424,6 +424,14 @@ CASES = [
         warns="outside 0..100",
     ),
     Case(
+        "public-heavy-unicode-digit",
+        "push",
+        {"mode": "pool" if BUCKET < 50 else "fallback", "route": "public-heavy", "share": "50"},
+        private="false",
+        share_input="\uff10e10000000000000000000",
+        warns="not a number",
+    ),
+    Case(
         "public-heavy-huge-exponent",
         "push",
         {"mode": "pool", "route": "public-heavy", "share": "100"},
