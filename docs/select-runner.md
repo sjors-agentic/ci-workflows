@@ -1,20 +1,90 @@
 # select-runner.yml
 
-Chooses the runner for a caller's job. `class: light` maps to `self-hosted, linux, x64, pool-x86`
-(2 CPU / 4 GB), and `class: heavy` maps to `self-hosted, linux, x64, pool-x86-large`
-(4 CPU / 6 GB). Keep `min-idle` at 1:
+Chooses the runner for a caller's job with a fixed split. It makes no idle check and no App call.
+The normal path uses no GitHub API, so one run always gets the same answer.
+`class: light` maps to `self-hosted, linux, x64, pool-x86` (2 CPU / 4 GB), and `class: heavy` maps
+to `self-hosted, linux, x64, pool-x86-large` (4 CPU / 6 GB).
 
-- **Heavy jobs.** For each heavy job, call the selector once. A job goes to the pool when its
-  selector sees an idle runner. A selector that looks after that job holds the runner sees one
-  idle runner fewer. When it sees none, its job goes to the fallback.
-- **Light jobs.** One call can serve a class of cheap light jobs, such as lint and docs. One idle
-  runner then sends the whole class to the pool, where its jobs share the light slots.
+Routing is best-effort. A routed job waits in the pool for a slot when the pool is busy, and the
+split does not look at the pool's load. When the pool is offline or unreachable, a job that was
+routed to it waits there: set `POOL_OFF` in an incident ([POOL_OFF](#pool_off)).
 
-Routing is best-effort. When the pool is busy, offline or unreachable, the job runs on the
-fallback. `min-idle` counts idle runners, not free slots. The selector reserves nothing.
-Selectors that look at the same time can all see the same idle runner. The selectors of one run
-start together, so this happens within one run too. Their jobs then wait in the pool for a slot.
-The owner accepts this race.
+## Routing
+
+The first rule that matches wins:
+
+| # | Rule | Route |
+|---|---|---|
+| 1 | `POOL_OFF` is `true` (organization or repository variable) | the fallback |
+| 2 | The run is untrusted ([Trust](#trust)) | the fallback |
+| 3 | `POOL_FORCE` is `true` | the class's own pool labels (debugging) |
+| 4 | The owner is a user account (a personal repository) | the fallback (hosted) |
+| 5 | A **private** repository in an organization | the pool, `pool-x86-large`, for every class |
+| 6 | A **public** repository in an organization, class `light` | the fallback |
+| 7 | A **public** repository in an organization, class `heavy` | the pool when `bucket < share`, else the fallback |
+
+`POOL_OFF` wins over `POOL_FORCE`, and trust comes before `POOL_FORCE`, so a fork never reaches the
+pool. A merge group that would take the pool (rules 3, 5 or 7) reads the merge queue first. It uses
+the caller's `GITHUB_TOKEN`. The group keeps the pool only when every PR in it comes from this
+repository ([Trust](#trust)). Every other route makes no API call. A repository whose visibility the
+event payload does not carry counts as public.
+
+### The bucket and the share
+
+Rule 7 spreads the heavy jobs of a public repository over the pool and the hosted fallback:
+
+```text
+bucket = int(sha256(f"{run_id}:{run_attempt}:{job_key}").hexdigest()[:8], 16) % 100
+```
+
+The bucket is a number from 0 to 99. It stays the same for one run attempt and job key. A re-run
+of one job lands where it did, and a new attempt draws again. Different keys spread evenly
+(a simulation of 1,000 keys stays within 5 points of the share). The `job-key` input names the job.
+Without it the key is the caller's workflow name and the class, so every selector of one class in
+one workflow gets the same answer. Pass a distinct `job-key` to each selector, and one per matrix
+value when you route a matrix, so the shards of one run spread.
+
+`share` is the share of heavy jobs that go to the pool, as a percentage. The first of these sets it:
+
+1. the `pool-share` input of the call (per job);
+2. the variable `POOL_SHARE` (per repository or per organization; a repository variable overrides
+   an organization one);
+3. 50.
+
+The value is clamped to 0..100, so `0` sends no heavy job to the pool and `100` sends all of them. A
+value that is not a number gives 50 and a `::warning::` annotation. A value outside 0..100 is clamped
+and also warns.
+
+Set it per organization, per repository, or per job:
+
+```sh
+# Per organization: every public repository without its own value.
+gh variable set POOL_SHARE --body 30 --org <org> --visibility all
+# Per repository: overrides the organization value.
+gh variable set POOL_SHARE --body 70 -R <owner>/<repo>
+# Remove a value to fall back to the next level.
+gh variable delete POOL_SHARE -R <owner>/<repo>
+```
+
+```yaml
+  select-test:
+    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@<sha> # vX.Y.Z
+    with:
+      class: heavy
+      job-key: test            # one distinct key per selector
+      pool-share: "20"         # per job; omit it to read vars.POOL_SHARE, then 50
+```
+
+### The reason
+
+The step summary and the `reason` output give the route, the bucket, the share and why, for example
+`public-heavy: bucket 37 is below share 50; bucket 37, share 50 (POOL_SHARE)`. A fallback adds
+`: fallback (<why that label>)`.
+
+### Calling it
+
+One call serves a class of jobs. Call it once per heavy job with its own `job-key`, and once for the
+light class.
 
 ```yaml
 # Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
@@ -27,9 +97,8 @@ jobs:
       pull-requests: read
     with:
       class: light
+      job-key: light
       blacksmith: ${{ vars.BLACKSMITH_ENABLED || 'false' }}
-    secrets:
-      app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
 
   # One call per heavy job.
   select-test:
@@ -39,9 +108,8 @@ jobs:
       pull-requests: read
     with:
       class: heavy
+      job-key: test
       blacksmith: ${{ vars.BLACKSMITH_ENABLED || 'false' }}
-    secrets:
-      app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
 
   lint:
     needs: select-light
@@ -88,14 +156,20 @@ without `fromJSON`, as the `lint` job shows.
 The `select` job has no `permissions` block of its own, so it runs with the grant of the calling
 job. Grant `contents: read` and `pull-requests: read`, as above: the merge-queue trust check reads
 the queue with that `GITHUB_TOKEN`. With a smaller grant the check fails, and every merge group
-takes the fallback. Other events need no grant.
+that would take the pool takes the fallback. Other events need no grant.
+
+### Deprecated inputs and secret
+
+The idle-check routing is gone. These stay so existing callers keep working, and the selector
+ignores them: the input `min-idle`, the input `app-client-id` and the secret `app-private-key`
+(`RUNNER_SELECT_APP_KEY`). Passing the key does nothing. Remove them from your callers when you
+next touch them. The outputs are unchanged.
 
 Upgrading from v1.2.0 or earlier: the `select` job used to drop every grant (`permissions: {}`).
 It now keeps the caller's. A calling job with `permissions: {}` keeps working, and only its merge
 groups lose the pool. A calling job without a `permissions` block gets the workflow's or the
 repository's default grant, which can include write scopes. Set the two read scopes on every
-call. This workflow leaves the optional `token` input of the pinned `meabed/select-runner` step
-unset. Version 3.0.0 declares no default for it, so the step gets no `GITHUB_TOKEN`.
+call.
 
 A workflow that calls the selector can itself be called with `workflow_call`. When its selector
 calls request `pull-requests: read`, its own caller must grant that scope to the job that calls
@@ -105,8 +179,8 @@ groups take the fallback.
 
 ## Trust
 
-The selector checks trust before anything else, in both routing modes. These runs always get the
-fallback, with no selector call:
+The selector checks trust before anything else except `POOL_OFF`. These runs always get the
+fallback:
 
 - a run whose actor is `dependabot[bot]`;
 - a `pull_request_target` run;
@@ -119,7 +193,8 @@ A merge queue branch (`gh-readonly-queue/*`) can hold fork code. Any event on su
 than `merge_group`, such as a push, gets the fallback.
 
 A merge group builds its own PR on top of every PR queued ahead of it, and the `merge_group`
-event names no head repository. For a merge group, the selector reads the queue with the GraphQL
+event names no head repository. For a merge group that would take the pool, the selector reads the
+queue with the GraphQL
 `mergeQueue.entries` query. It finds this group's entry by the PR number in the queue ref and by
 the head commit. The group may use the pool only when that entry and every entry ahead of it have
 `isCrossRepository: false`. The group gets the fallback in each of these cases:
@@ -136,8 +211,8 @@ The `reason` output says which rule applied.
 
 ## POOL_FORCE
 
-Set the variable `POOL_FORCE` to `true` to send every trusted routed job to the pool without an
-idle check. In a reusable workflow, `vars` holds the variables of the caller's repository and
+Set the variable `POOL_FORCE` to `true` to send every trusted routed job to the pool (rule 3). The
+owner, the visibility, the class and the share no longer matter. In a reusable workflow, `vars` holds the variables of the caller's repository and
 organization. Set the variable on either one:
 
 ```sh
@@ -146,11 +221,11 @@ gh variable set POOL_FORCE --body true -R <owner>/<repo>
 
 The selector compares the value as Actions expressions compare strings: case does not matter,
 whitespace does. So `True` turns the switch on, and ` true` does not. With the switch on, the
-selector skips the idle check. A trusted run then gets the class's pool labels, with or without
-the App key. The trust rules above still apply. A fork, a Dependabot run, a `pull_request_target`
+selector skips the split. A trusted run then gets the class's own pool labels. The trust rules
+above still apply. A fork, a Dependabot run, a `pull_request_target`
 run and a dispatch off the default branch keep the fallback. A merge group still reads the
 queue, and an untrusted group keeps the fallback. Each forced job waits for a pool slot, because
-nothing checks for idle runners. Any other value, or no variable, restores selector routing. Delete the
+nothing checks the pool's load. Any other value, or no variable, restores the split. Delete the
 variable with `gh variable delete POOL_FORCE -R <owner>/<repo>`.
 
 ### Skip the selector jobs
@@ -201,12 +276,12 @@ gh variable set POOL_OFF --body true --org <org> --visibility all
 ```
 
 With the switch on, the selector returns the fallback on every event, the merge queue included.
-The fallback is the hosted runner, or the Blacksmith round-robin where the caller enabled it. A
-`fallback` input that names a pool runner (`self-hosted` or a `pool-x86*` label) does not apply
-under `POOL_OFF`: the selector computes the hosted or Blacksmith fallback instead, and the `reason`
+The fallback is the hosted runner. Where the caller enabled it, the Blacksmith round-robin applies.
+A `fallback` input that names a pool runner does not apply
+under `POOL_OFF`. The selector computes the hosted or Blacksmith fallback instead, and the `reason`
 output says so. A hosted `fallback` input still wins. The
-selector makes no API call, reads no merge queue and checks for no idle runner. It needs no App
-key. `POOL_OFF` wins over `POOL_FORCE` when both are set. The `reason` output and the step summary
+selector makes no API call and reads no merge queue. `POOL_OFF` wins over `POOL_FORCE` and over
+every other rule when set. The `reason` output and the step summary
 say "pool off (POOL_OFF)".
 
 The value compares as `POOL_FORCE` does: case does not matter, whitespace does. Any other value, or
@@ -236,11 +311,11 @@ earlier step. Use that label in the consumer's expression. Routing stays best-ef
 
 ## Fallback
 
-Without POOL_FORCE, the pool wins when the selector sees `min-idle` idle runners. Otherwise the job
-gets the fallback:
+A job that the [routing rules](#routing) do not send to the pool gets the fallback:
 
-1. the `fallback` input, when it is non-empty, unless `POOL_OFF` is on and the input names a pool
-   runner;
+1. the `fallback` input, when it is non-empty. An input that names a pool runner (`self-hosted`,
+   `linux`, `x64` or `pool-x86*`) is ignored on every route that stays off the pool, and in a merge
+   group;
 2. Blacksmith (`blacksmith-2vcpu-ubuntu-2404` for light, `blacksmith-4vcpu-ubuntu-2404` for heavy)
    when `blacksmith` is `'true'`, the repository owner is an organization and the run number is
    odd. Blacksmith works only for organization-owned repositories and needs its GitHub App on the
@@ -251,25 +326,25 @@ The odd/even split spends hosted minutes and Blacksmith minutes about evenly. Pa
 `${{ vars.BLACKSMITH_ENABLED || 'false' }}` so an organization switches Blacksmith on with one
 variable.
 
-Routing applies on every event, the merge queue included. Without the secret, or when the
-selector step fails, the output is the fallback, never empty. The one exception is a trusted run
-with POOL_FORCE on: it gets the pool labels without the secret. With POOL_OFF on, every run gets the
-fallback. Jobs that need Docker, secrets or
-write grants stay on hosted runners: don't route them.
+Routing applies on every event, the merge queue included. The output is never empty. Jobs that
+need Docker, secrets or write grants stay on hosted runners: don't route them.
 
 The pool image runs jobs as root today, with mise, uv, Node with pnpm through corepack, rustup,
 Go, just, prek, sccache and gh. It has no Docker.
 
 ## Self-test
 
-The `self-test.yml` workflow calls the selector without an App key. Each call takes its computed
-fallback, unless POOL_FORCE is on: a trusted call then gets the pool labels. POOL_OFF beats both:
-every call then takes its fallback. The `runner-trust` call passes the documented grant and checks the trust part
-of `reason`. The `runner-modes` job runs
-[scripts/selftest_runner.py](../scripts/selftest_runner.py) with the env the workflow sets. Its
-cases cover POOL_FORCE on trusted and untrusted runs, and POOL_OFF alone and with POOL_FORCE, with no
-API call. They also cover merge groups against a
-local stand-in for the queue API. The stand-in answers with one of these:
+The `self-test.yml` workflow calls the selector without an App key. The `runner-light`,
+`runner-heavy-blacksmith`, `runner-override` and `runner-trust` calls take the route their
+repository and event give. `runner-heavy-blacksmith` passes `pool-share: "100"` and
+`runner-override` passes `"0"`. A public organization repository must send the first to the pool.
+It must send the second to the fallback. `scripts/selftest_assert.py` mirrors the rules and compares each call's
+outputs, including the `reason`. The `runner-trust` call has the documented grant. The
+`runner-modes` job runs [scripts/selftest_runner.py](../scripts/selftest_runner.py) with the env the
+workflow sets. Its cases cover each route and the precedence between them. They also cover the
+bucket (computed with `hashlib`, apart from the script), the share and its clamp, POOL_FORCE,
+POOL_OFF and fork pull requests. They also cover merge groups against a local stand-in for the queue API, and
+check that a hosted route makes no query. The stand-in answers with one of these:
 
 - PRs from this repository;
 - a fork ahead of the group, or behind it;
@@ -277,6 +352,8 @@ local stand-in for the queue API. The stand-in answers with one of these:
 - a body that is not JSON.
 
 One more case points the selector at a closed port.
+
+`plan.yml` keeps its own inline `meabed/select-runner` step; this change does not touch it.
 
 ## Interface
 
@@ -288,10 +365,12 @@ One more case points the selector at a closed port.
 | Input | Type | Default | Description |
 |---|---|---|---|
 | `class` | string | `light` | Job class: light (pool-x86) or heavy (pool-x86-large). |
-| `min-idle` | number | `1` | Idle pool runners the selector must see before it chooses the pool. Keep it at 1, and call the selector once per heavy job. |
+| `min-idle` | number | `1` | Deprecated and ignored (the idle check is gone). Kept so existing callers keep working. |
+| `pool-share` | string | `""` | Percent (0..100) of a public organization repository's heavy jobs that go to the pool. Empty reads vars.POOL_SHARE, then 50. |
+| `job-key` | string | `""` | Names the job. One key gives one answer per run attempt. Empty uses the caller workflow name and the class. |
 | `fallback` | string | `""` | Fallback runner label. Empty computes it (see blacksmith). |
 | `blacksmith` | string | `false` | 'true' lets an organization repository fall back to Blacksmith on odd run numbers. Callers pass vars.BLACKSMITH_ENABLED \|\| 'false'. |
-| `app-client-id` | string | `Iv23liL0O77mmlrJuQgw` | Client ID of the GitHub App that may read the pool's runners. |
+| `app-client-id` | string | `Iv23liL0O77mmlrJuQgw` | Deprecated and ignored (no App call). Kept so existing callers keep working. |
 
 #### Outputs
 
@@ -306,6 +385,6 @@ One more case points the selector at a closed port.
 
 | Secret | Required | Description |
 |---|---|---|
-| `app-private-key` | no | Private key of that App (RUNNER_SELECT_APP_KEY). Without it the fallback is used, unless POOL_FORCE is on. |
+| `app-private-key` | no | Deprecated and ignored (no App call). Kept so existing callers keep working. |
 
 <!-- interface:end -->
