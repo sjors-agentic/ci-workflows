@@ -26,6 +26,7 @@ import shlex
 import subprocess
 import tarfile
 import tempfile
+import time
 import urllib.request
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -245,6 +246,10 @@ def ensure_commit(sha: str, cwd: str) -> None:
 # --- tools ----------------------------------------------------------------------------------------
 
 
+MISE_ATTEMPTS = 3
+MISE_RETRY_SECONDS = 5
+
+
 class Tools:
     """Pinned binaries through mise, resolved from a scratch directory so the caller's mise config
     does not change their versions."""
@@ -264,18 +269,33 @@ class Tools:
         if not version:
             raise CiwfError(f"no pin for {key} ({TOOL_SPECS[key][1]})")
         full = f"{spec}@{version}"
-        proc = subprocess.run(
-            ["mise", "exec", full, "--", "sh", "-c", f"command -v {binary}"],
-            cwd=self.scratch,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        found = proc.stdout.strip().splitlines()
-        if proc.returncode or not found:
-            raise CiwfError(f"mise could not install {full}: {proc.stderr.strip()[-400:]}")
+        found, err = self._resolve(full, binary)
+        if not found:
+            raise CiwfError(f"mise could not install {full}: {err}")
         self.cache[key] = found[-1]
         return found[-1]
+
+    def _resolve(self, full: str, binary: str) -> tuple[list[str], str]:
+        """The path of `binary` under `full`, and mise's stderr tail when it is missing. A tool
+        download can fail once on a network blip ("HTTP host ... is unavailable after an earlier
+        connection failure"), so retry before the gate reports a setup error."""
+        found: list[str] = []
+        err = ""
+        for attempt in range(MISE_ATTEMPTS):
+            proc = subprocess.run(
+                ["mise", "exec", full, "--", "sh", "-c", f"command -v {binary}"],
+                cwd=self.scratch,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            found = [] if proc.returncode else proc.stdout.strip().splitlines()
+            err = proc.stderr.strip()[-400:]
+            if found:
+                break
+            if attempt + 1 < MISE_ATTEMPTS:
+                time.sleep(MISE_RETRY_SECONDS * (attempt + 1))
+        return found, err
 
     def npx_bin(self) -> str:
         return os.path.join(os.path.dirname(self.path("node")), "npx")
