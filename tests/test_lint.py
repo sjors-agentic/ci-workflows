@@ -187,10 +187,12 @@ def fake_just(monkeypatch, summary: str | None):
 )
 def test_the_typecheck_leg_counts_on_the_lint_legs_clippy(tmp_path, monkeypatch, group, recipe, summary, want):
     out = tmp_path / "out"
+    monkeypatch.chdir(tmp_path)
     fake_just(monkeypatch, summary)
-    monkeypatch.setattr("sys.argv", ["lint", "parts"])
+    monkeypatch.setattr("sys.argv", ["lint", "clippy-elsewhere"])
     for k, v in {
         "GITHUB_OUTPUT": str(out),
+        "CIWF_ROOT": ".",
         "CIWF_PARTS": '["lang","typecheck"]',
         "CIWF_GROUP": group,
         "CIWF_RECIPE": recipe,
@@ -215,6 +217,7 @@ def clippy_cmd(tmp_path, **over) -> list[str]:
         ("all", ["--all-features"]),
         ("serde", ["--features", "serde"]),
         ("serde, tokio  full", ["--features", "serde,tokio,full"]),
+        ("café", ["--features", "café"]),
         ("dep/feat,pkg:feat", ["--features", "dep/feat,pkg:feat"]),
     ],
 )
@@ -231,9 +234,54 @@ def test_clippy_feature_args_reject_flags_and_shell(text):
 def test_clippy_runs_the_default_features_unless_asked(tmp_path):
     want = ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]
     assert clippy_cmd(tmp_path) == want
-    assert clippy_cmd(tmp_path, clippy_features=[]) == want
+    assert clippy_cmd(tmp_path, clippy_features="") == want
 
 
 def test_clippy_takes_the_feature_flags_before_the_lint_arguments(tmp_path):
-    cmd = clippy_cmd(tmp_path, clippy_features=["--features", "serde"])
+    cmd = clippy_cmd(tmp_path, clippy_features="serde")
     assert cmd == ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--features", "serde", "--", "-D", "warnings"]
+
+
+def run_main(tmp_path, monkeypatch, *, features: str, recipe: str = "", listed: bool = False) -> list[list[str]]:
+    """lint.main() on a Rust root, with every command recorded instead of run."""
+    (tmp_path / "Cargo.toml").write_text("[package]\nname='x'\n")
+    ran: list[list[str]] = []
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(lint.languages, "list_files", lambda root, excludes: ["Cargo.toml"])
+    monkeypatch.setattr(lint, "run", lambda cmd, cwd: ran.append(cmd) or 0)
+    monkeypatch.setattr(lint, "rust_workspaces", lambda root, files, metadata=None: [{"target": "."}])
+    monkeypatch.setattr(lint, "recipe_listed", lambda recipe, root: listed)
+    for k, v in {
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "CIWF_ROOT": ".",
+        "CIWF_LANGUAGES_RESOLVED": '["rust"]',
+        "CIWF_EVENT": "push",
+        "CIWF_CLIPPY_FEATURES": features,
+        "CIWF_RECIPE": recipe,
+    }.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr("sys.argv", ["lint"])
+    assert lint.main() == 0
+    return ran
+
+
+def test_main_passes_all_features_to_clippy(tmp_path, monkeypatch):
+    clippy = next(c for c in run_main(tmp_path, monkeypatch, features="all") if c[:2] == ["cargo", "clippy"])
+    assert "--all-features" in clippy and clippy.index("--all-features") < clippy.index("--")
+
+
+def test_main_without_features_keeps_the_default_clippy(tmp_path, monkeypatch):
+    clippy = next(c for c in run_main(tmp_path, monkeypatch, features="") if c[:2] == ["cargo", "clippy"])
+    assert "--all-features" not in clippy and "--features" not in clippy
+
+
+def test_a_listed_recipe_ignores_a_bad_clippy_features_value(tmp_path, monkeypatch):
+    ran = run_main(tmp_path, monkeypatch, features="--bad;value", recipe="lint", listed=True)
+    assert ["just", "lint"] in ran
+    assert not any(c[:2] == ["cargo", "clippy"] for c in ran)
+
+
+def test_an_unlisted_recipe_still_rejects_a_bad_clippy_features_value(tmp_path, monkeypatch):
+    with pytest.raises(CiwfError, match="clippy-features"):
+        run_main(tmp_path, monkeypatch, features="--bad;value", recipe="lint", listed=False)

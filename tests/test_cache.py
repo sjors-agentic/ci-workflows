@@ -204,6 +204,28 @@ def js_key(tmp_path: Path, pnpm_version: str) -> str:
     return dict(line.split("=", 1) for line in out.read_text().splitlines())["js"]
 
 
+def test_a_lockfile_path_with_odd_characters_stays_one_name(tmp_path):
+    """A directory with a space, a quote or a trailing newline reaches the version probe whole."""
+    repo, bin_dir = tmp_path / "repo", tmp_path / "bin"
+    bin_dir.mkdir()
+    dirs = ["web app", "it's", "nl\n"]
+    for d in dirs:
+        (repo / d).mkdir(parents=True)
+        (repo / d / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    seen = tmp_path / "seen"
+    fake = bin_dir / "pnpm"
+    fake.write_text(f"#!/bin/sh\nprintf '%s\\0' \"$PWD\" >> {seen}\necho 1.0.0\n")
+    fake.chmod(0o755)
+    step = next(s for s in steps(WORKFLOWS / "lint.yml") if s.get("id") == "versions")
+    out = tmp_path / "out"
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(out), "GLOB": "", "JS": "true", "HOME": str(tmp_path)}
+    subprocess.run(["bash", "-c", step["run"]], cwd=repo, env=env, check=True, capture_output=True)
+    ran = {p for p in seen.read_text().split("\0") if p}
+    assert ran == {str((repo / d).resolve()) for d in dirs}
+
+
 def test_a_package_manager_bump_with_unchanged_manifests_changes_the_js_key(tmp_path):
     """A mise-only pnpm bump changes nothing under root, but the store moves (store/v10 to store/v11)."""
     assert js_key(tmp_path, "10.34.10") == js_key(tmp_path, "10.34.10")

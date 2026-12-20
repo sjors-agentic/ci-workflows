@@ -48,6 +48,13 @@
   },
   "packageRules": [
     {
+      "description": "CHECKOV_VERSION moves with UV_EXCLUDE_NEWER in security.yml; bump both by hand",
+      "matchDepNames": [
+        "checkov"
+      ],
+      "enabled": false
+    },
+    {
       "description": "GitHub Actions minor, patch, digest and pin updates in one PR",
       "matchManagers": [
         "github-actions"

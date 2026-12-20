@@ -48,7 +48,8 @@ def cache_workspaces(workspaces: list[dict]) -> str:
     return "\n".join(f"{ws['target']} -> target" for ws in workspaces if "error" not in ws)
 
 
-FEATURE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./+:-]*")
+# Cargo feature names: Unicode word characters, then those and `-`, `.`, `/`, `+` and `:`. A name never starts with `-`.
+FEATURE = re.compile(r"\w[\w./+:-]*")
 
 
 def clippy_feature_args(text: str) -> list[str]:
@@ -152,7 +153,7 @@ def plan_v1_checks(
                         "--workspace",
                         "--all-targets",
                         "--locked",
-                        *cfg.get("clippy_features", []),
+                        *clippy_feature_args(cfg.get("clippy_features", "")),
                         "--",
                         "-D",
                         "warnings",
@@ -244,14 +245,15 @@ def main() -> int:
         out["parts"] = json.dumps(parts, separators=(",", ":"))
         out["v2"] = str(bool({"typecheck", "config"} & set(parts)) or elsewhere).lower()
         out["typecheck-elsewhere"] = str(elsewhere).lower()
-        # In the typecheck leg, the lint leg's built-in clippy covers Rust unless a listed recipe
-        # replaces it. A recipe the justfile does not list falls back to the built-ins, so it
-        # counts as no recipe: both legs read the same justfile and reach the same answer.
-        group, full = gha.env("CIWF_GROUP", "all"), parse_parts(gha.env("CIWF_PARTS"))
-        recipe = gha.env("CIWF_RECIPE")
-        covered = group == "typecheck" and "lang" in full and not recipe_listed(recipe, root)
-        out["clippy-elsewhere"] = str(covered).lower()
         gha.write_outputs(out)
+        return 0
+    if sys.argv[1:] == ["clippy-elsewhere"]:
+        # The typecheck leg skips `cargo check` when the lint leg's built-in clippy covers Rust. A
+        # listed recipe replaces that clippy; an unlisted one falls back to it. Run after the
+        # ci-workflows checkout, in both legs' view of the justfile, so `import` lines resolve.
+        group, full = gha.env("CIWF_GROUP", "all"), parse_parts(gha.env("CIWF_PARTS"))
+        covered = group == "typecheck" and "lang" in full and not recipe_listed(gha.env("CIWF_RECIPE"), root)
+        gha.write_outputs({"clippy-elsewhere": str(covered).lower()})
         return 0
     if sys.argv[1:] == ["verdict"]:
         return final_verdict()
@@ -269,7 +271,7 @@ def main() -> int:
         "pyright_version": gha.env("PYRIGHT_VERSION"),
         "parts": parse_parts(gha.env("CIWF_PARTS")),
         "typecheck_elsewhere": gha.env("CIWF_TYPECHECK_ELSEWHERE") == "true",
-        "clippy_features": clippy_feature_args(gha.env("CIWF_CLIPPY_FEATURES")),
+        "clippy_features": gha.env("CIWF_CLIPPY_FEATURES"),
     }
     files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
     results: dict[str, dict] = {}
