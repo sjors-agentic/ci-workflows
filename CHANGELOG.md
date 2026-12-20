@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.9.1](https://github.com/srobroek/ci-workflows/compare/v1.9.0...v1.9.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **renovate:** keep ci-workflows pins out of the weekly actions group and offer releases at once ([db57180](https://github.com/srobroek/ci-workflows/commit/db57180ee2a1ef0712abaf6570d565b933e1978e))
+
 ## [1.9.0](https://github.com/srobroek/ci-workflows/compare/v1.8.0...v1.9.0) (2026-12-20)
 
 
