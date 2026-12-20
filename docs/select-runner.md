@@ -20,8 +20,8 @@ The first rule that matches wins:
 | 3 | `POOL_FORCE` is `true` | the class's own pool labels (debugging) |
 | 4 | The owner is a user account (a personal repository) | the fallback (hosted) |
 | 5 | A **private** repository in an organization | the pool, `pool-x86-large`, for every class |
-| 6 | A **public** repository in an organization, class `light` | the fallback |
-| 7 | A **public** repository in an organization, class `heavy` | the pool when `bucket < share`, else the fallback |
+| 6 | A **public** repository in an organization, class `light` | the pool (`pool-x86`) when `bucket < share_light`, else the fallback |
+| 7 | A **public** repository in an organization, class `heavy` | the pool (`pool-x86-large`) when `bucket < share`, else the fallback |
 
 `POOL_OFF` wins over `POOL_FORCE`, and trust comes before `POOL_FORCE`, so a fork never reaches the
 pool. A merge group that would take the pool (rules 3, 5 or 7) reads the merge queue first. It uses
@@ -31,7 +31,7 @@ event payload does not carry counts as public.
 
 ### The bucket and the share
 
-Rule 7 spreads the heavy jobs of a public repository over the pool and the hosted fallback:
+Rules 6 and 7 spread the jobs of a public repository over the pool and the hosted fallback:
 
 ```text
 bucket = int(sha256(f"{run_id}:{run_attempt}:{job_key}").hexdigest()[:8], 16) % 100
@@ -44,24 +44,31 @@ Without it the key is the caller's workflow name and the class, so every selecto
 one workflow gets the same answer. Pass a distinct `job-key` to each selector, and one per matrix
 value when you route a matrix, so the shards of one run spread.
 
-`share` is the share of heavy jobs that go to the pool, as a percentage. The first of these sets it:
+Each class has its own share, a percentage of its jobs that go to the pool. The call's class picks
+which one applies, and the other one is ignored. The first of these sets it:
 
-1. the `pool-share` input of the call (per job);
-2. the variable `POOL_SHARE` (per repository or per organization; a repository variable overrides
-   an organization one);
-3. 50.
+| | Heavy (`share`) | Light (`share_light`) |
+|---|---|---|
+| per job | the `pool-share` input | the `pool-share-light` input |
+| per repository or organization | the variable `POOL_SHARE` | the variable `POOL_SHARE_LIGHT` |
+| default | 50 | 100 |
 
-The value is clamped to 0..100, so `0` sends no heavy job to the pool and `100` sends all of them. A
-value that is not a number gives 50 and a `::warning::` annotation. A value outside 0..100 is clamped
-and also warns.
+A repository variable overrides an organization one. The input beats the variable.
+
+The value is clamped to 0..100, so `0` sends no job of that class to the pool and `100` sends all of
+them. A value that is not a number gives the class's default (50 for heavy, 100 for light) and a
+`::warning::` annotation. A value outside 0..100 is clamped and also warns. The light default of 100
+means a public repository's light jobs use the pool until you lower `POOL_SHARE_LIGHT`.
 
 Set it per organization, per repository, or per job:
 
 ```sh
 # Per organization: every public repository without its own value.
 gh variable set POOL_SHARE --body 30 --org <org> --visibility all
+gh variable set POOL_SHARE_LIGHT --body 80 --org <org> --visibility all
 # Per repository: overrides the organization value.
 gh variable set POOL_SHARE --body 70 -R <owner>/<repo>
+gh variable set POOL_SHARE_LIGHT --body 0 -R <owner>/<repo>
 # Remove a value to fall back to the next level.
 gh variable delete POOL_SHARE -R <owner>/<repo>
 ```
@@ -73,12 +80,20 @@ gh variable delete POOL_SHARE -R <owner>/<repo>
       class: heavy
       job-key: test            # one distinct key per selector
       pool-share: "20"         # per job; omit it to read vars.POOL_SHARE, then 50
+
+  select-light:
+    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@<sha> # vX.Y.Z
+    with:
+      class: light
+      job-key: light
+      pool-share-light: "60"   # per job; omit it to read vars.POOL_SHARE_LIGHT, then 100
 ```
 
 ### The reason
 
 The step summary and the `reason` output give the route, the bucket, the share and why, for example
-`public-heavy: bucket 37 is below share 50; bucket 37, share 50 (POOL_SHARE)`. A fallback adds
+`public-heavy: bucket 37 is below share 50; bucket 37, share 50 (POOL_SHARE)`. A light job reads
+`public-light: bucket 37 is below share 100; bucket 37, share 100 (default)`. A fallback adds
 `: fallback (<why that label>)`.
 
 ### Calling it
@@ -335,10 +350,13 @@ Go, just, prek, sccache and gh. It has no Docker.
 ## Self-test
 
 The `self-test.yml` workflow calls the selector without an App key. The `runner-light`,
-`runner-heavy-blacksmith`, `runner-override` and `runner-trust` calls take the route their
-repository and event give. `runner-heavy-blacksmith` passes `pool-share: "100"` and
+`runner-light-none`, `runner-heavy-blacksmith`, `runner-override` and `runner-trust` calls take the
+route their repository and event give. `runner-heavy-blacksmith` passes `pool-share: "100"` and
 `runner-override` passes `"0"`. A public organization repository must send the first to the pool.
-It must send the second to the fallback. `scripts/selftest_assert.py` mirrors the rules and compares each call's
+It must send the second to the fallback. `runner-light` leaves the light share at its default (100),
+so a public organization repository sends it to the pool. `runner-light-none` passes
+`pool-share-light: "0"` and goes to the fallback.
+`scripts/selftest_assert.py` mirrors the rules and compares each call's
 outputs, including the `reason`. The `runner-trust` call has the documented grant. The
 `runner-modes` job runs [scripts/selftest_runner.py](../scripts/selftest_runner.py) with the env the
 workflow sets. Its cases cover each route and the precedence between them. They also cover the
@@ -367,6 +385,7 @@ One more case points the selector at a closed port.
 | `class` | string | `light` | Job class: light (pool-x86) or heavy (pool-x86-large). |
 | `min-idle` | number | `1` | Deprecated and ignored (the idle check is gone). Kept so existing callers keep working. |
 | `pool-share` | string | `""` | Percent (0..100) of a public organization repository's heavy jobs that go to the pool. Empty reads vars.POOL_SHARE, then 50. |
+| `pool-share-light` | string | `""` | Percent (0..100) of a public organization repository's light jobs that go to the pool. Empty reads vars.POOL_SHARE_LIGHT, then 100. |
 | `job-key` | string | `""` | Names the job. One key gives one answer per run attempt. Empty uses the caller workflow name and the class. |
 | `fallback` | string | `""` | Fallback runner label. Empty computes it (see blacksmith). |
 | `blacksmith` | string | `false` | 'true' lets an organization repository fall back to Blacksmith on odd run numbers. Callers pass vars.BLACKSMITH_ENABLED \|\| 'false'. |

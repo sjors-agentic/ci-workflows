@@ -13,11 +13,11 @@
 #   3. vars.POOL_FORCE is 'true': the class's pool labels (debugging).
 #   4. The owner is a user account: the fallback (hosted).
 #   5. A private repository in an organization: the pool, `pool-x86-large`, for every class.
-#   6. A public repository in an organization: class `light` gets the fallback; class `heavy`
-#      gets the pool when bucket < share, else the fallback. The bucket (0..99) is a hash of the
-#      run id, the run attempt and `job-key`; the share is the `pool-share` input, else
-#      vars.POOL_SHARE (a repository variable overrides an organization one), else 50, clamped to
-#      0..100.
+#   6. A public repository in an organization: the pool when bucket < share, else the fallback.
+#      The bucket (0..99) is a hash of the run id, the run attempt and `job-key`. Class `heavy`
+#      takes the `pool-share` input, else vars.POOL_SHARE (a repository variable overrides an
+#      organization one), else 50. Class `light` takes the `pool-share-light` input, else
+#      vars.POOL_SHARE_LIGHT, else 100. Both are clamped to 0..100.
 # The fallback is `fallback` when set, else Blacksmith when `blacksmith` is 'true', the owner is an
 # organization and the run number is odd, else ubuntu-latest. Routing is best-effort and applies on
 # every event, the merge queue included. The output is never empty. Caller use:
@@ -41,6 +41,10 @@ on:
         default: 1
       pool-share:
         description: "Percent (0..100) of a public organization repository's heavy jobs that go to the pool. Empty reads vars.POOL_SHARE, then 50."
+        type: string
+        default: ""
+      pool-share-light:
+        description: "Percent (0..100) of a public organization repository's light jobs that go to the pool. Empty reads vars.POOL_SHARE_LIGHT, then 100."
         type: string
         default: ""
       job-key:
@@ -475,6 +479,7 @@ jobs:
           SHA = re.compile(r"[0-9a-f]{40}")
           OFF_WHY = "pool off (POOL_OFF)"
           DEFAULT_SHARE = 50.0
+          DEFAULT_SHARE_LIGHT = 100.0
           NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
 
 
@@ -617,21 +622,29 @@ jobs:
                   return Decimal(-1000 if raw.startswith("-") else 1000)
 
 
-          def parse_share(from_input: str, from_var: str) -> tuple[float, str, str | None]:
-              """(share, source, warning). The input wins over POOL_SHARE, which wins over the default 50.
-              The value is clamped to 0..100; one that is not a number gives 50 and a warning."""
-              for raw, source in ((from_input, "pool-share input"), (from_var, "POOL_SHARE")):
+          def parse_share(
+              from_input: str,
+              from_var: str,
+              *,
+              input_name: str = "pool-share input",
+              var_name: str = "POOL_SHARE",
+              default: float = DEFAULT_SHARE,
+          ) -> tuple[float, str, str | None]:
+              """(share, source, warning). The input wins over the variable, which wins over `default` (50 for
+              heavy jobs; the light share passes its own names and 100). The value is clamped to 0..100; one
+              that is not a number gives `default` and a warning."""
+              for raw, source in ((from_input, input_name), (from_var, var_name)):
                   raw = raw.strip()
                   if not raw:
                       continue
                   if not NUMBER.fullmatch(raw):
-                      return DEFAULT_SHARE, f"{source} (invalid)", f"{source} '{raw}' is not a number; using {num(DEFAULT_SHARE)}"
+                      return default, f"{source} (invalid)", f"{source} '{raw}' is not a number; using {num(default)}"
                   # Decimal parses any exponent exactly, so '1e999' clamps to 100 instead of overflowing.
                   value = _decimal(raw)
                   clamped = min(Decimal(100), max(Decimal(0), value))
                   share = float(clamped)
                   return share, source, None if clamped == value else f"{source} {raw} is outside 0..100; using {num(share)}"
-              return DEFAULT_SHARE, "default", None
+              return default, "default", None
 
 
           @dataclass(frozen=True)
@@ -660,11 +673,10 @@ jobs:
                   )
               if is_on(private):
                   return Route("pool", "private-org", "a private organization repository always uses the pool", "heavy")
-              if cls == "light":
-                  return Route("fallback", "public-light", "a light job in a public organization repository stays hosted", cls)
+              name = f"public-{cls}"
               if bucket < share:
-                  return Route("pool", "public-heavy", f"bucket {bucket} is below share {num(share)}", "heavy")
-              return Route("fallback", "public-heavy", f"bucket {bucket} is not below share {num(share)}", cls)
+                  return Route("pool", name, f"bucket {bucket} is below share {num(share)}", cls)
+              return Route("fallback", name, f"bucket {bucket} is not below share {num(share)}", cls)
 
 
           def main() -> int:
@@ -690,9 +702,19 @@ jobs:
                   ref=os.environ.get("CIWF_REF", ""),
                   default_branch=os.environ.get("CIWF_DEFAULT_BRANCH", ""),
               )
-              share, share_source, share_warning = parse_share(
-                  os.environ.get("CIWF_POOL_SHARE_INPUT", ""), os.environ.get("CIWF_POOL_SHARE_VAR", "")
-              )
+              # Only the share of this call's class counts, so a bad value for the other class raises no warning.
+              if cls == "light":
+                  share, share_source, share_warning = parse_share(
+                      os.environ.get("CIWF_POOL_SHARE_LIGHT_INPUT", ""),
+                      os.environ.get("CIWF_POOL_SHARE_LIGHT_VAR", ""),
+                      input_name="pool-share-light input",
+                      var_name="POOL_SHARE_LIGHT",
+                      default=DEFAULT_SHARE_LIGHT,
+                  )
+              else:
+                  share, share_source, share_warning = parse_share(
+                      os.environ.get("CIWF_POOL_SHARE_INPUT", ""), os.environ.get("CIWF_POOL_SHARE_VAR", "")
+                  )
               if share_warning:
                   gha.annotate("warning", f"select-runner: {share_warning}")
               job_key = os.environ.get("CIWF_JOB_KEY", "") or f"{gha.env('GITHUB_WORKFLOW')}:{cls}"
@@ -788,6 +810,8 @@ jobs:
           CIWF_BLACKSMITH: ${{ inputs.blacksmith }}
           CIWF_POOL_SHARE_INPUT: ${{ inputs.pool-share }}
           CIWF_POOL_SHARE_VAR: ${{ vars.POOL_SHARE }}
+          CIWF_POOL_SHARE_LIGHT_INPUT: ${{ inputs.pool-share-light }}
+          CIWF_POOL_SHARE_LIGHT_VAR: ${{ vars.POOL_SHARE_LIGHT }}
           CIWF_JOB_KEY: ${{ inputs.job-key }}
           CIWF_OWNER_TYPE: ${{ github.event.repository.owner.type }}
           CIWF_PRIVATE: ${{ github.event.repository.private }}

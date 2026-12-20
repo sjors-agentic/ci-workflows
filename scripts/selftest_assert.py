@@ -160,6 +160,7 @@ EXPECT: dict[str, dict[str, dict]] = {
     # the owner type and the run number.
     "runner": {
         "runner-light": {},
+        "runner-light-none": {},
         "runner-heavy-blacksmith": {},
         "runner-override": {},
         "runner-trust": {},
@@ -460,9 +461,10 @@ def runner_expectations() -> None:
 
     The route is the fixed split: POOL_OFF and an untrusted run take the fallback, POOL_FORCE takes
     the class's pool labels, a user-owned repository is hosted, a private organization repository
-    takes the large pool, and a public organization repository sends light jobs to the fallback and
-    heavy jobs to the pool by `pool-share` ('100' always, '0' never; the default share depends on
-    the hash, so either answer passes). blacksmith: 'true' picks Blacksmith only for an
+    takes the large pool, and a public organization repository sends jobs to the pool by share:
+    `pool-share` for heavy jobs and `pool-share-light` for light ones ('100' always, '0' never; the
+    default heavy share depends on the hash, so either answer passes; the default light share is
+    100, so a light job takes the pool). blacksmith: 'true' picks Blacksmith only for an
     organization owner on an odd run number. In a merge group a pool route reads the queue: only
     runner-trust has the grant, so it may go either way and runner-modes checks each queue answer;
     the others fall back. Only runner-trust checks the reason."""
@@ -482,9 +484,10 @@ def runner_expectations() -> None:
         untrusted = "a workflow_dispatch run on a branch other than the default branch"
     else:
         untrusted = ""
-    # call: (class, pool-share, fallback label, check the reason)
+    # call: (class, the share input of its class, fallback label, check the reason)
     calls = {
         "runner-light": ("light", "", "ubuntu-latest", False),
+        "runner-light-none": ("light", "0", "ubuntu-latest", False),
         "runner-heavy-blacksmith": ("heavy", "100", "blacksmith-4vcpu-ubuntu-2404" if org and odd else "ubuntu-latest", False),
         "runner-override": ("heavy", "0", "ubuntu-24.04", False),
         "runner-trust": ("heavy", "", "ubuntu-latest", True),
@@ -515,14 +518,12 @@ def runner_expectations() -> None:
                 exp = {"any": [forced, {**hosted, **reason("untrusted: merge group: ")}]}
         elif not org:
             exp = {**hosted, **reason("personal: the owner is a user account: fallback (")}
-        elif not private and cls == "light":
-            exp = {**hosted, **reason("public-light: ")}
         elif not private and share == "0":
-            exp = {**hosted, **reason("public-heavy: bucket ")}
+            exp = {**hosted, **reason(f"public-{cls}: bucket ")}
         else:
-            route = "private-org" if private else "public-heavy"
-            chosen = {**pooled("pool-x86-large"), **reason(f"{route}: ")}
-            if not private and not share:
+            route = "private-org" if private else f"public-{cls}"
+            chosen = {**pooled("pool-x86" if cls == "light" and not private else "pool-x86-large"), **reason(f"{route}: ")}
+            if not private and not share and cls == "heavy":
                 # The default share (50) depends on the hash of this run: either answer is right.
                 alternatives = [chosen, {**hosted, **reason("public-heavy: bucket ")}]
                 if event == "merge_group":

@@ -870,6 +870,16 @@ jobs:
       min-idle: 1 # deprecated and ignored; kept to prove existing callers still work
       blacksmith: ${{ 'false' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
 
+  # pool-share-light '0' sends a public organization repository's light job to the fallback; the
+  # default (100) in runner-light sends it to the pool.
+  runner-light-none:
+    uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      class: light
+      pool-share-light: "0"
+      job-key: self-test-light-none
+
   # pool-share '100' sends a public organization repository's heavy job to the pool.
   runner-heavy-blacksmith:
     uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
@@ -1073,7 +1083,7 @@ jobs:
         run: python3 scripts/selftest_assert.py lint
 
   assert-runner:
-    needs: [runner-light, runner-heavy-blacksmith, runner-override, runner-trust]
+    needs: [runner-light, runner-light-none, runner-heavy-blacksmith, runner-override, runner-trust]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
