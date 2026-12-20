@@ -78,7 +78,7 @@ Caller rules:
     ([actions/release-publish](../actions/release-publish/README.md)). The `stage` mode needs these
     inputs: the release App's release, the SBOMs, the checksums, the attestation record. It
     uploads `release-manifest.json` last.
-  - **A manual flow:** upload the assets with `gh release upload <tag>`, then publish with
+  - **A manual flow:** upload the assets with `gh release upload <tag> <file>...`, then publish with
     `gh release edit <tag> --draft=false`. To find the unpublished release, list the releases,
     because `GET releases/tags/<tag>` omits it.
 - **A caller without assets:** needs neither option. release-please publishes the release.
