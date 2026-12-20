@@ -346,8 +346,8 @@ local stand-in for the queue API. The stand-in answers with one of these:
 - an HTTP error or a GraphQL error;
 - a body that is not JSON.
 
-One more case points the selector at a closed port. The `runner-state` call passes a fixture
-`pool-state` input: a fresh value that says the heavy class is full. Without an override it must
+One more case points the selector at a closed port. The `runner-light` call passes a fixture
+`pool-state` input: a fresh value that says both classes are full. With no override it must
 take the fallback and report `pool full since 1, flaps 2`. The `runner-state-fixture` job writes
 the fixture. Its `ts` must be fresh. `tests/test_runner.py` holds the unit tests of the
 parser and of each branch of the decision. They include the 10-minute age limit and the clock-skew edge.

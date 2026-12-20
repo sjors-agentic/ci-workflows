@@ -158,7 +158,7 @@ EXPECT: dict[str, dict[str, dict]] = {
     },
     # Filled in by runner_expectations(): they depend on the event, the actor, the ref, POOL_FORCE,
     # the owner type and the run number.
-    "runner": {"runner-light": {}, "runner-heavy-blacksmith": {}, "runner-override": {}, "runner-trust": {}, "runner-state": {}},
+    "runner": {"runner-light": {}, "runner-heavy-blacksmith": {}, "runner-override": {}, "runner-trust": {}},
     "pr-title": {"pr-title-accepted": {"verdict": "pass"}, "pr-title-rejected": {"verdict": "fail"}},
     "docs": {"docs": {"published": ""}},
     # cache-*-cold and cache-*-warm run the same call twice; warm needs cold. Only merge_group and
@@ -457,9 +457,9 @@ def runner_expectations() -> None:
     untrusted run takes its fallback, and so does every run under POOL_OFF. A trusted run takes the pool labels under POOL_FORCE, else
     its fallback (no key). In a merge group only runner-trust can read the queue: it may go
     either way, by the live queue, and runner-modes checks each queue answer. The others fall
-    back. Only runner-trust and runner-state check the reason.
+    back. Only runner-trust and runner-light check the reason.
 
-    runner-state passes a fresh POOL_STATE fixture that says the heavy class is full (since 1, flaps 2).
+    runner-light passes a fresh POOL_STATE fixture that says the light class is full (since 1, flaps 2).
     POOL_OFF and trust still come first, and POOL_FORCE=true ignores the state. Otherwise the call
     takes the fallback with the full-pool reason: POOL_FORCE=overflow and a merge group included,
     and a merge group makes no queue read."""
@@ -516,11 +516,11 @@ def runner_expectations() -> None:
         else:
             exp = {**hosted, **({"reason": f"{no_key}; trusted run"} if check_reason else {})}
         EXPECT["runner"][job] = exp
-    EXPECT["runner"]["runner-state"] = state_expectation(off=off, untrusted=untrusted, force=force, event=event)
+    EXPECT["runner"]["runner-light"] = state_expectation(off=off, untrusted=untrusted, force=force, event=event)
 
 
 def state_expectation(*, off: bool, untrusted: str, force: bool, event: str) -> dict:
-    """What runner-state returns: a full heavy class, no App key, permissions: {}."""
+    """What runner-light returns: a full light class, no App key, permissions: {}."""
     label = "ubuntu-latest"
     hosted = {"runs-on": json.dumps(label), "self-hosted": "false", "fallback": label}
     if off:
@@ -531,7 +531,7 @@ def state_expectation(*, off: bool, untrusted: str, force: bool, event: str) -> 
         # POOL_FORCE=true ignores the state, so the group's queue is read, and permissions: {} cannot read it.
         return {**hosted, "reason": "^merge group: "}
     if force:
-        pool = json.dumps(["self-hosted", "linux", "x64", "pool-x86-large"], separators=(",", ":"))
+        pool = json.dumps(["self-hosted", "linux", "x64", "pool-x86"], separators=(",", ":"))
         return {
             "runs-on": pool,
             "self-hosted": "true",

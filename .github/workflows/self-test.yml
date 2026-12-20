@@ -862,11 +862,13 @@ jobs:
 
   # No app-private-key: each call takes its computed fallback, so the outputs are deterministic.
   runner-light:
+    needs: runner-state-fixture
     uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
       class: light
       min-idle: 1
+      pool-state: ${{ needs.runner-state-fixture.outputs.value }}
       blacksmith: ${{ 'false' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
 
   runner-heavy-blacksmith:
@@ -894,7 +896,9 @@ jobs:
     with:
       class: heavy
 
-  # POOL_STATE: a fixture that says the heavy class is full. Its ts must be current, so a job writes it.
+  # POOL_STATE: a fixture that says both classes are full. runner-light reads it through the `pool-state`
+  # input. Its ts must be current, so a job writes it. A fifth selector call would push self-test past
+  # GitHub's expanded-workflow size limit.
   runner-state-fixture:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -903,15 +907,7 @@ jobs:
       value: ${{ steps.fixture.outputs.value }}
     steps:
       - id: fixture
-        run: echo "value={\"v\":1,\"ts\":$(date +%s),\"heavy\":{\"state\":\"full\",\"free\":0,\"since\":1,\"flaps\":2}}" >> "$GITHUB_OUTPUT"
-
-  runner-state:
-    needs: runner-state-fixture
-    uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
-    permissions: {}
-    with:
-      class: heavy
-      pool-state: ${{ needs.runner-state-fixture.outputs.value }}
+        run: echo "value={\"v\":1,\"ts\":$(date +%s),\"heavy\":{\"state\":\"full\",\"free\":0,\"since\":1,\"flaps\":2},\"light\":{\"state\":\"full\",\"free\":0,\"since\":1,\"flaps\":2}}" >> "$GITHUB_OUTPUT"
 
   # POOL_FORCE, POOL_OFF, fork pull requests, Dependabot and merge-group trust, against a stand-in queue API.
   runner-modes:
@@ -1085,7 +1081,7 @@ jobs:
         run: python3 scripts/selftest_assert.py lint
 
   assert-runner:
-    needs: [runner-light, runner-heavy-blacksmith, runner-override, runner-trust, runner-state]
+    needs: [runner-light, runner-heavy-blacksmith, runner-override, runner-trust]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
