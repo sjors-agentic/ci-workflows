@@ -1,0 +1,238 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# self-test-cache.yml: the caching shard of the self-test (docs/README.md#self-test). It calls lint.yml
+# and supply-chain.yml twice on fixtures/cache, and runs the actions/setup-ci matrix. `self-test-cache`
+# is the gate job; list it as a required check next to `self-test` (docs/README.md#self-test-shards).
+#
+# The cache rule for this file's own steps (docs/caching.md): self-test has no push trigger,
+# so merge_group and the weekly schedule save, and pull_request restores only.
+
+name: self-test-cache
+
+on:
+  pull_request:
+  merge_group:
+  schedule:
+    - cron: "23 5 * * 2"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: self-test-cache-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+
+  # Caching (docs/caching.md): the same call twice, the second after the first. On merge_group and
+  # schedule the first saves and the second must hit; on pull_request neither saves, which
+  # assert-cache also checks against the cache list. cache-off is the uncached baseline.
+  cache-off:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/cache
+      enforce: false
+      toolchain: builtin
+      cache: false
+
+  cache-lint-cold:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/cache
+      enforce: false
+      toolchain: builtin
+
+  cache-lint-warm:
+    needs: cache-lint-cold
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/cache
+      enforce: false
+      toolchain: builtin
+
+  cache-supply-cold:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/cache
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  cache-supply-warm:
+    needs: cache-supply-cold
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/cache
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  # setup-ci (actions/setup-ci): one leg per language set, then the CARGO_TARGET_DIR guard and an
+  # input check, which must fail. Each leg uses the tools it installed and asserts its outputs.
+  setup-ci:
+    name: setup-ci (${{ matrix.case }})
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: rust
+            dirs: '["fixtures/setup/rust-nested", "fixtures/setup/rust-nested/tools"]'
+            tools: rust@1.100.1
+          - case: python
+            dirs: '["fixtures/setup/python"]'
+            tools: uv@0.13.16 python@3.12.16
+          - case: npm
+            dirs: '["fixtures/setup/npm"]'
+            tools: node@24.24.0
+          # No pnpm in tools: setup-ci installs it with pnpm/action-setup (standalone) from packageManager.
+          - case: pnpm
+            dirs: '["fixtures/setup/pnpm"]'
+            tools: node@24.24.0
+          - case: bun
+            dirs: '["fixtures/setup/bun"]'
+            tools: bun@1.4.5
+          - case: go
+            dirs: '["fixtures/setup/go"]'
+            tools: go@1.27.5
+          - case: everything
+            dirs: '["fixtures/setup/python", "fixtures/setup/npm", "fixtures/setup/go", "fixtures/setup/rust-nested", "fixtures/setup/rust-nested/tools"]'
+            tools: uv@0.13.16 python@3.12.16 node@24.24.0 go@1.27.5 rust@1.100.1
+          - case: python-macos
+            os: macos-latest
+            dirs: '["fixtures/setup/python"]'
+            tools: uv@0.13.16 python@3.12.16
+          - case: npm-windows
+            os: windows-latest
+            dirs: '["fixtures/setup/npm"]'
+            tools: node@24.24.0
+          - case: target-config
+            dirs: '["fixtures/setup/target-outside"]'
+            tools: rust@1.100.1
+            expect: fail
+          - case: target-symlink
+            dirs: '["fixtures/setup/target-symlink"]'
+            tools: rust@1.100.1
+            expect: fail
+          - case: target-env
+            dirs: '["fixtures/setup/rust-nested"]'
+            tools: rust@1.100.1
+            expect: fail
+          - case: bad-cache-save
+            dirs: '["fixtures/setup/python"]'
+            tools: uv@0.13.16
+            cache-save: always
+            expect: fail
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Arrange
+        env:
+          CASE: ${{ matrix.case }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A caller package named ciwf must not shadow the action's own scripts.
+          mkdir -p ciwf && : > ciwf/__init__.py && echo 'raise SystemExit("the caller ciwf package ran")' > ciwf/setup_ci.py
+          case "$CASE" in
+            target-symlink) mkdir -p "$RUNNER_TEMP/elsewhere"; ln -s "$RUNNER_TEMP/elsewhere" fixtures/setup/target-symlink/target ;;
+            target-env) echo "CARGO_TARGET_DIR=$RUNNER_TEMP/shared-target" >> "$GITHUB_ENV" ;;
+          esac
+      - id: setup
+        uses: ./actions/setup-ci # zizmor: ignore[self-repository]
+        continue-on-error: ${{ matrix.expect == 'fail' }}
+        with:
+          install-dirs: ${{ matrix.dirs }}
+          tools: ${{ matrix.tools }}
+          cache-save: ${{ matrix.cache-save || 'auto' }}
+      - name: Use the tools
+        if: ${{ matrix.expect != 'fail' }}
+        shell: bash
+        env:
+          CASE: ${{ matrix.case }}
+        run: |
+          set -euo pipefail
+          s=fixtures/setup
+          has() { [ "${CASE%-*}" = "$1" ] || [ "$CASE" = "$1" ] || [ "$CASE" = everything ]; }
+          if has rust; then (cd $s/rust-nested && cargo build --locked) && (cd $s/rust-nested/tools && cargo build --locked); fi
+          if has python; then (cd $s/python && uv run --locked python -c "import idna, packaging; print('python ok')"); fi
+          if has npm; then $s/npm/node_modules/.bin/tsc --version; fi
+          if has go; then (cd $s/go && go build ./... && go vet ./...); fi
+          case "$CASE" in
+            pnpm) $s/pnpm/node_modules/.bin/tsc --version; pnpm --version ;;
+            bun) $s/bun/node_modules/.bin/tsc --version ;;
+          esac
+      # The caller saves the Go build cache after its own build (actions/setup-ci/README.md).
+      - name: Save the Go build cache
+        if: ${{ steps.setup.outputs.may-save == 'true' && steps.setup.outputs.go-build-key != '' && steps.setup.outputs.go-build-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.go-build-path }}
+          key: ${{ steps.setup.outputs.go-build-key }}
+      - name: Assert
+        env:
+          CASE: ${{ matrix.case }}
+          EXPECT: ${{ matrix.expect || 'pass' }}
+          OUTCOME: ${{ steps.setup.outcome }}
+          OUT: ${{ toJSON(steps.setup.outputs) }}
+          EVENT: ${{ github.event_name }}
+        shell: bash
+        run: |
+          py=python3; command -v python3 >/dev/null && python3 -c '' 2>/dev/null || py=python
+          "$py" scripts/selftest_assert.py setup-ci
+
+  # Needs every job of this shard, so the cache list is final. The other shards run the same audit (assert-pr-caches).
+  assert-cache:
+    needs: [cache-off, cache-lint-cold, cache-lint-warm, cache-supply-cold, cache-supply-warm, setup-ci]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # list this pull request's caches
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+        run: python3 scripts/selftest_assert.py cache
+      - name: A pull_request run saves no cache
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+          PR: ${{ github.event.pull_request.number }}
+        run: bash scripts/selftest_pr_caches.sh
+
+  self-test-cache:
+    needs: [setup-ci, assert-cache]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          bad=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key): \(.value.result)"' <<<"$NEEDS")
+          if [ -n "$bad" ]; then while IFS= read -r l; do echo "::error::$l"; done <<<"$bad"; exit 1; fi
+          echo "every self-test-cache job passed"

@@ -1,6 +1,6 @@
 """Self-test assertions: `python3 scripts/selftest_assert.py <group>` with NEEDS=toJSON(needs).
 
-Each expectation names a case job in self-test.yml and the outputs it must produce. A case job
+Each expectation names a case job in one of the self-test workflows (self-test.yml or a self-test-<area>.yml shard) and the outputs it must produce. A case job
 that did not succeed fails its group, except a case listed in `optional` for that event.
 """
 

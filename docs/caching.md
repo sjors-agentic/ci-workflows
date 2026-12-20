@@ -163,7 +163,7 @@ nothing outside their group reads them.
 ## Self-test
 
 `tests/test_cache.py` runs the `Cache plan` script for each event, ref and runner type, and
-checks that every save in every workflow is gated on `save`. In `self-test.yml`:
+checks that every save in every workflow is gated on `save`. In `self-test-cache.yml`:
 
 - `cache-off` calls lint on `fixtures/cache` with `cache: false`, and every cache must be `off`;
 - `cache-lint-cold`, then `cache-lint-warm`, call lint on `fixtures/cache`. It holds a
@@ -172,3 +172,6 @@ checks that every save in every workflow is gated on `save`. In `self-test.yml`:
 - `assert-cache` checks each `cache` output. On `merge_group` and `schedule`, the warm call must
   hit every cache (a daily database may be `partial`). On `pull_request`, no call may save, and
   the job lists the caches on `refs/pull/<n>/merge` and fails on any created during the run.
+  Every other self-test shard runs the same audit (`scripts/selftest_pr_caches.sh`) as its job
+  `assert-pr-caches`, after all its jobs and before its gate, so a cache written by any shard
+  fails that shard.
