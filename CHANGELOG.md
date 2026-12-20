@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.8.0](https://github.com/srobroek/ci-workflows/compare/v1.7.0...v1.8.0) (2026-12-20)
+
+
+### Features
+
+* **renovate:** automerge vulnerability fixes ([19694dc](https://github.com/srobroek/ci-workflows/commit/19694dc5116e42fdfd1a1051f77bef9570f10e20))
+
+
+### Bug Fixes
+
+* **supply-chain:** retry osv-scanner without Go call analysis on a tool error ([b6f4160](https://github.com/srobroek/ci-workflows/commit/b6f41606c483eae4810baca9dd08111d040e9b61))
+
 ## [1.7.0](https://github.com/srobroek/ci-workflows/compare/v1.6.0...v1.7.0) (2026-12-20)
 
 
