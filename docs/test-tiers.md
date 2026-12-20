@@ -204,10 +204,11 @@ only a weekly `nightly.yml` with the secrets scan.
   set it, so it passes the workflow's `timeout-minutes` input, or keeps the workflow's default
   (W3).
 - **Canceling:** `ci.yml` keeps `cancel-in-progress` on `pull_request`.
-- **Docs-only pull requests:** each test lane names its source and manifest paths, so a docs-only
-  pull request skips it. For `plan.yml`, set `paths` on the lane in `ci-lanes.yml`. For a
-  `changes` job, as repo-template renders it, list the paths in its filter. A lane without `paths` runs on every
-  pull request.
+- **Docs-only pull requests:** each T1 and T2 test lane names its source and manifest paths, so a
+  docs-only pull request skips it. For `plan.yml`, set `paths` on the lane in `ci-lanes.yml`. For a
+  `changes` job, as repo-template renders it, list the paths in its filter. A T1 or T2 lane without
+  `paths` runs on every pull request. A `tier: heavy` lane takes no `paths` (plan rejects them),
+  and its tier already keeps it off ordinary pull requests.
 - **The release flow:** the heavy tier still blocks a release ([rc-gate.md](rc-gate.md#the-heavy-tier)).
   - With `require-rc: false`, the release-please PR starts it. Keep `release-pr-heavy: true`,
     and pass `bot-login`.
