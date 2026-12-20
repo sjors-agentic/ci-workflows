@@ -23,7 +23,7 @@ The job grants `contents: read`, `actions: read` and `checks: read`.
 
 ```yaml
 - id: prov
-  uses: srobroek/ci-workflows/actions/release-provenance@<sha> # vX.Y.Z
+  uses: sjors-agentic/ci-workflows/actions/release-provenance@<sha> # vX.Y.Z
   with:
     mode: production
     bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}

@@ -12,14 +12,14 @@ A trusted publisher names a repository, a workflow file and, optionally, an envi
 registry reads a different claim of the job's OIDC token to match that workflow file
 (design §8.1):
 
-| Registry | Claim it matches | A reusable workflow in srobroek/ci-workflows |
+| Registry | Claim it matches | A reusable workflow in sjors-agentic/ci-workflows |
 |---|---|---|
 | PyPI | `job_workflow_ref`, the file that holds the job | refused: [PyPI troubleshooting](https://docs.pypi.org/trusted-publishers/troubleshooting/#reusable-workflows-on-github) |
 | npm | the calling workflow's file name | works, but each caller file needs its own trust entry |
 | crates.io | `workflow_ref`, the calling workflow | works |
 
 A publish job inside a reusable workflow of this repository would carry
-`job_workflow_ref: srobroek/ci-workflows/...`, and PyPI refuses it. A composite runs inside the
+`job_workflow_ref: sjors-agentic/ci-workflows/...`, and PyPI refuses it. A composite runs inside the
 caller's job, so every registry sees the caller's file. The caller writes one job of about 20
 lines per registry, from the recipes below.
 
@@ -73,7 +73,7 @@ publish:
         persist-credentials: false
     - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       with: {toolchain: stable}
-    - uses: srobroek/ci-workflows/actions/publish-crates@<sha> # vX.Y.Z
+    - uses: sjors-agentic/ci-workflows/actions/publish-crates@<sha> # vX.Y.Z
       with:
         tag: ${{ needs.release-please.outputs.tag_name }}
         environment: release  # the same value as the job's environment; none when it has none
@@ -104,7 +104,7 @@ publish:
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with: {node-version: "24", package-manager-cache: false}
     - run: npm install --global npm@11.6.2  # trusted publishing needs npm 11.5.1 or later; pin one exact version
-    - uses: srobroek/ci-workflows/actions/publish-npm@<sha> # vX.Y.Z
+    - uses: sjors-agentic/ci-workflows/actions/publish-npm@<sha> # vX.Y.Z
       with:
         packages: packages/web
         tag: ${{ needs.release.outputs.tag_name }}
@@ -130,9 +130,9 @@ build:
   steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with: {ref: "${{ needs.release.outputs.tag_name }}", persist-credentials: false}
-    - uses: srobroek/ci-workflows/actions/setup-ci@<sha> # vX.Y.Z
+    - uses: sjors-agentic/ci-workflows/actions/setup-ci@<sha> # vX.Y.Z
       with: {tools: "uv@0.13.16 python@3.12.16", install: none}
-    - uses: srobroek/ci-workflows/actions/build-python@<sha> # vX.Y.Z
+    - uses: sjors-agentic/ci-workflows/actions/build-python@<sha> # vX.Y.Z
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: dist
@@ -151,7 +151,7 @@ publish:
       with: {ref: "${{ needs.release.outputs.tag_name }}", persist-credentials: false}
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with: {name: dist, path: dist/}
-    - uses: srobroek/ci-workflows/actions/publish-pypi@<sha> # vX.Y.Z
+    - uses: sjors-agentic/ci-workflows/actions/publish-pypi@<sha> # vX.Y.Z
       with:
         tag: ${{ needs.release.outputs.tag_name }}
 ```

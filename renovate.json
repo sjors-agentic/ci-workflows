@@ -2,7 +2,7 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": "This repository's own Renovate config. It extends the shared preset it publishes (renovate/default.json on main) and keeps only what is specific to this repository.",
   "extends": [
-    "github>srobroek/ci-workflows//renovate/default",
+    "github>sjors-agentic/ci-workflows//renovate/default",
     "customManagers:githubActionsVersions"
   ],
   "ignorePaths": [

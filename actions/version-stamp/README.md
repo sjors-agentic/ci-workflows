@@ -8,7 +8,7 @@ steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with: {persist-credentials: false}
   - id: stamp
-    uses: srobroek/ci-workflows/actions/version-stamp@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/actions/version-stamp@<40-hex> # vX.Y.Z
     with:
       version: 1.2.3-rc.4
       extra: |

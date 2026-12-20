@@ -14,9 +14,9 @@ attest:
   steps:
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with: {pattern: "final-*", path: dist, merge-multiple: true}
-    - uses: srobroek/ci-workflows/actions/setup-ci@<sha> # vX.Y.Z
+    - uses: sjors-agentic/ci-workflows/actions/setup-ci@<sha> # vX.Y.Z
       with: {tools: "aqua:anchore/syft@1.58.0", install: none}
-    - uses: srobroek/ci-workflows/actions/attest@<sha> # vX.Y.Z
+    - uses: sjors-agentic/ci-workflows/actions/attest@<sha> # vX.Y.Z
 ```
 
 ## Steps

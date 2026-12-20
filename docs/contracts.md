@@ -7,7 +7,7 @@ job runs [actions/contracts](../actions/contracts/README.md). When CEL rules are
 ```yaml
 jobs:
   plan:
-    uses: srobroek/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
     secrets:
       RUNNER_SELECT_APP_KEY: ${{ secrets.RUNNER_SELECT_APP_KEY }}
@@ -15,7 +15,7 @@ jobs:
   contracts:
     needs: [plan]
     if: ${{ !cancelled() && fromJSON(needs.plan.outputs.lanes).contracts }}
-    uses: srobroek/ci-workflows/.github/workflows/contracts.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/contracts.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
     with:
       required: ${{ needs.plan.outputs.contracts-required }}
@@ -29,7 +29,7 @@ jobs:
   ci-gate:
     needs: [plan, contracts]
     if: always()
-    uses: srobroek/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
     with:
       needs: ${{ toJSON(needs) }}
       plan: ${{ needs.plan.outputs.lanes }}

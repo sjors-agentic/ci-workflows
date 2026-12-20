@@ -4,7 +4,7 @@ Opens the release PR and creates releases. It runs one job that declares `conten
 `pull-requests: write`, so the caller grants both.
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 name: release
 on:
   push:
@@ -12,7 +12,7 @@ on:
 permissions: {}
 jobs:
   release:
-    uses: srobroek/ci-workflows/.github/workflows/release-please.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/release-please.yml@<sha> # vX.Y.Z
     permissions:
       contents: write
       pull-requests: write
@@ -56,6 +56,43 @@ empty and the job falls back to `GITHUB_TOKEN`.
 `outputs-json` holds every release-please output, including per-path keys such as
 `packages/server--release_created`. `dry-run: true` validates the inputs, the config and the
 manifest, and resolves `bot-login`. It mints no token and runs no release-please.
+
+## Immutable releases
+
+Enable GitHub immutable releases on every repository that publishes releases:
+`gh api -X PUT repos/<owner>/<repo>/immutable-releases`. The setting covers only releases
+published after you enable it. On a published immutable release, GitHub does this:
+
+- It refuses to add, replace or delete an asset.
+- It refuses to move or delete the tag while the release exists.
+- It keeps the tag name reserved, even after you delete the release.
+- It accepts edits to these fields: title, notes, prerelease flag, latest flag.
+
+Caller rules:
+
+- **A caller that attaches assets:** set `"draft": true` and `"force-tag-creation": true` in
+  `release-please-config.json`, at the top level or per package. release-please then creates
+  the release unpublished. Upload every asset before publish. Two paths do that.
+  - **The shared action:** Run `actions/attest`. Then run `actions/release-publish` in the
+    modes `stage`, `verify` and `publish`
+    ([actions/release-publish](../actions/release-publish/README.md)). The `stage` mode needs these
+    inputs: the release App's release, the SBOMs, the checksums, the attestation record. It
+    uploads `release-manifest.json` last.
+  - **A manual flow:** upload the assets with `gh release upload <tag> <file>...`, then publish with
+    `gh release edit <tag> --draft=false`. To find the unpublished release, list the releases,
+    because `GET releases/tags/<tag>` omits it.
+- **A caller without assets:** needs neither option. release-please publishes the release.
+- **Never `draft` alone:** without `force-tag-creation`, GitHub creates the tag only at publish.
+  release-please then can't find the last published release in its following run. The `dry-run`
+  config check fails such a config.
+- **Attestations:** `actions/attest` writes to the attestations API, not to the release. The
+  shared action still runs it before `stage`, which reads its record. In a manual flow a
+  standalone attestation can run after publish. Upload a bundle that ships as a release asset
+  before publish.
+- **Recovery:** fix a failure after publish with a new version. Never delete and re-create the
+  release.
+
+The `v<major>` tag that `release.yml` moves has no release, so immutability doesn't lock it.
 
 ## Which callers switch
 

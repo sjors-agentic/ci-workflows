@@ -1,10 +1,10 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "srobroek default: weekly grouped updates, automerge for minor, patch and digest updates at 1.0 or later, routine/major/security labels, ci-workflows fast lane.",
+  "description": "srobroek default: weekly grouped updates, automerge for minor, patch and digest updates at 1.0 or later, routine/major/security labels, security fixes automerge, ci-workflows fast lane.",
   "extends": [
     "config:recommended",
     "helpers:pinGitHubActionDigests",
-    "github>srobroek/ci-workflows//renovate/ci-workflows"
+    "github>sjors-agentic/ci-workflows//renovate/ci-workflows"
   ],
   "timezone": "Asia/Dubai",
   "schedule": ["before 6am on Monday"],
@@ -19,7 +19,7 @@
   "labels": ["dependencies"],
   "vulnerabilityAlerts": {
     "labels": ["dependencies", "security"],
-    "automerge": false,
+    "automerge": true,
     "minimumReleaseAge": null
   },
   "lockFileMaintenance": {
@@ -35,14 +35,16 @@
       "labels": ["dependencies", "deps:routine"]
     },
     {
-      "description": "One PR per manager for stable minor and patch updates. Only versions at 1.0 or later: a group takes its automerge and approval policy from all its members, so 0.x updates (which differ in policy) stay out and get their own PR. matchCurrentVersion regexes match currentVersion, lockedVersion or currentValue, so the pattern tolerates a v prefix and range operators.",
+      "description": "One PR per manager for stable minor and patch updates. Only versions at 1.0 or later: a group takes its automerge and approval policy from all its members, so 0.x updates (which differ in policy) stay out and get their own PR. The ci-workflows pins are excluded: they keep their own fast-lane group from ci-workflows.json. matchCurrentVersion regexes match currentVersion, lockedVersion or currentValue, so the pattern tolerates a v prefix and range operators.",
+      "matchPackageNames": ["!sjors-agentic/ci-workflows"],
       "matchUpdateTypes": ["minor", "patch"],
       "matchCurrentVersion": "!/^[^0-9]*0(\\.|$)/",
       "groupName": "{{manager}} minor and patch"
     },
     {
-      "description": "GitHub Actions stable minor and patch updates in one PR, replacing the per-manager group above.",
+      "description": "GitHub Actions stable minor and patch updates in one PR, replacing the per-manager group above. The ci-workflows pins keep their own fast-lane group.",
       "matchManagers": ["github-actions"],
+      "matchPackageNames": ["!sjors-agentic/ci-workflows"],
       "matchUpdateTypes": ["minor", "patch"],
       "matchCurrentVersion": "!/^[^0-9]*0(\\.|$)/",
       "groupName": "github actions"
@@ -50,6 +52,7 @@
     {
       "description": "GitHub Actions digest and pin updates join the same PR. They automerge at any version, like the stable minor and patch updates, so the group has one policy.",
       "matchManagers": ["github-actions"],
+      "matchPackageNames": ["!sjors-agentic/ci-workflows"],
       "matchUpdateTypes": ["digest", "pin", "pinDigest"],
       "groupName": "github actions"
     },
@@ -88,12 +91,13 @@
       "branchTopic": "{{{depNameSanitized}}}-{{{newMajor}}}.{{{newMinor}}}.x"
     },
     {
-      "description": "Vulnerability fixes keep the security label, stay out of every group, skip dashboard approval and do not automerge, so a person sees them. Last, so it overrides every rule above. This catches updates that config:recommended's security:php2shell marks isVulnerabilityAlert without force; Renovate's vulnerabilityAlerts option covers the rest. The branchTopic is Renovate's own vulnerability topic, so a fix never shares a branch with a routine update of the same dependency.",
+      "description": "Vulnerability fixes keep the security label, stay out of every group, skip dashboard approval and automerge once CI passes, through the usual PR automerge and merge queue. Security fixes automerge once CI passes, including a major fix version or a 0.x minor; CI and the merge queue are the guard. Last, so it overrides every rule above, including the major and 0.x rules. This catches updates that config:recommended's security:php2shell marks isVulnerabilityAlert without force; Renovate's vulnerabilityAlerts option covers the rest. The branchTopic is Renovate's own vulnerability topic, so a fix never shares a branch with a routine update of the same dependency. A repository opts out by setting vulnerabilityAlerts.automerge to false and overriding this rule.",
       "matchJsonata": ["isVulnerabilityAlert = true"],
       "labels": ["dependencies", "security"],
       "groupName": null,
-      "automerge": false,
+      "automerge": true,
       "dependencyDashboardApproval": false,
+      "minimumReleaseAge": null,
       "branchTopic": "{{{datasource}}}-{{{depNameSanitized}}}-vulnerability"
     }
   ]

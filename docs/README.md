@@ -4,7 +4,7 @@
 
 - release-please creates the `vX.Y.Z` tags in this repository (release type `simple`).
   `release.yml` then moves `v<major>` to the new release.
-- Pin `srobroek/ci-workflows/.github/workflows/<file>.yml@<40-hex> # vX.Y.Z`. Renovate
+- Pin `sjors-agentic/ci-workflows/.github/workflows/<file>.yml@<40-hex> # vX.Y.Z`. Renovate
   updates the SHA and the comment. `@v1` is for trying the workflows out, and zizmor flags it.
 
 ## What counts as breaking
@@ -37,18 +37,30 @@ major. Only the latest major gets fixes. The previous major gets security fixes 
   Renovate skips them. Bump them by hand with the values from the release's checksums file.
 - A tool that taiki-e/install-action installs needs the taiki-e pin bumped first when the new
   version does not appear in its manifest.
-- `self-test` gates every change.
+- `self-test` gates every change, with `self-test-lint`, `self-test-supply` and `self-test-cache`
+  (see [Self-test shards](#self-test-shards)).
 
 ## Self-test
 
-`self-test.yml` calls every workflow against `fixtures/` and checks the outputs with
-`scripts/selftest_assert.py`. Its Scorecard case runs only on the weekly schedule and on a
-manual dispatch. Its cache cases call lint and supply-chain twice on `fixtures/cache`
-([caching.md](caching.md#self-test)). The `setup-ci` matrix runs actions/setup-ci once per
-language set in `fixtures/setup/`, and once for each Cargo target-directory case it must refuse.
-The `tc-*` cases call lint with `parts: '["typecheck"]'` on a passing and a failing fixture per
-checker. The `cfg-*` and `config-direct` cases run actions/validate-config on `fixtures/config/`,
-through lint and as a direct composite call. This repository's CodeQL and Scorecard scans run every night in `nightly.yml`.
+The self-test calls every workflow against `fixtures/` and checks the outputs with
+`scripts/selftest_assert.py`. It is split into four area workflows, the shards, listed in
+[Self-test shards](#self-test-shards):
+
+- `self-test.yml` (core, gate `self-test`): the repository's own lint job, security, secrets,
+  select-runner, pr-title, docs-publish, release-please and pages-deploy. Its Scorecard case runs
+  only on the weekly schedule and on a manual dispatch.
+- `self-test-lint.yml` (gate `self-test-lint`): lint.yml on `fixtures/lint/`. The `tc-*` cases call
+  lint with `parts: '["typecheck"]'` on a passing and a failing fixture per checker. The `cfg-*`
+  and `config-direct` cases run actions/validate-config on `fixtures/config/`, through lint and as
+  a direct composite call. `typecheck-direct` runs the typecheck module without lint.yml.
+- `self-test-supply.yml` (gate `self-test-supply`): supply-chain.yml on `fixtures/supply/`, and this
+  repository's own merge queue and dependency review.
+- `self-test-cache.yml` (gate `self-test-cache`): the cache cases call lint and supply-chain twice
+  on `fixtures/cache` ([caching.md](caching.md#self-test)). The `setup-ci` matrix runs
+  actions/setup-ci once per language set in `fixtures/setup/`, and once for each Cargo
+  target-directory case it must refuse.
+
+This repository's CodeQL and Scorecard scans run every night in `nightly.yml`.
 
 `self-test-blocks-e.yml` calls test.yml, e2e.yml, plan.yml and ci-gate.yml on
 `fixtures/test/`, `fixtures/e2e/` and `fixtures/plan/`, and checks the results with
@@ -68,8 +80,13 @@ The release blocks have five more self-test files:
   and checks the artifacts with `scripts/selftest_build.py`.
 - `self-test-release.yml` runs one release candidate end to end on a disposable fixture
   (`fixtures/release/`), through the release App. It creates a base branch and an App-authored
-  release PR, cuts an RC and certifies it. It then tags the stable version and checks that the
-  stable run stages an unpublished release. It deletes every branch, tag and release it made.
+  release PR, cuts an RC and certifies it. The action `release-publish` creates the RC
+  unpublished, uploads its assets, then publishes the RC. This repository has immutable releases
+  enabled. The job `assert-rc` checks that GitHub reports the RC as immutable and refuses one more asset
+  and a move of its tag. The workflow then tags the stable version and checks that the stable
+  run stages an unpublished release. It deletes every branch, tag and release it made. Each
+  run's tags carry the run id, because GitHub never reuses the tag name of a deleted immutable
+  release.
   `self-test-release-fixture.yml` is the fixture's `release.yml`. It starts only on
   `ciwf-selftest-v*` tags.
 - `self-test-sign.yml` signs `fixtures/sign/` with throwaway minisign keys and a throwaway
@@ -80,6 +97,59 @@ The release blocks have five more self-test files:
 - `self-test-homebrew.yml` calls `homebrew-tap-test.yml` on the tap in `fixtures/homebrew/tap`.
   It then renders a formula and a cask with `publish-homebrew` in dry-run, and compares them
   with the expected files.
+
+### Self-test shards
+
+GitHub fails a run at startup (`startup_failure`, "workflow file issue") once the workflows it
+composes pass a size limit. It is undocumented. Counted as the workflow plus every reusable
+workflow it calls, once per call, runs of at most 5,476,409 bytes started and the first run to fail
+for size was 5,482,848 bytes. The self-test was one workflow near that size, so it is one workflow
+per area, and each shard is its own run with its own composed size:
+
+| Workflow | Gate job | Composed size |
+| --- | --- | --- |
+| `self-test.yml` | `self-test` | about 0.5 MB |
+| `self-test-lint.yml` | `self-test-lint` | about 1.8 MB |
+| `self-test-supply.yml` | `self-test-supply` | about 2.4 MB |
+| `self-test-cache.yml` | `self-test-cache` | about 0.5 MB |
+
+Each shard's last job before its gate is `assert-pr-caches` (the cache shard's is `assert-cache`).
+It runs `scripts/selftest_pr_caches.sh`, which fails a pull request run that wrote a cache. A new
+shard needs the same job. `tests/test_selftest_paths.py` runs every gate's script on synthetic job
+results (failure, cancelled and unexpected skips fail; the event-specific skips pass).
+
+`tests/test_workflow_size.py` measures every `self-test*.yml` against a budget of 4,000,000 bytes
+and names the shard that is over. To add cases that would push a shard past it, add a
+`self-test-<area>.yml` instead of raising the budget:
+
+1. Copy the triggers, `permissions` and `concurrency` of a shard (`pull_request`, `merge_group`,
+   a weekly `schedule` and `workflow_dispatch`). Give the concurrency group the shard's name.
+2. Put the case jobs and their `assert-*` jobs in it, an `assert-pr-caches` job like the other
+   shards', and one gate job named like the workflow, with `if: ${{ always() }}`, that needs them.
+3. Add the shard to `SHARDS` in `tests/test_selftest_paths.py`, which checks the triggers and that
+   every job feeds the gate.
+4. Add the gate as a required check (below).
+
+The shards have no path filter, as `self-test` has none: a required check that a filter skips
+never reports, and the shards call the shared workflows that most changes touch. Only the block
+self-tests below are filtered.
+
+A required check must name the job, and a rule cannot wait on a job of another workflow, so each
+shard has its own gate. The ruleset `main` requires `self-test` (GitHub Actions, integration id
+15368), and `self-test` waits for its own shard only. Add the three other gates to the ruleset, or a
+failing shard does not block a merge. A ruleset owner runs, once the shards are on the default branch:
+
+```sh
+gh api repos/sjors-agentic/ci-workflows/rulesets/30000154 > ruleset.json
+jq '{name, target, enforcement, conditions, rules: (.rules | map(
+      if .type == "required_status_checks"
+      then .parameters.required_status_checks += [
+        {context: "self-test-lint", integration_id: 15368},
+        {context: "self-test-supply", integration_id: 15368},
+        {context: "self-test-cache", integration_id: 15368}]
+      else . end))}' ruleset.json |
+  gh api -X PUT repos/sjors-agentic/ci-workflows/rulesets/30000154 --input -
+```
 
 ### Self-test path filters
 

@@ -1,4 +1,4 @@
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 ---
 # SPDX-License-Identifier: Apache-2.0
 # yamllint disable rule:line-length
@@ -72,217 +72,165 @@ jobs:
           : > "$CIWF_LIB/ciwf/__init__.py"
           cat > "$CIWF_LIB/ciwf/gha.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import contextlib
           import os
           import re
           import subprocess
           import sys
-
-
           class CiwfError(Exception):
-              """An input or environment problem the caller must fix; printed as ::error:: and exit 1."""
-
-
+           """An input or environment problem the caller must fix; printed as ::error:: and exit 1."""
           def escape(msg: str) -> str:
-              return msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-
-
+           return msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
           def annotate(level: str, msg: str, file: str | None = None, line: int | None = None) -> None:
-              props = ""
-              if file:
-                  props = f" file={file}" + (f",line={line}" if line else "")
-              print(f"::{level}{props}::{escape(msg)}", flush=True)
-
-
+           props = ""
+           if file:
+            props = f" file={file}" + (f",line={line}" if line else "")
+           print(f"::{level}{props}::{escape(msg)}", flush=True)
           def write_outputs(values: dict[str, str]) -> None:
-              """Append to $GITHUB_OUTPUT (multi-line values use a delimiter); print when unset (local runs)."""
-              path = os.environ.get("GITHUB_OUTPUT")
-              lines = []
-              for key, value in values.items():
-                  if "\n" in value:
-                      lines.append(f"{key}<<CIWF_EOF\n{value}\nCIWF_EOF")
-                  else:
-                      lines.append(f"{key}={value}")
-              if path:
-                  with open(path, "a", encoding="utf-8") as f:
-                      f.write("\n".join(lines) + "\n")
-              else:
-                  print("\n".join(lines))
-
-
+           """Append to $GITHUB_OUTPUT (multi-line values use a delimiter); print when unset (local runs)."""
+           path = os.environ.get("GITHUB_OUTPUT")
+           lines = []
+           for key, value in values.items():
+            if "\n" in value:
+             lines.append(f"{key}<<CIWF_EOF\n{value}\nCIWF_EOF")
+            else:
+             lines.append(f"{key}={value}")
+           if path:
+            with open(path, "a", encoding="utf-8") as f:
+             f.write("\n".join(lines) + "\n")
+           else:
+            print("\n".join(lines))
           def write_summary(markdown: str) -> None:
-              path = os.environ.get("GITHUB_STEP_SUMMARY")
-              if path:
-                  with open(path, "a", encoding="utf-8") as f:
-                      f.write(markdown.rstrip("\n") + "\n")
-
-
+           path = os.environ.get("GITHUB_STEP_SUMMARY")
+           if path:
+            with open(path, "a", encoding="utf-8") as f:
+             f.write(markdown.rstrip("\n") + "\n")
           def env(name: str, default: str = "") -> str:
-              return os.environ.get(name, default).strip()
-
-
+           return os.environ.get(name, default).strip()
           def env_bool(name: str, default: bool = False) -> bool:
-              value = env(name, "true" if default else "false").lower()
-              if value not in ("true", "false"):
-                  raise CiwfError(f"{name.lower().removeprefix('ciwf_').replace('_', '-')} must be true or false, not '{value}'")
-              return value == "true"
-
-
+           value = env(name, "true" if default else "false").lower()
+           if value not in ("true", "false"):
+            raise CiwfError(f"{name.lower().removeprefix('ciwf_').replace('_', '-')} must be true or false, not '{value}'")
+           return value == "true"
           def git(*args: str, cwd: str | None = None) -> str:
-              return subprocess.run(["git", *args], check=True, capture_output=True, text=True, cwd=cwd).stdout
-
-
+           return subprocess.run(["git", *args], check=True, capture_output=True, text=True, cwd=cwd).stdout
           def normalize_root(root: str) -> str:
-              root = os.path.normpath(root or ".").replace(os.sep, "/")
-              if os.path.isabs(root) or root == ".." or root.startswith("../"):
-                  raise CiwfError(f"root must be a directory inside the repository, not '{root}'")
-              return root
-
-
+           root = os.path.normpath(root or ".").replace(os.sep, "/")
+           if os.path.isabs(root) or root == ".." or root.startswith("../"):
+            raise CiwfError(f"root must be a directory inside the repository, not '{root}'")
+           return root
           def to_root(path: str, root: str) -> str | None:
-              """Repository-relative path -> root-relative path, or None when it lies outside the root."""
-              if root == ".":
-                  return path
-              prefix = root + "/"
-              return path[len(prefix) :] if path.startswith(prefix) else None
-
-
+           """Repository-relative path -> root-relative path, or None when it lies outside the root."""
+           if root == ".":
+            return path
+           prefix = root + "/"
+           return path[len(prefix) :] if path.startswith(prefix) else None
           def from_root(path: str, root: str) -> str:
-              return path if root == "." else f"{root}/{path}"
-
-
+           return path if root == "." else f"{root}/{path}"
           def tracked_files(root: str, cwd: str | None = None) -> list[str]:
-              """Repository-relative paths git tracks under root, read NUL-delimited so no name is split."""
-              out = git("ls-files", "-z", "--", root, cwd=cwd)
-              return [p for p in out.split("\0") if p]
-
-
+           """Repository-relative paths git tracks under root, read NUL-delimited so no name is split."""
+           out = git("ls-files", "-z", "--", root, cwd=cwd)
+           return [p for p in out.split("\0") if p]
           def run_main(main) -> None:
-              try:
-                  code = main()
-              except CiwfError as exc:
-                  annotate("error", str(exc))
-                  sys.exit(1)
-              sys.exit(code or 0)
-
-
+           try:
+            code = main()
+           except CiwfError as exc:
+            annotate("error", str(exc))
+            sys.exit(1)
+           sys.exit(code or 0)
           def slug(path: str) -> str:
-              return re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-") or "root"
-
-
+           return re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-") or "root"
           def run(cmd: list[str], *, cwd: str | None = None, stdout: str | None = None, stderr: str | None = None, env=None) -> int:
-              print(f"::group::{' '.join(cmd)}" + (f" (in {cwd})" if cwd else ""), flush=True)
-              with contextlib.ExitStack() as stack:
-                  out = stack.enter_context(open(stdout, "w", encoding="utf-8")) if stdout else None
-                  err = stack.enter_context(open(stderr, "w", encoding="utf-8")) if stderr else None
-                  try:
-                      rc = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=err, env=env, check=False).returncode
-                  except FileNotFoundError:
-                      rc = 127
-              print("::endgroup::", flush=True)
-              print(f"exit {rc}", flush=True)
-              return rc
+           print(f"::group::{' '.join(cmd)}" + (f" (in {cwd})" if cwd else ""), flush=True)
+           with contextlib.ExitStack() as stack:
+            out = stack.enter_context(open(stdout, "w", encoding="utf-8")) if stdout else None
+            err = stack.enter_context(open(stderr, "w", encoding="utf-8")) if stderr else None
+            try:
+             rc = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=err, env=env, check=False).returncode
+            except FileNotFoundError:
+             rc = 127
+           print("::endgroup::", flush=True)
+           print(f"exit {rc}", flush=True)
+           return rc
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/homebrew_tap.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import json
           import os
           import re
           import subprocess
           import sys
           from pathlib import PurePosixPath
-
           from ciwf import gha
           from ciwf.gha import CiwfError
-
           DEFAULT_PATHS = {"formula": "Formula/**", "cask": "Casks/**"}
-
-
           def glob_regex(pattern: str) -> re.Pattern[str]:
-              out, i = [], 0
-              while i < len(pattern):
-                  ch = pattern[i]
-                  if pattern[i : i + 3] == "**/":
-                      out.append("(?:.*/)?")
-                      i += 3
-                      continue
-                  if pattern[i : i + 2] == "**":
-                      out.append(".*")
-                      i += 2
-                      continue
-                  out.append("[^/]*" if ch == "*" else "[^/]" if ch == "?" else re.escape(ch))
-                  i += 1
-              return re.compile("".join(out))
-
-
+           out, i = [], 0
+           while i < len(pattern):
+            ch = pattern[i]
+            if pattern[i : i + 3] == "**/":
+             out.append("(?:.*/)?")
+             i += 3
+             continue
+            if pattern[i : i + 2] == "**":
+             out.append(".*")
+             i += 2
+             continue
+            out.append("[^/]*" if ch == "*" else "[^/]" if ch == "?" else re.escape(ch))
+            i += 1
+           return re.compile("".join(out))
           def matches(path: str, patterns: list[str]) -> bool:
-              return any(glob_regex(p).fullmatch(path) for p in patterns)
-
-
+           return any(glob_regex(p).fullmatch(path) for p in patterns)
           def all_files(tap_dir: str) -> list[str]:
-              found = []
-              for root, dirs, files in os.walk(tap_dir):
-                  dirs[:] = [d for d in dirs if d != ".git"]
-                  for f in files:
-                      if f.endswith(".rb"):
-                          found.append(os.path.relpath(os.path.join(root, f), tap_dir).replace(os.sep, "/"))
-              return sorted(found)
-
-
+           found = []
+           for root, dirs, files in os.walk(tap_dir):
+            dirs[:] = [d for d in dirs if d != ".git"]
+            for f in files:
+             if f.endswith(".rb"):
+              found.append(os.path.relpath(os.path.join(root, f), tap_dir).replace(os.sep, "/"))
+           return sorted(found)
           def changed_files(tap_dir: str, base: str) -> list[str]:
-              """Paths relative to tap-dir that changed from `base` to HEAD and still exist."""
-              try:
-                  out = gha.git("diff", "--name-only", "-z", "--relative", "--diff-filter=ACMR", base, "HEAD", "--", ".", cwd=tap_dir)
-              except (subprocess.CalledProcessError, OSError) as exc:
-                  raise CiwfError(f"cannot diff {base}..HEAD ({exc}); check out with fetch-depth: 0") from None
-              return sorted(p for p in out.split("\0") if p.endswith(".rb"))
-
-
+           """Paths relative to tap-dir that changed from `base` to HEAD and still exist."""
+           try:
+            out = gha.git("diff", "--name-only", "-z", "--relative", "--diff-filter=ACMR", base, "HEAD", "--", ".", cwd=tap_dir)
+           except (subprocess.CalledProcessError, OSError) as exc:
+            raise CiwfError(f"cannot diff {base}..HEAD ({exc}); check out with fetch-depth: 0") from None
+           return sorted(p for p in out.split("\0") if p.endswith(".rb"))
           def select(kind: str, tap_dir: str, patterns: str, changed_only: bool, base: str) -> list[str]:
-              if kind not in DEFAULT_PATHS:
-                  raise CiwfError(f"kind must be formula or cask, not '{kind}'")
-              tap_dir = gha.normalize_root(tap_dir)
-              if not os.path.isdir(tap_dir):
-                  raise CiwfError(f"tap-dir {tap_dir} is not a directory")
-              globs = patterns.split() or [DEFAULT_PATHS[kind]]
-              files = changed_files(tap_dir, base) if changed_only and base else all_files(tap_dir)
-              names = []
-              for f in files:
-                  if matches(f, globs):
-                      names.append(PurePosixPath(f).stem)
-              dupes = sorted({n for n in names if names.count(n) > 1})
-              if dupes:
-                  raise CiwfError(f"several files are named {', '.join(dupes)}; a tap needs unique names")
-              return names
-
-
+           if kind not in DEFAULT_PATHS:
+            raise CiwfError(f"kind must be formula or cask, not '{kind}'")
+           tap_dir = gha.normalize_root(tap_dir)
+           if not os.path.isdir(tap_dir):
+            raise CiwfError(f"tap-dir {tap_dir} is not a directory")
+           globs = patterns.split() or [DEFAULT_PATHS[kind]]
+           files = changed_files(tap_dir, base) if changed_only and base else all_files(tap_dir)
+           names = []
+           for f in files:
+            if matches(f, globs):
+             names.append(PurePosixPath(f).stem)
+           dupes = sorted({n for n in names if names.count(n) > 1})
+           if dupes:
+            raise CiwfError(f"several files are named {', '.join(dupes)}; a tap needs unique names")
+           return names
           def cmd_select() -> int:
-              kind = gha.env("CIWF_KIND")
-              base = gha.env("CIWF_BASE_SHA")
-              changed_only = gha.env_bool("CIWF_CHANGED_ONLY", True)
-              tap_dir = gha.normalize_root(gha.env("CIWF_TAP_DIR", "."))
-              names = select(kind, tap_dir, gha.env("CIWF_PATHS"), changed_only, base)
-              scope = "changed" if changed_only and base else "all"
-              print(f"{len(names)} {kind} file(s) to check ({scope}): {', '.join(names) or 'none'}")
-              if not names:
-                  gha.annotate("notice", f"no {kind} files to check ({scope}); nothing to audit")
-              gha.write_outputs({"names": json.dumps(names), "count": str(len(names)), "tap-dir": tap_dir})
-              return 0
-
-
+           kind = gha.env("CIWF_KIND")
+           base = gha.env("CIWF_BASE_SHA")
+           changed_only = gha.env_bool("CIWF_CHANGED_ONLY", True)
+           tap_dir = gha.normalize_root(gha.env("CIWF_TAP_DIR", "."))
+           names = select(kind, tap_dir, gha.env("CIWF_PATHS"), changed_only, base)
+           scope = "changed" if changed_only and base else "all"
+           print(f"{len(names)} {kind} file(s) to check ({scope}): {', '.join(names) or 'none'}")
+           if not names:
+            gha.annotate("notice", f"no {kind} files to check ({scope}); nothing to audit")
+           gha.write_outputs({"names": json.dumps(names), "count": str(len(names)), "tap-dir": tap_dir})
+           return 0
           COMMANDS = {"select": cmd_select}
-
-
           def main() -> int:
-              if len(sys.argv) != 2 or sys.argv[1] not in COMMANDS:
-                  raise CiwfError(f"usage: python -m ciwf.homebrew_tap {{{','.join(COMMANDS)}}}")
-              return COMMANDS[sys.argv[1]]()
-
-
+           if len(sys.argv) != 2 or sys.argv[1] not in COMMANDS:
+            raise CiwfError(f"usage: python -m ciwf.homebrew_tap {{{','.join(COMMANDS)}}}")
+           return COMMANDS[sys.argv[1]]()
           if __name__ == "__main__":
-              gha.run_main(main)
+           gha.run_main(main)
           CIWF_PY
           py=""
           for c in python3 python; do

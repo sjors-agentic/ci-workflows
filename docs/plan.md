@@ -6,7 +6,7 @@ Decides what runs on this event and where. It replaces a repository's own `chang
 ```yaml
 jobs:
   plan:
-    uses: srobroek/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
     permissions:
       contents: read
     with:
@@ -18,7 +18,7 @@ jobs:
   rust:
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.lanes).rust }}
-    uses: srobroek/ci-workflows/.github/workflows/test.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/test.yml@<40-hex> # vX.Y.Z
     permissions:
       contents: read
     with:
@@ -29,7 +29,7 @@ jobs:
   ci-gate:
     if: ${{ always() }}
     needs: [plan, rust]
-    uses: srobroek/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
     permissions: {}
     with:
       needs: ${{ toJSON(needs) }}

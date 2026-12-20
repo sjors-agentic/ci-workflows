@@ -5,10 +5,10 @@ in every leg, and uploads each leg as an artifact for the signing and release jo
 §6.4, §6.5 and §7). It publishes nothing. Concurrency belongs to the caller.
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 jobs:
   build:
-    uses: srobroek/ci-workflows/.github/workflows/build.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/build.yml@<sha> # vX.Y.Z
     permissions:
       contents: read
     with:

@@ -7,7 +7,7 @@ uses `codecov-action` v7.1.1 with `use_oidc: true`, so a public repository store
 jobs:
   coverage:
     needs: python
-    uses: srobroek/ci-workflows/.github/workflows/codecov.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/codecov.yml@<40-hex> # vX.Y.Z
     permissions:
       contents: read
       id-token: write

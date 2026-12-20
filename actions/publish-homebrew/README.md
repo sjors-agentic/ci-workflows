@@ -18,7 +18,7 @@ publish-homebrew:
         GH_TOKEN: ${{ github.token }}
         TAG: ${{ github.ref_name }}
       run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS -D dist
-    - uses: srobroek/ci-workflows/actions/publish-homebrew@<sha> # vX.Y.Z
+    - uses: sjors-agentic/ci-workflows/actions/publish-homebrew@<sha> # vX.Y.Z
       with:
         tap: platevault/homebrew-tap
         kind: cask

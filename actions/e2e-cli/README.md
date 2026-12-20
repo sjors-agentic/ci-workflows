@@ -7,11 +7,11 @@ it, and then runs an optional script. It never tests the source tree.
 steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with: {persist-credentials: false}
-  - uses: srobroek/ci-workflows/actions/setup-ci@<40-hex> # vX.Y.Z
+  - uses: sjors-agentic/ci-workflows/actions/setup-ci@<40-hex> # vX.Y.Z
     with: {tools: uv@0.13.16 python@3.12.16, install: none}
   - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
     with: {name: wheels, path: dist}
-  - uses: srobroek/ci-workflows/actions/e2e-cli@<40-hex> # vX.Y.Z
+  - uses: sjors-agentic/ci-workflows/actions/e2e-cli@<40-hex> # vX.Y.Z
     with:
       install: wheel
       artifact: dist/*.whl

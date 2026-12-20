@@ -7,7 +7,7 @@
 # Owner decision 4: CodeQL runs nightly (schedule) and on workflow_dispatch only; any other event
 # fails at once. Callers keep the cron (stagger it per repository) and grant the permissions:
 #   codeql:
-#     uses: srobroek/ci-workflows/.github/workflows/codeql.yml@<sha> # vX.Y.Z
+#     uses: sjors-agentic/ci-workflows/.github/workflows/codeql.yml@<sha> # vX.Y.Z
 #     permissions: {contents: read, security-events: write, actions: read}
 #     with:
 #       languages: '["actions", "rust"]'

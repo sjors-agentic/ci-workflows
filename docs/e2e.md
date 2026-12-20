@@ -9,7 +9,7 @@ composite for `type` with `config` as its inputs.
 jobs:
   cli-e2e:
     needs: build
-    uses: srobroek/ci-workflows/.github/workflows/e2e.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/e2e.yml@<40-hex> # vX.Y.Z
     permissions:
       contents: read
     with:

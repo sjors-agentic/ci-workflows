@@ -20,7 +20,7 @@ Call it from the CI workflow that runs on `pull_request` and `merge_group`, and 
 inside the planner what to audit. A required gate therefore never waits on a skipped check.
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 on:
   pull_request:
   merge_group:
@@ -28,7 +28,7 @@ permissions:
   contents: read
 jobs:
   supply-chain:
-    uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/supply-chain.yml@<sha> # vX.Y.Z
     permissions:
       contents: read
 ```
@@ -70,6 +70,17 @@ parse, or a forced language had no inputs. An error fails the job even for a rep
 auditor. `empty` means nothing had inputs. `skipped` means a merge group changed no audited file.
 With `enforce: false` the job always succeeds and the caller reads `verdict`.
 
+## osv-scanner and Go call analysis
+
+osv-scanner exits 0 (clean), 1 (findings), 127 (general error) or 128 (no packages found).
+When a Go module is present, osv-scanner runs Go call analysis, which loads every package with
+the Go toolchain. A cgo package without its system libraries (for example `libasound2-dev` or
+`libgl1-mesa-dev`) makes that load fail, and osv-scanner exits 127 instead of reporting. The
+runner then re-runs once with `--no-call-analysis=go`, prints a `::warning::`, and the verdict
+judges the re-run. Go vulnerabilities in that run count without a reachability check. Set
+`osv-call-analysis: false` to skip call analysis from the start (also skips the Go setup for
+osv-scanner); install the libraries before the job to keep it.
+
 ## Waivers
 
 An `osv-scanner.toml` with `[[IgnoredVulns]]` waives an ID for its own directory and below, for
@@ -107,6 +118,7 @@ on trusted runs only ([caching.md](caching.md)).
 | `exclude-paths` | string | `""` | Newline-separated fnmatch globs (repository-relative, `*` crosses `/`) that no auditor reads; osv-scanner results under them are dropped. |
 | `root` | string | `.` | Directory to audit, relative to the repository root. |
 | `go-version` | string | `1.27.5` | Go toolchain for govulncheck and osv-scanner's Go call analysis. |
+| `osv-call-analysis` | boolean | `true` | true: osv-scanner runs Go call analysis, which needs the Go toolchain to load every package (cgo packages need their system libraries). A tool error from osv-scanner is retried once without it, with a warning. false: never run it; Go vulnerabilities then count without a reachability check. |
 | `goos` | string | `["linux"]` | JSON array of GOOS values; govulncheck runs once per value, for example ["linux","windows"]. |
 | `zizmor-online` | boolean | `false` | Run zizmor's online audits with the GITHUB_TOKEN. Costs REST calls; use it weekly. |
 | `sarif` | boolean | `true` | Off pull_request, write SARIF per tool and workspace into the `sarif-supply-chain` artifact. Upload it with sarif-upload.yml. |

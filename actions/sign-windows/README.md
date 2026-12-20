@@ -14,7 +14,7 @@ sign-windows:
   steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with: {persist-credentials: false}
-    - uses: srobroek/ci-workflows/actions/sign-windows@<sha> # vX.Y.Z
+    - uses: sjors-agentic/ci-workflows/actions/sign-windows@<sha> # vX.Y.Z
       with:
         download-artifact: build-rust-x86_64-pc-windows-msvc
         upload-artifact: final-app-x86_64-pc-windows-msvc

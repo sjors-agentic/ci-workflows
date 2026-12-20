@@ -18,9 +18,9 @@ publish-crates:
   steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with: {persist-credentials: false}
-    - uses: srobroek/ci-workflows/actions/setup-ci@<sha> # vX.Y.Z
+    - uses: sjors-agentic/ci-workflows/actions/setup-ci@<sha> # vX.Y.Z
       with: {tools: "rust@1.100.1", install: none}
-    - uses: srobroek/ci-workflows/actions/publish-crates@<sha> # vX.Y.Z
+    - uses: sjors-agentic/ci-workflows/actions/publish-crates@<sha> # vX.Y.Z
       with:
         tag: ${{ github.ref_name }}
 ```

@@ -5,7 +5,8 @@
                                     # release, upload every final asset, then release-manifest.json
     python -m ciwf.publish verify   # pre-publication: download the staged bytes, check digests and
                                     # attestations, optional smoke; write gate evidence
-    python -m ciwf.publish publish  # flip the draft to published; immutable from here
+    python -m ciwf.publish publish  # flip the draft to published; immutable from here (checked
+                                    # when the families file has immutable-releases: true)
     python -m ciwf.publish public   # post-publication: unauthenticated download and digest check
 
 Retries never re-upload a different file: an asset already on the release must have the local
@@ -418,6 +419,28 @@ def cmd_verify() -> int:
     return 0
 
 
+def immutable_problem(rel: dict[str, Any]) -> str:
+    """Why a published release breaks `immutable-releases: true`, or "" when it is immutable."""
+    if rel.get("immutable") is True:
+        return ""
+    return (
+        f"release {rel.get('tag_name')} is published but not immutable, and it stays mutable: "
+        "immutability covers only releases published after the setting is on. Enable it "
+        "(gh api -X PUT repos/{owner}/{repo}/immutable-releases) before the next release-publish "
+        "run and release a new version, or set immutable-releases: false in the families file"
+    )
+
+
+def wait_immutable(api: Api, rel: dict[str, Any], tries: int = 3, delay: float = 2.0, sleep=time.sleep) -> dict[str, Any]:
+    """Re-read a just-published release until it reports immutable, a few times at most."""
+    for _ in range(tries):
+        if rel.get("immutable") is True:
+            return rel
+        sleep(delay)
+        rel = api.get(f"/repos/{{repo}}/releases/{rel['id']}")
+    return rel
+
+
 def cmd_publish() -> int:
     c = Ctx()
     rel = find_release(c.api, c.tag)
@@ -436,6 +459,11 @@ def cmd_publish() -> int:
             f"/repos/{{repo}}/releases/{rel['id']}",
             {"draft": False, "prerelease": c.parsed.prerelease, "make_latest": str(latest).lower()},
         )
+    if c.fams.immutable_releases:
+        rel = wait_immutable(c.api, rel)
+        problem = immutable_problem(rel)
+        if problem:
+            raise CiwfError(problem)
     gha.write_outputs({"release-url": rel["html_url"], "release-id": str(rel["id"])})
     gha.write_summary(f"release-publish: published {rel['html_url']}" + (" (prerelease)" if c.parsed.prerelease else ""))
     return 0

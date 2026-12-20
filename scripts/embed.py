@@ -1,8 +1,10 @@
 """Inline scripts/ciwf modules into workflow `run:` blocks.
 
 A called workflow cannot read files from its own repository, so each workflow that needs ciwf
-carries a copy, without the module docstrings: GitHub refuses to start a run whose expanded
-workflows grow past an undocumented size, and self-test sits near it. The copy sits between two markers in a `run: |` block:
+carries a copy, without the module docstrings, comments, blank lines and deep indentation: GitHub
+refuses to start a run (startup_failure) whose expanded workflows grow past an undocumented size,
+and self-test sits near it (tests/test_workflow_size.py guards the size).
+The copy sits between two markers in a `run: |` block:
 
     # >>> embed ciwf supply_plan supply_run supply_verdict
     # <<< embed
@@ -27,8 +29,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import io
 import re
 import sys
+import tokenize
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -90,10 +94,53 @@ def strip_docstring(src: str) -> str:
     return src
 
 
+SKIP_TOKENS = {
+    tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER, tokenize.ENCODING,
+}  # fmt: skip
+
+
+def minify(src: str) -> str:
+    """Drop comment-only and blank lines and indent one space per level: the runner reads the copy, not people.
+
+    Lines inside a multi-line string stay as they are. The caller checks that the syntax tree is unchanged.
+    """
+    inside: set[int] = set()  # rows after the first row of a multi-line token
+    starts: dict[int, int] = {}  # first row of a logical line -> its indentation level
+    level, fresh = 0, True
+    for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+        if tok.end[0] > tok.start[0] and tok.type not in SKIP_TOKENS:
+            inside.update(range(tok.start[0] + 1, tok.end[0] + 1))
+        if tok.type == tokenize.INDENT:
+            level += 1
+        elif tok.type == tokenize.DEDENT:
+            level -= 1
+        elif tok.type == tokenize.NEWLINE:
+            fresh = True
+        elif fresh and tok.type not in SKIP_TOKENS:
+            starts[tok.start[0]], fresh = level, False
+    out, shift = [], 0
+    for row, line in enumerate(src.splitlines(), 1):
+        text = line.lstrip(" ")
+        old = len(line) - len(text)
+        if row in inside:
+            out.append(line)
+        elif not text or (text.startswith("#") and "adhoc-package" not in text):
+            continue
+        elif row in starts:
+            shift = old - starts[row]
+            out.append(" " * starts[row] + text)
+        else:  # a continuation line keeps its offset from its logical line
+            out.append(" " * max(0, old - shift) + text)
+    return "\n".join(out)
+
+
 def body(modules: list[str], indent: str) -> list[str]:
     lines = ['CIWF_LIB="$RUNNER_TEMP/ciwf-lib"', 'mkdir -p "$CIWF_LIB/ciwf"', ': > "$CIWF_LIB/ciwf/__init__.py"']
     for m in closure(modules):
-        src = strip_docstring((LIB / f"{m}.py").read_text(encoding="utf-8"))
+        full = strip_docstring((LIB / f"{m}.py").read_text(encoding="utf-8"))
+        src = minify(full)
+        if ast.dump(ast.parse(src)) != ast.dump(ast.parse(full)):
+            raise SystemExit(f"embed: minifying scripts/ciwf/{m}.py changed its syntax tree")
         if "${{" in src or any(line == DELIM for line in src.splitlines()):
             raise SystemExit(f"embed: scripts/ciwf/{m}.py contains '${{{{' or a {DELIM} line, which would break the run block")
         lines.append(f"cat > \"$CIWF_LIB/ciwf/{m}.py\" <<'{DELIM}'")

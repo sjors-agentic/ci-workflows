@@ -5,7 +5,12 @@
 // this checks what the rules do.
 //
 // Run through `just renovate`, which puts the pinned renovate package on PATH:
-//   npm exec --yes --package renovate@45.35.2 -- node scripts/renovate_rules_check.mjs
+//   npm exec --yes --package renovate@45.35.2 -- node scripts/renovate_rules_check.mjs [preset.json ...]
+// With no argument it checks renovate/default.json. To check another repository's preset against
+// the same cases, pass local JSON files; they merge in order, later files overriding earlier ones.
+// A github>sjors-agentic/ci-workflows//renovate/<name> extends resolves to this checkout, so a preset
+// that extends this one needs only its own file. Any other github> extends is skipped with a note:
+// add its file to the list. A #ref pin on any extends, or a non-empty ignorePresets, is an error.
 // Set RENOVATE_DIR to a renovate package directory to bypass the PATH lookup. RENOVATE_VERSION
 // (default: the version in justfile's renovate_version) must equal the loaded package's version.
 //
@@ -17,7 +22,9 @@
 //   3. Upgrades sharing a branchName are aggregated with generateBranchConfig, so a group's labels
 //      (union), automerge (all members) and dashboard approval (any member) are the real ones.
 
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -53,33 +60,63 @@ const { applyPackageRules } = await load("util/package-rules/index.js");
 const { applyUpdateConfig } = await load("workers/repository/updates/flatten.js");
 const { generateBranchConfig } = await load("workers/repository/updates/generate.js");
 
-const readJson = (p) => JSON.parse(readFileSync(path.join(repo, p), "utf8"));
+const PRESET_REF = /^github>sjors-agentic\/ci-workflows\/\/renovate\/([\w-]+)$/;
 
-// The preset extends config:recommended and helpers:pinGitHubActionDigests (internal presets, no
-// network) and, via github>, ci-workflows.json: read that one from the working tree, so the check
-// covers uncommitted edits. Rules apply in extends order, then the preset's own rules.
-async function buildConfig() {
-  const preset = readJson("renovate/default.json");
-  const internal = preset.extends.filter((e) => !e.startsWith("github>"));
-  const { config: base } = await resolveConfigPresets({ extends: internal }, {});
-  const own = { ...preset };
-  delete own.extends;
-  own.packageRules = [...readJson("renovate/ci-workflows.json").packageRules, ...preset.packageRules];
-  return mergeChildConfig(mergeChildConfig(getConfig(), base), own);
+// Presets come from the working tree, so the check covers uncommitted edits. config:recommended
+// and the other internal presets resolve offline. A github> extends of this repository's own
+// presets (renovate/<name>.json here, unpinned) is read from this checkout and expanded recursively. Any
+// other github> extends cannot be resolved offline: pass the file as an argument instead.
+const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
+
+// Unsupported inputs fail loudly: a silent pass would test a different config than Renovate runs.
+async function expand(file) {
+  const preset = readJson(file);
+  if (preset.ignorePresets?.length)
+    throw new Error(`${file}: ignorePresets is not supported (it changes which presets resolve); remove it to check this file`);
+  let acc = {};
+  for (const e of preset.extends ?? []) {
+    if (e.includes("#"))
+      throw new Error(`${file}: ${e}: pinned presets are not supported; check against the pinned revision's checkout`);
+    const own = PRESET_REF.exec(e);
+    if (own) acc = mergeChildConfig(acc, await expand(path.join(repo, "renovate", `${own[1]}.json`)));
+    else if (e.startsWith("github>")) console.warn(`note: ${file}: ${e} is not resolved offline; pass its file as an argument`);
+    else acc = mergeChildConfig(acc, (await resolveConfigPresets({ extends: [e] }, {})).config);
+  }
+  const { extends: _extends, ...rest } = preset;
+  return mergeChildConfig(acc, rest);
 }
 
-const config = await buildConfig();
+// Argument: local preset JSON files, merged in order (default renovate/default.json). A later file
+// overrides an earlier one like an extending preset overrides the one it extends, and its
+// packageRules come after. Relative paths are relative to the current directory.
+async function buildConfig() {
+  const files = process.argv.slice(2);
+  if (!files.length) files.push(path.join(repo, "renovate", "default.json"));
+  let merged = getConfig();
+  for (const f of files) merged = mergeChildConfig(merged, await expand(path.resolve(f)));
+  return merged;
+}
+
+let config;
+try {
+  config = await buildConfig();
+} catch (err) {
+  console.error(`error: ${err.message}`);
+  process.exit(1);
+}
 
 const UPDATE_TYPES = ["major", "minor", "patch", "pin", "digest", "lockFileMaintenance", "replacement"];
 
-async function evaluate(rawUpgrade, alert) {
+async function evaluate(rawUpgrade, alert, repoConfig = {}) {
   const upper = (s) => s[0].toUpperCase() + s.slice(1);
-  let cfg = { ...config, ...rawUpgrade };
+  // A repository's own packageRules come after the preset's, as in an extending config.
+  const rules = [...config.packageRules, ...(repoConfig.packageRules ?? [])];
+  let cfg = { ...config, ...repoConfig, packageRules: rules, ...rawUpgrade };
   cfg.packageName ??= cfg.depName;
   if (alert) {
     // init/vulnerability.js appends one forced rule per advisory, after every other packageRule.
     cfg.packageRules = [
-      ...config.packageRules,
+      ...rules,
       {
         matchDatasources: [cfg.datasource],
         matchPackageNames: [cfg.packageName],
@@ -269,54 +306,143 @@ const cases = [
     upgrades: [babel("@babel/core", "major", "7.1.0", "8.0.0"), babel("@babel/preset-env", "major", "7.1.0", "8.0.0")],
     expect: [{ labels: MAJOR, automerge: false, approval: true, group: "babel monorepo", size: 2 }] },
   { name: "ci-workflows pin v0.2.0 -> v0.2.1 (ci-workflows.json automerge) does not automerge",
-    upgrades: [action("srobroek/ci-workflows", "patch", "v0.2.0", "v0.2.1")],
+    upgrades: [action("sjors-agentic/ci-workflows", "patch", "v0.2.0", "v0.2.1")],
     expect: [{ labels: ROUTINE, automerge: false, approval: false, group: null, size: 1 }] },
   { name: "ci-workflows pin v0.2.0 -> v0.3.0 needs approval and does not automerge",
-    upgrades: [action("srobroek/ci-workflows", "minor", "v0.2.0", "v0.3.0")],
+    upgrades: [action("sjors-agentic/ci-workflows", "minor", "v0.2.0", "v0.3.0")],
     expect: [{ labels: MAJOR, automerge: false, approval: true, group: null, size: 1 }] },
   { name: "ci-workflows pin v1.2.0 -> v1.2.1 still automerges",
-    upgrades: [action("srobroek/ci-workflows", "patch", "v1.2.0", "v1.2.1")],
+    upgrades: [action("sjors-agentic/ci-workflows", "patch", "v1.2.0", "v1.2.1")],
     expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
-  { name: "GHSA alert, stable minor (force path): security, own PR, no automerge",
+  { name: "GHSA alert, stable minor (force path): security, own PR, automerges",
     upgrades: [npm("lodash", "minor", "4.1.0", "4.2.0", { isVulnerabilityAlert: false })],
     alert: { firstPatchedVersion: "4.2.0" },
-    expect: [{ labels: SECURITY, automerge: false, approval: false, group: null, size: 1 }] },
+    expect: [{ labels: SECURITY, automerge: true, approval: false, group: null, size: 1 }] },
   { name: "GHSA alert, 0.x patch (force path)",
     upgrades: [npm("tool", "patch", "0.4.0", "0.4.1")],
     alert: { firstPatchedVersion: "0.4.1" },
-    expect: [{ labels: SECURITY, automerge: false, approval: false, group: null, size: 1 }] },
+    expect: [{ labels: SECURITY, automerge: true, approval: false, group: null, size: 1 }] },
   { name: "GHSA alert, major (force path): no dashboard approval",
     upgrades: [npm("lodash", "major", "4.1.0", "5.0.0")],
     alert: { firstPatchedVersion: "5.0.0" },
-    expect: [{ labels: SECURITY, automerge: false, approval: false, group: null, size: 1 }] },
+    expect: [{ labels: SECURITY, automerge: true, approval: false, group: null, size: 1 }] },
+  { name: "GHSA alert, 0.x minor (force path): automerges like any security fix",
+    upgrades: [npm("tool", "minor", "0.4.0", "0.5.0")],
+    alert: { firstPatchedVersion: "0.5.0" },
+    expect: [{ labels: SECURITY, automerge: true, approval: false, group: null, size: 1 }] },
   { name: "GHSA alert alongside a stable minor: separate PRs",
     upgrades: [npm("lodash", "minor", "4.1.0", "4.2.0"), npm("chalk", "minor", "5.1.0", "5.2.0")],
     alerts: { lodash: { firstPatchedVersion: "4.2.0" } },
     expect: [
-      { labels: SECURITY, automerge: false, approval: false, group: null, size: 1 },
+      { labels: SECURITY, automerge: true, approval: false, group: null, size: 1 },
       { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
     ] },
   { name: "security:php2shell (docker php 8.2.34 -> 8.2.35): security, no force",
     upgrades: [dep("dockerfile", "docker", "docker", "php", "patch", "8.2.34", "8.2.35")],
-    expect: [{ labels: SECURITY, automerge: false, approval: false, group: null, size: 1 }] },
+    expect: [{ labels: SECURITY, automerge: true, approval: false, group: null, size: 1 }] },
   { name: "php2shell alongside a stable patch in the same manager: separate PRs",
     upgrades: [
       dep("dockerfile", "docker", "docker", "php", "patch", "8.2.34", "8.2.35"),
       dep("dockerfile", "docker", "docker", "node", "patch", "22.1.0", "22.1.1"),
     ],
     expect: [
-      { labels: SECURITY, automerge: false, approval: false, group: null, size: 1 },
+      { labels: SECURITY, automerge: true, approval: false, group: null, size: 1 },
       { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
     ] },
   { name: "replacement", upgrades: [npm("old-pkg", "replacement", "1.0.0", "1.0.0", { newName: "new-pkg" })],
     expect: [{ labels: ["dependencies"], automerge: false, approval: false, group: null, size: 1 }] },
 ];
 
+// The ci-workflows fast lane: its own branch, at any time, offered at once, whatever the generic
+// groups say and whatever a repository sets at the top level. packageRules win over top-level
+// settings, so benchhand-next's own schedule and minimumReleaseAge must not hold the pins back.
+// `lane` lists, per upgrade, the groupName, schedule and minimumReleaseAge the rules resolved.
+const CIWF = "sjors-agentic/ci-workflows";
+const CIWF_BRANCH = "renovate/ci-workflows";
+const FAST = { groupName: "ci-workflows", schedule: ["at any time"], minimumReleaseAge: null, branchName: CIWF_BRANCH };
+const slow = (repo) => ({ groupName: ACTIONS_GROUP, schedule: repo?.schedule ?? ["before 6am on Monday"], minimumReleaseAge: repo?.minimumReleaseAge ?? "3 days", branchName: "renovate/github-actions" });
+// benchhand-next's renovate.json on main: top-level settings, and (packageRules L90-95) a rule that
+// groups every minor, patch and digest of several managers, github-actions included.
+const BENCHHAND_GROUP_RULE = {
+  description: "Group minor and patch updates per ecosystem to keep the PR count down.",
+  matchUpdateTypes: ["minor", "patch", "digest", "pin", "pinDigest"],
+  groupName: "{{manager}} non-major",
+  matchManagers: ["pep621", "npm", "gomod", "github-actions", "mise"],
+};
+const BENCHHAND = { minimumReleaseAge: "7 days", schedule: ["before 6am on monday"] };
+// The same rule once it leaves the ci-workflows pins to the fast lane.
+const BENCHHAND_FIXED = {
+  ...BENCHHAND,
+  packageRules: [{ ...BENCHHAND_GROUP_RULE, matchPackageNames: ["!sjors-agentic/ci-workflows"] }],
+};
+const BENCHHAND_WITH_RULE = { ...BENCHHAND, packageRules: [BENCHHAND_GROUP_RULE] };
+const NON_MAJOR = { groupName: "github-actions non-major", schedule: ["before 6am on monday"], minimumReleaseAge: "7 days", branchName: "renovate/github-actions-non-major" };
+const sha = (c) => c.repeat(40);
+const digestOf = (name) => action(name, "digest", "v1.5.1", "v1.5.1", { currentDigest: sha("a"), newDigest: sha("b") });
+const laneCases = [];
+for (const [suffix, repo] of [["", undefined], [" (repo sets minimumReleaseAge 7 days and schedule before 6am on monday)", BENCHHAND]]) {
+  laneCases.push(
+    { name: `ci-workflows minor lands in the ci-workflows branch${suffix}`, repo,
+      upgrades: [action(CIWF, "minor", "v1.5.1", "v1.6.0")],
+      lane: [FAST], expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+    { name: `ci-workflows patch lands in the ci-workflows branch${suffix}`, repo,
+      upgrades: [action(CIWF, "patch", "v1.5.1", "v1.5.2")],
+      lane: [FAST], expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+    { name: `ci-workflows digest lands in the ci-workflows branch${suffix}`, repo,
+      upgrades: [digestOf(CIWF)],
+      lane: [FAST], expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+    { name: `ci-workflows pin lands in the ci-workflows branch${suffix}`, repo,
+      upgrades: [action(CIWF, "pin", "v1.5.1", "v1.5.1", { newDigest: sha("b") })],
+      lane: [FAST], expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+    { name: `ci-workflows pinDigest lands in the ci-workflows branch${suffix}`, repo,
+      upgrades: [action(CIWF, "pinDigest", "v1.5.1", "v1.5.1", { currentDigest: sha("a"), newDigest: sha("b") })],
+      lane: [FAST], expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+    { name: `ci-workflows minor and patch pins in two files share one PR${suffix}`, repo,
+      upgrades: [action(CIWF, "minor", "v1.5.1", "v1.8.0"), action(CIWF, "patch", "v1.5.1", "v1.5.2")],
+      lane: [FAST, FAST], expect: [{ labels: ROUTINE, automerge: true, approval: false, group: "ci-workflows", size: 2 }] },
+    { name: `ci-workflows major keeps dashboard approval and the major label${suffix}`, repo,
+      upgrades: [action(CIWF, "major", "v1.5.1", "v2.0.0")],
+      lane: [{ ...FAST, branchName: "renovate/major-ci-workflows" }], expect: [{ labels: MAJOR, automerge: false, approval: true, group: null, size: 1 }] },
+    { name: `other github-actions updates still group into github actions${suffix}`, repo,
+      upgrades: [action("actions/checkout", "minor", "v4.1.0", "v4.2.0"), action("actions/cache", "patch", "v4.0.0", "v4.0.1"), digestOf("actions/setup-node")],
+      lane: [slow(repo), slow(repo), slow(repo)], expect: [{ labels: ROUTINE, automerge: true, approval: false, group: ACTIONS_GROUP, size: 3 }] },
+    { name: `ci-workflows pins beside other actions: two PRs, only the fast lane is immediate${suffix}`, repo,
+      upgrades: [action("actions/checkout", "minor", "v4.1.0", "v4.2.0"), action(CIWF, "minor", "v1.5.1", "v1.6.0"), action("actions/cache", "patch", "v4.0.0", "v4.0.1")],
+      lane: [slow(repo), FAST, slow(repo)],
+      expect: [
+        { labels: ROUTINE, automerge: true, approval: false, group: ACTIONS_GROUP, size: 2 },
+        { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+      ] },
+  );
+}
+// A consumer rule that groups or schedules all of a manager's updates comes after the preset, so it
+// takes the ci-workflows pins back. That is expected and documented in the README ("Consumer
+// rules"): such a rule must exclude sjors-agentic/ci-workflows.
+const consumer = [
+  { name: "consumer rule grouping all github-actions (benchhand-next today) defeats the lane: pins join its weekly group", repo: BENCHHAND_WITH_RULE,
+    upgrades: [action(CIWF, "minor", "v1.5.1", "v1.6.0")],
+    lane: [{ ...NON_MAJOR, schedule: ["at any time"], minimumReleaseAge: null }], expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+  { name: "consumer grouping rule that excludes ci-workflows keeps the lane; other actions take the consumer group", repo: BENCHHAND_FIXED,
+    upgrades: [action(CIWF, "minor", "v1.5.1", "v1.6.0"), action(CIWF, "patch", "v1.5.1", "v1.5.2"), action("actions/checkout", "minor", "v4.1.0", "v4.2.0")],
+    lane: [FAST, FAST, NON_MAJOR],
+    expect: [
+      { labels: ROUTINE, automerge: true, approval: false, group: "ci-workflows", size: 2 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  { name: "consumer grouping rule that excludes ci-workflows: major keeps approval and the major label", repo: BENCHHAND_FIXED,
+    upgrades: [action(CIWF, "major", "v1.5.1", "v2.0.0")],
+    lane: [{ ...FAST, branchName: "renovate/major-ci-workflows" }], expect: [{ labels: MAJOR, automerge: false, approval: true, group: null, size: 1 }] },
+  { name: "consumer grouping rule that excludes ci-workflows: digest stays in the lane", repo: BENCHHAND_FIXED,
+    upgrades: [digestOf(CIWF)],
+    lane: [FAST], expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+];
+cases.push(...laneCases, ...consumer);
+
 // Same dependency at two current versions (two files pinned differently) shares a branch unless the
 // branch topics differ. Each pair below must split into the expected PRs.
 const pairs = [
   { name: "same dependency, two files: 0.x minor (v0.1.0 -> v0.2.1) + 0.x patch (v0.2.0 -> v0.2.1)",
-    upgrades: [action("srobroek/ci-workflows", "minor", "v0.1.0", "v0.2.1"), action("srobroek/ci-workflows", "patch", "v0.2.0", "v0.2.1")],
+    upgrades: [action("sjors-agentic/ci-workflows", "minor", "v0.1.0", "v0.2.1"), action("sjors-agentic/ci-workflows", "patch", "v0.2.0", "v0.2.1")],
     expect: [
       { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
       { labels: ROUTINE, automerge: false, approval: false, group: null, size: 1 },
@@ -343,7 +469,7 @@ const pairs = [
     upgrades: [npm("lodash", "minor", "4.1.0", "4.2.0"), npm("lodash", "minor", "4.5.0", "4.6.0")],
     alerts: { lodash: { firstPatchedVersion: "4.2.0" } },
     expect: [
-      { labels: SECURITY, automerge: false, approval: false, group: null, size: 1 },
+      { labels: SECURITY, automerge: true, approval: false, group: null, size: 1 },
       { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
     ] },
   { name: "same dependency, two files: php2shell fix + routine php patch",
@@ -352,7 +478,7 @@ const pairs = [
       dep("dockerfile", "docker", "docker", "php", "patch", "8.2.40", "8.2.41"),
     ],
     expect: [
-      { labels: SECURITY, automerge: false, approval: false, group: null, size: 1 },
+      { labels: SECURITY, automerge: true, approval: false, group: null, size: 1 },
       { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
     ] },
 ];
@@ -364,6 +490,8 @@ const show = (g) =>
 const noBranch = (g) => (typeof g === "string" ? g : g.map(({ branch: _branch, ...rest }) => rest));
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
+const laneOf = ({ groupName, schedule, minimumReleaseAge, branchName }) => ({ groupName, schedule, minimumReleaseAge: minimumReleaseAge ?? null, branchName });
+let laneUpgrades = [];
 let failed = 0;
 const evaluated = []; // every upgrade of every case, for the invariant below
 const all = [...cases, ...pairs];
@@ -371,19 +499,25 @@ for (const c of all) {
   let got;
   try {
     const upgrades = [];
+    laneUpgrades = upgrades;
     for (const u of c.upgrades) {
       const alert = c.alert ?? c.alerts?.[u.depName];
-      upgrades.push(await evaluate(u, alert));
+      upgrades.push(await evaluate(u, alert, c.repo));
     }
     evaluated.push(...upgrades.map((u) => ({ caseName: c.name, u })));
     got = branches(upgrades);
   } catch (err) {
     got = `error: ${err.stack ?? err}`;
   }
-  const ok = eq(noBranch(got), c.expect);
+  let lane = "";
+  if (c.lane && got.length !== undefined && typeof got !== "string") {
+    const seen = c.upgrades.map((_, i) => laneOf(laneUpgrades[i]));
+    if (!eq(seen, c.lane)) lane = `lane ${JSON.stringify(seen)} expected ${JSON.stringify(c.lane)}`;
+  }
+  const ok = eq(noBranch(got), c.expect) && !lane;
   if (!ok) failed++;
   console.log(`${ok ? "ok  " : "FAIL"} ${c.name}\n       ${show(got)}`);
-  if (!ok) console.log(`       expected: ${show(c.expect)}`);
+  if (!ok) console.log(`       expected: ${show(c.expect)}${lane ? `\n       ${lane}` : ""}`);
 }
 
 // Invariant: pool every upgrade of every case and group by the final branchName Renovate computed.
@@ -401,8 +535,39 @@ for (const [branch, members] of byBranch) {
     console.log(`FAIL branch ${branch} mixes ${[...kinds].join("+")}: ${members.map((m) => m.caseName).join("; ")}`);
   }
 }
+// Invariant: a security PR never waits for minimumReleaseAge, on the alert path and on php2shell.
+const waiting = evaluated.filter(({ u }) => (u.labels ?? []).includes("security") && u.minimumReleaseAge != null);
+for (const { caseName, u } of waiting) {
+  failed++;
+  console.log(`FAIL security upgrade ${u.depName} has minimumReleaseAge ${JSON.stringify(u.minimumReleaseAge)}: ${caseName}`);
+}
+if (!waiting.length) console.log("ok   invariant: every security upgrade has minimumReleaseAge null");
+
+// Negative cases: input the checker cannot evaluate faithfully must exit non-zero with a message,
+// never pass. Only in the default run; each case re-runs this script on a temporary preset file.
+if (process.argv.length === 2) {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "renovate-check-"));
+  const negatives = [
+    { name: "pinned extends (#ref) is rejected", preset: { extends: ["github>sjors-agentic/ci-workflows//renovate/default#v1.7.0"] }, message: "pinned presets are not supported" },
+    { name: "pinned extends of another repository is rejected", preset: { extends: ["github>example/other//preset#v1"] }, message: "pinned presets are not supported" },
+    { name: "ignorePresets is rejected", preset: { extends: ["github>sjors-agentic/ci-workflows//renovate/default"], ignorePresets: ["security:php2shell"] }, message: "ignorePresets is not supported" },
+  ];
+  try {
+    for (const n of negatives) {
+      const file = path.join(tmp, "preset.json");
+      writeFileSync(file, JSON.stringify(n.preset));
+      const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), file], { encoding: "utf8", env: process.env });
+      const ok = r.status !== 0 && r.status !== null && r.stderr.includes(n.message);
+      if (!ok) failed++;
+      console.log(`${ok ? "ok  " : "FAIL"} ${n.name}\n       exit ${r.status}${ok ? "" : `, stderr: ${r.stderr.trim()}`}`);
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 if (collisions) failed += collisions;
 else console.log(`\nok   invariant: ${byBranch.size} branches over ${evaluated.length} upgrades, none mixes deps:routine with major or security`);
 
-console.log(`\nrenovate ${version}: ${all.length - (failed - collisions)}/${all.length} cases passed, ${collisions} branch collisions`);
+console.log(`\nrenovate ${version}: ${failed ? "FAILED" : "all"} ${all.length} cases, ${failed} failures (${collisions} branch collisions)`);
 process.exit(failed ? 1 : 0);
