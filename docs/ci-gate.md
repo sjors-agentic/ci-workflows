@@ -70,9 +70,9 @@ decision 3).
 | `planner` | string | `changes` | Job id of the planner inside `needs`; it must succeed and is not itself in the plan. Ignored with plan-adapter none. |
 | `plan-adapter` | string | `booleans` | booleans: a plan of booleans. matrix: booleans or lists (non-empty means selected). none: no plan; every gated job must succeed. |
 | `advisory` | string | `""` | Space-separated job ids in `needs` the gate reports but never fails on. |
-| `stage` | string | `""` | Empty: every gated job. `fast`: the fast gate, which judges the fast lanes only and passes PRs that are not ready for review. |
-| `stages` | string | `""` | The stages output of plan.yml. The fast gate requires it. In the required gate it names the slow jobs that a failed fast stage skipped. |
-| `stage-gate` | string | `""` | Job id of the fast gate inside `needs`, in the required gate of a staged caller. It is no lane and must succeed. |
+| `stage` | string | `""` | Empty: every gated job. `fast`: the fast gate, which judges the fast lanes only, ready for review or not. |
+| `stages` | string | `""` | plan.yml's stages output. The fast gate requires it. The required gate uses it to name skipped slow jobs. |
+| `stage-gate` | string | `""` | In the required gate, the job id of the fast gate in `needs`. It must succeed. |
 | `dry-run` | boolean | `false` | Self-test only. Report the verdict in the `verdict` output and always exit 0. |
 | `runs-on` | string | `ubuntu-latest` | Runner label. Keep it hosted; the gate must never wait on a pool. |
 | `timeout-minutes` | number | `5` | Job timeout. |

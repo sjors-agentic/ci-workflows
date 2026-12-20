@@ -111,7 +111,7 @@ def test_the_fast_gate_passes_when_no_fast_job_is_selected(tmp_path):
 @pytest.mark.parametrize(
     ("needs", "stages", "error"),
     [
-        (FAST_OK, "", "stage fast needs stages (plan.yml outputs.stages)"),
+        (FAST_OK, "", "stage fast needs stages"),
         (FAST_OK, "{not json", "stages is not a JSON object"),
         (
             FAST_OK,
@@ -123,7 +123,7 @@ def test_the_fast_gate_passes_when_no_fast_job_is_selected(tmp_path):
             json.dumps({"lint": "fast", "unit": "fast"}),
             "stages keys lint,unit differ from the plan keys e2e,integration,lint,unit",
         ),
-        ({**FAST_OK, "integration": "success"}, STAGES, "slow jobs integration in the fast gate; it needs the fast jobs only"),
+        ({**FAST_OK, "integration": "success"}, STAGES, "slow jobs integration in the fast gate"),
         ({"plan": "success", "lint": "success"}, STAGES, "plan keys lint,unit differ from the gated jobs lint"),
     ],
 )
@@ -138,7 +138,7 @@ def test_a_slow_job_marked_advisory_is_still_refused_in_the_fast_gate(tmp_path):
     needs = {**FAST_OK, "integration": "success"}
     verdict, errors = gate(tmp_path, needs, plan=PLAN, stage="fast", stages=STAGES, advisory="integration")
     assert verdict == "fail"
-    assert errors == ["slow jobs integration in the fast gate; it needs the fast jobs only"]
+    assert errors == ["slow jobs integration in the fast gate"]
 
 
 @pytest.mark.parametrize(
@@ -146,7 +146,7 @@ def test_a_slow_job_marked_advisory_is_still_refused_in_the_fast_gate(tmp_path):
     [
         (
             {"stage": "fast", "stages": STAGES, "stage_gate": "fast-gate"},
-            "stage fast is the fast gate and stage-gate is the required gate",
+            "pass stage fast (fast gate) or stage-gate (required gate), not both",
         ),
         ({"adapter": "none", "stage": "fast"}, "stage and stages need plan-adapter booleans or matrix"),
         ({"adapter": "none", "stages": STAGES}, "stage and stages need plan-adapter booleans or matrix"),
@@ -155,7 +155,7 @@ def test_a_slow_job_marked_advisory_is_still_refused_in_the_fast_gate(tmp_path):
 def test_conflicting_stage_inputs_fail(tmp_path, inputs, error):
     verdict, errors = gate(tmp_path, FAST_OK, plan=PLAN, **inputs)
     assert verdict == "fail"
-    assert errors == [error + ("; pass one of them" if "stage-gate is" in error else "")]
+    assert errors == [error]
 
 
 def test_an_unknown_stage_fails(tmp_path):
