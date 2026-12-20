@@ -41,6 +41,13 @@ def test_glob(pattern, path, want):
         ("\\\\server\\share", True),
         ("%TEMP%\\t", True),
         ("..\\up", True),
+        # POSIX reads `a\b` as one name, so two `..` leave; Windows reads two names, so they do not.
+        ("a\\b/../..", True),
+        ("a/b\\../..", False),
+        ("a\\b\\..\\..", False),
+        ("a\\b\\..\\..\\..", True),
+        ("a\\..\\..", True),
+        ("a/b/..", False),
         ("${{ github.workspace }}\\..\\x", True),
         ("", False),
     ],

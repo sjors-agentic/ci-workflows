@@ -399,6 +399,7 @@ jobs:
       enforce: false
       toolchain: builtin
 
+  # clippy-features: all runs the built-in clippy with --all-features.
   lint-rust-clean:
     uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
@@ -406,6 +407,7 @@ jobs:
       root: fixtures/lint/rust/clean
       enforce: false
       toolchain: builtin
+      clippy-features: all
 
   lint-python-bad:
     uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]

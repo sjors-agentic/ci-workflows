@@ -7,7 +7,8 @@
   ],
   "extends": [
     "config:recommended",
-    "helpers:pinGitHubActionDigests"
+    "helpers:pinGitHubActionDigests",
+    "customManagers:githubActionsVersions"
   ],
   "timezone": "Asia/Dubai",
   "schedule": [
@@ -46,6 +47,14 @@
     "minimumReleaseAge": null
   },
   "packageRules": [
+    {
+      "description": "CHECKOV_VERSION and PIP_AUDIT_VERSION move with UV_EXCLUDE_NEWER in security.yml and supply-chain.yml; bump each pair by hand",
+      "matchDepNames": [
+        "checkov",
+        "pip-audit"
+      ],
+      "enabled": false
+    },
     {
       "description": "GitHub Actions minor, patch, digest and pin updates in one PR",
       "matchManagers": [
