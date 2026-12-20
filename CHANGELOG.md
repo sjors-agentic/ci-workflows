@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.10.0](https://github.com/sjors-agentic/ci-workflows/compare/v1.9.1...v1.10.0) (2026-12-20)
+
+
+### Features
+
+* **release:** verify immutable releases end to end ([6b8007a](https://github.com/sjors-agentic/ci-workflows/commit/6b8007ac8791c4d941affe52d5ff01400b7013ea))
+* two control hops per run (inline routing, route action, ci-gate action) ([#104](https://github.com/sjors-agentic/ci-workflows/issues/104)) ([4741a78](https://github.com/sjors-agentic/ci-workflows/commit/4741a789d863650c86572664f582bba9898845c6))
+
+
+### Bug Fixes
+
+* **contracts:** format the passing TypeSpec fixture and retry mise tool installs ([#106](https://github.com/sjors-agentic/ci-workflows/issues/106)) ([deb4692](https://github.com/sjors-agentic/ci-workflows/commit/deb469266930b2d5a395d1d0f2b1802f53520c0b))
+* **contracts:** format the passing TypeSpec fixture, retry mise tool installs, guard fixture width ([deb4692](https://github.com/sjors-agentic/ci-workflows/commit/deb469266930b2d5a395d1d0f2b1802f53520c0b))
+* harden inline routing and the ci-gate retries adapter (1.10.0 review) ([#108](https://github.com/sjors-agentic/ci-workflows/issues/108)) ([fc08711](https://github.com/sjors-agentic/ci-workflows/commit/fc087116ef2c3896c5ad077419438867f85c5090))
+
 ## [1.9.1](https://github.com/sjors-agentic/ci-workflows/compare/v1.9.0...v1.9.1) (2026-12-20)
 
 
