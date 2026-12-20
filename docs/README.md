@@ -108,14 +108,19 @@ per area, and each shard is its own run with its own composed size:
 | `self-test-supply.yml` | `self-test-supply` | about 2.4 MB |
 | `self-test-cache.yml` | `self-test-cache` | about 0.5 MB |
 
+Each shard's last job before its gate is `assert-pr-caches` (the cache shard's is `assert-cache`).
+It runs `scripts/selftest_pr_caches.sh`, which fails a pull request run that wrote a cache. A new
+shard needs the same job. `tests/test_selftest_paths.py` runs every gate's script on synthetic job
+results (failure, cancelled and unexpected skips fail; the event-specific skips pass).
+
 `tests/test_workflow_size.py` measures every `self-test*.yml` against a budget of 4,000,000 bytes
 and names the shard that is over. To add cases that would push a shard past it, add a
 `self-test-<area>.yml` instead of raising the budget:
 
 1. Copy the triggers, `permissions` and `concurrency` of a shard (`pull_request`, `merge_group`,
    a weekly `schedule` and `workflow_dispatch`). Give the concurrency group the shard's name.
-2. Put the case jobs and their `assert-*` jobs in it, and add one gate job named like the
-   workflow, with `if: ${{ always() }}`, that needs the asserts.
+2. Put the case jobs and their `assert-*` jobs in it, an `assert-pr-caches` job like the other
+   shards', and one gate job named like the workflow, with `if: ${{ always() }}`, that needs them.
 3. Add the shard to `SHARDS` in `tests/test_selftest_paths.py`, which checks the triggers and that
    every job feeds the gate.
 4. Add the gate as a required check (below).

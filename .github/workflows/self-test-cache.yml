@@ -194,7 +194,7 @@ jobs:
           py=python3; command -v python3 >/dev/null && python3 -c '' 2>/dev/null || py=python
           "$py" scripts/selftest_assert.py setup-ci
 
-  # Needs every job that restores a cache, so the cache list below is final.
+  # Needs every job of this shard, so the cache list is final. The other shards run the same audit (assert-pr-caches).
   assert-cache:
     needs: [cache-off, cache-lint-cold, cache-lint-warm, cache-supply-cold, cache-supply-warm, setup-ci]
     if: ${{ !cancelled() }}
@@ -220,13 +220,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           ATTEMPT: ${{ github.run_attempt }}
           PR: ${{ github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          started=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT" --jq .run_started_at)
-          gh api --paginate "repos/$REPO/actions/caches?ref=refs/pull/$PR/merge&per_page=100" --jq '.actions_caches[]' > caches.jsonl
-          saved=$(jq -r --arg started "$started" 'select(.created_at >= $started) | "\(.key) (\(.created_at))"' caches.jsonl)
-          echo "caches on refs/pull/$PR/merge: $(wc -l < caches.jsonl); created by this run attempt: $(grep -c . <<<"$saved" || true)"
-          if [ -n "$saved" ]; then while IFS= read -r l; do echo "::error::a pull_request run saved $l"; done <<<"$saved"; exit 1; fi
+        run: bash scripts/selftest_pr_caches.sh
 
   self-test-cache:
     needs: [setup-ci, assert-cache]

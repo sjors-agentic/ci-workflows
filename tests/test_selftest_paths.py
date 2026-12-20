@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import ast
 import functools
+import json
 import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -381,5 +384,55 @@ def test_every_case_job_feeds_its_shards_gate(gate: str) -> None:
 
 def test_case_job_names_are_unique_across_shards() -> None:
     """Two shards with one job name would give a required check two meanings."""
-    names = [n for gate in SHARDS.values() for n in _load(gate)["jobs"]]
+    # assert-pr-caches is the one shared job: no check requires it, each shard's gate waits for its own.
+    names = [n for gate in SHARDS.values() for n in _load(gate)["jobs"] if n != "assert-pr-caches"]
     assert len(names) == len(set(names)), sorted({n for n in names if names.count(n) > 1})
+
+
+# --- the gate predicate ------------------------------------------------------------------------
+# A gate is only as good as its jq filter: these run each shard's real `run` script on a synthetic
+# `needs` object, so a gate that stops failing on a bad result fails here.
+
+EVENTS = ("pull_request", "merge_group", "schedule", "workflow_dispatch")
+# job -> the events on which it is skipped by design (its `if` is false), per shard gate.
+SKIPPED_BY_DESIGN = {
+    "assert-scorecard": {"pull_request", "merge_group"},
+    "assert-dep-review": {"merge_group", "schedule", "workflow_dispatch"},
+    "assert-merge-group": {"pull_request", "schedule", "workflow_dispatch"},
+}
+
+
+def _gate_run(gate: str, needs: dict[str, str], event: str) -> int:
+    job = _load(gate)["jobs"][gate]
+    (step,) = job["steps"]
+    payload = json.dumps({name: {"result": result, "outputs": {}} for name, result in needs.items()})
+    env = {**os.environ, "NEEDS": payload, "EVENT": event}
+    return subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True, check=False).returncode
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="the gates run jq")
+@pytest.mark.parametrize("gate", SHARDS.values())
+@pytest.mark.parametrize("event", EVENTS)
+def test_gate_passes_and_fails_on_job_results(gate: str, event: str) -> None:
+    names = _load(gate)["jobs"][gate]["needs"]
+    design = {n: SKIPPED_BY_DESIGN[n] for n in names if n in SKIPPED_BY_DESIGN}
+    ok = {n: "skipped" if event in design.get(n, ()) else "success" for n in names}
+    assert _gate_run(gate, ok, event) == 0, "every job passed or was skipped by design"
+    for name in names:
+        for result in ("failure", "cancelled"):
+            assert _gate_run(gate, {**ok, name: result}, event) != 0, f"{gate} {event}: {name} {result} must fail"
+        if event not in design.get(name, ()):
+            assert _gate_run(gate, {**ok, name: "skipped"}, event) != 0, f"{gate} {event}: {name} skipped must fail"
+        else:
+            assert _gate_run(gate, {**ok, name: "success"}, event) == 0
+
+
+@pytest.mark.parametrize("gate", SHARDS.values())
+def test_the_pr_cache_audit_runs_after_every_other_job_of_its_shard(gate: str) -> None:
+    """The audit lists the caches written during the run, so it must wait for every job that could write one."""
+    jobs = _load(gate)["jobs"]
+    audit = "assert-cache" if gate == "self-test-cache" else "assert-pr-caches"
+    assert audit in jobs
+    assert "scripts/selftest_pr_caches.sh" in json.dumps(jobs[audit]["steps"])
+    assert set(jobs) - {gate, audit} <= _reached(jobs, audit), sorted(set(jobs) - {gate, audit} - _reached(jobs, audit))
+    assert audit in _reached(jobs, gate)

@@ -297,8 +297,33 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 scripts/selftest_assert.py dep-review
 
-  self-test-supply:
+  # The pull_request cache audit (docs/caching.md#self-test), after every job of this shard: a cache
+  # written by any workflow it calls fails the shard. scripts/selftest_pr_caches.sh is shared by all shards.
+  assert-pr-caches:
     needs: [supply-merge-group, assert-merge-group, assert-supply, assert-dep-review]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # list this pull request's caches
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: A pull_request run saves no cache
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+          PR: ${{ github.event.pull_request.number }}
+        run: bash scripts/selftest_pr_caches.sh
+
+  self-test-supply:
+    needs: [supply-merge-group, assert-merge-group, assert-supply, assert-dep-review, assert-pr-caches]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

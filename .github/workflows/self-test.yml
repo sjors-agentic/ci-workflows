@@ -408,8 +408,33 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 scripts/selftest_assert.py smoke
 
-  self-test:
+  # The pull_request cache audit (docs/caching.md#self-test), after every job of this shard: a cache
+  # written by any workflow it calls fails the shard. scripts/selftest_pr_caches.sh is shared by all shards.
+  assert-pr-caches:
     needs: [lint, assert-scorecard, assert-security, assert-secrets, assert-runner, runner-modes, assert-pr-title, assert-docs, assert-smoke]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # list this pull request's caches
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: A pull_request run saves no cache
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+          PR: ${{ github.event.pull_request.number }}
+        run: bash scripts/selftest_pr_caches.sh
+
+  self-test:
+    needs: [lint, assert-scorecard, assert-security, assert-secrets, assert-runner, runner-modes, assert-pr-title, assert-docs, assert-smoke, assert-pr-caches]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
