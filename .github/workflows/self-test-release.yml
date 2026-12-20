@@ -19,7 +19,9 @@
 #   cleanup        always: close the PR, delete the fixture releases, tags and branches.
 #
 # It runs only on this repository's own PRs (it needs the release App secret) and only when the
-# release blocks change. The fixture PR itself never starts it (branches-ignore).
+# release blocks change. Its own PR is not a release PR, so the rc-gate calls pass
+# force-reconcile: on pull_request they would otherwise run the pr job. The fixture PR itself
+# never starts it (branches-ignore).
 name: self-test-release
 
 on:
@@ -143,6 +145,7 @@ jobs:
       families-file: fixtures/release/families.yml
       config-ref: ${{ needs.fixture.outputs.head-sha }}
       base-branch: ${{ needs.fixture.outputs.base-branch }}
+      force-reconcile: true
     secrets:
       app-private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
@@ -219,6 +222,7 @@ jobs:
       families-file: fixtures/release/families.yml
       config-ref: ${{ needs.fixture.outputs.head-sha }}
       base-branch: ${{ needs.fixture.outputs.base-branch }}
+      force-reconcile: true
       run-id: ${{ needs.wait-rc.outputs.run-id }}
     secrets:
       app-private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
