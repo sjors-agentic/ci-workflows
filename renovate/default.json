@@ -80,19 +80,21 @@
       "dependencyDashboardApproval": true
     },
     {
-      "description": "A 0.x patch is routine but not trusted to automerge, and stays out of every group: an inherited group would mix it with stable updates that do automerge.",
+      "description": "A 0.x patch is routine but not trusted to automerge, and stays out of every group: an inherited group would mix it with stable updates that do automerge. Its branch topic includes the minor (dependency-0.2.x; separateMinorPatch is not allowed in a rule with matchUpdateTypes): a 0.x minor and a 0.x patch of one dependency otherwise share dependency-0.x, and the PR carries both major and deps:routine.",
       "matchCurrentVersion": "/^[^0-9]*0(\\.|$)/",
       "matchUpdateTypes": ["patch"],
       "groupName": null,
-      "automerge": false
+      "automerge": false,
+      "branchTopic": "{{{depNameSanitized}}}-{{{newMajor}}}.{{{newMinor}}}.x"
     },
     {
-      "description": "Vulnerability fixes keep the security label, stay out of every group, skip dashboard approval and do not automerge, so a person sees them. Last, so it overrides every rule above. This catches updates that config:recommended's security:php2shell marks isVulnerabilityAlert without force; Renovate's vulnerabilityAlerts option covers the rest.",
+      "description": "Vulnerability fixes keep the security label, stay out of every group, skip dashboard approval and do not automerge, so a person sees them. Last, so it overrides every rule above. This catches updates that config:recommended's security:php2shell marks isVulnerabilityAlert without force; Renovate's vulnerabilityAlerts option covers the rest. The branchTopic is Renovate's own vulnerability topic, so a fix never shares a branch with a routine update of the same dependency.",
       "matchJsonata": ["isVulnerabilityAlert = true"],
       "labels": ["dependencies", "security"],
       "groupName": null,
       "automerge": false,
-      "dependencyDashboardApproval": false
+      "dependencyDashboardApproval": false,
+      "branchTopic": "{{{datasource}}}-{{{depNameSanitized}}}-vulnerability"
     }
   ]
 }

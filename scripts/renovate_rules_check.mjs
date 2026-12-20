@@ -118,8 +118,15 @@ function branches(upgrades) {
       approval: b.dependencyDashboardApproval === true,
       group: b.upgrades.length > 1 || b.isGroup ? b.groupName : null,
       size: b.upgrades.length,
+      branch: b.branchName,
     };
   });
+}
+
+// Renovate's lookup sets newMajor/newMinor/newPatch from the new version; branch topics use them.
+function versionParts(value) {
+  const m = /^[^0-9]*(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(value);
+  return m ? { newMajor: Number(m[1]), newMinor: Number(m[2] ?? 0), newPatch: Number(m[3] ?? 0) } : {};
 }
 
 // Dependency factories. versioning matches what each manager uses.
@@ -133,6 +140,7 @@ const dep = (manager, datasource, versioning, depName, updateType, currentValue,
   newValue,
   currentVersion: currentValue.replace(/^[\^~=]+/, ""),
   newVersion: newValue.replace(/^[\^~=]+/, ""),
+  ...versionParts(newValue),
   ...extra,
 });
 const npm = (name, type, from, to, extra) => dep("npm", "npm", "npm", name, type, from, to, extra);
@@ -304,9 +312,62 @@ const cases = [
     expect: [{ labels: ["dependencies"], automerge: false, approval: false, group: null, size: 1 }] },
 ];
 
+// Same dependency at two current versions (two files pinned differently) shares a branch unless the
+// branch topics differ. Each pair below must split into the expected PRs.
+const pairs = [
+  { name: "same dependency, two files: 0.x minor (v0.1.0 -> v0.2.1) + 0.x patch (v0.2.0 -> v0.2.1)",
+    upgrades: [action("srobroek/ci-workflows", "minor", "v0.1.0", "v0.2.1"), action("srobroek/ci-workflows", "patch", "v0.2.0", "v0.2.1")],
+    expect: [
+      { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
+      { labels: ROUTINE, automerge: false, approval: false, group: null, size: 1 },
+    ] },
+  { name: "same dependency, two files: 0.x minor + 0.x patch (npm)",
+    upgrades: [npm("tool", "minor", "0.1.0", "0.2.1"), npm("tool", "patch", "0.2.0", "0.2.1")],
+    expect: [
+      { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
+      { labels: ROUTINE, automerge: false, approval: false, group: null, size: 1 },
+    ] },
+  { name: "same dependency, two files: major (v1.5.0 -> v2.0.0) + stable minor (v2.0.0 -> v2.1.0)",
+    upgrades: [action("example/tool", "major", "v1.5.0", "v2.0.0"), action("example/tool", "minor", "v2.0.0", "v2.1.0")],
+    expect: [
+      { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  { name: "same dependency, two files: 0.x -> 1.0 major + stable minor to 1.1",
+    upgrades: [npm("tool", "major", "0.9.0", "1.0.0"), npm("tool", "minor", "1.0.0", "1.1.0")],
+    expect: [
+      { labels: MAJOR, automerge: false, approval: true, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  { name: "same dependency, two files: GHSA fix + routine minor of one major",
+    upgrades: [npm("lodash", "minor", "4.1.0", "4.2.0"), npm("lodash", "minor", "4.5.0", "4.6.0")],
+    alerts: { lodash: { firstPatchedVersion: "4.2.0" } },
+    expect: [
+      { labels: SECURITY, automerge: false, approval: false, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  { name: "same dependency, two files: php2shell fix + routine php patch",
+    upgrades: [
+      dep("dockerfile", "docker", "docker", "php", "patch", "8.2.34", "8.2.35"),
+      dep("dockerfile", "docker", "docker", "php", "patch", "8.2.40", "8.2.41"),
+    ],
+    expect: [
+      { labels: SECURITY, automerge: false, approval: false, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+];
+
+const show = (g) =>
+  typeof g === "string"
+    ? g
+    : g.map((b) => `${b.labels.join("+")} merge=${b.automerge} approve=${b.approval} group=${b.group ?? "-"} n=${b.size}${b.branch ? ` branch=${b.branch}` : ""}`).join(" | ");
+const noBranch = (g) => (typeof g === "string" ? g : g.map(({ branch: _branch, ...rest }) => rest));
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
 let failed = 0;
-for (const c of cases) {
+const evaluated = []; // every upgrade of every case, for the invariant below
+const all = [...cases, ...pairs];
+for (const c of all) {
   let got;
   try {
     const upgrades = [];
@@ -314,15 +375,34 @@ for (const c of cases) {
       const alert = c.alert ?? c.alerts?.[u.depName];
       upgrades.push(await evaluate(u, alert));
     }
+    evaluated.push(...upgrades.map((u) => ({ caseName: c.name, u })));
     got = branches(upgrades);
   } catch (err) {
     got = `error: ${err.stack ?? err}`;
   }
-  const ok = eq(got, c.expect);
+  const ok = eq(noBranch(got), c.expect);
   if (!ok) failed++;
-  const show = (g) => (typeof g === "string" ? g : g.map((b) => `${b.labels.join("+")} merge=${b.automerge} approve=${b.approval} group=${b.group ?? "-"} n=${b.size}`).join(" | "));
   console.log(`${ok ? "ok  " : "FAIL"} ${c.name}\n       ${show(got)}`);
   if (!ok) console.log(`       expected: ${show(c.expect)}`);
 }
-console.log(`\nrenovate ${version}: ${cases.length - failed}/${cases.length} cases passed`);
+
+// Invariant: pool every upgrade of every case and group by the final branchName Renovate computed.
+// A branch must never mix deps:routine with major or security, whatever the version pairs. Each
+// upgrade is judged by its own labels, not the union Renovate puts on the PR. Upgrades of one
+// dependency from different cases may meet here, which is exactly the two-files situation.
+const byBranch = new Map();
+for (const e of evaluated) byBranch.set(e.u.branchName, [...(byBranch.get(e.u.branchName) ?? []), e]);
+let collisions = 0;
+for (const [branch, members] of byBranch) {
+  const kinds = new Set(members.map(({ u }) => ((u.labels ?? []).includes("deps:routine") ? "routine" : (u.labels ?? []).includes("security") ? "security" : (u.labels ?? []).includes("major") ? "major" : "other")));
+  const mixed = kinds.has("routine") && (kinds.has("major") || kinds.has("security"));
+  if (mixed) {
+    collisions++;
+    console.log(`FAIL branch ${branch} mixes ${[...kinds].join("+")}: ${members.map((m) => m.caseName).join("; ")}`);
+  }
+}
+if (collisions) failed += collisions;
+else console.log(`\nok   invariant: ${byBranch.size} branches over ${evaluated.length} upgrades, none mixes deps:routine with major or security`);
+
+console.log(`\nrenovate ${version}: ${all.length - (failed - collisions)}/${all.length} cases passed, ${collisions} branch collisions`);
 process.exit(failed ? 1 : 0);

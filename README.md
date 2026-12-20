@@ -308,7 +308,9 @@ even in a group an earlier preset sets (`config:recommended`'s monorepo groups, 
 `go-openapi packages`, or the ci-workflows pins): a group's PR automerges only when every member
 does and needs approval when any member does, so a 0.x minor would otherwise hold back or relabel
 the stable updates. A 0.x minor needs approval and never automerges. A 0.x patch gets its own PR,
-labelled `deps:routine`, and does not automerge. Majors keep a monorepo group, so a monorepo's
+labelled `deps:routine`, and does not automerge. Their branches differ (`dependency-0.x` for minors,
+`dependency-0.2.x` for patches), so one dependency pinned at two versions in two files never puts a 0.x
+minor and a 0.x patch in one PR. A vulnerability fix uses its own `…-vulnerability` branch. Majors keep a monorepo group, so a monorepo's
 majors share one PR that needs approval. The version tests accept a `v` prefix and range operators
 (`v0.2.0`, `^0.4.0`).
 
