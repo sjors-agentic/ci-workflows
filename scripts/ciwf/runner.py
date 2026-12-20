@@ -1,30 +1,42 @@
-"""select-runner.yml: the pool labels for a job class, the fallback, and whether the run may use the pool.
+"""select-runner.yml: the fixed pool split, the fallback, and whether the run may use the pool.
 
-One call selects one class. `light` maps to the pool-x86 runners (2 CPU / 4 GB) and `heavy` to
-pool-x86-large (4 CPU / 6 GB). A non-empty `fallback` input wins, except that POOL_OFF ignores one
-that names a pool runner, because the kill switch must never send a job to the pool. Otherwise the
-fallback is Blacksmith only when the caller enabled it, the repository belongs to an organization (Blacksmith
-works only for org-owned repositories) and the run number is odd, so hosted and Blacksmith minutes
-are spent about evenly; in every other case it is ubuntu-latest.
+One call routes one class of the caller's jobs with no idle check and no GitHub App. `light` maps
+to the pool-x86 runners (2 CPU / 4 GB) and `heavy` to pool-x86-large (4 CPU / 6 GB). A non-empty
+`fallback` input wins, except that POOL_OFF ignores one that names a pool runner, because the
+kill switch must never send a job to the pool. Otherwise the fallback is Blacksmith only when the
+caller enabled it, the repository belongs to an organization (Blacksmith works only for
+organization-owned repositories) and the run number is odd, so hosted and Blacksmith minutes are
+spent about evenly; in every other case it is ubuntu-latest.
 
-The mode says what the workflow does next:
+The route, first match wins (`route()`):
 
-- `fallback`: the run may not use the pool. The caller's POOL_OFF variable is 'true' (the kill
-  switch: no API call, no queue read and no idle check; it wins over POOL_FORCE). Dependabot,
-  `pull_request_target` and a pull request event whose head is not this repository never use the
-  pool. A merge group may use the pool only when its own PR and every PR queued ahead of it come
-  from this repository; any error reading the queue counts as a fork.
-- `force`: the caller's POOL_FORCE variable is 'true'. The output is the pool labels, with no API
-  call and no idle check.
-- `select`: ask the pinned selector for an idle runner.
+1. `off`: the caller's POOL_OFF variable is 'true' (the kill switch; no API call). It beats all.
+2. `untrusted`: Dependabot, `pull_request_target`, a pull request event whose head is not this
+   repository, a push to a merge queue branch, or a workflow_dispatch run off the default branch.
+3. `force`: the caller's POOL_FORCE variable is 'true': the class's own pool labels.
+4. `personal`: the owner is a user account: hosted.
+5. `private-org`: a private repository in an organization: pool-x86-large, for every class.
+6. `public-light`: a public organization repository, class `light`: hosted.
+7. `public-heavy`: a public organization repository, class `heavy`: pool-x86-large when
+   `bucket < share`, else hosted.
+
+`bucket` is `int(sha256(f"{run_id}:{run_attempt}:{job_key}").hexdigest()[:8], 16) % 100`, so it is
+the same for every call with the same key in one run attempt, and different keys spread. `share`
+is the `pool-share` input, else the POOL_SHARE variable, else 50, clamped to 0..100.
+
+A merge group that would take the pool reads the merge queue with the caller's GITHUB_TOKEN. It
+keeps the pool only when its own PR and every PR queued ahead of it come from this repository; any
+error reading the queue counts as a fork. Routes that take the fallback make no API call at all.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from ciwf import gha
@@ -55,6 +67,8 @@ query($owner: String!, $name: String!, $branch: String!) {
 QUEUE_REF = re.compile(r"gh-readonly-queue/(?P<base>.+)/pr-(?P<number>\d+)-[0-9a-f]{40}")
 SHA = re.compile(r"[0-9a-f]{40}")
 OFF_WHY = "pool off (POOL_OFF)"
+DEFAULT_SHARE = 50.0
+NUMBER = re.compile(r"[+-]?\d+(?:\.\d+)?")
 
 
 def check_class(cls: str) -> str:
@@ -171,18 +185,58 @@ def is_on(value: str) -> bool:
     return value.lower() == "true"
 
 
-def decide(*, untrusted_why: str | None, group: tuple[bool, str] | None, force: str, off: str = "") -> tuple[str, str]:
-    """(mode, why): fallback, force or select. POOL_OFF comes first and beats POOL_FORCE. Then trust
-    comes, so POOL_FORCE never sends an untrusted run or merge group to the pool."""
+def bucket(run_id: str, run_attempt: str, job_key: str) -> int:
+    """0..99, fixed for one run attempt and job key; different keys spread evenly."""
+    digest = hashlib.sha256(f"{run_id}:{run_attempt}:{job_key}".encode()).hexdigest()
+    return int(digest[:8], 16) % 100
+
+
+def parse_share(from_input: str, from_var: str) -> tuple[float, str, str | None]:
+    """(share, source, warning). The input wins over POOL_SHARE, which wins over the default 50.
+    The value is clamped to 0..100; one that is not a number gives 50 and a warning."""
+    for raw, source in ((from_input, "pool-share input"), (from_var, "POOL_SHARE")):
+        raw = raw.strip()
+        if not raw:
+            continue
+        if not NUMBER.fullmatch(raw):
+            return DEFAULT_SHARE, f"{source} (invalid)", f"{source} '{raw}' is not a number; using {DEFAULT_SHARE:g}"
+        value = float(raw)
+        clamped = min(100.0, max(0.0, value))
+        return clamped, source, None if clamped == value else f"{source} {raw} is outside 0..100; using {clamped:g}"
+    return DEFAULT_SHARE, "default", None
+
+
+@dataclass(frozen=True)
+class Route:
+    mode: str  # "pool" or "fallback"
+    name: str  # which rule decided: off, untrusted, force, personal, private-org, public-light, public-heavy
+    why: str
+    pool_class: str  # the class whose pool labels a pool route uses
+
+
+def route(
+    *, off: str, untrusted_why: str | None, force: str, owner_type: str, private: str, cls: str, bucket: int, share: float
+) -> Route:
+    """The routing rules, first match wins; see the module docstring. Trust comes before POOL_FORCE,
+    so POOL_FORCE never sends an untrusted run to the pool."""
+    check_class(cls)
     if is_on(off):
-        return "fallback", OFF_WHY
+        return Route("fallback", "off", OFF_WHY, cls)
     if untrusted_why:
-        return "fallback", f"{untrusted_why} never uses the pool"
-    if group is not None and not group[0]:
-        return "fallback", f"merge group: {group[1]}"
+        return Route("fallback", "untrusted", f"{untrusted_why} never uses the pool", cls)
     if is_on(force):
-        return "force", "POOL_FORCE is 'true': the pool labels, with no idle check"
-    return "select", group[1] if group else "trusted run"
+        return Route("pool", "force", "POOL_FORCE is 'true': the class's pool labels", cls)
+    if owner_type != "Organization":
+        return Route(
+            "fallback", "personal", f"the owner is {'a user account' if owner_type == 'User' else 'not an organization'}", cls
+        )
+    if is_on(private):
+        return Route("pool", "private-org", "a private organization repository always uses the pool", "heavy")
+    if cls == "light":
+        return Route("fallback", "public-light", "a light job in a public organization repository stays hosted", cls)
+    if bucket < share:
+        return Route("pool", "public-heavy", f"bucket {bucket} is below share {share:g}", "heavy")
+    return Route("fallback", "public-heavy", f"bucket {bucket} is not below share {share:g}", cls)
 
 
 def main() -> int:
@@ -195,11 +249,12 @@ def main() -> int:
         raise CiwfError(f"blacksmith must be 'true' or 'false', not '{blacksmith}'")
     cls = gha.env("CIWF_CLASS", "light") or "light"
     off = os.environ.get("CIWF_POOL_OFF", "")
+    owner_type = gha.env("CIWF_OWNER_TYPE", "")
     label, why = fallback_label(
         cls=cls,
         override=gha.env("CIWF_FALLBACK", ""),
         blacksmith=blacksmith == "true",
-        owner_type=gha.env("CIWF_OWNER_TYPE", ""),
+        owner_type=owner_type,
         run_number=run_number,
         pool_off=is_on(off),
     )
@@ -215,34 +270,68 @@ def main() -> int:
         ref=os.environ.get("CIWF_REF", ""),
         default_branch=os.environ.get("CIWF_DEFAULT_BRANCH", ""),
     )
-    group = None
-    # POOL_OFF skips the queue read: the fallback is certain, so it needs no API call.
-    if event == "merge_group" and not untrusted_why and not is_on(off):
+    share, share_source, share_warning = parse_share(
+        os.environ.get("CIWF_POOL_SHARE_INPUT", ""), os.environ.get("CIWF_POOL_SHARE_VAR", "")
+    )
+    if share_warning:
+        gha.annotate("warning", f"select-runner: {share_warning}")
+    job_key = os.environ.get("CIWF_JOB_KEY", "") or f"{gha.env('GITHUB_WORKFLOW')}:{cls}"
+    slot = bucket(gha.env("CIWF_RUN_ID"), gha.env("CIWF_RUN_ATTEMPT", "1"), job_key)
+    chosen = route(
+        off=off,
+        untrusted_why=untrusted_why,
+        force=os.environ.get("CIWF_POOL_FORCE", ""),
+        owner_type=owner_type,
+        private=gha.env("CIWF_PRIVATE"),
+        cls=cls,
+        bucket=slot,
+        share=share,
+    )
+    # Only a merge group that would take the pool reads the queue; every other route makes no API call.
+    if chosen.mode == "pool" and event == "merge_group":
         api = Api(gha.env("GH_TOKEN"), repository, base=gha.env("GITHUB_API_URL") or API, tries=2, delay=5.0)
-        group = merge_group_trust(
+        trusted, group_why = merge_group_trust(
             api.graphql,
             repository=repository,
             base_ref=gha.env("CIWF_MG_BASE_REF"),
             head_ref=gha.env("CIWF_MG_HEAD_REF"),
             head_sha=gha.env("CIWF_MG_HEAD_SHA"),
         )
-    mode, mode_why = decide(untrusted_why=untrusted_why, group=group, force=os.environ.get("CIWF_POOL_FORCE", ""), off=off)
+        chosen = (
+            Route("pool", chosen.name, f"{chosen.why}; {group_why}", chosen.pool_class)
+            if trusted
+            else Route("fallback", "untrusted", f"merge group: {group_why}", cls)
+        )
+    pool = pool_list(chosen.pool_class)
+    pooled = chosen.mode == "pool"
+    runs_on = json.dumps(pool if pooled else label, separators=(",", ":"))
+    reason = f"{chosen.name}: {chosen.why}" if pooled else f"{chosen.name}: {chosen.why}: fallback ({why})"
+    detail = f"bucket {slot}, share {share:g} ({share_source})"
     gha.write_outputs(
         {
-            "labels": pool_labels(cls),
-            "pool-json": json.dumps(pool_list(cls), separators=(",", ":")),
+            "labels": ", ".join(pool),
+            "pool-json": json.dumps(pool, separators=(",", ":")),
             "fallback": label,
             "fallback-json": json.dumps(label),
             "fallback-reason": why,
-            "mode": mode,
-            "mode-reason": mode_why,
+            "mode": "pool" if pooled else "fallback",
+            "mode-reason": chosen.why,
+            "route": chosen.name,
+            "bucket": str(slot),
+            "share": f"{share:g}",
+            "runs-on": runs_on,
+            "self-hosted": "true" if pooled else "false",
+            "reason": f"{reason}; {detail}".replace("\n", " "),
         }
     )
-    print(f"class {cls}: pool '{pool_labels(cls)}', fallback {label} ({why}); mode {mode}: {mode_why}")
-    if is_on(off):
-        gha.write_summary(f"select-runner: {OFF_WHY}: the fallback {label} ({why}); routing is best-effort.")
-    if mode == "fallback":
-        gha.annotate("notice", f"select-runner: the fallback, because {mode_why}")
+    print(f"class {cls}: route {chosen.name}, runs-on {runs_on}: {chosen.why}; {detail}")
+    gha.write_summary(
+        f"select-runner: route `{chosen.name}` gives `{runs_on}` for class {cls}. {chosen.why}. "
+        f"Bucket {slot}, share {share:g} ({share_source}), job key `{job_key}`. "
+        f"Fallback: {label} ({why}). Routing is best-effort."
+    )
+    if not pooled:
+        gha.annotate("notice", f"select-runner: the fallback, because {chosen.why}")
     return 0
 
 

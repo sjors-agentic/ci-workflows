@@ -1,9 +1,12 @@
-"""select-runner.yml's trust rules: untrusted runs, merge-group trust and POOL_FORCE (ciwf.runner)."""
+"""select-runner.yml's routing: trust rules, merge-group trust, the fixed POOL_SHARE split and its precedence (ciwf.runner)."""
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 from ciwf import runner
+from ciwf.gha import CiwfError
 from ciwf.ghapi import ApiError
 
 REPO = "acme/widget"
@@ -139,51 +142,127 @@ def test_group_with_unexpected_ref_falls_back_without_a_query(base_ref, head_ref
     assert why.startswith("unexpected merge queue ref")
 
 
-@pytest.mark.parametrize(
-    ("untrusted_why", "group", "force", "mode"),
-    [
-        (None, None, "", "select"),
-        (None, None, "false", "select"),
-        (None, None, "yes", "select"),
-        (None, None, "true", "force"),
-        # Actions compares strings without case but with whitespace, as the caller-side shortcut does.
-        (None, None, "TRUE", "force"),
-        (None, None, " True ", "select"),
-        (None, (True, "ok"), "true", "force"),
-        (None, (True, "ok"), "", "select"),
-        # A fork, Dependabot or an untrusted group never reaches the pool, POOL_FORCE or not.
-        ("a Dependabot run", None, "true", "fallback"),
-        ("a pull request from another repository", None, "", "fallback"),
-        (None, (False, "PR #10 in the group is not from this repository"), "true", "fallback"),
-        (None, (False, "the merge queue check failed (ApiError)"), "", "fallback"),
-    ],
-)
-def test_decide(untrusted_why, group, force, mode):
-    assert runner.decide(untrusted_why=untrusted_why, group=group, force=force)[0] == mode
+def route(**kw):
+    args = {
+        "off": "",
+        "untrusted_why": None,
+        "force": "",
+        "owner_type": "Organization",
+        "private": "false",
+        "cls": "heavy",
+        "bucket": 10,
+        "share": 50.0,
+    }
+    return runner.route(**{**args, **kw})
 
 
 @pytest.mark.parametrize(
-    ("untrusted_why", "group", "force", "off", "mode"),
+    ("kw", "mode", "name", "pool_class"),
     [
-        (None, None, "", "true", "fallback"),
-        (None, None, "", "TRUE", "fallback"),
-        # POOL_OFF wins over POOL_FORCE.
-        (None, None, "true", "true", "fallback"),
-        (None, (True, "ok"), "true", "true", "fallback"),
-        # Only 'true' without case turns it off, as Actions compares strings.
-        (None, None, "true", "yes", "force"),
-        (None, None, "true", " true", "force"),
-        (None, None, "", "false", "select"),
-        (None, None, "", "", "select"),
-        ("a Dependabot run", None, "", "true", "fallback"),
+        # 4. a personal repository stays hosted, for every class and bucket
+        ({"owner_type": "User", "private": "true"}, "fallback", "personal", "heavy"),
+        ({"owner_type": "User", "bucket": 0, "share": 100.0}, "fallback", "personal", "heavy"),
+        ({"owner_type": "", "cls": "light"}, "fallback", "personal", "light"),
+        # 5. a private organization repository always uses the large pool, with no bucket
+        ({"private": "true"}, "pool", "private-org", "heavy"),
+        ({"private": "true", "cls": "light"}, "pool", "private-org", "heavy"),
+        ({"private": "TRUE", "bucket": 99, "share": 0.0}, "pool", "private-org", "heavy"),
+        # 6. a public organization repository: light is hosted, heavy follows bucket < share
+        ({"cls": "light", "bucket": 0, "share": 100.0}, "fallback", "public-light", "light"),
+        ({"bucket": 49}, "pool", "public-heavy", "heavy"),
+        ({"bucket": 50}, "fallback", "public-heavy", "heavy"),
+        ({"bucket": 0, "share": 0.0}, "fallback", "public-heavy", "heavy"),
+        ({"bucket": 99, "share": 100.0}, "pool", "public-heavy", "heavy"),
+        # an unknown visibility counts as public
+        ({"private": "", "bucket": 99}, "fallback", "public-heavy", "heavy"),
+        ({"private": "yes", "bucket": 0}, "pool", "public-heavy", "heavy"),
+        # 3. POOL_FORCE sends every class to the pool, with its own labels and no bucket
+        ({"force": "true", "owner_type": "User", "cls": "light"}, "pool", "force", "light"),
+        ({"force": "TRUE", "bucket": 99, "share": 0.0}, "pool", "force", "heavy"),
+        ({"force": " true"}, "pool", "public-heavy", "heavy"),
+        ({"force": "true", "cls": "light", "private": "true"}, "pool", "force", "light"),
+        # 2. untrusted beats POOL_FORCE and the private-organization rule
+        ({"untrusted_why": "a Dependabot run", "force": "true", "private": "true"}, "fallback", "untrusted", "heavy"),
+        ({"untrusted_why": "a pull request from another repository", "bucket": 0}, "fallback", "untrusted", "heavy"),
+        # 1. POOL_OFF beats everything
+        ({"off": "true", "force": "true", "private": "true"}, "fallback", "off", "heavy"),
+        ({"off": "TRUE", "untrusted_why": "a Dependabot run"}, "fallback", "off", "heavy"),
+        ({"off": "true", "owner_type": "User"}, "fallback", "off", "heavy"),
+        # only 'true' without case turns POOL_OFF on
+        ({"off": "yes", "private": "true"}, "pool", "private-org", "heavy"),
+        ({"off": " true", "private": "true"}, "pool", "private-org", "heavy"),
+        ({"off": "false", "private": "true"}, "pool", "private-org", "heavy"),
     ],
 )
-def test_decide_pool_off(untrusted_why, group, force, off, mode):
-    assert runner.decide(untrusted_why=untrusted_why, group=group, force=force, off=off)[0] == mode
+def test_route_precedence(kw, mode, name, pool_class):
+    got = route(**kw)
+    assert (got.mode, got.name, got.pool_class) == (mode, name, pool_class)
 
 
-def test_pool_off_reason():
-    assert runner.decide(untrusted_why=None, group=None, force="true", off="true") == ("fallback", "pool off (POOL_OFF)")
+def test_route_reasons():
+    assert route(off="true").why == "pool off (POOL_OFF)"
+    assert route(untrusted_why="a Dependabot run").why == "a Dependabot run never uses the pool"
+    assert route(owner_type="User").why == "the owner is a user account"
+    assert route(bucket=7, share=33.0).why == "bucket 7 is below share 33"
+    assert route(bucket=40, share=33.0).why == "bucket 40 is not below share 33"
+
+
+def test_route_rejects_an_unknown_class():
+    with pytest.raises(CiwfError):
+        route(cls="gpu")
+
+
+def test_bucket_is_the_documented_hash():
+    digest = hashlib.sha256(b"123:1:test").hexdigest()
+    assert runner.bucket("123", "1", "test") == int(digest[:8], 16) % 100
+
+
+def test_bucket_is_deterministic_and_changes_with_each_part():
+    base = runner.bucket("123", "1", "test")
+    assert runner.bucket("123", "1", "test") == base
+    assert 0 <= base < 100
+    others = {runner.bucket("124", "1", "test"), runner.bucket("123", "2", "test"), runner.bucket("123", "1", "lint")}
+    assert others != {base}
+
+
+@pytest.mark.parametrize("share", [10, 25, 50, 75, 90])
+def test_bucket_spreads_within_five_points_of_the_share(share):
+    keys = range(1000)
+    pooled = sum(runner.bucket(str(run_id), "1", "test") < share for run_id in keys)
+    assert abs(pooled / 1000 * 100 - share) <= 5
+
+
+def test_bucket_spreads_jobs_of_one_run():
+    jobs = [f"test-{n}" for n in range(1000)]
+    pooled = sum(runner.bucket("9001", "1", job) < 50 for job in jobs)
+    assert 450 <= pooled <= 550
+
+
+@pytest.mark.parametrize(
+    ("from_input", "from_var", "share", "source", "warns"),
+    [
+        ("", "", 50.0, "default", False),
+        ("30", "70", 30.0, "pool-share input", False),
+        ("", "70", 70.0, "POOL_SHARE", False),
+        (" 70 ", "", 70.0, "pool-share input", False),
+        ("0", "70", 0.0, "pool-share input", False),
+        ("100", "", 100.0, "pool-share input", False),
+        ("33.5", "", 33.5, "pool-share input", False),
+        # clamped to 0..100, with a warning
+        ("150", "", 100.0, "pool-share input", True),
+        ("-5", "", 0.0, "pool-share input", True),
+        ("", "1000", 100.0, "POOL_SHARE", True),
+        # not a number: 50 and a warning, and it does not fall through to the variable
+        ("abc", "70", 50.0, "pool-share input (invalid)", True),
+        ("", "50%", 50.0, "POOL_SHARE (invalid)", True),
+        ("", "nan", 50.0, "POOL_SHARE (invalid)", True),
+        ("", "inf", 50.0, "POOL_SHARE (invalid)", True),
+        ("1e2", "", 50.0, "pool-share input (invalid)", True),
+    ],
+)
+def test_parse_share(from_input, from_var, share, source, warns):
+    got_share, got_source, warning = runner.parse_share(from_input, from_var)
+    assert (got_share, got_source, warning is not None) == (share, source, warns)
 
 
 @pytest.mark.parametrize(("cls", "labels"), [("light", "pool-x86"), ("heavy", "pool-x86-large")])
