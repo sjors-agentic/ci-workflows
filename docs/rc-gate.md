@@ -49,8 +49,16 @@ jobs:
 `pull_request_target` routes the same way, and its `pr` job also covers fork PRs. It is
 deprecated. Since 2 December 2026, GitHub blocks it in public repositories unless an Actions
 event policy allows it, and the run ends in `startup_failure`. Existing callers keep working
-where the policy allows it. Change the trigger to `pull_request`, as the caller template shows.
-Support for `pull_request_target` stays for a deprecation period.
+where the policy allows it. Support for `pull_request_target` stays for a deprecation period.
+
+To migrate a caller, make one commit with two changes:
+
+1. Bump the `rc-gate.yml` pin to a release that routes `pull_request`.
+2. Change the trigger to `pull_request`, as the caller template shows.
+
+Never change the trigger before the pin. An older `rc-gate.yml` sends every `pull_request` event
+to `reconcile`. An ordinary PR then gets no `release/rc-gate` status and cannot merge where the
+check is required. A fork PR also reaches `reconcile` there, and the job fails without the App key.
 
 A `workflow_run` event of a `pull_request` run starts `reconcile` only on a branch that starts with
 `release-head-prefix`. The `pull_request` runs of `ci` on other branches skip the job. Every other

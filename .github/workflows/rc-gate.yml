@@ -76,10 +76,10 @@ jobs:
     # pull_request_target is deprecated: GitHub blocks it in public repositories unless an Actions
     # event policy allows it. A fork's pull_request has no secrets, so it skips both jobs.
     if: >-
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
       !inputs.force-reconcile &&
-      (github.event_name == 'pull_request_target' ||
-       (github.event_name == 'pull_request' &&
-        github.event.pull_request.head.repo.full_name == github.repository)) &&
+      (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') &&
       !(github.event.pull_request.user.login == inputs.bot-login &&
         github.event.pull_request.head.repo.full_name == github.repository &&
         startsWith(github.event.pull_request.head.ref, inputs.release-head-prefix))
@@ -135,17 +135,20 @@ jobs:
 
   reconcile:
     name: rc-gate / reconcile
+    # The fork check comes first: a fork's pull_request has no secrets, even when forced.
     if: >-
-      inputs.force-reconcile ||
-      (github.event_name != 'pull_request' && github.event_name != 'pull_request_target' &&
-       github.event_name != 'workflow_run') ||
-      (github.event_name == 'workflow_run' &&
-       (github.event.workflow_run.event != 'pull_request' ||
-        startsWith(github.event.workflow_run.head_branch, inputs.release-head-prefix))) ||
-      ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') &&
-       github.event.pull_request.user.login == inputs.bot-login &&
-       github.event.pull_request.head.repo.full_name == github.repository &&
-       startsWith(github.event.pull_request.head.ref, inputs.release-head-prefix))
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (inputs.force-reconcile ||
+       (github.event_name != 'pull_request' && github.event_name != 'pull_request_target' &&
+        github.event_name != 'workflow_run') ||
+       (github.event_name == 'workflow_run' &&
+        (github.event.workflow_run.event != 'pull_request' ||
+         startsWith(github.event.workflow_run.head_branch, inputs.release-head-prefix))) ||
+       ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') &&
+        github.event.pull_request.user.login == inputs.bot-login &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        startsWith(github.event.pull_request.head.ref, inputs.release-head-prefix)))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

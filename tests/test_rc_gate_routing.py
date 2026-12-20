@@ -132,3 +132,15 @@ def test_workflow_run_routing(run_event, branch, expected):
 
 def test_force_reconcile_overrides_pr_routing():
     assert jobs_started("pull_request", pull(release=False), force=True) == {"reconcile"}
+
+
+def test_a_forced_fork_pull_request_starts_neither_job():
+    # The fork check precedes force-reconcile: the run has no secrets to mint the App token.
+    assert jobs_started("pull_request", pull(release=False, fork=True), force=True) == set()
+    assert jobs_started("pull_request", pull(release=True, fork=True), force=True) == set()
+
+
+def test_a_forced_fork_pull_request_target_keeps_the_legacy_override():
+    # pull_request_target runs with the base repository's secrets, so no fork check applies there.
+    assert jobs_started("pull_request_target", pull(release=False, fork=True), force=True) == {"reconcile"}
+    assert jobs_started("pull_request_target", pull(release=False, fork=True)) == {"pr"}
