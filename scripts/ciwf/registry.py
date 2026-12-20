@@ -157,41 +157,63 @@ def token_claims(token: str) -> dict[str, Any]:
         raise CiwfError("the OIDC token is not a JWT; cannot read its environment claim") from None
 
 
-def check_environment(target: Target, setting: str, dry_run: bool) -> None:
+ENVIRONMENT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,254}")
+
+
+def required_environment(target: Target, setting: str) -> str | None:
+    """The environment the job must run in: the target's for `auto`, none for `none`, else the named one.
+
+    A name keeps an existing trusted-publisher binding that names another environment (for
+    example `release`). The stable `pypi` environment is never a candidate's (design §8.5)."""
+    if setting == "auto":
+        return target.environment
+    if setting == "none":
+        return None
+    if not ENVIRONMENT_NAME.fullmatch(setting):
+        raise CiwfError(
+            f"environment must be auto, none or an environment name (letters, digits, '.', '_' or '-'), not '{setting}'"
+        )
+    # GitHub compares environment names case-insensitively, so `PyPI` is the stable environment too.
+    if target.registry == "pypi" and target.parsed.prerelease and setting.casefold() == "pypi":
+        raise CiwfError(
+            f"tag {target.parsed.tag} is a candidate; it never publishes from the stable environment 'pypi' "
+            f"(use auto for '{target.environment}', or another name)"
+        )
+    return setting
+
+
+def check_environment(target: Target, setting: str, dry_run: bool) -> str | None:
     """Fail unless the job runs in the environment this tag's channel needs (`pypi` never for a candidate).
 
     A real run needs the job's OIDC request credentials. `auto` requires the token's environment
-    claim to equal the target environment; `none` requires the claim to be absent."""
-    if setting not in ("auto", "none"):
-        raise CiwfError("environment must be auto or none")
+    claim to equal the target environment, a name requires it to equal that name, and `none`
+    requires the claim to be absent. Returns the required environment (None for `none`)."""
+    wanted = required_environment(target, setting)
     if dry_run:
         gha.annotate(
             "notice",
             "dry-run: the environment claim is not checked; a real run needs "
-            + (
-                f"the job in environment '{target.environment}'"
-                if setting == "auto"
-                else "a job with no environment (environment is none)"
-            ),
+            + (f"the job in environment '{wanted}'" if wanted else "a job with no environment (environment is none)"),
         )
-        return
+        return wanted
     if not gha.env("ACTIONS_ID_TOKEN_REQUEST_URL") or not gha.env("ACTIONS_ID_TOKEN_REQUEST_TOKEN"):
         raise CiwfError(
             "the job has no OIDC request credentials, so its environment cannot be checked; give the job `id-token: write`"
         )
     claims = token_claims(fetch_id_token(OIDC_AUDIENCE))
     claim = claims.get("environment")
-    if setting == "auto":
-        if claim != target.environment:
+    if wanted is not None:
+        if claim != wanted:
             raise CiwfError(
-                f"tag {target.parsed.tag} publishes to {target.registry} from environment '{target.environment}', "
-                f"but this job runs in '{claim or 'no environment'}'; set `environment: {target.environment}` on the caller's publish job"
+                f"tag {target.parsed.tag} publishes to {target.registry} from environment '{wanted}', "
+                f"but this job runs in '{claim or 'no environment'}'; set `environment: {wanted}` on the caller's publish job"
             )
     elif "environment" in claims:
         raise CiwfError(
             f"environment is none (a repository without environments), but this job runs in environment '{claim}'; "
             f"tag {target.parsed.tag} needs '{target.environment}' there. Remove `environment:` from the job, or set the environment input to auto"
         )
+    return wanted
 
 
 def cmd_channel() -> int:
@@ -202,19 +224,20 @@ def cmd_channel() -> int:
     repository = gha.env("CIWF_REPOSITORY", "pypi")
     if registry == "pypi" and repository not in PYPI_URLS:
         raise CiwfError(f"repository must be pypi or testpypi, not '{repository}'")
-    check_environment(target, gha.env("CIWF_ENVIRONMENT", "auto"), dry_run)
+    wanted = check_environment(target, gha.env("CIWF_ENVIRONMENT", "auto"), dry_run)
+    environment = wanted or target.environment
     gha.write_outputs(
         {
             "component": target.comp.name,
             "version": target.stamp_version,
             "pep440": pep440(target.stamp_version),
             "channel": target.channel,
-            "environment": target.environment,
+            "environment": environment,
             "dist-tag": tag,
             "dry-run": str(dry_run).lower(),
         }
     )
-    gha.write_summary(f"{registry}: `{target.parsed.tag}` -> {target.environment}" + (f", dist-tag `{tag}`" if tag else ""))
+    gha.write_summary(f"{registry}: `{target.parsed.tag}` -> {environment}" + (f", dist-tag `{tag}`" if tag else ""))
     return 0
 
 
@@ -623,6 +646,7 @@ def cmd_crates_publish() -> int:
     except ValueError:
         raise CiwfError("plan is not a JSON list; it comes from the crates-plan step") from None
     dry_run = parse_dry_run()
+    no_verify = gha.env_bool("CIWF_NO_VERIFY")
     if not plan:
         gha.annotate("notice", "no crate left to publish")
         gha.write_outputs({"published": "[]", "planned": "[]"})
@@ -630,6 +654,9 @@ def cmd_crates_publish() -> int:
     cmd = ["cargo", "publish", "--locked", "--registry", "crates-io"]
     for name in plan:
         cmd += ["-p", name]
+    if no_verify:
+        # For a crate whose default build needs a target toolchain the hosted runner lacks (esp-idf).
+        cmd.append("--no-verify")
     if dry_run:
         cmd.append("--dry-run")
     if gha.run(cmd) != 0:

@@ -42,7 +42,7 @@ inputs:
     description: "One name per line, for a package whose sdist <name>-{pep440}.tar.gz is in the asset list without a wheel."
     default: ""
   environment:
-    description: "Auto checks the job's OIDC token for pypi, or pypi-rc for a candidate. None is for a repository without environments (design §17.4)."
+    description: "Auto checks the job's OIDC token for pypi, or pypi-rc for a candidate. None expects no environment (design §17.4). A name expects that environment."
     default: auto
   dry-run:
     description: "Exactly true or false. true runs every check and skips the upload and the environment claim check."

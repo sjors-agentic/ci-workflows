@@ -62,6 +62,10 @@ Composite actions, for a caller's own job steps ([actions/README.md](actions/REA
 | `actions/publish-crates` | crates.io trusted publishing in dependency order | [README](actions/publish-crates/README.md) |
 | `actions/publish-homebrew` | render a formula or cask and open a tap PR | [README](actions/publish-homebrew/README.md) |
 
+The publish actions run in a job of the caller's release workflow, never in a reusable workflow
+of this repository. [docs/publish.md](docs/publish.md) has one caller job per registry and the
+rules that keep a trusted publisher's binding.
+
 lint, security, supply-chain, docs-publish and codeql cache their dependencies and tools. Every
 run restores; only `merge_group` runs and default-branch `push` or `schedule` runs save. Pass
 `cache: false` to turn a call's caches off. See [docs/caching.md](docs/caching.md).
