@@ -98,7 +98,6 @@ EXPECT: dict[str, dict[str, dict]] = {
     "lint": {
         "lint-rust-bad": {"verdict": "fail", "failed": "cargo-fmt"},
         "lint-rust-clean": {"verdict": "pass"},
-        "lint-rust-all-features": {"verdict": "pass"},
         "lint-python-bad": {"verdict": "fail", "failed": "ruff-check"},
         "lint-python-clean": {"verdict": "pass"},
         "lint-ts-bad": {"verdict": "fail", "failed": ["biome", "tsc"]},

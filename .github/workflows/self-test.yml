@@ -399,16 +399,8 @@ jobs:
       enforce: false
       toolchain: builtin
 
+  # clippy-features: all runs the built-in clippy with --all-features.
   lint-rust-clean:
-    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
-    permissions: {contents: read}
-    with:
-      root: fixtures/lint/rust/clean
-      enforce: false
-      toolchain: builtin
-
-  # clippy-features: all adds --all-features to the built-in clippy; the clean fixture still passes.
-  lint-rust-all-features:
     uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -1086,7 +1078,7 @@ jobs:
         run: python3 scripts/selftest_assert.py secrets
 
   assert-lint:
-    needs: [lint-rust-bad, lint-rust-clean, lint-rust-all-features, lint-python-bad, lint-python-clean, lint-ts-bad, lint-ts-clean, lint-go-bad, lint-go-clean]
+    needs: [lint-rust-bad, lint-rust-clean, lint-python-bad, lint-python-clean, lint-ts-bad, lint-ts-clean, lint-go-bad, lint-go-clean]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
