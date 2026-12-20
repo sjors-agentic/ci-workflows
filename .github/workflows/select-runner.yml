@@ -474,11 +474,27 @@ jobs:
               return ", ".join(pool_list(cls))
 
 
-          def fallback_label(*, cls: str, override: str, blacksmith: bool, owner_type: str, run_number: int) -> tuple[str, str]:
-              """Return (label, why)."""
+          def is_pool_label(label: str) -> bool:
+              """Whether a runs-on label names a pool runner: `self-hosted` or a `pool-x86*` label. Actions
+              matches labels without case."""
+              low = label.strip().lower()
+              return low == "self-hosted" or low.startswith("pool-x86")
+
+
+          def fallback_label(
+              *, cls: str, override: str, blacksmith: bool, owner_type: str, run_number: int, pool_off: bool = False
+          ) -> tuple[str, str]:
+              """Return (label, why). With `pool_off`, an override that names a pool runner is ignored and the
+              label is computed as if the input were empty; a hosted override still wins."""
               check_class(cls)
-              if override.strip():
+              skipped = bool(override.strip()) and pool_off and is_pool_label(override)
+              if override.strip() and not skipped:
                   return override.strip(), "fallback input"
+              label, why = _computed_fallback(cls=cls, blacksmith=blacksmith, owner_type=owner_type, run_number=run_number)
+              return label, f"{why}; the fallback input '{override.strip()}' names a pool runner" if skipped else why
+
+
+          def _computed_fallback(*, cls: str, blacksmith: bool, owner_type: str, run_number: int) -> tuple[str, str]:
               if not blacksmith:
                   return HOSTED, "blacksmith disabled"
               if owner_type != "Organization":
@@ -581,12 +597,14 @@ jobs:
               if blacksmith not in ("true", "false"):
                   raise CiwfError(f"blacksmith must be 'true' or 'false', not '{blacksmith}'")
               cls = gha.env("CIWF_CLASS", "light") or "light"
+              off = os.environ.get("CIWF_POOL_OFF", "")
               label, why = fallback_label(
                   cls=cls,
                   override=gha.env("CIWF_FALLBACK", ""),
                   blacksmith=blacksmith == "true",
                   owner_type=gha.env("CIWF_OWNER_TYPE", ""),
                   run_number=run_number,
+                  pool_off=is_on(off),
               )
               event = gha.env("CIWF_EVENT")
               repository = gha.env("CIWF_REPOSITORY")
@@ -600,7 +618,6 @@ jobs:
                   ref=os.environ.get("CIWF_REF", ""),
                   default_branch=os.environ.get("CIWF_DEFAULT_BRANCH", ""),
               )
-              off = os.environ.get("CIWF_POOL_OFF", "")
               group = None
               # POOL_OFF skips the queue read: the fallback is certain, so it needs no API call.
               if event == "merge_group" and not untrusted_why and not is_on(off):
@@ -612,9 +629,7 @@ jobs:
                       head_ref=gha.env("CIWF_MG_HEAD_REF"),
                       head_sha=gha.env("CIWF_MG_HEAD_SHA"),
                   )
-              mode, mode_why = decide(
-                  untrusted_why=untrusted_why, group=group, force=os.environ.get("CIWF_POOL_FORCE", ""), off=off
-              )
+              mode, mode_why = decide(untrusted_why=untrusted_why, group=group, force=os.environ.get("CIWF_POOL_FORCE", ""), off=off)
               gha.write_outputs(
                   {
                       "labels": pool_labels(cls),
