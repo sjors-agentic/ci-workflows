@@ -30,23 +30,52 @@ if [ "$STAGE" = fast ] && [ -n "$STAGE_GATE" ]; then
   echo "::error::pass stage fast (fast gate) or stage-gate (required gate), not both"
   finish fail
 fi
+if [ "$ADAPTER" != none ] && [ -z "$PLANNER" ]; then
+  echo "::error::planner must name the planner job in needs; pass plan-adapter none for a gate without a plan"
+  finish fail
+fi
 if [ "$ADAPTER" = none ] && { [ "$STAGE" = fast ] || [ -n "$STAGES" ]; }; then
   echo "::error::stage and stages need plan-adapter booleans or matrix"
   finish fail
 fi
 RETRIES=${RETRIES:-}
 [ -n "$RETRIES" ] || RETRIES='{}'
+# The gate judges toJSON(needs): exactly one non-empty JSON object. An empty input would give jq no record
+# to judge, and so no error line and a false pass.
+if ! jq -s -e 'length == 1 and (.[0] | type == "object" and length > 0)' <<<"${NEEDS:-}" >/dev/null 2>&1; then
+  echo "::error::needs must be toJSON(needs) of the gate job: one non-empty JSON object"
+  finish fail
+fi
 # A retry adapter folds a job, its retry planner and its retry into one plan key, so the gate reads the
 # first run unless the planner asked for a retry and the retry passed.
-if ! shape=$(jq -r 'if type == "object" and all(.[]; type == "object" and (.job | type == "string") and (.plan | type == "string") and (.retry | type == "string")) then "ok" else "bad" end' <<<"$RETRIES" 2>/dev/null) || [ "$shape" != ok ]; then
+if ! shape=$(jq -r 'if type == "object" and all(keys[]; . != "") and all(.[]; type == "object" and all(.job, .plan, .retry; type == "string" and . != "")) then "ok" else "bad" end' <<<"$RETRIES" 2>/dev/null) || [ "$shape" != ok ]; then
   echo "::error::retries must be a JSON object of plan key to {job, plan, retry}, not '$RETRIES'"
+  finish fail
+fi
+# Every mapping names three different jobs in needs, no job twice across mappings, and a plan key that is
+# its own first job or names no other need, and no planner or stage-gate id, so a fold can never hide a
+# missing job, overwrite a result or manufacture a control job's success.
+wrong=$(jq -r --argjson r "$RETRIES" --arg planner "$PLANNER" --arg adapter "$ADAPTER" --arg sg "${STAGE_GATE:-}" '
+. as $n
+| [$r[] | .job, .plan, .retry] as $ids
+| ([(if $adapter != "none" then $planner else empty end), $sg] | map(select(. != ""))) as $control
+| (if ($ids | length) != ($ids | unique | length) then "retries name one job in two places: \($ids | join(","))" else empty end),
+  ($r | to_entries[] | .key as $k | [$k, .value.job, .value.plan, .value.retry][] | select(. as $j | $control | index($j))
+   | "retries \($k): \(.) is the planner or the stage-gate job"),
+  ($r | to_entries[] | .key as $k | .value as $v
+   | ([$v.job, $v.plan, $v.retry][] | select(. as $j | $n | has($j) | not) | "retries \($k): \(.) is not in needs"),
+     (if $k != $v.job and (($n | has($k)) or ($ids | index($k))) then "retries \($k): the plan key names another job" else empty end))
+' <<<"$NEEDS")
+if [ -n "$wrong" ]; then
+  while IFS= read -r line; do echo "::error::$line"; done <<<"$wrong"
   finish fail
 fi
 NEEDS=$(jq -c --argjson r "$RETRIES" '
 reduce ($r | to_entries[]) as $e (.;
   $e.value as $v
-  | (.[$v.job].result // "missing") as $first
-  | (if $first != "success" and ((.[$v.plan].outputs.retry // "") == "true") and ((.[$v.retry].result // "") == "success")
+  | .[$v.job].result as $first
+  | (if $first != "success" and .[$v.plan].result == "success" and ((.[$v.plan].outputs.retry // "") == "true")
+       and .[$v.retry].result == "success"
    then "success" else $first end) as $eff
   | del(.[$v.job], .[$v.plan], .[$v.retry])
   | .[$e.key] = {result: $eff})' <<<"$NEEDS")

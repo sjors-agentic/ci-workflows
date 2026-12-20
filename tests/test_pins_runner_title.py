@@ -247,3 +247,27 @@ def test_uses_pins_read_quoted_values_right_after_a_quoted_flow_key():
 """
     issues = pins.check_uses("w.yml", workflow)
     assert [(i.line, i.ref) for i in issues] == [(2, "actions/checkout@v4"), (3, "actions/cache@v4")]
+
+
+@pytest.mark.parametrize(
+    ("event", "override", "title", "verdict"),
+    [
+        ("pull_request", "", "Add things", "fail"),
+        ("merge_group", "", "", "pass"),
+        ("merge_group", "Add things", "", "fail"),
+        ("merge_group", "feat: add things", "", "pass"),
+        ("pull_request", "feat: add things", "Add things", "pass"),
+    ],
+)
+def test_pr_title_main_events(tmp_path, monkeypatch, event, override, title, verdict):
+    out = tmp_path / "out"
+    for k, v in {
+        "GITHUB_OUTPUT": str(out),
+        "CIWF_EVENT": event,
+        "CIWF_TITLE": title,
+        "CIWF_TITLE_OVERRIDE": override,
+        "CIWF_ENFORCE": "false",
+    }.items():
+        monkeypatch.setenv(k, v)
+    assert pr_title.main() == 0
+    assert f"verdict={verdict}" in out.read_text()

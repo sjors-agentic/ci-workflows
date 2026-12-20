@@ -29,7 +29,8 @@ def gate(tmp_path: Path, needs: dict[str, str], outputs: dict | None = None, **i
         "GITHUB_OUTPUT": str(out),
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
         "DRAFT": inputs.pop("draft", "false"),
-        "NEEDS": json.dumps({k: {"result": v, **({"outputs": outs[k]} if k in outs else {})} for k, v in needs.items()}),
+        "NEEDS": inputs.pop("raw_needs", None)
+        or json.dumps({k: {"result": v, **({"outputs": outs[k]} if k in outs else {})} for k, v in needs.items()}),
         "PLAN": inputs.pop("plan", ""),
         "PLANNER": inputs.pop("planner", "plan"),
         "ADAPTER": inputs.pop("adapter", "booleans"),
@@ -344,10 +345,114 @@ def test_a_passing_retry_does_not_rescue_a_plan_that_never_asked_for_it(tmp_path
     assert gate(tmp_path, needs, {"test-retry-plan": {"retry": ""}}, plan=RETRY_PLAN, retries=RETRIES)[0] == "fail"
 
 
-def test_a_missing_retry_job_fails_the_gate(tmp_path):
-    needs = {**RETRY_NEEDS, "test-retry-plan": "success", "test-retry": "skipped"}
+RETRY_JOBS = {"test-shard": "success", "test-retry-plan": "skipped", "test-retry": "skipped"}
+
+
+@pytest.mark.parametrize("missing", list(RETRY_JOBS))
+def test_a_missing_retry_group_job_fails_the_gate_even_when_the_first_run_passed(tmp_path, missing):
+    needs = {**RETRY_NEEDS, **{k: v for k, v in RETRY_JOBS.items() if k != missing}}
     verdict, errors = gate(tmp_path, needs, plan=RETRY_PLAN, retries=RETRIES)
-    assert (verdict, errors) == ("fail", ["tests: selected, result missing"])
+    assert (verdict, errors) == ("fail", [f"retries tests: {missing} is not in needs"])
+
+
+def test_a_missing_first_job_is_not_rescued_by_a_passing_retry(tmp_path):
+    needs = {**RETRY_NEEDS, "test-retry-plan": "success", "test-retry": "success"}
+    outputs = {"test-retry-plan": {"retry": "true"}}
+    verdict, errors = gate(tmp_path, needs, outputs, plan=RETRY_PLAN, retries=RETRIES)
+    assert (verdict, errors) == ("fail", ["retries tests: test-shard is not in needs"])
+
+
+def test_a_failed_retry_planner_does_not_authorize_a_recovery(tmp_path):
+    needs = {**RETRY_NEEDS, "test-shard": "failure", "test-retry-plan": "failure", "test-retry": "success"}
+    outputs = {"test-retry-plan": {"retry": "true"}}
+    verdict, errors = gate(tmp_path, needs, outputs, plan=RETRY_PLAN, retries=RETRIES)
+    assert (verdict, errors) == ("fail", ["tests: selected, result failure"])
+
+
+def test_a_fold_never_overwrites_an_unrelated_need(tmp_path):
+    needs = {**RETRY_NEEDS, "tests": "failure", **RETRY_JOBS}
+    verdict, errors = gate(tmp_path, needs, plan=RETRY_PLAN, retries=RETRIES)
+    assert (verdict, errors) == ("fail", ["retries tests: the plan key names another job"])
+
+
+def test_a_fold_into_the_first_job_id_is_allowed(tmp_path):
+    retries = json.dumps({"tests": {"job": "tests", "plan": "test-retry-plan", "retry": "test-retry"}})
+    needs = {**RETRY_NEEDS, "tests": "success", "test-retry-plan": "skipped", "test-retry": "skipped"}
+    assert gate(tmp_path, needs, plan=RETRY_PLAN, retries=retries) == ("pass", [])
+
+
+def test_two_mappings_may_not_share_a_job(tmp_path):
+    retries = json.dumps(
+        {
+            "tests": {"job": "test-shard", "plan": "test-retry-plan", "retry": "test-retry"},
+            "wheels": {"job": "wheel-build", "plan": "test-retry-plan", "retry": "wheel-retry"},
+        }
+    )
+    needs = {"plan": "success", "lint": "success", **RETRY_JOBS, "wheel-build": "skipped", "wheel-retry": "skipped"}
+    verdict, errors = gate(tmp_path, needs, plan=RETRY_PLAN, retries=retries)
+    assert verdict == "fail"
+    assert errors[0].startswith("retries name one job in two places")
+
+
+@pytest.mark.parametrize(
+    ("mapping", "reserved"),
+    [
+        ({"plan": {"job": "test-shard", "plan": "test-retry-plan", "retry": "test-retry"}}, "plan"),
+        ({"tests": {"job": "plan", "plan": "test-retry-plan", "retry": "test-retry"}}, "plan"),
+        ({"fast-gate": {"job": "test-shard", "plan": "test-retry-plan", "retry": "test-retry"}}, "fast-gate"),
+    ],
+)
+def test_a_retry_mapping_may_not_name_the_planner_or_the_stage_gate(tmp_path, mapping, reserved):
+    needs = {"lint": "success", "wheels": "skipped", "fast-gate": "success", **RETRY_JOBS}
+    if reserved != "plan" or "tests" in mapping:
+        needs["plan"] = "success"
+    verdict, errors = gate(tmp_path, needs, plan=RETRY_PLAN, retries=json.dumps(mapping), stage_gate="fast-gate",
+                           stages=json.dumps({"lint": "fast", "tests": "slow", "wheels": "slow"}))  # fmt: skip
+    assert verdict == "fail"
+    assert f"{reserved} is the planner or the stage-gate job" in errors[0]
+
+
+def test_a_blank_planner_fails_an_adapter_that_reads_a_plan(tmp_path):
+    retries = json.dumps({"": {"job": "test-shard", "plan": "test-retry-plan", "retry": "test-retry"}})
+    needs = {"lint": "success", **RETRY_JOBS}
+    verdict, errors = gate(tmp_path, needs, plan=RETRY_PLAN, retries=retries, planner="")
+    assert verdict == "fail"
+    assert errors[0].startswith("planner must name the planner job")
+
+
+def test_a_blank_planner_is_fine_without_a_plan(tmp_path):
+    assert gate(tmp_path, {"lint": "success"}, planner="", adapter="none") == ("pass", [])
+
+
+@pytest.mark.parametrize(
+    "retries",
+    [
+        '{"": {"job": "test-shard", "plan": "test-retry-plan", "retry": "test-retry"}}',
+        '{"tests": {"job": "", "plan": "test-retry-plan", "retry": "test-retry"}}',
+    ],
+)
+def test_retry_keys_and_ids_must_be_non_empty(tmp_path, retries):
+    needs = {**RETRY_NEEDS, **RETRY_JOBS}
+    verdict, errors = gate(tmp_path, needs, plan=RETRY_PLAN, retries=retries)
+    assert verdict == "fail"
+    assert errors[0].startswith("retries must be a JSON object")
+
+
+@pytest.mark.parametrize("raw", [" ", "\n", "[]", "null", "{}", '{"plan": {"result": "success"}} {}'])
+def test_needs_must_be_one_non_empty_object(tmp_path, raw):
+    verdict, errors = gate(tmp_path, {}, raw_needs=raw, adapter="none")
+    assert (verdict, errors) == ("fail", ["needs must be toJSON(needs) of the gate job: one non-empty JSON object"])
+
+
+def test_an_empty_needs_string_fails_the_gate(tmp_path):
+    # An empty NEEDS (the input left blank) reaches the script as "", which `or` cannot carry: run it directly.
+    out = tmp_path / "out"
+    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(tmp_path / "s"),
+           "DRAFT": "false", "NEEDS": "", "PLAN": "", "PLANNER": "plan", "ADAPTER": "booleans", "ADVISORY": "",
+           "STAGE": "", "STAGES": "", "STAGE_GATE": "", "RETRIES": "", "DRY_RUN": "false"}  # fmt: skip
+    proc = subprocess.run(["bash", str(SHARED)], env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 1
+    assert "verdict=fail" in out.read_text(encoding="utf-8")
 
 
 def test_an_unselected_job_with_retries_skips(tmp_path):

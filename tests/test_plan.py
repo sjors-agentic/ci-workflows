@@ -88,6 +88,34 @@ def test_routes_follow_t7(n, trusted, want, note):
 
 
 @pytest.mark.parametrize(
+    ("n", "want"),
+    [
+        ({"light": 6, "heavy": 6}, {"light": "hosted", "heavy": "pool"}),
+        ({"light": 3, "heavy": 3}, {"light": "pool", "heavy": "pool"}),
+        ({"light": 4, "heavy": 0}, {"light": "pool", "heavy": "hosted"}),
+    ],
+)
+def test_inline_private_org_counts_both_classes_against_the_heavy_runners(n, want):
+    route, notes = plan.routes(n, dict(plan.DEFAULT_CAPS), True, shared_heavy=True)
+    assert route == want
+    assert any("share the 6 pool-x86-large runners" in x for x in notes) is (want["light"] == "hosted")
+
+
+def test_light_alone_counts_against_the_heavy_cap_when_shared():
+    caps = {"light": 6, "heavy": 3}
+    route, notes = plan.routes({"light": 4, "heavy": 0}, caps, True, shared_heavy=True)
+    assert route == {"light": "hosted", "heavy": "hosted"}
+    assert notes == ["pool-cap: light needs 4, 3 pool-x86-large registered per org"]
+    route, _ = plan.routes({"light": 4, "heavy": 0}, caps, True)
+    assert route["light"] == "pool"
+
+
+def test_a_public_org_keeps_separate_caps():
+    route, _ = plan.routes({"light": 6, "heavy": 6}, dict(plan.DEFAULT_CAPS), True)
+    assert route == {"light": "pool", "heavy": "pool"}
+
+
+@pytest.mark.parametrize(
     "label",
     [
         "x64",

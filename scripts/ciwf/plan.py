@@ -52,27 +52,9 @@ HOSTED_ONLY = ("docker", "sudo", "secrets", "id-token", "attestations", "package
 BLACKSMITH = {"light": "blacksmith-2vcpu-ubuntu-2404", "heavy": "blacksmith-4vcpu-ubuntu-2404"}
 HOSTED = "ubuntu-latest"
 # The only labels a fallback may name: GitHub-hosted images and Blacksmith (never a pool label such as x64).
-# The labels a fallback may name: the listed GitHub-hosted images (the same list as e2e.yml) and
-# Blacksmith's label shape. A free-form label such as ubuntu-private or windows-2099 never passes.
-HOSTED_IMAGES = frozenset(
-    [
-        "ubuntu-latest",
-        "ubuntu-24.04",
-        "ubuntu-22.04",
-        "ubuntu-24.04-arm",
-        "ubuntu-22.04-arm",
-        "windows-latest",
-        "windows-2025",
-        "windows-2022",
-        "windows-11-arm",
-        "macos-latest",
-        "macos-26",
-        "macos-15",
-        "macos-14",
-        "macos-15-intel",
-    ]
-)
-BLACKSMITH_LABEL = re.compile(r"^blacksmith-[0-9]+vcpu-ubuntu-(2204|2404)(-arm)?$")
+# runner.py owns the list, so the planner and the selector agree.
+HOSTED_IMAGES = runner.HOSTED_IMAGES
+BLACKSMITH_LABEL = runner.BLACKSMITH_LABEL
 DEFAULT_CAPS = {"light": 6, "heavy": 6}
 CONTRACT_EXCLUDE = ["specs/**", ".specify/**", "research/**", "archive/**", "**/fixtures/**", "**/node_modules/**"]
 # Detection without a contracts manifest (contracts: auto and no `contracts` section). The globs match
@@ -626,19 +608,26 @@ def routes(
     is_trusted: bool,
     min_idle: dict[str, int] | None = None,
     queue_branch: bool = False,
+    shared_heavy: bool = False,
 ) -> tuple[dict, list[str]]:
     """(route per class, notices). A class routes to the pool when it has jobs, the run is trusted
     and its job count fits the cap of registered runners per org. A merge group, or any run on a
     merge queue branch, always routes hosted: its commit can hold a fork PR, and plan does not read
     the queue (select-runner.yml does).
+    With `shared_heavy` (inline routing in a private organization repository without POOL_FORCE,
+    whose light jobs also take pool-x86-large), light jobs count against the heavy cap, alone and
+    together with the heavy jobs: when both do not fit, light runs hosted and heavy keeps the pool if
+    it fits alone.
     A nonzero min-idle override must stay within the cap; the selector's min-idle is
     min_idle_for()."""
     route, notes = {}, []
     for cls in ("light", "heavy"):
-        cap = caps[cls]
         want = (min_idle or {}).get(cls, 0)
-        if want > cap:
-            raise CiwfError(f"min-idle {want} exceeds the {cap} registered {cls} runners per org (presets/pool/capacity.yml)")
+        if want > caps[cls]:
+            raise CiwfError(
+                f"min-idle {want} exceeds the {caps[cls]} registered {cls} runners per org (presets/pool/capacity.yml)"
+            )
+        cap = caps["heavy"] if shared_heavy else caps[cls]
         if n[cls] == 0 or not is_trusted:
             route[cls] = "hosted"
         elif queue_branch:
@@ -646,9 +635,16 @@ def routes(
             notes.append(f"merge-queue: {cls} runs hosted; plan checks no queue trust")
         elif n[cls] > cap:
             route[cls] = "hosted"
-            notes.append(f"pool-cap: {cls} needs {n[cls]}, {cap} registered per org")
+            where = " pool-x86-large" if shared_heavy and cls == "light" else ""
+            notes.append(f"pool-cap: {cls} needs {n[cls]}, {cap}{where} registered per org")
         else:
             route[cls] = "pool"
+    if shared_heavy and route["light"] == route["heavy"] == "pool" and n["light"] + n["heavy"] > caps["heavy"]:
+        route["light"] = "hosted"
+        notes.append(
+            f"pool-cap: light and heavy share the {caps['heavy']} pool-x86-large runners of a private organization "
+            f"and need {n['light']} + {n['heavy']}; light runs hosted"
+        )
     return route, notes
 
 
@@ -683,24 +679,26 @@ def pool_context(ev: Event, *, owner_type: str, private: bool, blacksmith: bool,
     )
 
 
-def inline_runs_on(route: dict, fb: dict, ctx: runner.Context) -> tuple[dict[str, str], dict[str, str]]:
-    """(runs-on JSON, reason) per class, decided here instead of by a select-runner job.
+def inline_runs_on(route: dict, fb: dict, ctx: runner.Context) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """(runs-on JSON, reason, effective route) per class, decided here instead of by a select-runner job.
 
     A class that `routes` kept hosted keeps plan's fallback label. A class that routes to the pool
     gets the select-runner decision (the fixed split, POOL_OFF and POOL_FORCE), with the pool labels
-    when it takes the pool and plan's fallback label when it does not. A run on a merge queue branch
-    is always hosted in `routes`, so this makes no queue read."""
-    out, why = {}, {}
+    when it takes the pool and plan's fallback label when it does not. The effective route is `pool`
+    only for a class that took the pool. A run on a merge queue branch is always hosted in `routes`,
+    so this makes no queue read."""
+    out, why, effective = {}, {}, {}
     for cls in ("light", "heavy"):
         if route[cls] != "pool":
-            out[cls], why[cls] = json.dumps(fb[cls]), "hosted"
+            out[cls], why[cls], effective[cls] = json.dumps(fb[cls]), "hosted", "hosted"
             continue
         decision, warning = runner.decide(ctx, cls, trust=lambda: (False, "plan makes no queue read"))
         if warning:
             gha.annotate("warning", f"plan: {warning}")
         out[cls] = decision.runs_on if decision.pooled else json.dumps(fb[cls])
         why[cls] = decision.reason
-    return out, why
+        effective[cls] = "pool" if decision.pooled else "hosted"
+    return out, why, effective
 
 
 def min_idle_for(override: int) -> int:
@@ -947,7 +945,17 @@ def main() -> int:
     n = counts(lanes, sel, ev.name)
     caps = load_caps(gha.env("CIWF_CAPACITY_FILE"))
     min_idle = {"light": int_input("min-idle-light"), "heavy": int_input("min-idle-heavy")}
-    route, notes = routes(n, caps, is_trusted, min_idle, ev.queue_branch)
+    routing = gha.env("CIWF_ROUTING", "selectors")
+    if routing not in ("selectors", "inline"):
+        raise CiwfError(f"routing must be selectors or inline, not '{routing}'")
+    route, notes = routes(
+        n,
+        caps,
+        is_trusted,
+        min_idle,
+        ev.queue_branch,
+        shared_heavy=routing == "inline" and org and private and not runner.is_on(os.environ.get("CIWF_POOL_FORCE", "")),
+    )
     for note in notes:
         gha.annotate("notice", note)
 
@@ -961,19 +969,19 @@ def main() -> int:
     fb = fallbacks(blacksmith=bs, run_number=ev.run_number, override=override)
     check_blacksmith_labels([*fb.values(), override], blacksmith=bs, owner_type=owner_type, enabled=enabled)
 
-    routing = gha.env("CIWF_ROUTING", "selectors")
-    if routing not in ("selectors", "inline"):
-        raise CiwfError(f"routing must be selectors or inline, not '{routing}'")
     runs_on = {cls: json.dumps(fb[cls]) for cls in fb}
     inline_why = {}
+    # Selectors mode: `pool` means the class's selector job runs (and may still choose the fallback).
+    # Inline mode: no selector runs, so `pool` means the class took the pool.
+    route_out = dict(route)
     if routing == "inline":
         ctx = pool_context(ev, owner_type=owner_type, private=private, blacksmith=bs, override=override)
-        runs_on, inline_why = inline_runs_on(route, fb, ctx)
+        runs_on, inline_why, route_out = inline_runs_on(route, fb, ctx)
 
     lane_class = {name: lane.cls for name, lane in lanes.items()}
     stages = {name: lane.stage for name, lane in lanes.items()}
     reason = (
-        f"event {ev.name}; {trust_why}; light {n['light']} -> {route['light']}, heavy {n['heavy']} -> {route['heavy']}"
+        f"event {ev.name}; {trust_why}; light {n['light']} -> {route_out['light']}, heavy {n['heavy']} -> {route_out['heavy']}"
         + ("; release PR" if release_only else "")
         + (f"; {'; '.join(notes)}" if notes else "")
         + ("; inline: " + "; ".join(f"{c}: {w}" for c, w in inline_why.items()) if inline_why else "")
@@ -991,8 +999,8 @@ def main() -> int:
         "n-heavy": str(n["heavy"]),
         "min-idle-light": str(min_idle_for(min_idle["light"])),
         "min-idle-heavy": str(min_idle_for(min_idle["heavy"])),
-        "route-light": route["light"],
-        "route-heavy": route["heavy"],
+        "route-light": route_out["light"],
+        "route-heavy": route_out["heavy"],
         # The selector job runs only in selectors mode; inline mode answers in runs-on-* below.
         "selector-light": route["light"] if routing == "selectors" else "inline",
         "selector-heavy": route["heavy"] if routing == "selectors" else "inline",

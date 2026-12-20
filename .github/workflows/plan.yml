@@ -137,10 +137,10 @@ on:
         description: JSON runs-on for heavy lanes.
         value: ${{ jobs.select-heavy.outputs.runs-on || jobs.plan.outputs.runs-on-heavy }}
       route-light:
-        description: pool when the light selector ran, else hosted.
+        description: "selectors: pool when the light selector ran, else hosted. inline: pool when light lanes took the pool, else hosted."
         value: ${{ jobs.plan.outputs.route-light }}
       route-heavy:
-        description: pool when the heavy selector ran, else hosted.
+        description: "selectors: pool when the heavy selector ran, else hosted. inline: pool when heavy lanes took the pool, else hosted."
         value: ${{ jobs.plan.outputs.route-heavy }}
       route-reason:
         description: Why each class was routed as it was.

@@ -40,7 +40,7 @@ inputs:
 
 outputs:
   routes:
-    description: "JSON object, key to a JSON-encoded runs-on value. Decode twice: fromJSON(fromJSON(needs.<job>.outputs.routes)['key'] || '\"ubuntu-latest\"')."
+    description: "JSON object, key to a JSON-encoded runs-on value. Decode twice: fromJSON(fromJSON(needs.<job>.outputs.routes || '{}')['key'] || '\"ubuntu-latest\"')."
     value: ${{ steps.route.outputs.routes }}
   reasons:
     description: JSON object, key to why.
@@ -55,6 +55,8 @@ runs:
     - name: route
       id: route
       shell: bash
+      # Out of the caller's checkout: no uv, mise or Python configuration there applies to the launcher.
+      working-directory: ${{ github.action_path }}
       env:
         CIWF_ROUTES: ${{ inputs.routes }}
         CIWF_POOL_OFF: ${{ inputs.pool-off }}
@@ -77,6 +79,7 @@ runs:
         CIWF_MG_BASE_REF: ${{ github.event.merge_group.base_ref }}
         CIWF_MG_HEAD_REF: ${{ github.event.merge_group.head_ref }}
         CIWF_MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
-        GH_TOKEN: ${{ inputs.github-token }}
+        # Only a merge group reads the queue; no other event gets the token.
+        GH_TOKEN: ${{ github.event_name == 'merge_group' && inputs.github-token || '' }}
         CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
       run: bash "$CIWF_RUN" route

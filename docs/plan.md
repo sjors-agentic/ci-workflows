@@ -61,7 +61,11 @@ A selector job runs only under four conditions. Its class has jobs this run. The
 the cap of [presets/pool/capacity.yml](../presets/pool/capacity.yml) (table T7: 6 heavy and 6
 light runners registered per org). The run is trusted and not on a merge queue branch. Otherwise
 the job is skipped, needs no runner, and its class gets the fallback. A class above its cap gets
-the notice `pool-cap: <class> needs <n>, <cap> registered per org`. A trusted merge group, and
+the notice `pool-cap: <class> needs <n>, <cap> registered per org`. With `routing: inline`, a private
+organization repository sends both classes to the pool-x86-large runners (unless POOL_FORCE is set). Its
+light jobs then count against the heavy cap, alone and together with the heavy jobs; when they do not fit,
+light runs hosted with a `pool-cap` notice. The selectors keep separate pools and separate caps.
+A trusted merge group, and
 any other trusted run on a `gh-readonly-queue/*` branch, gets the notice
 `merge-queue: <class> runs hosted; plan checks no queue trust`. An untrusted run routes hosted
 before that check, with no notice. A queue commit can hold a fork
@@ -203,7 +207,8 @@ Inline mode differs from the selectors in three ways:
   waits for a slot.
 - A merge group stays hosted, as before: plan reads no queue. A caller that wants the pool in the queue
   routes in a job of its own with [`actions/route`](../actions/route/README.md).
-- `selector-light` and `selector-heavy` read `inline`, so a caller's own condition can tell the modes apart.
+- `route-light` and `route-heavy` read `pool` only for a class that took the pool. With selectors they read
+  `pool` when the class's selector job runs, and that job may still choose the fallback (POOL_OFF, the split).
 
 The default stays `selectors` until a v2.
 
@@ -308,8 +313,8 @@ both selectors run, fail, and fall back. A consumer job then runs on the decoded
 | `release-pr` | true on a release-please PR that changed only release files. |
 | `runs-on-light` | JSON runs-on for light lanes. |
 | `runs-on-heavy` | JSON runs-on for heavy lanes. |
-| `route-light` | pool when the light selector ran, else hosted. |
-| `route-heavy` | pool when the heavy selector ran, else hosted. |
+| `route-light` | selectors: pool when the light selector ran, else hosted. inline: pool when light lanes took the pool, else hosted. |
+| `route-heavy` | selectors: pool when the heavy selector ran, else hosted. inline: pool when heavy lanes took the pool, else hosted. |
 | `route-reason` | Why each class was routed as it was. |
 | `n-light` | Light pool jobs this run. |
 | `n-heavy` | Heavy pool jobs this run. |

@@ -4,8 +4,8 @@ Checks the PR title against Conventional Commits: `type(scope)!: subject`. It ne
 and no token. The scope may not contain whitespace or nested parentheses.
 
 Trigger it on `pull_request` with `types: [opened, edited, synchronize, reopened]`, so a
-retitled PR is checked again. On `merge_group` it passes at once. A title that was never
-checked on the PR is not validated in the queue.
+retitled PR is checked again. On `merge_group` it passes at once, unless the caller sets the
+self-test `title` input. A title that was never checked on the PR is not validated in the queue.
 
 ## Interface
 
@@ -21,7 +21,7 @@ checked on the PR is not validated in the queue.
 | `require-scope` | boolean | `false` | Require a scope. |
 | `allow-breaking` | boolean | `true` | Allow `!` before the colon. |
 | `max-length` | number | `0` | Longest title allowed, 0 for no limit. |
-| `title` | string | `""` | Self-test only. Overrides the event's title. |
+| `title` | string | `""` | Self-test only. Overrides the event's title, and is checked on merge_group too. |
 | `enforce` | boolean | `true` | false reports the verdict but never fails the job. |
 | `runs-on` | string | `ubuntu-latest` | Runner label. |
 | `timeout-minutes` | number | `5` | Job timeout. |

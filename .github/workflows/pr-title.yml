@@ -7,7 +7,8 @@
 # No checkout and no token: the title reaches the script through env. Callers trigger on
 # pull_request types [opened, edited, synchronize, reopened]; `edited` re-checks a retitled PR.
 # On merge_group it passes at once, so a title that was never checked on the PR is not
-# validated in the queue.
+# validated in the queue. The self-test `title` override is the exception: it is checked on
+# every event.
 name: pr-title
 
 on:
@@ -34,7 +35,7 @@ on:
         type: number
         default: 0
       title:
-        description: Self-test only. Overrides the event's title.
+        description: Self-test only. Overrides the event's title, and is checked on merge_group too.
         type: string
         default: ""
       enforce:
@@ -190,11 +191,12 @@ jobs:
             errors.append(f"title is {len(title)} characters; the limit is {max_length}")
            return errors
           def main() -> int:
-           if gha.env("CIWF_EVENT") == "merge_group":
+           override = gha.env("CIWF_TITLE_OVERRIDE")
+           if gha.env("CIWF_EVENT") == "merge_group" and not override:
             print("merge_group: the title was checked on the PR")
             gha.write_outputs({"verdict": "pass"})
             return 0
-           title = gha.env("CIWF_TITLE_OVERRIDE") or gha.env("CIWF_TITLE")
+           title = override or gha.env("CIWF_TITLE")
            try:
             max_length = int(gha.env("CIWF_MAX_LENGTH", "0") or 0)
            except ValueError as exc:

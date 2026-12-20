@@ -18,6 +18,8 @@ jobs:
     steps:
       - uses: sjors-agentic/ci-workflows/actions/route@<40-hex> # vX.Y.Z
         id: route
+        # Best-effort: a routing failure must not fail the planner job; consumers fall back to ubuntu-latest.
+        continue-on-error: true
         with:
           routes: '{"lint":"light","tests-1":"heavy","tests-2":"heavy","docs":"hosted"}'
           pool-off: ${{ vars.POOL_OFF }}
@@ -60,7 +62,7 @@ fallback.
 
 | Output | Description |
 |---|---|
-| `routes` | JSON object, key to a JSON-encoded runs-on value. Decode twice: fromJSON(fromJSON(needs.<job>.outputs.routes)['key'] \|\| '"ubuntu-latest"'). |
+| `routes` | JSON object, key to a JSON-encoded runs-on value. Decode twice: fromJSON(fromJSON(needs.<job>.outputs.routes \|\| '{}')['key'] \|\| '"ubuntu-latest"'). |
 | `reasons` | JSON object, key to why. |
 | `pooled` | JSON list of the keys that took the pool. |
 

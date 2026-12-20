@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+from pathlib import Path
 
 import pytest
 from ciwf import route, runner
@@ -137,3 +140,36 @@ def test_a_bad_spec_is_an_error(raw):
 
 def test_an_empty_spec_routes_nothing():
     assert route.parse_routes("") == {}
+
+
+@pytest.mark.parametrize("label", ["gpu", "my-runner", "ubuntu-private", "windows-2099"])
+@pytest.mark.parametrize("over", [{}, {"head_repo": "fork/widget"}, {"off": "true"}], ids=["hosted key", "fork", "pool off"])
+def test_a_route_that_stays_hosted_ignores_a_self_hosted_fallback(label, over):
+    decisions, _ = route.route_all(ctx(fallback=label, **over), {"docs": "hosted", "big": "hosted-heavy", "lint": "light"})
+    keys = ("docs", "big") if not over else ("docs", "big", "lint")
+    for key in keys:
+        assert json.loads(decisions[key].runs_on) == "ubuntu-latest"
+        assert "is not a hosted runner label" in decisions[key].fallback_why
+
+
+def test_a_hosted_fallback_input_still_wins_on_a_hosted_key():
+    decisions, _ = route.route_all(ctx(fallback="ubuntu-24.04"), {"docs": "hosted"})
+    assert json.loads(decisions["docs"].runs_on) == "ubuntu-24.04"
+
+
+def test_the_launcher_never_imports_a_module_from_the_working_directory(tmp_path):
+    """scripts/ciwf-run probes for PyYAML; a yaml.py in the caller's checkout must not run."""
+    launcher = Path(__file__).resolve().parent.parent / "scripts" / "ciwf-run"
+    marker = tmp_path / "imported"
+    (tmp_path / "yaml.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": os.environ.get("HOME", str(tmp_path)),
+        "CIWF_ROUTES": "{}",
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    }
+    proc = subprocess.run(["bash", str(launcher), "route"], cwd=tmp_path, env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "routes=" in (tmp_path / "out").read_text(encoding="utf-8")
+    assert not marker.exists()

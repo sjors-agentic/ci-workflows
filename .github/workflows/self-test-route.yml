@@ -30,7 +30,6 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      pull-requests: read
     outputs:
       routes: ${{ steps.route.outputs.routes }}
       pooled: ${{ steps.route.outputs.pooled }}
