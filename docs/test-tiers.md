@@ -176,31 +176,47 @@ New advisories appear without a commit ([caching.md](caching.md#who-saves)).
 
 ## The light profile
 
-A private repository on GitHub Free pays for every hosted minute. It can't read org secrets, and
-it has no rulesets, so no check is required and no merge queue exists. The light profile keeps the
-pull request checks and drops the scheduled and heavy runs. It changes caller parameters only. The
-jobs stay the standard ones.
+A private repository on GitHub Free draws its hosted minutes from the account's monthly
+allowance. It can't read org secrets, and it has no rulesets, so no check is required and no merge
+queue exists. The light profile keeps lint and unit tests on the pull request and drops the
+scheduled and heavy runs. It changes caller parameters only.
+
+The profile applies to a repository with code. A repository without code (X13) gets no `ci.yml`,
+only a weekly `nightly.yml` with the secrets scan.
 
 | Setting | Standard | Light profile |
 |---|---|---|
-| Pull request tier | lint, security, supply-chain, secrets, the test lanes, `ci-gate` | the same |
+| Pull request tier | lint, security, supply-chain, secrets, the test lanes, `ci-gate` | lint, security, supply-chain, secrets, the unit-test lanes, `ci-gate` |
 | `pull_request` types | `opened, synchronize, reopened, ready_for_review, labeled` | the same without `labeled` |
 | `ci.yml` schedule | nightly | none |
 | Merge queue | a `merge_group` trigger where a queue exists | none: `merge-queue: false`, no `merge_group` |
-| Heavy tier (T3) | schedule, dispatch, the `ci:heavy` label, the release PR | dispatch and the release flow only |
+| Heavy tier (T3) | schedule, dispatch, the `ci:heavy` label, the release flow | dispatch and the release flow only |
 | plan inputs | defaults | `heavy-events: '["workflow_dispatch"]'`, `heavy-label: ""`, `merge-queue: false` |
 | `nightly.yml` | a nightly cron, with the heavy tier | a weekly cron, with no `since`, `plan` or `heavy` job |
-| CodeQL | nightly, on public repositories | none: private repositories on Free have no code scanning |
+| CodeQL | nightly, on public repositories | none: private repositories on Free have no code scanning (X3) |
 | Runners | the selector, in org repositories | GitHub-hosted only, in personal repositories |
 
-- Every job keeps `timeout-minutes`.
-- `ci.yml` keeps `cancel-in-progress` on `pull_request`.
-- The `changes` paths filter keeps a docs-only pull request out of the test lanes.
-- The heavy tier still blocks a release. The release-please PR (`release-pr-heavy: true`) and the
-  release-candidate run start it.
-- A repository without a heavy suite drops the `heavy` lane and job.
-- `ci-gate / verdict` runs on every pull request, but no ruleset requires it. Before you merge, read
-  it.
+- **Test lanes:** with `merge-queue: false`, a pull request runs T1 and T2 (`active_tiers` in
+  `scripts/ciwf/plan.py`). A `tier: queue` lane then runs on every matching pull request.
+  - Keep lint and unit tests in T1 or T2.
+  - Move a slow integration or end-to-end suite to `tier: heavy`.
+- **Timeouts:** a job with steps sets `timeout-minutes`. A job that calls a shared workflow can't
+  set it, so it passes the workflow's `timeout-minutes` input, or keeps the workflow's default
+  (W3).
+- **Canceling:** `ci.yml` keeps `cancel-in-progress` on `pull_request`.
+- **Docs-only pull requests:** each test lane names its source and manifest paths, so a docs-only
+  pull request skips it. For `plan.yml`, set `paths` on the lane in `ci-lanes.yml`. For a
+  `changes` job, as repo-template renders it, list the paths in its filter. A lane without `paths` runs on every
+  pull request.
+- **The release flow:** the heavy tier still blocks a release ([rc-gate.md](rc-gate.md#the-heavy-tier)).
+  - With `require-rc: false`, the release-please PR starts it. Keep `release-pr-heavy: true`,
+    and pass `bot-login`.
+  - When every component has `require-rc: true`, set `release-pr-heavy: false`. The RC run then
+    carries it.
+- **No heavy suite:** a repository without a heavy suite drops the `heavy` lane and job, and omits
+  the `heavy` key from its families file.
+- **Merging:** `ci-gate / verdict` runs on every pull request, but no ruleset requires it (X11).
+  The lander enforces it with `delivery_land` and `requireGreenChecks: true`.
 
 Name the profile in a comment at the top of `ci.yml`, so the next reader knows why `ci.yml` has no
 schedule.
