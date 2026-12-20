@@ -25,6 +25,10 @@ jobs:
 - **Shards.** `shards` (1 to 16) gives each OS the legs `1/n` to `n/n`. Set it from a
   measurement of the suite, not by default (design §5.1). With `plan.yml`, the lane's `jobs`
   in the lane file must equal the Linux legs, so the selector's `min-idle` matches.
+- **Fail fast.** `fail-fast-events` lists the events on which the first failed leg cancels the
+  other legs. Pass `'["merge_group"]'` for test shards: one failed shard already ejects the
+  group ([test-tiers.md](test-tiers.md#stages)). The default `[]` runs every leg to the end, which
+  an OS or version matrix needs.
 - **Runners.** `runs-on` is the JSON route from `plan.yml`, decoded with `fromJSON`, for the
   `ubuntu-latest` legs. Other `os` entries run on that hosted image. A leg on a pool runner gets
   `pool-timeout-minutes` (45), which includes the wait for a slot; a hosted leg gets
@@ -64,6 +68,7 @@ and actions/test from its own steps instead, because a reusable workflow cannot 
 | `args` | string | `""` | Extra arguments for the runner. |
 | `os` | string | `["ubuntu-latest"]` | JSON list of runner images. ubuntu-latest legs use runs-on instead. |
 | `shards` | number | `1` | Number of shards, 1 to 16. Set it from a measurement (design §5.1). |
+| `fail-fast-events` | string | `[]` | JSON list of events, for example ["merge_group"]. On them, one failed leg cancels the other legs. [] runs every leg. |
 | `shard-strategy` | string | `native` | native or hash (actions/test). |
 | `setup` | string | `{}` | JSON object of actions/setup-ci inputs, for example {"install-dirs": [".", "ui"], "tools": "rust"}. cargo-nextest (and cargo-llvm-cov with coverage) are added for runner nextest. |
 | `junit` | string | `summary` | summary, artifact or off. |

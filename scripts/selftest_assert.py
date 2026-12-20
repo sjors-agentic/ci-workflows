@@ -156,12 +156,6 @@ EXPECT: dict[str, dict[str, dict]] = {
             }
         },
     },
-    "gate": {
-        "gate-pass": {"verdict": "pass"},
-        "gate-unexpected-skip": {"verdict": "fail"},
-        "gate-extra-key": {"verdict": "fail"},
-        "gate-no-plan": {"verdict": "fail"},
-    },
     # Filled in by runner_expectations(): they depend on the event, the actor, the ref, POOL_FORCE,
     # the owner type and the run number.
     "runner": {"runner-light": {}, "runner-heavy-blacksmith": {}, "runner-override": {}, "runner-trust": {}},

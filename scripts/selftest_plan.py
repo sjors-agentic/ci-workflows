@@ -70,6 +70,18 @@ TIER_LANES = json.dumps(
     }
 )
 
+# Inline lanes for the stage scenarios (docs/test-tiers.md#stages): two fast lanes, two slow ones.
+STAGE_LANES = json.dumps(
+    {
+        "lanes": {
+            "lint": {"tier": "pr"},
+            "unit": {"stage": "fast"},
+            "integration": {"tier": "queue", "stage": "slow", "class": "heavy", "jobs": 2},
+            "fuzz": {"tier": "heavy", "class": "heavy", "stage": "slow"},
+        },
+    }
+)
+
 
 def lanes(**values: bool) -> str:
     return json.dumps(values, separators=(",", ":"))
@@ -363,6 +375,30 @@ SCENARIOS = [
             "lanes": json.dumps({"lint": False, "unit": True, "integration": True, "fuzz": False}, separators=(",", ":")),
         },
         payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_LANES": TIER_LANES},
+    ),
+    Scenario(
+        "stage-merge_group",
+        "merge_group",
+        {"docs/a.md": "# b\n"},
+        {
+            "stages": json.dumps({"lint": "fast", "unit": "fast", "integration": "slow", "fuzz": "slow"}, separators=(",", ":")),
+            "staged": "true",
+            "lanes": json.dumps({"lint": False, "unit": True, "integration": True, "fuzz": False}, separators=(",", ":")),
+            "n-heavy": "2",
+        },
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_LANES": STAGE_LANES},
+    ),
+    Scenario(
+        "stage-none-without-the-key",
+        "pull_request",
+        {"docs/a.md": "# b\n"},
+        {
+            "stages": json.dumps({"lint": "fast", "unit": "fast", "integration": "fast", "fuzz": "fast"}, separators=(",", ":")),
+            "staged": "false",
+        },
+        payload=pr(),
         env={"CIWF_LANES": TIER_LANES},
     ),
     Scenario(

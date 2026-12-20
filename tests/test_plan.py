@@ -50,6 +50,7 @@ def test_negated_glob():
         ({"lanes": {"a": {"color": "red"}}}, "unknown keys color"),
         ({"lanes": {"a": {"requires": ["gpu"]}}}, "requires: gpu unknown"),
         ({"lanes": {"a": {"requires": ["secrets"], "class": "heavy"}}}, "needs a hosted runner (secrets)"),
+        ({"lanes": {"a": {"stage": "medium"}}}, "stage must be fast or slow, not 'medium'"),
     ],
 )
 def test_lane_file_errors(doc, error):
@@ -159,3 +160,8 @@ def test_contracts_plan_digest_tracks_pairs():
     b = plan.contracts_plan(manifest, [], ["a.json"], ["b.json"], [plan.Change("R", "a.json", "b.json")], False)
     assert a["required"] == ["jsonschema"] and a["digest"] != b["digest"]
     assert plan.contracts_plan(manifest, ["**/fixtures/**"], ["x/fixtures/a.json"], [], [], False)["present"] == []
+
+
+def test_stage_defaults_to_fast_and_a_slow_lane_keeps_its_stage():
+    lanes = plan.parse_lanes({"lanes": {"lint": {}, "unit": {"stage": "fast"}, "integration": {"stage": "slow"}}})
+    assert {name: lane.stage for name, lane in lanes.items()} == {"lint": "fast", "unit": "fast", "integration": "slow"}
