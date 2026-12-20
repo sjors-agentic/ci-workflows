@@ -107,7 +107,7 @@ env:
   # renovate: datasource=crate depName=just
   JUST_VERSION: 1.59.0
   # renovate: datasource=pypi depName=ruff
-  RUFF_VERSION: 0.17.7
+  RUFF_VERSION: 0.17.8
   # renovate: datasource=pypi depName=pyright
   PYRIGHT_VERSION: 1.1.414
   # renovate: datasource=pypi depName=mypy
