@@ -1,0 +1,322 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# self-test-supply.yml: the supply-chain shard of the self-test (docs/README.md#self-test). It calls
+# supply-chain.yml against the fixtures in fixtures/supply/, including this repository's own merge
+# queue and a pull request's dependency review. `self-test-supply` is the gate job; list it as a
+# required check next to `self-test` (docs/README.md#self-test-shards).
+#
+# Shard rule: each self-test workflow composes at most 4,000,000 bytes of workflow text, every call
+# counted (tests/test_workflow_size.py). supply-chain.yml is the largest callee, so this shard stays
+# separate from the others.
+
+name: self-test-supply
+
+on:
+  pull_request:
+  merge_group:
+  schedule:
+    - cron: "21 5 * * 2"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: self-test-supply-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+
+  supply-rust-vulnerable:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/rust/vulnerable
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-rust-clean:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/rust/clean
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-python-vulnerable:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/python/vulnerable
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-python-clean:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/python/clean
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-ts-vulnerable:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/ts/vulnerable
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-ts-clean:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/ts/clean
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-go-vulnerable:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/go/vulnerable
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-go-clean:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/go/clean
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-ruby-vulnerable:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/ruby/vulnerable
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-waiver-expired:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/waiver-expired
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-waiver-scoped:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/waiver-scoped
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-mixed-rust:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/mixed-rust
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-forced-empty:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/rust/vulnerable
+      languages: '["go"]'
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  # zizmor offline (the default) must not fail on an empty GH_TOKEN; online mode keeps the token.
+  supply-actions-vulnerable:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/actions/vulnerable
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-actions-clean:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/actions/clean
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-actions-online-vulnerable:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/actions/vulnerable
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+      zizmor-online: true
+
+  supply-actions-online-clean:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/actions/clean
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+      zizmor-online: true
+
+  supply-exclude:
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/rust/vulnerable
+      languages: '["auto", "!rust"]'
+      mode: full
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  # merge_group planning against real git history: a README-only head is a no-op (verdict
+  # skipped), a Cargo.lock head audits rust. Runs on every event.
+  supply-merge-group:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/selftest_merge_group.py
+
+  # In this repository's own merge queue: the workflow finds merge_group.base_sha and plans a diff
+  # or a no-op (a full scan only when the group changes a workflow).
+  supply-merge-group-live:
+    if: ${{ github.event_name == 'merge_group' }}
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/rust/clean
+      enforce: false
+      dependency-review: off
+      sarif: false
+
+  supply-dep-review:
+    if: ${{ github.event_name == 'pull_request' }}
+    uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/supply/ts/clean
+      mode: full
+      enforce: false
+      sarif: false
+      report-only: all
+
+  assert-supply:
+    needs: [supply-rust-vulnerable, supply-rust-clean, supply-python-vulnerable, supply-python-clean, supply-ts-vulnerable, supply-ts-clean, supply-go-vulnerable, supply-go-clean, supply-ruby-vulnerable, supply-waiver-expired, supply-waiver-scoped, supply-mixed-rust, supply-forced-empty, supply-exclude, supply-actions-vulnerable, supply-actions-clean, supply-actions-online-vulnerable, supply-actions-online-clean]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py supply
+
+  assert-merge-group:
+    needs: [supply-merge-group-live]
+    if: ${{ !cancelled() && github.event_name == 'merge_group' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py merge-group
+
+  assert-dep-review:
+    needs: [supply-dep-review]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py dep-review
+
+  self-test-supply:
+    needs: [supply-merge-group, assert-merge-group, assert-supply, assert-dep-review]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # assert-dep-review runs on pull_request; assert-merge-group on merge_group. Otherwise skipped is a failure.
+          bad=$(jq -r --arg event "$EVENT" '
+            to_entries[]
+            | select(.value.result != "success")
+            | select(.value.result != "skipped"
+                or (.key == "assert-dep-review" and $event == "pull_request")
+                or (.key == "assert-merge-group" and $event == "merge_group")
+                or (.key | IN("assert-dep-review", "assert-merge-group") | not))
+            | "\(.key): \(.value.result)"' <<<"$NEEDS")
+          if [ -n "$bad" ]; then while IFS= read -r l; do echo "::error::$l"; done <<<"$bad"; exit 1; fi
+          echo "every self-test-supply job passed"

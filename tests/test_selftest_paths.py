@@ -338,3 +338,48 @@ def test_self_test_edit_starts_only_its_block() -> None:
 def test_release_self_test_runs_on_a_release_pr() -> None:
     paths = _on("self-test-release")["pull_request"]["paths"]
     assert all(any(glob_match(p, f) for p in paths) for f in RELEASE_FILES)
+
+
+# --- the area shards of self-test.yml ----------------------------------------------------------
+
+SHARDS = {"self-test": "self-test", "lint": "self-test-lint", "supply": "self-test-supply", "cache": "self-test-cache"}
+
+
+@pytest.mark.parametrize("gate", SHARDS.values())
+def test_shard_runs_on_every_event_and_has_a_gate(gate: str) -> None:
+    """Each area shard is a required-check candidate, so it has no path filter and reports on every pull
+    request, in the merge queue, weekly and on dispatch; its gate job is named like the workflow."""
+    on = _on(gate)
+    pr = on["pull_request"]
+    assert pr is None or not ({"paths", "paths-ignore", "branches", "branches-ignore", "types"} & set(pr))
+    assert "merge_group" in on
+    assert "workflow_dispatch" in on
+    assert len(on["schedule"]) == 1
+    job = _load(gate)["jobs"][gate]
+    assert job["if"] == "${{ always() }}"
+    assert job.get("name", gate) == gate, "the required context is the job name"
+
+
+def _reached(jobs: dict, start: str) -> set[str]:
+    seen: set[str] = set()
+    todo = [start]
+    while todo:
+        needs = jobs[todo.pop()].get("needs", [])
+        for n in [needs] if isinstance(needs, str) else needs:
+            if n not in seen:
+                seen.add(n)
+                todo.append(n)
+    return seen
+
+
+@pytest.mark.parametrize("gate", SHARDS.values())
+def test_every_case_job_feeds_its_shards_gate(gate: str) -> None:
+    """No case may run ungated: each job of a shard is the gate or reachable from it through `needs`."""
+    jobs = _load(gate)["jobs"]
+    assert set(jobs) - {gate} <= _reached(jobs, gate), sorted(set(jobs) - {gate} - _reached(jobs, gate))
+
+
+def test_case_job_names_are_unique_across_shards() -> None:
+    """Two shards with one job name would give a required check two meanings."""
+    names = [n for gate in SHARDS.values() for n in _load(gate)["jobs"]]
+    assert len(names) == len(set(names)), sorted({n for n in names if names.count(n) > 1})
