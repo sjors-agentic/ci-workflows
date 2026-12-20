@@ -236,32 +236,37 @@ def cmd_assert_before() -> int:
     return finish(problems)
 
 
-def refused(write) -> tuple[bool, str]:
-    """(True, message) when GitHub refuses the write for a reason other than a missing grant.
-    A write that succeeds, or a permission denial, is (False, message)."""
+UPLOAD_REFUSAL = "Cannot upload assets to an immutable release"
+TAG_REFUSAL = "Cannot update this protected ref"
+
+
+def refused(write, expected: str) -> tuple[bool, str]:
+    """(True, message) when GitHub answers the write with a 422 that carries `expected`, the
+    refusal of an immutable release. A success or any other error (a rate limit, a missing grant,
+    an invalid ref) is (False, message), so it can't pass as proof of immutability."""
     try:
         write()
     except ApiError as exc:
-        return exc.status in (403, 409, 422) and DENIED not in str(exc), f"{exc.status} {exc}"
+        return exc.status == 422 and expected in str(exc), f"{exc.status} {exc}"
     return False, "accepted"
 
 
-def check_immutable(a: Api, rel: dict, tag: str, base: str, problems: list[str]) -> None:
+def check_immutable(a: Api, rel: dict, tag: str, tag_sha: str, base: str, problems: list[str]) -> None:
     """The published RC is immutable: GitHub refuses a new asset and a tag move, and neither
     changes the release. A wrong success is reported; cleanup still deletes the release and tag."""
     expect(rel.get("immutable") is True, f"the RC release is immutable ({rel.get('immutable')!r})", problems)
     before = sorted(x["name"] for x in rel["assets"])
     upload = rel["upload_url"].split("{", 1)[0] + "?" + urllib.parse.urlencode({"name": "ciwf-immutable-probe.txt"})
-    ok, why = refused(lambda: a.upload(upload, b"must be refused\n", "text/plain"))
+    ok, why = refused(lambda: a.upload(upload, b"must be refused\n", "text/plain"), UPLOAD_REFUSAL)
     expect(ok, f"an asset upload to the published RC is refused ({why})", problems)
-    ok, why = refused(lambda: a.send("PATCH", f"/repos/{{repo}}/git/refs/tags/{tag}", {"sha": base, "force": True}))
+    ok, why = refused(lambda: a.send("PATCH", f"/repos/{{repo}}/git/refs/tags/{tag}", {"sha": base, "force": True}), TAG_REFUSAL)
     expect(ok, f"moving the RC tag is refused ({why})", problems)
     after = a.get(f"/repos/{{repo}}/releases/{rel['id']}")
     expect(sorted(x["name"] for x in after["assets"]) == before, "the RC assets are unchanged", problems)
     obj = a.get(f"/repos/{{repo}}/git/ref/tags/{tag}")["object"]
     while obj["type"] == "tag":
         obj = a.get(f"/repos/{{repo}}/git/tags/{obj['sha']}")["object"]
-    expect(obj["sha"] != base, "the RC tag still points at its commit", problems)
+    expect(obj["sha"] == tag_sha, f"the RC tag still points at {tag_sha[:12]} ({obj['sha'][:12]})", problems)
 
 
 def cmd_assert_rc() -> int:
@@ -277,7 +282,7 @@ def cmd_assert_rc() -> int:
         want = sorted(["SHA256SUMS", "release-manifest.json", f"ciwf-selftest-{v}.tar.gz", f"ciwf-selftest-{v}.tar.gz.spdx.json"])
         expect(names_ == want, f"RC assets {names_}", problems)
         # The write probes need contents: write, so they use the release App token.
-        check_immutable(api("CIWF_APP_TOKEN"), rel, tag, gha.env("CIWF_BASE_SHA"), problems)
+        check_immutable(api("CIWF_APP_TOKEN"), rel, tag, sha, gha.env("CIWF_BASE_SHA"), problems)
     if gha.env("CIWF_CERTIFY") != "true":
         gha.annotate(
             "warning",

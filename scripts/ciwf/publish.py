@@ -424,9 +424,10 @@ def immutable_problem(rel: dict[str, Any]) -> str:
     if rel.get("immutable") is True:
         return ""
     return (
-        f"release {rel.get('tag_name')} is published but not immutable: turn on immutable releases "
-        "(gh api -X PUT repos/{owner}/{repo}/immutable-releases), or set immutable-releases: false "
-        "in the families file"
+        f"release {rel.get('tag_name')} is published but not immutable, and it stays mutable: "
+        "immutability covers only releases published after the setting is on. Enable it "
+        "(gh api -X PUT repos/{owner}/{repo}/immutable-releases) before the next release-publish "
+        "run and release a new version, or set immutable-releases: false in the families file"
     )
 
 

@@ -395,7 +395,8 @@ def test_an_immutable_release_has_no_problem():
 def test_a_mutable_release_names_the_setting_and_the_opt_out(value):
     problem = publish.immutable_problem({"tag_name": "v1.0.0", "immutable": value})
     assert problem.startswith("release v1.0.0 is published but not immutable")
-    assert "immutable-releases" in problem and "immutable-releases: false" in problem
+    assert "stays mutable" in problem and "release a new version" in problem
+    assert "repos/{owner}/{repo}/immutable-releases" in problem and "immutable-releases: false" in problem
 
 
 class _Reads:
