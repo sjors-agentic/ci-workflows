@@ -5,6 +5,8 @@ head and, when the event has one, at the base commit, diffs the two, and writes:
 
 - `lanes`: one boolean per lane (the `plan` input of ci-gate.yml);
 - `lane-class`, `n-light`, `n-heavy`: the class of each lane and the pool jobs per class this run;
+- `stages`, `staged`: the stage of each lane (fast or slow) and whether any lane is slow
+  (docs/test-tiers.md#stages);
 - `route-light`, `route-heavy`: `pool` when 0 < n <= cap (table T7), the run is trusted and it is
   not on a merge queue branch, else `hosted`; the selector job of a `hosted` class is skipped;
 - `min-idle-light`, `min-idle-heavy`: the selector's min-idle, 1 unless the caller overrides it;
@@ -41,6 +43,8 @@ DEFAULT_HEAVY_LABEL = "ci:heavy"
 # per release, on the RC or on the release PR).
 DEFAULT_HEAVY_TAGS = ["**-rc.*"]
 TIERS = ("pr", "queue", "heavy")
+# Fast jobs run first and a fast gate judges them; slow jobs need that gate (docs/test-tiers.md#stages).
+STAGES = ("fast", "slow")
 DEFAULT_TIERS = ("pr", "queue")
 DEFAULT_RELEASE_FILES = ["CHANGELOG.md", "**/CHANGELOG.md", ".release-please-manifest.json"]
 # Reasons a lane must stay hosted (design §17.5): no Docker daemon, no secret and no write grant on the pool.
@@ -142,6 +146,7 @@ class Lane:
     events: list[str] | None
     tiers: tuple[str, ...]
     requires: list[str]
+    stage: str = "fast"
     legacy: bool = False  # `heavy: true` without `tier`: the selection rules from before tiers
 
     @property
@@ -192,7 +197,7 @@ def parse_tiers(value, heavy: bool, where: str) -> tuple[str, ...]:
 def parse_lanes(doc) -> dict[str, Lane]:
     if not isinstance(doc, dict) or not isinstance(doc.get("lanes"), dict) or not doc["lanes"]:
         raise CiwfError("the lane file needs a non-empty `lanes` map (lane name: {paths, class, jobs})")
-    known = {"paths", "class", "jobs", "events", "heavy", "tier", "requires"}
+    known = {"paths", "class", "jobs", "events", "heavy", "tier", "requires", "stage"}
     lanes: dict[str, Lane] = {}
     for name, spec in doc["lanes"].items():
         where = f"lanes.{name}"
@@ -218,6 +223,9 @@ def parse_lanes(doc) -> dict[str, Lane]:
         if not isinstance(heavy, bool):
             raise CiwfError(f"{where}.heavy must be true or false")
         tiers = parse_tiers(spec.get("tier"), heavy, where)
+        stage = spec.get("stage", "fast")
+        if stage not in STAGES:
+            raise CiwfError(f"{where}.stage must be fast or slow, not '{stage}'")
         if "tier" in spec and "heavy" in tiers and "paths" in spec:
             # T3 is a full run (docs/test-tiers.md): a path filter would skip it on the release PR.
             # The older `heavy: true` keeps its paths, as before tiers existed.
@@ -231,6 +239,7 @@ def parse_lanes(doc) -> dict[str, Lane]:
             tiers=tiers,
             legacy=heavy and "tier" not in spec,
             requires=requires,
+            stage=stage,
         )
     return lanes
 
@@ -902,6 +911,7 @@ def main() -> int:
     check_blacksmith_labels([*fb.values(), override], blacksmith=bs, owner_type=owner_type, enabled=enabled)
 
     lane_class = {name: lane.cls for name, lane in lanes.items()}
+    stages = {name: lane.stage for name, lane in lanes.items()}
     reason = (
         f"event {ev.name}; {trust_why}; light {n['light']} -> {route['light']}, heavy {n['heavy']} -> {route['heavy']}"
         + ("; release PR" if release_only else "")
@@ -910,6 +920,8 @@ def main() -> int:
     outputs = {
         "lanes": json.dumps(sel.lanes, separators=(",", ":")),
         "lane-class": json.dumps(lane_class, separators=(",", ":")),
+        "stages": json.dumps(stages, separators=(",", ":")),
+        "staged": str("slow" in stages.values()).lower(),
         "heavy": str(heavy).lower(),
         "heavy-reason": heavy_why,
         "tiers": json.dumps([t for t in TIERS if t in tiers]),
@@ -936,7 +948,8 @@ def main() -> int:
     }
     gha.write_outputs(outputs)
     rows = [
-        f"| {name} | {'yes' if on else 'no'} | {lane_class[name]} | {sel.why.get(name, '')} |" for name, on in sel.lanes.items()
+        f"| {name} | {'yes' if on else 'no'} | {lane_class[name]} | {stages[name]} | {sel.why.get(name, '')} |"
+        for name, on in sel.lanes.items()
     ]
     gha.write_summary(
         "\n".join(
@@ -947,8 +960,8 @@ def main() -> int:
                 "",
                 f"Routing (best-effort): {reason}.",
                 "",
-                "| Lane | Runs | Class | Why |",
-                "|---|---|---|---|",
+                "| Lane | Runs | Class | Stage | Why |",
+                "|---|---|---|---|---|",
                 *rows,
                 "",
                 f"Contracts: present {contracts['present']}, required {contracts['required']}, {contracts['pairs']} changed paths.",

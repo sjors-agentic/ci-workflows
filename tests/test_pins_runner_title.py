@@ -148,6 +148,35 @@ def test_runner_fallback(cls, blacksmith, owner_type, run_number, expected):
     assert label == expected
 
 
+@pytest.mark.parametrize("label", ["pool-x86", "pool-x86-large", "Pool-X86", "self-hosted", " pool-x86 "])
+def test_pool_off_ignores_pool_label_fallback(label):
+    got = runner.fallback_label(
+        cls="heavy", override=label, blacksmith=True, owner_type="Organization", run_number=5, pool_off=True
+    )
+    assert got[0] == "blacksmith-4vcpu-ubuntu-2404"
+    assert "names a pool runner" in got[1]
+
+
+def test_pool_off_pool_label_fallback_without_blacksmith_is_hosted():
+    label, _ = runner.fallback_label(
+        cls="light", override="pool-x86", blacksmith=False, owner_type="", run_number=5, pool_off=True
+    )
+    assert label == "ubuntu-latest"
+
+
+@pytest.mark.parametrize("label", ["ubuntu-24.04", "blacksmith-2vcpu-ubuntu-2404", "macos-latest"])
+def test_pool_off_keeps_hosted_fallback(label):
+    got = runner.fallback_label(
+        cls="light", override=label, blacksmith=True, owner_type="Organization", run_number=5, pool_off=True
+    )
+    assert got == (label, "fallback input")
+
+
+def test_pool_label_fallback_kept_without_pool_off():
+    got = runner.fallback_label(cls="light", override="pool-x86", blacksmith=True, owner_type="Organization", run_number=5)
+    assert got == ("pool-x86", "fallback input")
+
+
 def test_runner_fallback_input_overrides_blacksmith():
     label, why = runner.fallback_label(
         cls="heavy", override="ubuntu-24.04", blacksmith=True, owner_type="Organization", run_number=5

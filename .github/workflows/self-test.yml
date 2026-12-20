@@ -399,6 +399,7 @@ jobs:
       enforce: false
       toolchain: builtin
 
+  # clippy-features: all runs the built-in clippy with --all-features.
   lint-rust-clean:
     uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
@@ -406,6 +407,7 @@ jobs:
       root: fixtures/lint/rust/clean
       enforce: false
       toolchain: builtin
+      clippy-features: all
 
   lint-python-bad:
     uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
@@ -854,37 +856,9 @@ jobs:
           py=python3; command -v python3 >/dev/null && python3 -c '' 2>/dev/null || py=python
           "$py" scripts/selftest_assert.py setup-ci
 
-  gate-pass:
-    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
-    permissions: {}
-    with:
-      needs: '{"changes":{"result":"success"},"lint":{"result":"success"},"rust":{"result":"skipped"}}'
-      plan: '{"lint":true,"rust":false}'
-      dry-run: true
-
-  gate-unexpected-skip:
-    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
-    permissions: {}
-    with:
-      needs: '{"changes":{"result":"success"},"lint":{"result":"skipped"},"rust":{"result":"skipped"}}'
-      plan: '{"lint":true,"rust":false}'
-      dry-run: true
-
-  gate-extra-key:
-    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
-    permissions: {}
-    with:
-      needs: '{"changes":{"result":"success"},"lint":{"result":"success"}}'
-      plan: '{"lint":true,"rust":false}'
-      dry-run: true
-
-  gate-no-plan:
-    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
-    permissions: {}
-    with:
-      needs: '{"changes":{"result":"failure"},"lint":{"result":"skipped"}}'
-      plan: ''
-      dry-run: true
+  # ci-gate.yml's synthetic cases (gate-pass, gate-unexpected-skip, gate-extra-key, gate-no-plan)
+  # live in tests/test_ci_gate.py, which the lint job runs: four calls here pushed self-test past
+  # GitHub's expanded-workflow size limit. self-test-blocks-e.yml calls the gate on real results.
 
   # No app-private-key: each call takes its computed fallback, so the outputs are deterministic.
   runner-light:
@@ -1091,22 +1065,6 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 scripts/selftest_assert.py lint
 
-  assert-gate:
-    needs: [gate-pass, gate-unexpected-skip, gate-extra-key, gate-no-plan]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts
-      - env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/selftest_assert.py gate
-
   assert-runner:
     needs: [runner-light, runner-heavy-blacksmith, runner-override, runner-trust]
     if: ${{ !cancelled() }}
@@ -1248,7 +1206,7 @@ jobs:
           if [ -n "$saved" ]; then while IFS= read -r l; do echo "::error::a pull_request run saved $l"; done <<<"$saved"; exit 1; fi
 
   self-test:
-    needs: [lint, setup-ci, typecheck-direct, assert-typecheck, assert-config, assert-cache, assert-scorecard, supply-merge-group, assert-merge-group, assert-supply, assert-dep-review, assert-security, assert-secrets, assert-lint, assert-gate, assert-runner, runner-modes, assert-pr-title, assert-docs, assert-smoke]
+    needs: [lint, setup-ci, typecheck-direct, assert-typecheck, assert-config, assert-cache, assert-scorecard, supply-merge-group, assert-merge-group, assert-supply, assert-dep-review, assert-security, assert-secrets, assert-lint, assert-runner, runner-modes, assert-pr-title, assert-docs, assert-smoke]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

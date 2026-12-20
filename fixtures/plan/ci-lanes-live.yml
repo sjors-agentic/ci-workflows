@@ -7,4 +7,5 @@ lanes:
     class: heavy
   never:
     paths: ["does-not-exist/**"]
+    stage: slow
 force: {}

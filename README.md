@@ -15,11 +15,11 @@ against intentionally broken fixtures first (`self-test.yml`).
 | `secrets-scan.yml` | gitleaks over the PR range or the full history | any | `contents: read` | none | [doc](docs/secrets-scan.md) |
 | `sarif-upload.yml` | upload a scanner's SARIF artifact to code scanning | nightly only | `contents: read, security-events: write, actions: read` | none | [doc](docs/sarif-upload.md) |
 | `codeql.yml` | CodeQL per language | schedule, dispatch | `contents: read, security-events: write, actions: read` | none | [doc](docs/codeql.md) |
-| `ci-gate.yml` | the single required check | any | none | none | [doc](docs/ci-gate.md) |
+| `ci-gate.yml` | the single required check, and the fast gate of a staged caller | any | none | none | [doc](docs/ci-gate.md) |
 | `lint.yml` | prek, then a just recipe or built-in checks per language (Biome and tsc for JS and TS); opt-in `typecheck` and `config` parts | any | `contents: read` | none | [doc](docs/lint.md) |
 | `contracts.yml` | contract gates per kind (TypeSpec, JSON Schema, OpenAPI, protobuf, JSON-RPC, CEL) against the base commit | pull_request, merge_group, schedule, dispatch | `contents: read` | none | [doc](docs/contracts.md) |
 | `select-runner.yml` | pool runner, or a hosted or Blacksmith fallback | any | `contents: read`, `pull-requests: read` (merge-queue trust) | `app-private-key` (optional) | [doc](docs/select-runner.md) |
-| `plan.yml` | lanes, test tiers and the heavy-tier switch per event, the job count per pool class, one hosted selector per class, capabilities, the contracts plan | any | `contents: read` | `RUNNER_SELECT_APP_KEY` (optional) | [doc](docs/plan.md) |
+| `plan.yml` | lanes, test tiers, stages and the heavy-tier switch per event, the job count per pool class, one hosted selector per class, capabilities, the contracts plan | any | `contents: read` | `RUNNER_SELECT_APP_KEY` (optional) | [doc](docs/plan.md) |
 | `nightly-since.yml` | skip the nightly heavy tier when the default branch has no commit since the last successful nightly | schedule | `contents: read, actions: read` | none | [doc](docs/nightly-since.md) |
 | `test.yml` | one test runner (nextest, pytest, vitest, bun, go, playwright, custom) over an `os` by shard matrix | any | `contents: read` | none | [doc](docs/test.md) |
 | `e2e.yml` | web (Playwright), desktop (Tauri WebDriver) or cli (golden) end-to-end tests against the built artifact | any | `contents: read` | none | [doc](docs/e2e.md) |
@@ -194,6 +194,9 @@ jobs:
       needs: ${{ toJSON(needs) }}
       plan: ${{ needs.changes.outputs.plan }}
 ```
+
+A staged caller runs its fast jobs first and skips the slow jobs when a fast job fails. To stage,
+mark the slow lanes `stage: slow` and add a fast gate ([docs/test-tiers.md](docs/test-tiers.md#stages)).
 
 ### Nightly
 

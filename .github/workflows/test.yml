@@ -37,6 +37,10 @@ on:
         description: Number of shards, 1 to 16. Set it from a measurement (design §5.1).
         type: number
         default: 1
+      fail-fast-events:
+        description: 'JSON list of events, for example ["merge_group"]. On them, one failed leg cancels the other legs. [] runs every leg.'
+        type: string
+        default: "[]"
       shard-strategy:
         description: native or hash (actions/test).
         type: string
@@ -114,7 +118,8 @@ jobs:
     outputs:
       outcome: ${{ steps.test-dry.outcome }}
     strategy:
-      fail-fast: false
+      # A failed group is ejected from the merge queue whatever the other legs say (docs/test-tiers.md#stages).
+      fail-fast: ${{ contains(fromJSON(inputs.fail-fast-events), github.event_name) }}
       matrix:
         os: ${{ fromJSON(inputs.os) }}
         # Index n of this list is 1..n: workflow expressions have no range or arithmetic.
