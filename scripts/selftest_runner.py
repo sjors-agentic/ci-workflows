@@ -1,27 +1,33 @@
-"""Self-test of select-runner.yml's trust, POOL_FORCE and POOL_OFF decision, end to end through `ciwf.runner`.
+"""Self-test of select-runner.yml's routing, end to end through `ciwf.runner`.
 
 `python3 scripts/selftest_runner.py` runs `python -m ciwf.runner` once per case, with the env that
 select-runner.yml sets, and checks the step outputs it writes. A merge-group case points
 GITHUB_API_URL at a local server that answers the merge queue query with a fixture, an HTTP error
 or a body that is not JSON, or at a closed port. The cases:
 
+- the fixed split: a user-owned repository stays hosted, a private organization repository always
+  uses the pool, a public one sends light jobs to the hosted fallback and heavy jobs to the pool
+  when `bucket < share` (the bucket is computed here with hashlib, independently of the script);
+- the share: the input beats POOL_SHARE, which beats the default 50; values clamp to 0..100; a
+  value that is not a number gives 50 and a warning;
+- a route that takes the fallback makes no merge-queue query, and one that takes the pool reads it;
 - POOL_FORCE on a trusted pull request gives the pool labels, with no query;
 - POOL_FORCE never reaches a fork pull request, a Dependabot run, a push to a merge queue branch
   or a dispatch off the default branch;
 - POOL_FORCE reads its value without case, as Actions compares strings;
 - POOL_OFF gives the fallback with no query, on every event and in a merge group, and it beats
-  POOL_FORCE;
+  POOL_FORCE and the pool routes;
 - POOL_OFF ignores a `fallback` input that names a pool runner and computes the hosted or Blacksmith
   fallback; a hosted `fallback` input still wins, and with POOL_OFF off the pool label stays;
-- a merge group whose PRs are all from this repository may use the pool, in both modes;
-- a fork in the group, or an entry ahead of it missing from the answer, gives the fallback, in
-  both modes;
+- a merge group whose PRs are all from this repository may use the pool;
+- a fork in the group, or an entry ahead of it missing from the answer, gives the fallback;
 - a query that fails (HTTP 500, a GraphQL error, a body that is not JSON, no server) gives the
-  fallback, in both modes.
+  fallback.
 """
 
 from __future__ import annotations
 
+import hashlib
 import http.server
 import json
 import os
@@ -38,6 +44,11 @@ OWNER_REPO = "ciwf/fixture"
 SHA = "d" * 40
 HEAD_REF = f"refs/heads/gh-readonly-queue/main/pr-7-{'e' * 40}"
 HEAVY = '["self-hosted","linux","x64","pool-x86-large"]'
+LIGHT = '["self-hosted","linux","x64","pool-x86"]'
+RUN_ID = "4242"
+JOB_KEY = "job-a"
+# The documented bucket, computed here without ciwf: int(sha256(run_id:attempt:job_key)[:8], 16) % 100.
+BUCKET = int(hashlib.sha256(f"{RUN_ID}:1:{JOB_KEY}".encode()).hexdigest()[:8], 16) % 100
 
 
 def entry(number: int, position: int, fork: bool, oid: str = "f" * 40) -> dict:
@@ -74,13 +85,20 @@ class Case:
     env: dict[str, str] = field(default_factory=dict)
     fallback: str = ""  # the caller's `fallback` input
     want_fallback: str = "ubuntu-latest"  # the fallback-json the step must write
+    owner: str = "Organization"  # github.event.repository.owner.type
+    private: str = "true"  # github.event.repository.private
+    cls: str = "heavy"
+    share_input: str = ""  # the pool-share input
+    share_var: str = ""  # vars.POOL_SHARE
+    job_key: str = JOB_KEY
+    warns: str = ""  # a substring a ::warning:: annotation must hold
 
 
 CASES = [
-    Case("force-pr", "pull_request", {"mode": "force", "pool-json": HEAVY}, force="true", head_repo=OWNER_REPO),
-    Case("force-push", "push", {"mode": "force", "pool-json": HEAVY}, force="true"),
-    Case("auto-pr", "pull_request", {"mode": "select"}, head_repo=OWNER_REPO),
-    Case("force-off-value", "pull_request", {"mode": "select"}, force="yes", head_repo=OWNER_REPO),
+    Case("force-pr", "pull_request", {"mode": "pool", "route": "force", "pool-json": HEAVY}, force="true", head_repo=OWNER_REPO),
+    Case("force-push", "push", {"mode": "pool", "route": "force", "pool-json": HEAVY}, force="true"),
+    Case("auto-pr", "pull_request", {"mode": "pool", "route": "private-org"}, head_repo=OWNER_REPO),
+    Case("force-off-value", "pull_request", {"mode": "pool", "route": "private-org"}, force="yes", head_repo=OWNER_REPO),
     Case(
         "force-fork-pr",
         "pull_request",
@@ -92,9 +110,9 @@ CASES = [
     Case("force-empty-head", "pull_request", {"mode": "fallback"}, force="true", reason="another repository"),
     Case("force-dependabot", "pull_request", {"mode": "fallback"}, force="true", actor="dependabot[bot]", head_repo=OWNER_REPO),
     Case("force-pr-target", "pull_request_target", {"mode": "fallback"}, force="true", head_repo=OWNER_REPO),
-    Case("force-mixed-case", "push", {"mode": "force", "pool-json": HEAVY}, force="True"),
-    Case("force-padded", "push", {"mode": "select"}, force=" true"),
-    Case("force-dispatch-main", "workflow_dispatch", {"mode": "force", "pool-json": HEAVY}, force="true"),
+    Case("force-mixed-case", "push", {"mode": "pool", "route": "force", "pool-json": HEAVY}, force="True"),
+    Case("force-padded", "push", {"mode": "pool", "route": "private-org"}, force=" true"),
+    Case("force-dispatch-main", "workflow_dispatch", {"mode": "pool", "route": "force", "pool-json": HEAVY}, force="true"),
     # Git allows trailing Unicode whitespace in a branch name; it must not read as the default branch.
     Case(
         "force-dispatch-padded-ref",
@@ -124,8 +142,8 @@ CASES = [
     ),
     Case("off-push", "push", {"mode": "fallback"}, off="true", reason="pool off (POOL_OFF)", summary="pool off (POOL_OFF)"),
     Case("off-mixed-case", "push", {"mode": "fallback"}, off="True", reason="pool off (POOL_OFF)"),
-    Case("off-padded", "push", {"mode": "select"}, off=" true"),
-    Case("off-false", "push", {"mode": "select"}, off="false"),
+    Case("off-padded", "push", {"mode": "pool", "route": "private-org"}, off=" true"),
+    Case("off-false", "push", {"mode": "pool", "route": "private-org"}, off="false"),
     Case("off-beats-force", "push", {"mode": "fallback"}, force="true", off="true", reason="pool off (POOL_OFF)"),
     Case("off-dispatch-main", "workflow_dispatch", {"mode": "fallback"}, off="true", reason="pool off (POOL_OFF)"),
     # A server answers, and it must see no query: POOL_OFF never reads the merge queue.
@@ -170,7 +188,7 @@ CASES = [
         fallback="ubuntu-24.04",
         want_fallback="ubuntu-24.04",
     ),
-    Case("pool-fallback-kept", "push", {"mode": "select"}, fallback="pool-x86", want_fallback="pool-x86"),
+    Case("pool-fallback-kept", "push", {"mode": "pool", "route": "private-org"}, fallback="pool-x86", want_fallback="pool-x86"),
     Case(
         "off-group-pool-fallback",
         "merge_group",
@@ -180,9 +198,23 @@ CASES = [
         answer=SAME_REPO,
         queries=0,
     ),
-    Case("group-trusted-auto", "merge_group", {"mode": "select"}, answer=SAME_REPO, reason="#5, #7", queries=1),
-    Case("group-trusted-force", "merge_group", {"mode": "force", "pool-json": HEAVY}, force="true", answer=SAME_REPO, queries=1),
-    Case("group-fork-behind", "merge_group", {"mode": "force"}, force="true", answer=FORK_BEHIND, queries=1),
+    Case(
+        "group-trusted-auto",
+        "merge_group",
+        {"mode": "pool", "route": "private-org"},
+        answer=SAME_REPO,
+        reason="#5, #7",
+        queries=1,
+    ),
+    Case(
+        "group-trusted-force",
+        "merge_group",
+        {"mode": "pool", "route": "force", "pool-json": HEAVY},
+        force="true",
+        answer=SAME_REPO,
+        queries=1,
+    ),
+    Case("group-fork-behind", "merge_group", {"mode": "pool", "route": "force"}, force="true", answer=FORK_BEHIND, queries=1),
     Case("group-fork-auto", "merge_group", {"mode": "fallback"}, answer=FORK_AHEAD, reason="PR #5 in the group"),
     Case("group-fork-force", "merge_group", {"mode": "fallback"}, force="true", answer=FORK_AHEAD, reason="PR #5 in the group"),
     Case(
@@ -207,6 +239,217 @@ CASES = [
         queries=2,
     ),
     Case("group-api-down", "merge_group", {"mode": "fallback"}, force="true", reason="(ApiError)"),
+    # The fixed split. A route that takes the fallback makes no merge-queue query.
+    Case("personal-pr", "pull_request", {"mode": "fallback", "route": "personal"}, owner="User", head_repo=OWNER_REPO),
+    Case("personal-private", "push", {"mode": "fallback", "route": "personal"}, owner="User", private="true"),
+    Case("personal-group", "merge_group", {"mode": "fallback", "route": "personal"}, owner="User", answer=SAME_REPO, queries=0),
+    Case("personal-force", "push", {"mode": "pool", "route": "force", "pool-json": HEAVY}, owner="User", force="true"),
+    Case("private-light", "push", {"mode": "pool", "route": "private-org", "pool-json": HEAVY}, cls="light"),
+    Case(
+        "private-ignores-share",
+        "push",
+        {"mode": "pool", "route": "private-org", "share": "0"},
+        share_input="0",
+        summary="a private organization repository always uses the pool",
+    ),
+    Case("public-light", "push", {"mode": "fallback", "route": "public-light"}, private="false", cls="light", share_input="100"),
+    Case(
+        "public-light-group",
+        "merge_group",
+        {"mode": "fallback", "route": "public-light"},
+        private="false",
+        cls="light",
+        answer=SAME_REPO,
+        queries=0,
+    ),
+    Case("public-unknown-visibility", "push", {"mode": "fallback", "route": "public-light"}, private="", cls="light"),
+    Case(
+        "public-heavy-all",
+        "push",
+        {"mode": "pool", "route": "public-heavy", "pool-json": HEAVY, "share": "100"},
+        private="false",
+        share_input="100",
+        reason="is below share 100",
+    ),
+    Case(
+        "public-heavy-none",
+        "push",
+        {"mode": "fallback", "route": "public-heavy", "share": "0"},
+        private="false",
+        share_input="0",
+        reason="is not below share 0",
+    ),
+    Case(
+        "public-heavy-below",
+        "push",
+        {"mode": "pool", "route": "public-heavy", "bucket": str(BUCKET), "share": str(BUCKET + 1)},
+        private="false",
+        share_input=str(BUCKET + 1),
+        summary=f"Bucket {BUCKET}, share {BUCKET + 1}",
+    ),
+    Case(
+        "public-heavy-at",
+        "push",
+        {"mode": "fallback", "route": "public-heavy", "bucket": str(BUCKET), "share": str(BUCKET)},
+        private="false",
+        share_input=str(BUCKET),
+    ),
+    Case(
+        "public-heavy-var",
+        "push",
+        {"mode": "pool", "route": "public-heavy", "share": "100"},
+        private="false",
+        share_var="100",
+        summary="(POOL_SHARE)",
+    ),
+    Case(
+        "public-heavy-input-beats-var",
+        "push",
+        {"mode": "fallback", "share": "0"},
+        private="false",
+        share_input="0",
+        share_var="100",
+    ),
+    Case(
+        "public-heavy-clamp-high",
+        "push",
+        {"mode": "pool", "share": "100"},
+        private="false",
+        share_input="250",
+        warns="outside 0..100",
+    ),
+    Case(
+        "public-heavy-clamp-low",
+        "push",
+        {"mode": "fallback", "share": "0"},
+        private="false",
+        share_input="-3",
+        warns="outside 0..100",
+    ),
+    Case(
+        "public-heavy-not-a-number",
+        "push",
+        {"mode": "pool" if BUCKET < 50 else "fallback", "share": "50"},
+        private="false",
+        share_input="lots",
+        warns="not a number",
+    ),
+    Case(
+        "public-heavy-default-share",
+        "push",
+        {"mode": "pool" if BUCKET < 50 else "fallback", "share": "50"},
+        private="false",
+        summary="(default)",
+    ),
+    # A merge group on a pool route reads the queue; a fork keeps the fallback.
+    Case(
+        "public-heavy-group",
+        "merge_group",
+        {"mode": "pool", "route": "public-heavy"},
+        private="false",
+        share_input="100",
+        answer=SAME_REPO,
+        queries=1,
+    ),
+    Case(
+        "public-heavy-group-fork",
+        "merge_group",
+        {"mode": "fallback", "route": "untrusted"},
+        private="false",
+        share_input="100",
+        answer=FORK_AHEAD,
+        reason="PR #5 in the group",
+        queries=1,
+    ),
+    Case(
+        "public-heavy-group-hosted",
+        "merge_group",
+        {"mode": "fallback", "route": "public-heavy"},
+        private="false",
+        share_input="0",
+        answer=SAME_REPO,
+        queries=0,
+    ),
+    # A fallback input that names a pool runner never applies in a merge group or to an untrusted run.
+    Case(
+        "public-light-group-pool-fallback",
+        "merge_group",
+        {"mode": "fallback", "route": "public-light"},
+        private="false",
+        cls="light",
+        fallback="pool-x86",
+        answer=FORK_AHEAD,
+        queries=0,
+    ),
+    Case(
+        "untrusted-pool-fallback",
+        "pull_request",
+        {"mode": "fallback", "route": "untrusted"},
+        head_repo="someone/fixture",
+        fallback="pool-x86-large",
+    ),
+    Case(
+        "public-light-push-pool-fallback-ignored",
+        "push",
+        {"mode": "fallback", "route": "public-light", "self-hosted": "false", "runs-on": '"ubuntu-latest"'},
+        private="false",
+        cls="light",
+        fallback="pool-x86",
+    ),
+    Case(
+        "public-light-push-base-label-fallback-ignored",
+        "push",
+        {"mode": "fallback", "route": "public-light", "self-hosted": "false", "runs-on": '"ubuntu-latest"'},
+        private="false",
+        cls="light",
+        fallback="Linux",
+    ),
+    Case(
+        "public-light-group-x64-fallback",
+        "merge_group",
+        {"mode": "fallback", "route": "public-light", "self-hosted": "false", "runs-on": '"ubuntu-latest"'},
+        private="false",
+        cls="light",
+        fallback="x64",
+        answer=SAME_REPO,
+        queries=0,
+    ),
+    # A share beyond Decimal's exponent limit clamps, and it never stops POOL_OFF from giving the fallback.
+    Case(
+        "off-share-huge-exponent",
+        "push",
+        {"mode": "fallback", "route": "off"},
+        off="true",
+        share_input="1e10000000000000000000",
+        warns="outside 0..100",
+    ),
+    Case(
+        "public-heavy-unicode-digit",
+        "push",
+        {"mode": "pool" if BUCKET < 50 else "fallback", "route": "public-heavy", "share": "50"},
+        private="false",
+        share_input="\uff10e10000000000000000000",
+        warns="not a number",
+    ),
+    Case(
+        "public-heavy-huge-exponent",
+        "push",
+        {"mode": "pool", "route": "public-heavy", "share": "100"},
+        private="false",
+        share_input="1e10000000000000000000",
+        warns="outside 0..100",
+    ),
+    Case(
+        "share-decimal",
+        "push",
+        {"mode": "fallback", "route": "public-heavy", "share": "0.5"},
+        private="false",
+        share_input=".5",
+    ),
+    Case(
+        "force-light", "push", {"mode": "pool", "route": "force", "pool-json": LIGHT}, private="false", cls="light", force="true"
+    ),
+    Case("off-beats-private", "push", {"mode": "fallback", "route": "off"}, off="true", private="true", share_input="100"),
 ]
 
 
@@ -259,7 +502,14 @@ def run(case: Case, tmp: Path) -> list[str]:
         "GITHUB_STEP_SUMMARY": str(summary_file),
         "GITHUB_API_URL": server.url if server else closed_port(),
         "GH_TOKEN": "selftest-token",
-        "CIWF_CLASS": "heavy",
+        "CIWF_CLASS": case.cls,
+        "CIWF_OWNER_TYPE": case.owner,
+        "CIWF_PRIVATE": case.private,
+        "CIWF_RUN_ID": RUN_ID,
+        "CIWF_RUN_ATTEMPT": "1",
+        "CIWF_JOB_KEY": case.job_key,
+        "CIWF_POOL_SHARE_INPUT": case.share_input,
+        "CIWF_POOL_SHARE_VAR": case.share_var,
         "CIWF_BLACKSMITH": "false",
         "CIWF_FALLBACK": case.fallback,
         "CIWF_RUN_NUMBER": "3",
@@ -291,6 +541,9 @@ def run(case: Case, tmp: Path) -> list[str]:
         errs.append(f"fallback-json {got.get('fallback-json')!r}")
     if case.reason and case.reason not in got.get("mode-reason", ""):
         errs.append(f"mode-reason {got.get('mode-reason')!r} lacks {case.reason!r}")
+    warnings = [line for line in proc.stdout.splitlines() if line.startswith("::warning::")]
+    if bool(case.warns) != bool(warnings) or any(case.warns not in w for w in warnings):
+        errs.append(f"warnings {warnings!r}, expected one with {case.warns!r}")
     if case.summary:
         text = summary_file.read_text(encoding="utf-8") if summary_file.exists() else ""
         if case.summary not in text:

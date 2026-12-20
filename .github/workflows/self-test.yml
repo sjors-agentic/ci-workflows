@@ -860,32 +860,39 @@ jobs:
   # live in tests/test_ci_gate.py, which the lint job runs: four calls here pushed self-test past
   # GitHub's expanded-workflow size limit. self-test-blocks-e.yml calls the gate on real results.
 
-  # No app-private-key: each call takes its computed fallback, so the outputs are deterministic.
+  # No app-private-key and no idle check: the route follows the owner, the visibility, the class and
+  # the share, so the outputs are deterministic (scripts/selftest_assert.py runner).
   runner-light:
     uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
       class: light
-      min-idle: 1
+      min-idle: 1 # deprecated and ignored; kept to prove existing callers still work
       blacksmith: ${{ 'false' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
 
+  # pool-share '100' sends a public organization repository's heavy job to the pool.
   runner-heavy-blacksmith:
     uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
       class: heavy
+      pool-share: "100"
+      job-key: self-test-share-all
       min-idle: 1
       blacksmith: ${{ 'true' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
 
+  # pool-share '0' sends it to the fallback.
   runner-override:
     uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
       class: heavy
+      pool-share: "0"
+      job-key: self-test-share-none
       fallback: ubuntu-24.04
       blacksmith: ${{ 'true' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
 
-  # The grant select-runner documents: on merge_group the trust check reads the live queue.
+  # The grant select-runner documents: a merge group that would use the pool reads the live queue.
   runner-trust:
     uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
     permissions:
@@ -894,7 +901,7 @@ jobs:
     with:
       class: heavy
 
-  # POOL_FORCE, POOL_OFF, fork pull requests, Dependabot and merge-group trust, against a stand-in queue API.
+  # The fixed split, POOL_SHARE, POOL_FORCE, POOL_OFF, fork pull requests, Dependabot and merge-group trust, against a stand-in queue API.
   runner-modes:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1080,6 +1087,7 @@ jobs:
       - env:
           NEEDS: ${{ toJSON(needs) }}
           OWNER_TYPE: ${{ github.event.repository.owner.type }}
+          PRIVATE: ${{ github.event.repository.private }}
           RUN_NUMBER: ${{ github.run_number }}
           EVENT: ${{ github.event_name }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
