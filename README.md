@@ -294,8 +294,8 @@ and nowhere else: no ruleset requires them.
 ## Renovate presets
 
 - `"github>srobroek/ci-workflows//renovate/default"` sets weekly grouped updates, automerge for
-  minor and patch dev dependencies at 1.0 or later, and dashboard approval for majors. It also
-  includes the preset below.
+  minor and patch updates at 1.0 or later once CI passes, and dashboard approval for majors and
+  0.x minors. It also includes the preset below.
 - `"github>srobroek/ci-workflows//renovate/ci-workflows"` bumps the ci-workflows pins at any
   time after one day, and automerges minor, patch and digest updates.
 
@@ -315,12 +315,14 @@ that sets `labels` in a package rule for minor or patch updates, or sets
 `vulnerabilityAlerts.labels`, overrides these. A repository that uses `addLabels` keeps
 `deps:routine` on a security PR.
 
-Layers, from shared to local:
+Layers, from shared to local. Each layer names the one above it in `extends`; Mend's inherited
+organisation config is not relied on.
 
 1. This preset holds every shared rule.
-2. An organisation's inherited config (`<org>/renovate-config`, `org-inherited-config.json`)
-   extends it and adds that organisation's rules only.
-3. A repository's `renovate.json5` extends it, or relies on the inherited config, and keeps
+2. An organisation that needs its own rules keeps them in an organisation preset
+   (`github>srobroek/ci-workflows//renovate/<org>`, or a `<org>/renovate-config` repository),
+   which extends this one.
+3. A repository's `renovate.json5` extends this preset, or its organisation preset, and keeps
    only the rules that this repository needs.
 
 ## Versioning

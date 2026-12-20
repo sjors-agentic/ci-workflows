@@ -44,8 +44,7 @@
       "groupName": "github actions"
     },
     {
-      "description": "Automerge minor and patch dev dependencies at 1.0 or later.",
-      "matchDepTypes": ["devDependencies", "dev-dependencies", "build-dependencies", "dependency-groups", "dev"],
+      "description": "Automerge minor and patch updates at 1.0 or later, once CI passes. A 0.x minor is treated as a major below.",
       "matchUpdateTypes": ["minor", "patch"],
       "matchCurrentVersion": "!/^0/",
       "automerge": true
