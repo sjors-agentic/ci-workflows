@@ -219,6 +219,8 @@ def clippy_cmd(tmp_path, **over) -> list[str]:
         ("serde, tokio  full", ["--features", "serde,tokio,full"]),
         ("café", ["--features", "café"]),
         ("cafe\u0301", ["--features", "cafe\u0301"]),
+        ("l\u00b7l", ["--features", "l\u00b7l"]),
+        ("1d", ["--features", "1d"]),
         ("dep/feat,pkg:feat", ["--features", "dep/feat,pkg:feat"]),
     ],
 )
@@ -266,7 +268,7 @@ def run_main(
     }.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setattr("sys.argv", ["lint"])
-    lint.main()
+    assert lint.main() == 0
     return ran
 
 
@@ -291,3 +293,21 @@ def test_a_bad_clippy_features_value_is_an_error_verdict_not_a_crash(tmp_path, m
     assert not any(c[:2] == ["cargo", "clippy"] for c in ran)
     out = (tmp_path / "out").read_text()
     assert "verdict=error" in out and '"clippy-features":{"status":"error"' in out
+
+
+@pytest.mark.parametrize(("features", "want"), [("", "true"), ("all", "true"), ("--bad;value", "false")])
+def test_the_typecheck_leg_runs_cargo_check_when_the_lint_leg_cannot_run_clippy(tmp_path, monkeypatch, features, want):
+    out = tmp_path / "out"
+    monkeypatch.chdir(tmp_path)
+    fake_just(monkeypatch, "check")
+    monkeypatch.setattr("sys.argv", ["lint", "clippy-elsewhere"])
+    for k, v in {
+        "GITHUB_OUTPUT": str(out),
+        "CIWF_ROOT": ".",
+        "CIWF_PARTS": '["lang","typecheck"]',
+        "CIWF_GROUP": "typecheck",
+        "CIWF_CLIPPY_FEATURES": features,
+    }.items():
+        monkeypatch.setenv(k, v)
+    assert lint.main() == 0
+    assert f"clippy-elsewhere={want}" in out.read_text().splitlines()

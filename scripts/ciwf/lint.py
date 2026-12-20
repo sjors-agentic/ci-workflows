@@ -11,7 +11,6 @@ import os
 import re
 import subprocess
 import sys
-import unicodedata
 from collections.abc import Callable
 
 from ciwf import gha, languages
@@ -54,14 +53,12 @@ class FeatureError(CiwfError):
 
 
 def feature_name(name: str) -> bool:
-    """A Cargo feature name: a letter, digit or `_` first, then those, combining marks, connector
-    punctuation and `-`, `+`, `.`, `/`, `:`. Unicode letters and digits count; the name never starts with a flag."""
-    ok = lambda c: c.isalnum() or c == "_"
-    return (
-        bool(name)
-        and ok(name[0])
-        and all(ok(c) or unicodedata.category(c) in ("Mn", "Mc", "Nd", "Pc") or c in "-+./:" for c in name)
-    )
+    """A Cargo feature name: `_`, a digit or an XID start character first, then XID continue
+    characters and `-`, `+`, `.`, `/`, `:`. `str.isidentifier` applies the XID rules."""
+    if not name:
+        return False
+    first = name[0] == "_" or name[0].isdecimal() or name[0].isidentifier()
+    return first and all(("a" + c).isidentifier() or c in "-+./:" for c in name[1:])
 
 
 def clippy_feature_args(text: str) -> list[str]:
@@ -263,7 +260,14 @@ def main() -> int:
         # listed recipe replaces that clippy; an unlisted one falls back to it. Run after the
         # ci-workflows checkout, in both legs' view of the justfile, so `import` lines resolve.
         group, full = gha.env("CIWF_GROUP", "all"), parse_parts(gha.env("CIWF_PARTS"))
-        covered = group == "typecheck" and "lang" in full and not recipe_listed(gha.env("CIWF_RECIPE"), root)
+        recipe = gha.env("CIWF_RECIPE")
+        covered = group == "typecheck" and "lang" in full and not recipe_listed(recipe, root)
+        try:
+            # With a bad clippy-features value and no listed recipe, clippy never runs in the lint leg.
+            if covered:
+                clippy_feature_args(gha.env("CIWF_CLIPPY_FEATURES"))
+        except FeatureError:
+            covered = False
         gha.write_outputs({"clippy-elsewhere": str(covered).lower()})
         return 0
     if sys.argv[1:] == ["verdict"]:
