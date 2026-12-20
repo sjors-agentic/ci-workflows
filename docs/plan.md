@@ -61,9 +61,10 @@ A selector job runs only under four conditions. Its class has jobs this run. The
 the cap of [presets/pool/capacity.yml](../presets/pool/capacity.yml) (table T7: 6 heavy and 6
 light runners registered per org). The run is trusted and not on a merge queue branch. Otherwise
 the job is skipped, needs no runner, and its class gets the fallback. A class above its cap gets
-the notice `pool-cap: <class> needs <n>, <cap> registered per org`. A private organization repository
-sends both classes to the pool-x86-large runners (unless POOL_FORCE is set), so its light and heavy jobs
-count against the heavy cap together; when they do not fit, light runs hosted with a `pool-cap` notice.
+the notice `pool-cap: <class> needs <n>, <cap> registered per org`. With `routing: inline`, a private
+organization repository sends both classes to the pool-x86-large runners (unless POOL_FORCE is set). Its
+light jobs then count against the heavy cap, alone and together with the heavy jobs; when they do not fit,
+light runs hosted with a `pool-cap` notice. The selectors keep separate pools and separate caps.
 A trusted merge group, and
 any other trusted run on a `gh-readonly-queue/*` branch, gets the notice
 `merge-queue: <class> runs hosted; plan checks no queue trust`. An untrusted run routes hosted

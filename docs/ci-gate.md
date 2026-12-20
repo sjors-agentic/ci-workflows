@@ -81,11 +81,13 @@ with:
 The plan key `tests` is judged on `test-shard`. It counts as passed when `test-shard` succeeded, or when
 `test-retry-plan` succeeded with its `retry` output `true` and `test-retry` succeeded. The three jobs leave the
 gated set, so the plan has the key `tests` and no `test-shard`, `test-retry-plan` or `test-retry`. A failed
-retry, a failed retry planner, and a failure with no retry planned all fail the gate under the key `tests`.
+retry, and a failure with no retry planned, fail the gate under the key `tests`. A failed retry planner cannot
+authorize a recovery; a first run that succeeded needs none.
 
 Each mapping must name three different jobs, all in `needs`, and no job may appear in two mappings. The plan
-key is the first job's own id or an id no other need has. Anything else fails the gate before it folds, so a
-missing job or a fold over an unrelated job never passes.
+key is the first job's own id or an id no other need has, and no mapping may name the planner or the
+stage-gate job. Anything else fails the gate before it folds, so a missing job, a fold over an unrelated job or
+a folded control job never passes.
 
 ## Composite action
 

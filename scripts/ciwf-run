@@ -11,8 +11,9 @@ lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && { pwd -W 2>/dev/null || pwd; })
 export PYTHONPATH="$lib"
 pyyaml="pyyaml==6.0.3"
 for c in python3 python; do
-  # -I: the probe must not import a yaml module from the caller's checkout (the working directory).
-  if command -v "$c" >/dev/null && "$c" -I -c 'import sys, yaml; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+  # -P: the probe must not import a yaml module from the caller's checkout (the working directory); the
+  # user site and PYTHONPATH (this directory) still count. A Python without -P (before 3.11) fails the probe.
+  if command -v "$c" >/dev/null && "$c" -P -c 'import sys, yaml; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
     exec "$c" -P -m "ciwf.$module" "$@"
   fi
 done

@@ -394,6 +394,24 @@ def test_two_mappings_may_not_share_a_job(tmp_path):
     assert errors[0].startswith("retries name one job in two places")
 
 
+@pytest.mark.parametrize(
+    ("mapping", "reserved"),
+    [
+        ({"plan": {"job": "test-shard", "plan": "test-retry-plan", "retry": "test-retry"}}, "plan"),
+        ({"tests": {"job": "plan", "plan": "test-retry-plan", "retry": "test-retry"}}, "plan"),
+        ({"fast-gate": {"job": "test-shard", "plan": "test-retry-plan", "retry": "test-retry"}}, "fast-gate"),
+    ],
+)
+def test_a_retry_mapping_may_not_name_the_planner_or_the_stage_gate(tmp_path, mapping, reserved):
+    needs = {"lint": "success", "wheels": "skipped", "fast-gate": "success", **RETRY_JOBS}
+    if reserved != "plan" or "tests" in mapping:
+        needs["plan"] = "success"
+    verdict, errors = gate(tmp_path, needs, plan=RETRY_PLAN, retries=json.dumps(mapping), stage_gate="fast-gate",
+                           stages=json.dumps({"lint": "fast", "tests": "slow", "wheels": "slow"}))  # fmt: skip
+    assert verdict == "fail"
+    assert f"{reserved} is the planner or the stage-gate job" in errors[0]
+
+
 @pytest.mark.parametrize("raw", [" ", "\n", "[]", "null", "{}", '{"plan": {"result": "success"}} {}'])
 def test_needs_must_be_one_non_empty_object(tmp_path, raw):
     verdict, errors = gate(tmp_path, {}, raw_needs=raw, adapter="none")

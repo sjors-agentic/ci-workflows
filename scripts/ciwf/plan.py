@@ -614,17 +614,20 @@ def routes(
     and its job count fits the cap of registered runners per org. A merge group, or any run on a
     merge queue branch, always routes hosted: its commit can hold a fork PR, and plan does not read
     the queue (select-runner.yml does).
-    With `shared_heavy` (a private organization repository without POOL_FORCE, whose light jobs also
-    take pool-x86-large), both classes count against the heavy cap together: when they do not fit,
-    light runs hosted and heavy keeps the pool if it fits alone.
+    With `shared_heavy` (inline routing in a private organization repository without POOL_FORCE,
+    whose light jobs also take pool-x86-large), light jobs count against the heavy cap, alone and
+    together with the heavy jobs: when both do not fit, light runs hosted and heavy keeps the pool if
+    it fits alone.
     A nonzero min-idle override must stay within the cap; the selector's min-idle is
     min_idle_for()."""
     route, notes = {}, []
     for cls in ("light", "heavy"):
-        cap = caps[cls]
         want = (min_idle or {}).get(cls, 0)
-        if want > cap:
-            raise CiwfError(f"min-idle {want} exceeds the {cap} registered {cls} runners per org (presets/pool/capacity.yml)")
+        if want > caps[cls]:
+            raise CiwfError(
+                f"min-idle {want} exceeds the {caps[cls]} registered {cls} runners per org (presets/pool/capacity.yml)"
+            )
+        cap = caps["heavy"] if shared_heavy else caps[cls]
         if n[cls] == 0 or not is_trusted:
             route[cls] = "hosted"
         elif queue_branch:
@@ -632,7 +635,8 @@ def routes(
             notes.append(f"merge-queue: {cls} runs hosted; plan checks no queue trust")
         elif n[cls] > cap:
             route[cls] = "hosted"
-            notes.append(f"pool-cap: {cls} needs {n[cls]}, {cap} registered per org")
+            where = " pool-x86-large" if shared_heavy and cls == "light" else ""
+            notes.append(f"pool-cap: {cls} needs {n[cls]}, {cap}{where} registered per org")
         else:
             route[cls] = "pool"
     if shared_heavy and route["light"] == route["heavy"] == "pool" and n["light"] + n["heavy"] > caps["heavy"]:
@@ -941,13 +945,16 @@ def main() -> int:
     n = counts(lanes, sel, ev.name)
     caps = load_caps(gha.env("CIWF_CAPACITY_FILE"))
     min_idle = {"light": int_input("min-idle-light"), "heavy": int_input("min-idle-heavy")}
+    routing = gha.env("CIWF_ROUTING", "selectors")
+    if routing not in ("selectors", "inline"):
+        raise CiwfError(f"routing must be selectors or inline, not '{routing}'")
     route, notes = routes(
         n,
         caps,
         is_trusted,
         min_idle,
         ev.queue_branch,
-        shared_heavy=org and private and not runner.is_on(os.environ.get("CIWF_POOL_FORCE", "")),
+        shared_heavy=routing == "inline" and org and private and not runner.is_on(os.environ.get("CIWF_POOL_FORCE", "")),
     )
     for note in notes:
         gha.annotate("notice", note)
@@ -962,9 +969,6 @@ def main() -> int:
     fb = fallbacks(blacksmith=bs, run_number=ev.run_number, override=override)
     check_blacksmith_labels([*fb.values(), override], blacksmith=bs, owner_type=owner_type, enabled=enabled)
 
-    routing = gha.env("CIWF_ROUTING", "selectors")
-    if routing not in ("selectors", "inline"):
-        raise CiwfError(f"routing must be selectors or inline, not '{routing}'")
     runs_on = {cls: json.dumps(fb[cls]) for cls in fb}
     inline_why = {}
     # Selectors mode: `pool` means the class's selector job runs (and may still choose the fallback).
@@ -977,7 +981,7 @@ def main() -> int:
     lane_class = {name: lane.cls for name, lane in lanes.items()}
     stages = {name: lane.stage for name, lane in lanes.items()}
     reason = (
-        f"event {ev.name}; {trust_why}; light {n['light']} -> {route['light']}, heavy {n['heavy']} -> {route['heavy']}"
+        f"event {ev.name}; {trust_why}; light {n['light']} -> {route_out['light']}, heavy {n['heavy']} -> {route_out['heavy']}"
         + ("; release PR" if release_only else "")
         + (f"; {'; '.join(notes)}" if notes else "")
         + ("; inline: " + "; ".join(f"{c}: {w}" for c, w in inline_why.items()) if inline_why else "")

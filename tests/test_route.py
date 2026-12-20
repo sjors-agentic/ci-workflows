@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+from pathlib import Path
 
 import pytest
 from ciwf import route, runner
@@ -152,3 +155,19 @@ def test_a_route_that_stays_hosted_ignores_a_self_hosted_fallback(label, over):
 def test_a_hosted_fallback_input_still_wins_on_a_hosted_key():
     decisions, _ = route.route_all(ctx(fallback="ubuntu-24.04"), {"docs": "hosted"})
     assert json.loads(decisions["docs"].runs_on) == "ubuntu-24.04"
+
+
+def test_the_launcher_never_imports_a_module_from_the_working_directory(tmp_path):
+    """scripts/ciwf-run probes for PyYAML; a yaml.py in the caller's checkout must not run."""
+    launcher = Path(__file__).resolve().parent.parent / "scripts" / "ciwf-run"
+    marker = tmp_path / "imported"
+    (tmp_path / "yaml.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": os.environ.get("HOME", str(tmp_path)),
+        "CIWF_ROUTES": "{}",
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    }
+    subprocess.run(["bash", str(launcher), "route"], cwd=tmp_path, env=env, capture_output=True, text=True, check=False)
+    assert not marker.exists()

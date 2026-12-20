@@ -343,9 +343,11 @@ earlier step. Use that label in the consumer's expression. Routing stays best-ef
 
 A job that the [routing rules](#routing) do not send to the pool gets the fallback:
 
-1. the `fallback` input, when it is non-empty. An input that names a pool runner (`self-hosted`,
-   `linux`, `x64` or `pool-x86*`) is ignored on every route that stays off the pool, and in a merge
-   group;
+1. the `fallback` input, when it is non-empty. On every route that stays off the pool, and in a merge
+   group, the input counts only when it is a known hosted label: a listed GitHub-hosted image
+   (`ubuntu-latest`, `ubuntu-24.04`, `windows-latest`, `macos-15` and the rest of `HOSTED_IMAGES` in
+   `scripts/ciwf/runner.py`) or a Blacksmith label. Any other label (a pool label, or a custom
+   self-hosted label such as `gpu`) is ignored;
 2. Blacksmith (`blacksmith-2vcpu-ubuntu-2404` for light, `blacksmith-4vcpu-ubuntu-2404` for heavy)
    when `blacksmith` is `'true'`, the repository owner is an organization and the run number is
    odd. Blacksmith works only for organization-owned repositories and needs its GitHub App on the

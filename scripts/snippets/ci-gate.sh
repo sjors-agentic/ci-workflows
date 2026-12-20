@@ -49,11 +49,15 @@ if ! shape=$(jq -r 'if type == "object" and all(.[]; type == "object" and (.job 
   finish fail
 fi
 # Every mapping names three different jobs in needs, no job twice across mappings, and a plan key that is
-# its own first job or names no other need, so a fold can never hide a missing job or overwrite a result.
-wrong=$(jq -r --argjson r "$RETRIES" '
+# its own first job or names no other need, and no planner or stage-gate id, so a fold can never hide a
+# missing job, overwrite a result or manufacture a control job's success.
+wrong=$(jq -r --argjson r "$RETRIES" --arg planner "$PLANNER" --arg adapter "$ADAPTER" --arg sg "${STAGE_GATE:-}" '
 . as $n
 | [$r[] | .job, .plan, .retry] as $ids
+| ([(if $adapter != "none" then $planner else empty end), $sg] | map(select(. != ""))) as $control
 | (if ($ids | length) != ($ids | unique | length) then "retries name one job in two places: \($ids | join(","))" else empty end),
+  ($r | to_entries[] | .key as $k | [$k, .value.job, .value.plan, .value.retry][] | select(. as $j | $control | index($j))
+   | "retries \($k): \(.) is the planner or the stage-gate job"),
   ($r | to_entries[] | .key as $k | .value as $v
    | ([$v.job, $v.plan, $v.retry][] | select(. as $j | $n | has($j) | not) | "retries \($k): \(.) is not in needs"),
      (if $k != $v.job and (($n | has($k)) or ($ids | index($k))) then "retries \($k): the plan key names another job" else empty end))
