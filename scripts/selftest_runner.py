@@ -269,9 +269,15 @@ CASES = [
         {"mode": "pool", "route": "public-heavy", "pool-json": HEAVY, "share": "100"},
         private="false",
         share_input="100",
+        reason="is below share 100",
     ),
     Case(
-        "public-heavy-none", "push", {"mode": "fallback", "route": "public-heavy", "share": "0"}, private="false", share_input="0"
+        "public-heavy-none",
+        "push",
+        {"mode": "fallback", "route": "public-heavy", "share": "0"},
+        private="false",
+        share_input="0",
+        reason="is not below share 0",
     ),
     Case(
         "public-heavy-below",

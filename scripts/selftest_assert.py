@@ -163,8 +163,6 @@ EXPECT: dict[str, dict[str, dict]] = {
         "runner-heavy-blacksmith": {},
         "runner-override": {},
         "runner-trust": {},
-        "runner-share-all": {},
-        "runner-share-none": {},
     },
     "pr-title": {"pr-title-accepted": {"verdict": "pass"}, "pr-title-rejected": {"verdict": "fail"}},
     "docs": {"docs": {"published": ""}},
@@ -487,11 +485,9 @@ def runner_expectations() -> None:
     # call: (class, pool-share, fallback label, check the reason)
     calls = {
         "runner-light": ("light", "", "ubuntu-latest", False),
-        "runner-heavy-blacksmith": ("heavy", "", "blacksmith-4vcpu-ubuntu-2404" if org and odd else "ubuntu-latest", False),
-        "runner-override": ("heavy", "", "ubuntu-24.04", False),
+        "runner-heavy-blacksmith": ("heavy", "100", "blacksmith-4vcpu-ubuntu-2404" if org and odd else "ubuntu-latest", False),
+        "runner-override": ("heavy", "0", "ubuntu-24.04", False),
         "runner-trust": ("heavy", "", "ubuntu-latest", True),
-        "runner-share-all": ("heavy", "100", "ubuntu-latest", True),
-        "runner-share-none": ("heavy", "0", "ubuntu-latest", True),
     }
     for job, (cls, share, label, check_reason) in calls.items():
         hosted = {"runs-on": json.dumps(label), "self-hosted": "false", "fallback": label}

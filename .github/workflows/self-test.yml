@@ -870,38 +870,27 @@ jobs:
       min-idle: 1 # deprecated and ignored; kept to prove existing callers still work
       blacksmith: ${{ 'false' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
 
+  # pool-share '100' sends a public organization repository's heavy job to the pool.
   runner-heavy-blacksmith:
-    uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
-    permissions: {}
-    with:
-      class: heavy
-      min-idle: 1
-      blacksmith: ${{ 'true' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
-
-  runner-override:
-    uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
-    permissions: {}
-    with:
-      class: heavy
-      fallback: ubuntu-24.04
-      blacksmith: ${{ 'true' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
-
-  # The split by pool-share: '100' sends every heavy job of a public organization repository to the pool, '0' none.
-  runner-share-all:
     uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
       class: heavy
       pool-share: "100"
       job-key: self-test-share-all
+      min-idle: 1
+      blacksmith: ${{ 'true' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
 
-  runner-share-none:
+  # pool-share '0' sends it to the fallback.
+  runner-override:
     uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
       class: heavy
       pool-share: "0"
       job-key: self-test-share-none
+      fallback: ubuntu-24.04
+      blacksmith: ${{ 'true' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
 
   # The grant select-runner documents: a merge group that would use the pool reads the live queue.
   runner-trust:
@@ -1084,7 +1073,7 @@ jobs:
         run: python3 scripts/selftest_assert.py lint
 
   assert-runner:
-    needs: [runner-light, runner-heavy-blacksmith, runner-override, runner-trust, runner-share-all, runner-share-none]
+    needs: [runner-light, runner-heavy-blacksmith, runner-override, runner-trust]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

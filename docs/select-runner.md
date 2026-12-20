@@ -336,8 +336,8 @@ Go, just, prek, sccache and gh. It has no Docker.
 
 The `self-test.yml` workflow calls the selector without an App key. The `runner-light`,
 `runner-heavy-blacksmith`, `runner-override` and `runner-trust` calls take the route their
-repository and event give. The `runner-share-all` and `runner-share-none` calls pass
-`pool-share: "100"` and `"0"`. A public organization repository must send the first to the pool.
+repository and event give. `runner-heavy-blacksmith` passes `pool-share: "100"` and
+`runner-override` passes `"0"`. A public organization repository must send the first to the pool.
 It must send the second to the fallback. `scripts/selftest_assert.py` mirrors the rules and compares each call's
 outputs, including the `reason`. The `runner-trust` call has the documented grant. The
 `runner-modes` job runs [scripts/selftest_runner.py](../scripts/selftest_runner.py) with the env the
