@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "srobroek default: weekly grouped updates, dev-dependency automerge, ci-workflows fast lane.",
+  "description": "srobroek default: weekly grouped updates, automerge for minor, patch and digest updates at 1.0 or later, routine/major/security labels, ci-workflows fast lane.",
   "extends": [
     "config:recommended",
     "helpers:pinGitHubActionDigests",
@@ -16,8 +16,10 @@
   "automergeType": "pr",
   "platformAutomerge": false,
   "ignorePaths": ["**/node_modules/**", "**/vendor/**", "**/.venv/**", "**/third_party/**", ".specify/**"],
+  "labels": ["dependencies"],
   "vulnerabilityAlerts": {
     "labels": ["dependencies", "security"],
+    "automerge": false,
     "minimumReleaseAge": null
   },
   "lockFileMaintenance": {
@@ -28,25 +30,33 @@
   },
   "packageRules": [
     {
-      "description": "Label routine updates deps:routine (plus dependencies), so a notification filter can hide them. labels replaces rather than merges, so every labelling rule here repeats dependencies. Majors and 0.x minors replace this with major below. Vulnerability alerts replace it with security through vulnerabilityAlerts, which Renovate applies as a forced rule after all packageRules. Use labels, never addLabels, for these: addLabels would keep deps:routine on a security PR.",
+      "description": "Label routine updates deps:routine (plus dependencies), so a notification filter can hide them. labels replaces rather than merges, so every labelling rule here repeats dependencies. Majors and 0.x minors replace this with major below. Vulnerability updates replace it with security: through vulnerabilityAlerts (applied as a forced rule after all packageRules) or through the isVulnerabilityAlert rule at the end, which also catches alerts that config:recommended's security:php2shell raises without force. Use labels, never addLabels, for these: addLabels would keep deps:routine on a security PR.",
       "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest", "lockFileMaintenance"],
       "labels": ["dependencies", "deps:routine"]
     },
     {
-      "description": "One PR per manager for minor and patch updates.",
+      "description": "One PR per manager for stable minor and patch updates. Only versions at 1.0 or later: a group takes its automerge and approval policy from all its members, so 0.x updates (which differ in policy) stay out and get their own PR. matchCurrentVersion regexes match currentVersion, lockedVersion or currentValue, so the pattern tolerates a v prefix and range operators.",
       "matchUpdateTypes": ["minor", "patch"],
+      "matchCurrentVersion": "!/^[^0-9]*0(\\.|$)/",
       "groupName": "{{manager}} minor and patch"
     },
     {
-      "description": "GitHub Actions minor, patch, digest and pin updates in one PR.",
+      "description": "GitHub Actions stable minor and patch updates in one PR, replacing the per-manager group above.",
       "matchManagers": ["github-actions"],
-      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchCurrentVersion": "!/^[^0-9]*0(\\.|$)/",
       "groupName": "github actions"
     },
     {
-      "description": "Automerge minor and patch updates at 1.0 or later, once CI passes. A 0.x minor is treated as a major below.",
+      "description": "GitHub Actions digest and pin updates join the same PR. They automerge at any version, like the stable minor and patch updates, so the group has one policy.",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["digest", "pin", "pinDigest"],
+      "groupName": "github actions"
+    },
+    {
+      "description": "Automerge minor and patch updates at 1.0 or later, once CI passes. A 0.x minor is treated as a major below, and a 0.x patch is neither grouped nor automerged.",
       "matchUpdateTypes": ["minor", "patch"],
-      "matchCurrentVersion": "!/^0/",
+      "matchCurrentVersion": "!/^[^0-9]*0(\\.|$)/",
       "automerge": true
     },
     {
@@ -62,10 +72,18 @@
     },
     {
       "description": "A 0.x minor can break: treat it as a major.",
-      "matchCurrentVersion": "/^0\\./",
+      "matchCurrentVersion": "/^[^0-9]*0(\\.|$)/",
       "matchUpdateTypes": ["minor"],
       "labels": ["dependencies", "major"],
       "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Vulnerability fixes keep the security label, stay out of every group, skip dashboard approval and do not automerge, so a person sees them. Last, so it overrides every rule above. This catches updates that config:recommended's security:php2shell marks isVulnerabilityAlert without force; Renovate's vulnerabilityAlerts option covers the rest.",
+      "matchJsonata": ["isVulnerabilityAlert = true"],
+      "labels": ["dependencies", "security"],
+      "groupName": null,
+      "automerge": false,
+      "dependencyDashboardApproval": false
     }
   ]
 }

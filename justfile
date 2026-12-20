@@ -30,9 +30,10 @@ lint:
     uvx ruff@0.17.7 format --check scripts tests hooks
     uv run --frozen --with pyright==1.1.414 pyright
 
-# Validate the Renovate files.
+# Validate the Renovate files, then run the preset's package rules through Renovate's own evaluator.
 renovate:
     npx --yes --package renovate@{{renovate_version}} -- renovate-config-validator --strict renovate.json renovate/default.json renovate/ci-workflows.json
+    LOG_LEVEL=fatal RENOVATE_VERSION={{renovate_version}} npx --yes --package renovate@{{renovate_version}} -- node scripts/renovate_rules_check.mjs
 
 # Self-test the shared config presets and the prek hooks against their fixtures. Needs the tools
 # in fixtures/presets/mise.toml (`mise install -C fixtures/presets`), cargo with clippy, npx, uvx.

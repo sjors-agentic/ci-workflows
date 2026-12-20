@@ -293,13 +293,21 @@ and nowhere else: no ruleset requires them.
 
 ## Renovate presets
 
-- `"github>srobroek/ci-workflows//renovate/default"` sets weekly grouped updates, automerge for
-  minor and patch updates at 1.0 or later once CI passes, and dashboard approval for majors and
-  0.x minors. It also includes the preset below.
+- `"github>srobroek/ci-workflows//renovate/default"` sets weekly updates, automerge for minor and
+  patch updates at 1.0 or later once CI passes (production dependencies included), automerge for
+  digest, pin and lock file maintenance updates, and dashboard approval for majors and 0.x minors.
+  It also includes the preset below.
 - `"github>srobroek/ci-workflows//renovate/ci-workflows"` bumps the ci-workflows pins at any
   time after one day, and automerges minor, patch and digest updates.
 
 Append `#vX.Y.Z` to a preset to pin it.
+
+Minor and patch updates at 1.0 or later share one PR per manager (`github actions` for GitHub
+Actions, which also takes digest and pin updates). 0.x updates are never grouped: a group's PR
+automerges only when every member does and needs approval when any member does, so a 0.x minor
+would otherwise hold back or relabel the stable updates. A 0.x patch gets its own PR, labelled
+`deps:routine`, and does not automerge. The version tests accept a `v` prefix and range operators
+(`v0.2.0`, `^0.4.0`).
 
 The default preset labels every Renovate PR, so notification filters can tell routine updates
 from ones that need a person:
@@ -309,11 +317,21 @@ from ones that need a person:
 | minor, patch, digest, pin, pinDigest, lock file maintenance | `dependencies`, `deps:routine` |
 | major, or a minor of a 0.x version | `dependencies`, `major` |
 | vulnerability fix | `dependencies`, `security` |
+| any other update (`replacement`, `rollback`) | `dependencies` |
+
+Vulnerability fixes get their own PR, need no dashboard approval and never automerge, so a person
+sees each one. This covers Renovate's `vulnerabilityAlerts` and the updates that
+`config:recommended`'s `security:php2shell` flags without `force`, through a last rule that
+matches `isVulnerabilityAlert`.
 
 Renovate's `labels` option replaces earlier values rather than adding to them. A repository
 that sets `labels` in a package rule for minor or patch updates, or sets
 `vulnerabilityAlerts.labels`, overrides these. A repository that uses `addLabels` keeps
 `deps:routine` on a security PR.
+
+`just renovate` validates the preset files, then runs `scripts/renovate_rules_check.mjs`, which
+evaluates the rules with the pinned Renovate's own evaluator over a table of cases (labels,
+automerge, approval, group).
 
 Layers, from shared to local. Each layer names the one above it in `extends`; Mend's inherited
 organisation config is not relied on.
