@@ -152,23 +152,24 @@ def plan_v1_checks(
             if "error" in ws:
                 gha.annotate("warning", ws["error"])
             checks.append({"name": "cargo-fmt", "cmd": ["cargo", "fmt", "--all", "--check"], "cwd": d})
-            checks.append(
-                {
-                    "name": "clippy",
-                    "cmd": [
-                        "cargo",
-                        "clippy",
-                        "--workspace",
-                        "--all-targets",
-                        "--locked",
-                        *clippy_feature_args(cfg.get("clippy_features", "")),
-                        "--",
-                        "-D",
-                        "warnings",
-                    ],
-                    "cwd": d,
-                }
-            )
+            if not cfg.get("clippy_skip"):
+                checks.append(
+                    {
+                        "name": "clippy",
+                        "cmd": [
+                            "cargo",
+                            "clippy",
+                            "--workspace",
+                            "--all-targets",
+                            "--locked",
+                            *clippy_feature_args(cfg.get("clippy_features", "")),
+                            "--",
+                            "-D",
+                            "warnings",
+                        ],
+                        "cwd": d,
+                    }
+                )
     if "js" in langs:
         # Biome lints and format-checks every JS, TS and JSON file under root, with the repository's
         # biome.json when it has one. It runs before the install, so node_modules does not exist yet.
@@ -298,12 +299,16 @@ def main() -> int:
         results["cargo-target-dir"] = {"status": "error", "cwd": root, "rc": None}
     checks: list[dict] = []
     if not blocked:
-        try:
-            checks = plan_checks(cfg, files)
-        except FeatureError as exc:
-            # A bad input is a failed check, not a crash, so the verdict step still sees an error.
-            gha.annotate("error", str(exc))
-            results["clippy-features"] = {"status": "error", "cwd": root, "rc": None}
+        if "rust" in resolved and not cfg["recipe_listed"] and "lang" in cfg["parts"]:
+            try:
+                clippy_feature_args(cfg["clippy_features"])
+            except FeatureError as exc:
+                # A bad input fails one check, not the run: clippy is skipped, the rest still runs, and
+                # the verdict is error.
+                gha.annotate("error", str(exc))
+                results["clippy-features"] = {"status": "error", "cwd": root, "rc": None}
+                cfg["clippy_skip"] = True
+        checks = plan_checks(cfg, files)
     for c in checks:
         rc = run(c["cmd"], cwd=c["cwd"])
         status = "pass" if rc == 0 else ("error" if rc == 127 else "fail")

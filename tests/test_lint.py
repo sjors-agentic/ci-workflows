@@ -291,6 +291,7 @@ def test_a_listed_recipe_ignores_a_bad_clippy_features_value(tmp_path, monkeypat
 def test_a_bad_clippy_features_value_is_an_error_verdict_not_a_crash(tmp_path, monkeypatch):
     ran = run_main(tmp_path, monkeypatch, features="--bad;value", recipe="lint", listed=False, enforce="false")
     assert not any(c[:2] == ["cargo", "clippy"] for c in ran)
+    assert ["cargo", "fmt", "--all", "--check"] in ran
     out = (tmp_path / "out").read_text()
     assert "verdict=error" in out and '"clippy-features":{"status":"error"' in out
 
