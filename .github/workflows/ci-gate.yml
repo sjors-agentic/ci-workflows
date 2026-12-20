@@ -38,15 +38,15 @@ on:
         type: string
         default: ""
       stage:
-        description: "Empty: every gated job. `fast`: the fast gate, which judges the fast lanes only, ready for review or not."
+        description: "Empty: every gated job. fast: the fast gate, fast lanes only (docs/ci-gate.md#stages)."
         type: string
         default: ""
       stages:
-        description: plan.yml's stages output. The fast gate requires it. The required gate uses it to name skipped slow jobs.
+        description: plan.yml's stages output. Required with stage fast.
         type: string
         default: ""
       stage-gate:
-        description: In the required gate, the job id of the fast gate in `needs`. It must succeed.
+        description: The required gate's fast gate job id in `needs`. It must succeed.
         type: string
         default: ""
       dry-run:
@@ -120,52 +120,52 @@ jobs:
           echo "$NEEDS" | jq -c 'map_values(.result)'
           bad=$(jq -r --arg plan "${PLAN:-}" --arg planner "$PLANNER" --arg adapter "$ADAPTER" --arg advisory "$ADVISORY" \
             --arg stage "$STAGE" --arg stages "${STAGES:-}" --arg sg "${STAGE_GATE:-}" '
-            ($advisory | split(" ") | map(select(. != ""))) as $adv
-            | (if $sg == "" then "success" else (.[$sg].result // "missing") end) as $sgr
-            | ($stages != "") as $has_st
-            | (if $has_st then (try ($stages | fromjson) catch "invalid") else null end) as $st
-            | (if $sg != "" and $sgr != "success" then "\($sg): the fast stage failed (result \($sgr))" else empty end),
-            (if $adapter == "none" then
-                (to_entries[] | select(.key as $k | ($adv | index($k) | not) and $k != $sg) | select(.value.result != "success")
-                  | "\(.key): result \(.value.result)")
-              else
-                (try ($plan | fromjson) catch null) as $raw
-                | (if $adapter == "matrix" and ($raw | type) == "object"
-                   then $raw | map_values(if type == "array" then length > 0 else . end) else $raw end) as $all
-                | [keys[] | select(. != $planner and . != $sg)] as $needed
-                | ([$needed[] | select(. as $k | $adv | index($k) | not)] | sort) as $jobs
-                | (if $stage == "fast" and ($all | type) == "object" and ($st | type) == "object"
-                   then $all | with_entries(select($st[.key] == "fast")) else $all end) as $p
-                | if (has($planner) | not) then "\($planner): not in needs"
-                  elif .[$planner].result != "success" then "\($planner): \(.[$planner].result)"
-                  elif ($all | type) != "object" then "\($planner): no plan"
-                  elif $sg != "" and ($all | has($sg)) then "stage-gate \($sg) is a plan key; name the fast gate job"
-                  elif $stage == "fast" and ($has_st | not) then "stage fast needs stages"
-                  elif $has_st and ($st | type) != "object" then "stages is not a JSON object"
-                  elif $has_st and ([$st[] | select(. != "fast" and . != "slow")] | length) > 0 then
-                    "stages values must be fast or slow: \($stages)"
-                  elif $has_st and ($st | keys | sort) != ($all | keys | sort) then
-                    "stages keys \($st | keys | sort | join(",")) differ from the plan keys \($all | keys | sort | join(","))"
-                  elif $stage == "fast" and ([$needed[] | select($st[.] == "slow")] | length) > 0 then
-                    "slow jobs \([$needed[] | select($st[.] == "slow")] | join(",")) in the fast gate"
-                  elif ($p | keys | sort) != $jobs then
-                    "plan keys \($p | keys | sort | join(",")) differ from the gated jobs \($jobs | join(","))"
-                  else
-                    ($p | to_entries[] | select(.value | type != "boolean")
-                      | "\(.key): plan value \(.value | tojson) is not a boolean"),
-                    (to_entries[] | select(.key as $k | $jobs | index($k)) | .key as $j | .value.result as $r
-                      | if $p[$j] == true then
-                          (if $r == "success" then empty
-                           elif $r == "skipped" and $sgr != "success" and $has_st and $st[$j] == "slow"
-                           then "\($j): selected, skipped because the fast stage failed"
-                           else "\($j): selected, result \($r)" end)
-                        else (if $r == "skipped" then empty else "\($j): not selected, result \($r)" end)
-                        end)
-                  end
-              end)' <<<"$NEEDS")
+          ($advisory | split(" ") | map(select(. != ""))) as $adv
+          | (if $sg == "" then "success" else (.[$sg].result // "missing") end) as $sgr
+          | ($stages != "") as $has_st
+          | (if $has_st then (try ($stages | fromjson) catch "invalid") else null end) as $st
+          | (if $sg != "" and $sgr != "success" then "\($sg): the fast stage failed (result \($sgr))" else empty end),
+          (if $adapter == "none" then
+            (to_entries[] | select(.key as $k | ($adv | index($k) | not) and $k != $sg) | select(.value.result != "success")
+             | "\(.key): result \(.value.result)")
+           else
+            (try ($plan | fromjson) catch null) as $raw
+            | (if $adapter == "matrix" and ($raw | type) == "object"
+             then $raw | map_values(if type == "array" then length > 0 else . end) else $raw end) as $all
+            | [keys[] | select(. != $planner and . != $sg)] as $needed
+            | ([$needed[] | select(. as $k | $adv | index($k) | not)] | sort) as $jobs
+            | (if $stage == "fast" and ($all | type) == "object" and ($st | type) == "object"
+             then $all | with_entries(select($st[.key] == "fast")) else $all end) as $p
+            | if (has($planner) | not) then "\($planner): not in needs"
+             elif .[$planner].result != "success" then "\($planner): \(.[$planner].result)"
+             elif ($all | type) != "object" then "\($planner): no plan"
+             elif $sg != "" and ($all | has($sg)) then "stage-gate \($sg) is a plan key"
+             elif $stage == "fast" and ($has_st | not) then "stage fast needs stages"
+             elif $has_st and ($st | type) != "object" then "stages is not a JSON object"
+             elif $has_st and ([$st[] | select(. != "fast" and . != "slow")] | length) > 0 then
+              "stages values must be fast or slow: \($stages)"
+             elif $has_st and ($st | keys | sort) != ($all | keys | sort) then
+              "stages keys \($st | keys | sort | join(",")) differ from the plan keys \($all | keys | sort | join(","))"
+             elif $stage == "fast" and ([$needed[] | select($st[.] == "slow")] | length) > 0 then
+              "slow jobs \([$needed[] | select($st[.] == "slow")] | join(",")) in the fast gate"
+             elif ($p | keys | sort) != $jobs then
+              "plan keys \($p | keys | sort | join(",")) differ from the gated jobs \($jobs | join(","))"
+             else
+              ($p | to_entries[] | select(.value | type != "boolean")
+               | "\(.key): plan value \(.value | tojson) is not a boolean"),
+              (to_entries[] | select(.key as $k | $jobs | index($k)) | .key as $j | .value.result as $r
+               | if $p[$j] == true then
+                 (if $r == "success" then empty
+                 elif $r == "skipped" and $sgr != "success" and $has_st and $st[$j] == "slow"
+                 then "\($j): selected, skipped because the fast stage failed"
+                 else "\($j): selected, result \($r)" end)
+                else (if $r == "skipped" then empty else "\($j): not selected, result \($r)" end)
+                end)
+             end
+           end)' <<<"$NEEDS")
           if [ -n "$bad" ]; then
             while IFS= read -r line; do echo "::error::$line"; done <<<"$bad"
             finish fail
           fi
-          if [ "$STAGE" = fast ]; then echo "all fast jobs match the plan"; else echo "all gated jobs match the plan"; fi
+          echo "all gated jobs match the plan"
           finish pass

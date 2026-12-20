@@ -233,7 +233,7 @@ def test_a_stage_gate_that_is_a_lane_fails(tmp_path):
     needs = {**FAST_OK, "integration": "success", "e2e": "skipped"}
     verdict, errors = gate(tmp_path, needs, plan=PLAN, stage_gate="lint")
     assert verdict == "fail"
-    assert "stage-gate lint is a plan key; name the fast gate job" in errors
+    assert "stage-gate lint is a plan key" in errors
 
 
 def test_without_stage_gate_a_job_named_fast_gate_stays_a_gated_job(tmp_path):
