@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable
@@ -45,6 +46,34 @@ def rust_workspaces(root: str, files: list[str], metadata: Callable[[str], dict]
 def cache_workspaces(workspaces: list[dict]) -> str:
     """Swatinem/rust-cache `workspaces` lines (`<dir> -> target`) for the workspaces cargo resolved."""
     return "\n".join(f"{ws['target']} -> target" for ws in workspaces if "error" not in ws)
+
+
+class FeatureError(CiwfError):
+    """The `clippy-features` input is not empty, 'all' or a list of feature names."""
+
+
+def feature_name(name: str) -> bool:
+    """A Cargo feature name: `_`, a digit or an XID start character first, then XID continue
+    characters and `-`, `+`, `.`, `/`, `:`. `str.isidentifier` applies the XID rules."""
+    if not name:
+        return False
+    first = name[0] == "_" or name[0].isdecimal() or name[0].isidentifier()
+    return first and all(("a" + c).isidentifier() or c in "-+./:" for c in name[1:])
+
+
+def clippy_feature_args(text: str) -> list[str]:
+    """The `clippy-features` input as clippy flags. Empty is today's behaviour (the default
+    features), `all` is `--all-features`, and anything else is a comma or space separated list of
+    feature names for `--features`."""
+    text = (text or "").strip()
+    if not text:
+        return []
+    if text == "all":
+        return ["--all-features"]
+    names = [n for n in re.split(r"[,\s]+", text) if n]
+    if not names or not all(feature_name(n) for n in names):
+        raise FeatureError(f"clippy-features must be empty, 'all' or a list of feature names, not '{text}'")
+    return ["--features", ",".join(names)]
 
 
 PARTS = ("prek", "lang", "typecheck", "config")
@@ -123,13 +152,24 @@ def plan_v1_checks(
             if "error" in ws:
                 gha.annotate("warning", ws["error"])
             checks.append({"name": "cargo-fmt", "cmd": ["cargo", "fmt", "--all", "--check"], "cwd": d})
-            checks.append(
-                {
-                    "name": "clippy",
-                    "cmd": ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"],
-                    "cwd": d,
-                }
-            )
+            if not cfg.get("clippy_skip"):
+                checks.append(
+                    {
+                        "name": "clippy",
+                        "cmd": [
+                            "cargo",
+                            "clippy",
+                            "--workspace",
+                            "--all-targets",
+                            "--locked",
+                            *clippy_feature_args(cfg.get("clippy_features", "")),
+                            "--",
+                            "-D",
+                            "warnings",
+                        ],
+                        "cwd": d,
+                    }
+                )
     if "js" in langs:
         # Biome lints and format-checks every JS, TS and JSON file under root, with the repository's
         # biome.json when it has one. It runs before the install, so node_modules does not exist yet.
@@ -214,10 +254,22 @@ def main() -> int:
         out["parts"] = json.dumps(parts, separators=(",", ":"))
         out["v2"] = str(bool({"typecheck", "config"} & set(parts)) or elsewhere).lower()
         out["typecheck-elsewhere"] = str(elsewhere).lower()
-        # In the typecheck leg, the lint leg's built-in clippy covers Rust (no recipe replaces it).
-        group, full = gha.env("CIWF_GROUP", "all"), parse_parts(gha.env("CIWF_PARTS"))
-        out["clippy-elsewhere"] = str(group == "typecheck" and "lang" in full and not gha.env("CIWF_RECIPE")).lower()
         gha.write_outputs(out)
+        return 0
+    if sys.argv[1:] == ["clippy-elsewhere"]:
+        # The typecheck leg skips `cargo check` when the lint leg's built-in clippy covers Rust. A
+        # listed recipe replaces that clippy; an unlisted one falls back to it. Run after the
+        # ci-workflows checkout, in both legs' view of the justfile, so `import` lines resolve.
+        group, full = gha.env("CIWF_GROUP", "all"), parse_parts(gha.env("CIWF_PARTS"))
+        recipe = gha.env("CIWF_RECIPE")
+        covered = group == "typecheck" and "lang" in full and not recipe_listed(recipe, root)
+        try:
+            # With a bad clippy-features value and no listed recipe, clippy never runs in the lint leg.
+            if covered:
+                clippy_feature_args(gha.env("CIWF_CLIPPY_FEATURES"))
+        except FeatureError:
+            covered = False
+        gha.write_outputs({"clippy-elsewhere": str(covered).lower()})
         return 0
     if sys.argv[1:] == ["verdict"]:
         return final_verdict()
@@ -235,6 +287,7 @@ def main() -> int:
         "pyright_version": gha.env("PYRIGHT_VERSION"),
         "parts": parse_parts(gha.env("CIWF_PARTS")),
         "typecheck_elsewhere": gha.env("CIWF_TYPECHECK_ELSEWHERE") == "true",
+        "clippy_features": gha.env("CIWF_CLIPPY_FEATURES"),
     }
     files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
     results: dict[str, dict] = {}
@@ -244,7 +297,19 @@ def main() -> int:
         # The Cargo target guard failed. A hook or a recipe could run Cargo as well, so no
         # repository command runs; the one result is the guard's error.
         results["cargo-target-dir"] = {"status": "error", "cwd": root, "rc": None}
-    for c in [] if blocked else plan_checks(cfg, files):
+    checks: list[dict] = []
+    if not blocked:
+        if "rust" in resolved and not cfg["recipe_listed"] and "lang" in cfg["parts"]:
+            try:
+                clippy_feature_args(cfg["clippy_features"])
+            except FeatureError as exc:
+                # A bad input fails one check, not the run: clippy is skipped, the rest still runs, and
+                # the verdict is error.
+                gha.annotate("error", str(exc))
+                results["clippy-features"] = {"status": "error", "cwd": root, "rc": None}
+                cfg["clippy_skip"] = True
+        checks = plan_checks(cfg, files)
+    for c in checks:
         rc = run(c["cmd"], cwd=c["cwd"])
         status = "pass" if rc == 0 else ("error" if rc == 127 else "fail")
         # One entry per tool: the worst status over every directory it ran in.

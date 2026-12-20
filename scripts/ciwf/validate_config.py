@@ -239,11 +239,11 @@ def run_yamllint(paths: list[str], config: str, workspace: str, run: Runner = ca
 WINDOWS_ABSOLUTE = re.compile(r"^([A-Za-z]:|[\\/]{2})")
 
 
-def escapes(path: str) -> bool:
-    """Whether a relative path climbs out of its base, with `/` and `\\` both separators and `..`
-    compared as a whole component (`..cache` is a name), whatever OS runs this check."""
+def climbs(path: str, separators: str) -> bool:
+    """Whether a relative path climbs out of its base under one reading of its separators, with `..`
+    compared as a whole component (`..cache` is a name)."""
     depth = 0
-    for part in re.split(r"[\\/]+", path):
+    for part in re.split(separators, path):
         if part == "..":
             depth -= 1
             if depth < 0:
@@ -251,6 +251,14 @@ def escapes(path: str) -> bool:
         elif part not in ("", "."):
             depth += 1
     return False
+
+
+def escapes(path: str) -> bool:
+    """Whether a relative path climbs out of its base on any runner OS. POSIX reads only `/` as a
+    separator, so in `a\\b/../..` the first component is the name `a\\b` and the path leaves; Windows reads
+    `/` and `\\`, so `..\\..` leaves. Each reading is judged on its own: a path that escapes under
+    either one is out."""
+    return climbs(path, r"/+") or climbs(path, r"[\\/]+")
 
 
 def bad_target(value: object) -> bool:
