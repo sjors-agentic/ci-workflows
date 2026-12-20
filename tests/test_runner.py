@@ -353,3 +353,14 @@ def test_light_bucket_spreads_within_five_points_of_the_share(share):
 @pytest.mark.parametrize(("cls", "labels"), [("light", "pool-x86"), ("heavy", "pool-x86-large")])
 def test_pool_list_is_the_forced_runs_on(cls, labels):
     assert runner.pool_list(cls) == ["self-hosted", "linux", "x64", labels]
+
+
+@pytest.mark.parametrize("label", ["gpu", "Ubuntu-Private", "macos-big"])
+def test_a_self_hosted_label_is_never_a_protected_fallback(label):
+    assert not runner.is_pool_label(label)
+    assert not runner.is_hosted_label(label)
+    got, why = runner.fallback_label(
+        cls="light", override=label, blacksmith=False, owner_type="Organization", run_number=1, pool_off=True
+    )
+    assert got == "ubuntu-latest"
+    assert why.endswith(f"the fallback input '{label}' is not a hosted runner label")

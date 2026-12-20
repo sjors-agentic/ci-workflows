@@ -137,3 +137,18 @@ def test_a_bad_spec_is_an_error(raw):
 
 def test_an_empty_spec_routes_nothing():
     assert route.parse_routes("") == {}
+
+
+@pytest.mark.parametrize("label", ["gpu", "my-runner", "ubuntu-private", "windows-2099"])
+@pytest.mark.parametrize("over", [{}, {"head_repo": "fork/widget"}, {"off": "true"}], ids=["hosted key", "fork", "pool off"])
+def test_a_route_that_stays_hosted_ignores_a_self_hosted_fallback(label, over):
+    decisions, _ = route.route_all(ctx(fallback=label, **over), {"docs": "hosted", "big": "hosted-heavy", "lint": "light"})
+    keys = ("docs", "big") if not over else ("docs", "big", "lint")
+    for key in keys:
+        assert json.loads(decisions[key].runs_on) == "ubuntu-latest"
+        assert "is not a hosted runner label" in decisions[key].fallback_why
+
+
+def test_a_hosted_fallback_input_still_wins_on_a_hosted_key():
+    decisions, _ = route.route_all(ctx(fallback="ubuntu-24.04"), {"docs": "hosted"})
+    assert json.loads(decisions["docs"].runs_on) == "ubuntu-24.04"

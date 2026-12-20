@@ -79,9 +79,13 @@ with:
 ```
 
 The plan key `tests` is judged on `test-shard`. It counts as passed when `test-shard` succeeded, or when
-`test-retry-plan`'s `retry` output is `true` and `test-retry` succeeded. The three jobs leave the gated set, so
-the plan has the key `tests` and no `test-shard`, `test-retry-plan` or `test-retry`. A missing job, a failed
-retry, and a failure with no retry planned all fail the gate under the key `tests`.
+`test-retry-plan` succeeded with its `retry` output `true` and `test-retry` succeeded. The three jobs leave the
+gated set, so the plan has the key `tests` and no `test-shard`, `test-retry-plan` or `test-retry`. A failed
+retry, a failed retry planner, and a failure with no retry planned all fail the gate under the key `tests`.
+
+Each mapping must name three different jobs, all in `needs`, and no job may appear in two mappings. The plan
+key is the first job's own id or an id no other need has. Anything else fails the gate before it folds, so a
+missing job or a fold over an unrelated job never passes.
 
 ## Composite action
 
@@ -103,6 +107,7 @@ jobs:
         with:
           needs: ${{ toJSON(needs) }}
           plan: ${{ needs.changes.outputs.plan }}
+          retries: '{"tests":{"job":"test-shard","plan":"test-retry-plan","retry":"test-retry"}}'
 ```
 
 ## Interface

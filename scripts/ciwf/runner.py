@@ -52,6 +52,27 @@ CLASSES = {"light": "pool-x86", "heavy": "pool-x86-large"}
 BLACKSMITH = {"light": "blacksmith-2vcpu-ubuntu-2404", "heavy": "blacksmith-4vcpu-ubuntu-2404"}
 HOSTED = "ubuntu-latest"
 POOL_BASE = ["self-hosted", "linux", "x64"]
+# The labels a fallback that must stay hosted may name: the listed GitHub-hosted images (the same list as
+# e2e.yml) and Blacksmith's label shape. A free-form label such as a custom self-hosted `gpu` never passes.
+HOSTED_IMAGES = frozenset(
+    [
+        "ubuntu-latest",
+        "ubuntu-24.04",
+        "ubuntu-22.04",
+        "ubuntu-24.04-arm",
+        "ubuntu-22.04-arm",
+        "windows-latest",
+        "windows-2025",
+        "windows-2022",
+        "windows-11-arm",
+        "macos-latest",
+        "macos-26",
+        "macos-15",
+        "macos-14",
+        "macos-15-intel",
+    ]
+)
+BLACKSMITH_LABEL = re.compile(r"^blacksmith-[0-9]+vcpu-ubuntu-(2204|2404)(-arm)?$")
 
 QUEUE_QUERY = """
 query($owner: String!, $name: String!, $branch: String!) {
@@ -98,17 +119,28 @@ def is_pool_label(label: str) -> bool:
     return low in POOL_BASE or low.startswith("pool-x86")
 
 
+def is_hosted_label(label: str) -> bool:
+    """Whether a runs-on label is a known hosted runner: a listed GitHub-hosted image or a Blacksmith label."""
+    low = label.strip().lower()
+    return low in HOSTED_IMAGES or bool(BLACKSMITH_LABEL.match(low))
+
+
 def fallback_label(
     *, cls: str, override: str, blacksmith: bool, owner_type: str, run_number: int, pool_off: bool = False
 ) -> tuple[str, str]:
-    """Return (label, why). With `pool_off`, an override that names a pool runner is ignored and the
-    label is computed as if the input were empty; a hosted override still wins."""
+    """Return (label, why). With `pool_off`, an override that is not a known hosted label (a pool label,
+    or any other self-hosted label) is ignored and the label is computed as if the input were empty; a
+    hosted override still wins."""
     check_class(cls)
-    skipped = bool(override.strip()) and pool_off and is_pool_label(override)
-    if override.strip() and not skipped:
-        return override.strip(), "fallback input"
+    text = override.strip()
+    skipped = bool(text) and pool_off and not is_hosted_label(text)
+    if text and not skipped:
+        return text, "fallback input"
     label, why = _computed_fallback(cls=cls, blacksmith=blacksmith, owner_type=owner_type, run_number=run_number)
-    return label, f"{why}; the fallback input '{override.strip()}' names a pool runner" if skipped else why
+    if not skipped:
+        return label, why
+    what = "names a pool runner" if is_pool_label(text) else "is not a hosted runner label"
+    return label, f"{why}; the fallback input '{text}' {what}"
 
 
 def _computed_fallback(*, cls: str, blacksmith: bool, owner_type: str, run_number: int) -> tuple[str, str]:

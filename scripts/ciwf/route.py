@@ -10,7 +10,7 @@ the fallback label of the light or the heavy class: a caller keeps one key off t
 Outputs:
 
 - `routes`: JSON object, key to a JSON-encoded runs-on value. Decode it twice in a caller:
-  `runs-on: ${{ fromJSON(fromJSON(needs.plan.outputs.routes)['tests-1'] || '"ubuntu-latest"') }}`.
+  `runs-on: ${{ fromJSON(fromJSON(needs.plan.outputs.routes || '{}')['tests-1'] || '"ubuntu-latest"') }}`.
   The inner value is the string a select-runner.yml `runs-on` output holds, so `fromJSON` yields the
   same label or label list as before.
 - `reasons`: JSON object, key to why.
