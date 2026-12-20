@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.7.0](https://github.com/srobroek/ci-workflows/compare/v1.6.0...v1.7.0) (2026-12-20)
+
+
+### Features
+
+* **publish:** accept a named environment and add no-verify for crates ([6397431](https://github.com/srobroek/ci-workflows/commit/6397431834885c573f19043fe7871bbddae229f3))
+* **renovate:** label routine updates deps:routine ([6f5728b](https://github.com/srobroek/ci-workflows/commit/6f5728b0d48d8dc9a102cb830bdba3eef2ffa146))
+* **select-runner:** fixed pool split by POOL_SHARE ([2905c9e](https://github.com/srobroek/ci-workflows/commit/2905c9e4ab1aa9f3f407ab3377c5b73308345b54))
+* **select-runner:** light jobs use POOL_SHARE_LIGHT ([8883172](https://github.com/srobroek/ci-workflows/commit/8883172856c288818686b2917f7e43f0174fa976))
+
 ## [1.6.0](https://github.com/srobroek/ci-workflows/compare/v1.5.2...v1.6.0) (2026-12-20)
 
 
