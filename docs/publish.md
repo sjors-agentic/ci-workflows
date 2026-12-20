@@ -23,11 +23,14 @@ A publish job inside a reusable workflow of this repository would carry
 caller's job, so every registry sees the caller's file. The caller writes one job of about 20
 lines per registry, from the recipes below.
 
-## Rules for every publish job
+## Rules for a trusted-publishing job
+
+These rules hold for `publish-crates`, `publish-npm` and `publish-pypi`. `publish-homebrew` uses a
+tap-scoped App token instead of OIDC; its README lists what it needs.
 
 - Run the job on `ubuntu-latest`, fixed in the caller and never taken from a runner selector.
-  The `guard` step fails on any other runner. The job also stays off the pool because it holds
-  `id-token: write`.
+  The `guard` step fails unless the runner is GitHub-hosted Linux. The job also stays off the
+  pool because it holds `id-token: write`.
 - Grant `id-token: write` and `contents: read` on the job only.
 - Keep the workflow file name the trust entry names. Renaming the file breaks the entry until
   the owner registers the new name.
@@ -37,11 +40,12 @@ lines per registry, from the recipes below.
   | Trust entry names | Job `environment:` | Action `environment` input |
   |---|---|---|
   | the default (`crates`, `npm`, `pypi`, `pypi-rc`) | that name | `auto` |
-  | no environment | none | `none` |
+  | no environment | omit the key | `none` |
   | another environment, such as `release` | that name | that name |
 
   On a real run the action reads the job's OIDC `environment` claim and fails when it does not
-  match. For a PyPI candidate, the `channel` step also refuses the environment `pypi`.
+  match. A name is 1 to 255 characters: letters, digits, `.`, `_` and `-`, starting with a letter
+  or digit. For a PyPI candidate, the `channel` step refuses the name `pypi` in any letter case.
 - Check out the release tag, not the branch tip.
 - Put a `.github/release-families.yml` in the repository. The actions read the component, the
   version and the channel from the tag through it ([rc-gate.md](rc-gate.md)). A single-crate
@@ -79,7 +83,8 @@ publish:
   re-run after a partial publish is therefore safe.
 - Pass `no-verify: true` for a crate whose default build needs a toolchain the hosted runner
   lacks, such as an esp-idf crate. CI must build that crate on its own target.
-- crates.io takes no candidates. A candidate tag fails the `channel` step.
+- `publish-crates` rejects candidate tags in the `channel` step, because a published candidate
+  stays in the crates.io index for good.
 
 ## npm
 
@@ -98,7 +103,7 @@ publish:
         persist-credentials: false
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with: {node-version: "24", package-manager-cache: false}
-    - run: npm install --global npm@^11.5.1  # trusted publishing needs npm 11.5.1 or later
+    - run: npm install --global npm@11.6.2  # trusted publishing needs npm 11.5.1 or later; pin one exact version
     - uses: srobroek/ci-workflows/actions/publish-npm@<sha> # vX.Y.Z
       with:
         packages: packages/web
@@ -119,14 +124,21 @@ build code:
 
 ```yaml
 build:
+  needs: release
   runs-on: ubuntu-latest
   permissions: {contents: read}
   steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with: {ref: "${{ needs.release.outputs.tag_name }}", persist-credentials: false}
+    - uses: srobroek/ci-workflows/actions/setup-ci@<sha> # vX.Y.Z
+      with: {tools: "uv@0.13.16 python@3.12.16", install: none}
     - uses: srobroek/ci-workflows/actions/build-python@<sha> # vX.Y.Z
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with: {name: dist, path: dist/}
+      with:
+        name: dist
+        path: |
+          dist/*.whl
+          dist/*.tar.gz
 publish:
   needs: [release, build]
   runs-on: ubuntu-latest
@@ -144,9 +156,10 @@ publish:
         tag: ${{ needs.release.outputs.tag_name }}
 ```
 
-The pinned PyPA action runs a container, so the job must be GitHub-hosted Linux. With the default
-`verify-metadata: true`, `dist/` must hold exactly the distributions of
-`.github/release-assets/<component>.txt`.
+The pinned PyPA action runs a container, so the job must be GitHub-hosted Linux. The default is
+`verify-metadata: true`. With it, `dist/` must hold exactly the distributions that
+`.github/release-assets/<component>.txt` lists. `build-python` also writes `BUILD-SHA256SUMS`
+into `dist/`. The upload above therefore takes only the wheels and the sdist.
 
 ## Homebrew
 
@@ -166,10 +179,11 @@ environment claim check and the upload:
 - `publish-pypi` runs the metadata check and skips the upload.
 - `publish-homebrew` renders the file and prints the PR a real run would open.
 
-To exercise an adoption on a pull request, run the same steps in a job on the `pull_request`
-event. Give that job these settings:
+To exercise an adoption on a pull request, run the action in a job on the `pull_request` event.
+That job differs from the release job:
 
-- `dry-run: "true"` on the action;
-- no `environment:` and no `id-token: write` on the job;
-- the current release tag as `tag`, for example `v` plus the version in
-  `.release-please-manifest.json`.
+- it checks out the PR revision, not the release tag, so the families file and the versions
+  under review are the ones checked;
+- it passes the tag a release of the current version gets as the `tag` input, for example `v`
+  plus the version in `.release-please-manifest.json`;
+- it sets `dry-run: "true"` on the action, and has no `environment:` and no `id-token: write`.

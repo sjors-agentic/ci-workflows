@@ -173,7 +173,8 @@ def required_environment(target: Target, setting: str) -> str | None:
         raise CiwfError(
             f"environment must be auto, none or an environment name (letters, digits, '.', '_' or '-'), not '{setting}'"
         )
-    if target.registry == "pypi" and target.parsed.prerelease and setting == "pypi":
+    # GitHub compares environment names case-insensitively, so `PyPI` is the stable environment too.
+    if target.registry == "pypi" and target.parsed.prerelease and setting.casefold() == "pypi":
         raise CiwfError(
             f"tag {target.parsed.tag} is a candidate; it never publishes from the stable environment 'pypi' "
             f"(use auto for '{target.environment}', or another name)"
@@ -223,7 +224,7 @@ def cmd_channel() -> int:
     repository = gha.env("CIWF_REPOSITORY", "pypi")
     if registry == "pypi" and repository not in PYPI_URLS:
         raise CiwfError(f"repository must be pypi or testpypi, not '{repository}'")
-    wanted = check_environment(target, gha.env("CIWF_ENVIRONMENT", "auto").strip() or "auto", dry_run)
+    wanted = check_environment(target, gha.env("CIWF_ENVIRONMENT", "auto"), dry_run)
     environment = wanted or target.environment
     gha.write_outputs(
         {

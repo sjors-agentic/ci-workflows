@@ -230,10 +230,25 @@ def test_environment_claim_is_skipped_on_a_dry_run(fams, out, monkeypatch):
     monkeypatch.setenv("CIWF_ENVIRONMENT", "release")  # a named environment is not checked either
     assert registry.cmd_channel() == 0
     assert outputs(out)["environment"] == "release"
-    for bad in ("re lease", "-release", "release/x"):
-        monkeypatch.setenv("CIWF_ENVIRONMENT", bad)
-        with pytest.raises(CiwfError, match="environment must be auto, none or an environment name"):
-            registry.cmd_channel()
+
+
+def test_environment_defaults_to_auto_when_unset(fams, out, monkeypatch):
+    monkeypatch.setenv("CIWF_REGISTRY", "pypi")
+    monkeypatch.setenv("CIWF_TAG", RC)
+    monkeypatch.setenv("CIWF_DRY_RUN", "true")
+    monkeypatch.delenv("CIWF_ENVIRONMENT", raising=False)
+    assert registry.cmd_channel() == 0
+    assert outputs(out)["environment"] == "pypi-rc"
+
+
+@pytest.mark.parametrize("bad", ["", "   ", "re lease", "-release", "release/x", "x" * 256])
+def test_a_malformed_environment_name_fails(fams, monkeypatch, bad):
+    monkeypatch.setenv("CIWF_REGISTRY", "pypi")
+    monkeypatch.setenv("CIWF_TAG", RC)
+    monkeypatch.setenv("CIWF_DRY_RUN", "true")
+    monkeypatch.setenv("CIWF_ENVIRONMENT", bad)
+    with pytest.raises(CiwfError, match="environment must be auto, none or an environment name"):
+        registry.cmd_channel()
 
 
 def test_a_named_environment_needs_that_claim(fams, out, monkeypatch):
@@ -249,12 +264,20 @@ def test_a_named_environment_needs_that_claim(fams, out, monkeypatch):
         registry.cmd_channel()
 
 
-def test_a_candidate_never_names_the_stable_pypi_environment(fams, out, monkeypatch):
-    real_run(monkeypatch, {"environment": "pypi"})
-    monkeypatch.setenv("CIWF_ENVIRONMENT", "pypi")
+@pytest.mark.parametrize("name", ["pypi", "PyPI"])
+@pytest.mark.parametrize("dry_run", ["true", "false"])
+def test_a_candidate_never_names_the_stable_pypi_environment(fams, out, monkeypatch, name, dry_run):
+    real_run(monkeypatch, {"environment": name})
+    monkeypatch.setenv("CIWF_DRY_RUN", dry_run)
+    monkeypatch.setenv("CIWF_ENVIRONMENT", name)
     with pytest.raises(CiwfError, match="never publishes from the stable environment 'pypi'"):
         registry.cmd_channel()
+
+
+def test_a_stable_tag_may_name_the_pypi_environment(fams, out, monkeypatch):
+    real_run(monkeypatch, {"environment": "pypi"})
     monkeypatch.setenv("CIWF_TAG", STABLE)
+    monkeypatch.setenv("CIWF_ENVIRONMENT", "pypi")
     assert registry.cmd_channel() == 0
 
 
@@ -785,14 +808,20 @@ def test_crates_publish_one_command_for_the_set(out, monkeypatch):
     assert json.loads(outputs(out)["published"]) == ["a", "b"]
 
 
-def test_crates_publish_no_verify(out, monkeypatch):
+@pytest.mark.parametrize(("dry_run", "tail"), [("true", ["--no-verify", "--dry-run"]), ("false", ["--no-verify"])])
+def test_crates_publish_no_verify(out, monkeypatch, dry_run, tail):
     calls: list[list[str]] = []
     monkeypatch.setattr(registry.gha, "run", lambda cmd, **kw: calls.append(cmd) or 0)
     monkeypatch.setenv("CIWF_PLAN", '["a"]')
     monkeypatch.setenv("CIWF_NO_VERIFY", "true")
-    monkeypatch.setenv("CIWF_DRY_RUN", "true")
+    monkeypatch.setenv("CIWF_DRY_RUN", dry_run)
     registry.cmd_crates_publish()
-    assert calls == [["cargo", "publish", "--locked", "--registry", "crates-io", "-p", "a", "--no-verify", "--dry-run"]]
+    assert calls == [["cargo", "publish", "--locked", "--registry", "crates-io", "-p", "a", *tail]]
+
+
+def test_crates_publish_no_verify_is_a_boolean(monkeypatch):
+    monkeypatch.setattr(registry.gha, "run", lambda cmd, **kw: pytest.fail("no command on bad input"))
+    monkeypatch.setenv("CIWF_PLAN", '["a"]')
     monkeypatch.setenv("CIWF_NO_VERIFY", "yes")
     with pytest.raises(CiwfError, match="no-verify must be true or false"):
         registry.cmd_crates_publish()
