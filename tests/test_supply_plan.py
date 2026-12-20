@@ -241,3 +241,10 @@ def test_a_pinned_requirements_directory_alone_is_python_and_audited():
     p = plan({"requirements/prod.txt": "requests==2.31.0\n"})
     assert p["languages"] == ["python"]
     assert p["auditors"]["pip-audit"]["targets"] == [{"kind": "requirements", "path": "requirements/prod.txt"}]
+
+
+def test_osv_call_analysis_defaults_on_and_a_caller_can_turn_it_off():
+    files = {"go.mod": "module x\n\ngo 1.22\n"}
+    on, off = plan(files), plan(files, **{"osv-call-analysis": "false"})
+    assert on["osv_call_analysis"] and on["go_call_analysis"]
+    assert not off["osv_call_analysis"] and not off["go_call_analysis"]
