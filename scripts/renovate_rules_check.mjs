@@ -107,9 +107,9 @@ try {
 
 const UPDATE_TYPES = ["major", "minor", "patch", "pin", "digest", "lockFileMaintenance", "replacement"];
 
-async function evaluate(rawUpgrade, alert) {
+async function evaluate(rawUpgrade, alert, repoConfig = {}) {
   const upper = (s) => s[0].toUpperCase() + s.slice(1);
-  let cfg = { ...config, ...rawUpgrade };
+  let cfg = { ...config, ...repoConfig, ...rawUpgrade };
   cfg.packageName ??= cfg.depName;
   if (alert) {
     // init/vulnerability.js appends one forced rule per advisory, after every other packageRule.
@@ -351,6 +351,55 @@ const cases = [
     expect: [{ labels: ["dependencies"], automerge: false, approval: false, group: null, size: 1 }] },
 ];
 
+// The ci-workflows fast lane: its own branch, at any time, offered at once, whatever the generic
+// groups say and whatever a repository sets at the top level. packageRules win over top-level
+// settings, so benchhand-next's own schedule and minimumReleaseAge must not hold the pins back.
+// `lane` lists, per upgrade, the groupName, schedule and minimumReleaseAge the rules resolved.
+const CIWF = "srobroek/ci-workflows";
+const CIWF_BRANCH = "renovate/ci-workflows";
+const FAST = { groupName: "ci-workflows", schedule: ["at any time"], minimumReleaseAge: null, branchName: CIWF_BRANCH };
+const slow = (repo) => ({ groupName: ACTIONS_GROUP, schedule: repo?.schedule ?? ["before 6am on Monday"], minimumReleaseAge: repo?.minimumReleaseAge ?? "3 days", branchName: "renovate/github-actions" });
+const BENCHHAND = { minimumReleaseAge: "7 days", schedule: ["before 6am on monday"] };
+const sha = (c) => c.repeat(40);
+const digestOf = (name) => action(name, "digest", "v1.5.1", "v1.5.1", { currentDigest: sha("a"), newDigest: sha("b") });
+const laneCases = [];
+for (const [suffix, repo] of [["", undefined], [" (repo sets minimumReleaseAge 7 days and schedule before 6am on monday)", BENCHHAND]]) {
+  laneCases.push(
+    { name: `ci-workflows minor lands in the ci-workflows branch${suffix}`, repo,
+      upgrades: [action(CIWF, "minor", "v1.5.1", "v1.6.0")],
+      lane: [FAST], expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+    { name: `ci-workflows patch lands in the ci-workflows branch${suffix}`, repo,
+      upgrades: [action(CIWF, "patch", "v1.5.1", "v1.5.2")],
+      lane: [FAST], expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+    { name: `ci-workflows digest lands in the ci-workflows branch${suffix}`, repo,
+      upgrades: [digestOf(CIWF)],
+      lane: [FAST], expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+    { name: `ci-workflows pin lands in the ci-workflows branch${suffix}`, repo,
+      upgrades: [action(CIWF, "pin", "v1.5.1", "v1.5.1", { newDigest: sha("b") })],
+      lane: [FAST], expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+    { name: `ci-workflows pinDigest lands in the ci-workflows branch${suffix}`, repo,
+      upgrades: [action(CIWF, "pinDigest", "v1.5.1", "v1.5.1", { currentDigest: sha("a"), newDigest: sha("b") })],
+      lane: [FAST], expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
+    { name: `ci-workflows minor and patch pins in two files share one PR${suffix}`, repo,
+      upgrades: [action(CIWF, "minor", "v1.5.1", "v1.8.0"), action(CIWF, "patch", "v1.5.1", "v1.5.2")],
+      lane: [FAST, FAST], expect: [{ labels: ROUTINE, automerge: true, approval: false, group: "ci-workflows", size: 2 }] },
+    { name: `ci-workflows major keeps dashboard approval and the major label${suffix}`, repo,
+      upgrades: [action(CIWF, "major", "v1.5.1", "v2.0.0")],
+      lane: [{ ...FAST, branchName: "renovate/major-ci-workflows" }], expect: [{ labels: MAJOR, automerge: false, approval: true, group: null, size: 1 }] },
+    { name: `other github-actions updates still group into github actions${suffix}`, repo,
+      upgrades: [action("actions/checkout", "minor", "v4.1.0", "v4.2.0"), action("actions/cache", "patch", "v4.0.0", "v4.0.1"), digestOf("actions/setup-node")],
+      lane: [slow(repo), slow(repo), slow(repo)], expect: [{ labels: ROUTINE, automerge: true, approval: false, group: ACTIONS_GROUP, size: 3 }] },
+    { name: `ci-workflows pins beside other actions: two PRs, only the fast lane is immediate${suffix}`, repo,
+      upgrades: [action("actions/checkout", "minor", "v4.1.0", "v4.2.0"), action(CIWF, "minor", "v1.5.1", "v1.6.0"), action("actions/cache", "patch", "v4.0.0", "v4.0.1")],
+      lane: [slow(repo), FAST, slow(repo)],
+      expect: [
+        { labels: ROUTINE, automerge: true, approval: false, group: ACTIONS_GROUP, size: 2 },
+        { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+      ] },
+  );
+}
+cases.push(...laneCases);
+
 // Same dependency at two current versions (two files pinned differently) shares a branch unless the
 // branch topics differ. Each pair below must split into the expected PRs.
 const pairs = [
@@ -403,6 +452,8 @@ const show = (g) =>
 const noBranch = (g) => (typeof g === "string" ? g : g.map(({ branch: _branch, ...rest }) => rest));
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
+const laneOf = ({ groupName, schedule, minimumReleaseAge, branchName }) => ({ groupName, schedule, minimumReleaseAge: minimumReleaseAge ?? null, branchName });
+let laneUpgrades = [];
 let failed = 0;
 const evaluated = []; // every upgrade of every case, for the invariant below
 const all = [...cases, ...pairs];
@@ -410,19 +461,25 @@ for (const c of all) {
   let got;
   try {
     const upgrades = [];
+    laneUpgrades = upgrades;
     for (const u of c.upgrades) {
       const alert = c.alert ?? c.alerts?.[u.depName];
-      upgrades.push(await evaluate(u, alert));
+      upgrades.push(await evaluate(u, alert, c.repo));
     }
     evaluated.push(...upgrades.map((u) => ({ caseName: c.name, u })));
     got = branches(upgrades);
   } catch (err) {
     got = `error: ${err.stack ?? err}`;
   }
-  const ok = eq(noBranch(got), c.expect);
+  let lane = "";
+  if (c.lane && got.length !== undefined && typeof got !== "string") {
+    const seen = c.upgrades.map((_, i) => laneOf(laneUpgrades[i]));
+    if (!eq(seen, c.lane)) lane = `lane ${JSON.stringify(seen)} expected ${JSON.stringify(c.lane)}`;
+  }
+  const ok = eq(noBranch(got), c.expect) && !lane;
   if (!ok) failed++;
   console.log(`${ok ? "ok  " : "FAIL"} ${c.name}\n       ${show(got)}`);
-  if (!ok) console.log(`       expected: ${show(c.expect)}`);
+  if (!ok) console.log(`       expected: ${show(c.expect)}${lane ? `\n       ${lane}` : ""}`);
 }
 
 // Invariant: pool every upgrade of every case and group by the final branchName Renovate computed.

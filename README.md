@@ -300,7 +300,17 @@ and nowhere else: no ruleset requires them.
   digest, pin and lock file maintenance updates, and dashboard approval for majors and 0.x minors.
   It also includes the preset below.
 - `"github>srobroek/ci-workflows//renovate/ci-workflows"` bumps the ci-workflows pins at any
-  time after one day, and automerges minor, patch and digest updates.
+  time, with no release-age wait, and automerges minor, patch and digest updates.
+
+The ci-workflows pins are a fast lane. They are our own releases, already reviewed in this repository
+and gated by its self-test, so Renovate offers a release as soon as it is out. They get their own
+`ci-workflows` branch and PR, and the default preset's generic and `github actions` groups exclude
+them, so they never wait for the weekly `github actions` PR (before 6am on Monday). A ci-workflows
+major still needs dashboard approval and gets the `major` label; a minor or patch gets
+`deps:routine`. The fast lane is a package rule, so it also beats a repository's own top-level
+`schedule` and `minimumReleaseAge` (for example `minimumReleaseAge "7 days"` with
+`schedule "before 6am on monday"`). A repository overrides it only with its own package rule for
+`srobroek/ci-workflows`.
 
 Append `#vX.Y.Z` to a preset to pin it.
 
