@@ -192,6 +192,21 @@ it. Otherwise the run fails to start, because a called workflow cannot ask for m
 caller grants. A chain that passes `permissions: {}` all the way down still starts, and its merge
 groups take the fallback.
 
+## Route step
+
+A selector job is a hosted queue turn for a decision that is a pure function of the run context, so a job
+that already runs can make it. `actions/route` ([README](../actions/route/README.md)) makes the same
+decision for many job keys in one step: each key is routed as a select-runner.yml call with the same
+`job-key` would route it in the same run attempt (same bucket, same split, same trust rules, same fallback).
+`plan.yml` does the same for its two classes with `routing: inline` ([plan.md](plan.md#routing-inline)).
+The step needs no App and no idle check. It reads the merge queue once for all keys, with the job's
+`GITHUB_TOKEN`, so the job needs `contents: read` and `pull-requests: read` for a merge group to keep the
+pool. `hosted` keys never take the pool: a caller uses one to keep a job class off it.
+
+A reusable workflow still routes through `select-runner.yml`. Prefer the route step in a job that exists
+anyway (the plan or change-detection job), because each removed selector saves one hosted queue turn on the
+critical path, and a slot. Routing stays best-effort.
+
 ## Trust
 
 The selector checks trust before anything else except `POOL_OFF`. These runs always get the

@@ -185,6 +185,28 @@ For each lane, in this order:
 
 `n-light` and `n-heavy` sum the `jobs` of the selected light and heavy lanes.
 
+## Routing inline
+
+By default the `select-light` and `select-heavy` jobs run the pinned selector (an idle check) after `plan`.
+Each is one more hosted job on the critical path. With `routing: inline`, `plan` answers `runs-on-light` and
+`runs-on-heavy` itself, with the same fixed split as select-runner.yml ([select-runner.md](select-runner.md#routing)):
+POOL_OFF, POOL_FORCE, POOL_SHARE and POOL_SHARE_LIGHT, and the same trust rules. No selector job runs, the
+outputs keep their names, and a consumer reads them as before:
+
+```yaml
+runs-on: ${{ fromJSON(needs.plan.outputs.runs-on-heavy || '"ubuntu-latest"') }}
+```
+
+Inline mode differs from the selectors in three ways:
+
+- The idle check is gone (since v1.7.0 select-runner.yml has none either). A class that routes to the pool
+  waits for a slot.
+- A merge group stays hosted, as before: plan reads no queue. A caller that wants the pool in the queue
+  routes in a job of its own with [`actions/route`](../actions/route/README.md).
+- `selector-light` and `selector-heavy` read `inline`, so a caller's own condition can tell the modes apart.
+
+The default stays `selectors` until a v2.
+
 ## Contracts
 
 The contract kinds come from the lane file's `contracts.kinds` at the base and the head, unioned.
@@ -268,6 +290,7 @@ both selectors run, fail, and fall back. A consumer job then runs on the decoded
 | `blacksmith-enabled` | string | `""` | Callers pass vars.BLACKSMITH_ENABLED. Empty is false. |
 | `blacksmith-public` | boolean | `false` | Also use Blacksmith in a public organization repository. |
 | `fallback` | string | `""` | Fallback runner label for both classes. Empty computes it (design §17.1). |
+| `routing` | string | `selectors` | selectors: select-light and select-heavy jobs run the pinned selector (an idle check). inline: plan answers runs-on itself with the fixed split of select-runner.yml (POOL_OFF, POOL_FORCE, POOL_SHARE, POOL_SHARE_LIGHT), no selector job runs and the idle check is gone (docs/plan.md#routing-inline). |
 | `min-idle-light` | number | `0` | The light selector's min-idle. 0 means 1; a nonzero value must stay within the T7 cap. |
 | `min-idle-heavy` | number | `0` | The heavy selector's min-idle. 0 means 1; a nonzero value must stay within the T7 cap. |
 
