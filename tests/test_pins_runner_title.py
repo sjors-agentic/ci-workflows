@@ -231,6 +231,26 @@ def test_pr_title_options():
     assert pr_title.check("feat: " + "x" * 80, max_length=72)
 
 
+def test_pr_title_merge_group_passes_without_override(monkeypatch, tmp_path):
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("CIWF_EVENT", "merge_group")
+    monkeypatch.delenv("CIWF_TITLE_OVERRIDE", raising=False)
+    monkeypatch.setenv("CIWF_TITLE", "Add x")
+    assert pr_title.main() == 0
+    assert "verdict=pass" in out.read_text()
+
+
+def test_pr_title_merge_group_checks_an_override(monkeypatch, tmp_path):
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("CIWF_EVENT", "merge_group")
+    monkeypatch.setenv("CIWF_TITLE_OVERRIDE", "Add x")
+    monkeypatch.setenv("CIWF_ENFORCE", "false")
+    assert pr_title.main() == 0
+    assert "verdict=fail" in out.read_text()
+
+
 def test_cargo_workspaces_dedupe_by_workspace_root(tmp_path):
     (tmp_path / "core").mkdir()
     (tmp_path / "core" / "Cargo.lock").write_text("")

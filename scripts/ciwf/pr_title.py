@@ -45,7 +45,8 @@ def check(title: str, *, types: str = DEFAULT_TYPES, scope_pattern: str = r"[a-z
 
 
 def main() -> int:
-    if gha.env("CIWF_EVENT") == "merge_group":
+    # A self-test title override is checked on every event, merge_group included.
+    if gha.env("CIWF_EVENT") == "merge_group" and not gha.env("CIWF_TITLE_OVERRIDE"):
         print("merge_group: the title was checked on the PR")
         gha.write_outputs({"verdict": "pass"})
         return 0

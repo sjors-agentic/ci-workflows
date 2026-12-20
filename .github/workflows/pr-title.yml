@@ -190,7 +190,7 @@ jobs:
             errors.append(f"title is {len(title)} characters; the limit is {max_length}")
            return errors
           def main() -> int:
-           if gha.env("CIWF_EVENT") == "merge_group":
+           if gha.env("CIWF_EVENT") == "merge_group" and not gha.env("CIWF_TITLE_OVERRIDE"):
             print("merge_group: the title was checked on the PR")
             gha.write_outputs({"verdict": "pass"})
             return 0
