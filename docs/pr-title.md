@@ -4,8 +4,8 @@ Checks the PR title against Conventional Commits: `type(scope)!: subject`. It ne
 and no token. The scope may not contain whitespace or nested parentheses.
 
 Trigger it on `pull_request` with `types: [opened, edited, synchronize, reopened]`, so a
-retitled PR is checked again. On `merge_group` it passes at once. A title that was never
-checked on the PR is not validated in the queue.
+retitled PR is checked again. On `merge_group` it passes at once, unless the caller sets the
+self-test `title` input. A title that was never checked on the PR is not validated in the queue.
 
 ## Interface
 
