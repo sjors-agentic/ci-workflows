@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.7.0](https://github.com/srobroek/ci-workflows/compare/v1.6.0...v1.7.0) (2026-12-20)
+
+
+### Features
+
+* **publish:** accept a named environment and add no-verify for crates ([6397431](https://github.com/srobroek/ci-workflows/commit/6397431834885c573f19043fe7871bbddae229f3))
+* **select-runner:** fixed pool split by POOL_SHARE ([2905c9e](https://github.com/srobroek/ci-workflows/commit/2905c9e4ab1aa9f3f407ab3377c5b73308345b54))
+
 ## [1.6.0](https://github.com/srobroek/ci-workflows/compare/v1.5.2...v1.6.0) (2026-12-20)
 
 
