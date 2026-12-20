@@ -104,6 +104,8 @@ lanes:
   image:
     requires: [docker]         # hosted only: docker, sudo, secrets, id-token, attestations, packages, contents-write, signing, publishing
   contracts: {}                # selected when a contract kind is required (below)
+  e2e:
+    stage: slow                # fast (default) or slow: runs after the fast gate (docs/test-tiers.md#stages)
 force:                         # event -> all, or a list of lanes; default push, schedule and workflow_dispatch: all
   schedule: all
 contracts:
@@ -128,6 +130,11 @@ contracts:
   4. its `paths`.
 
   The label, release-PR and RC-tag triggers apply to `tier: heavy` lanes only.
+- `stage` is `fast` (the default) or `slow`. Another value fails with
+  `lanes.<l>.stage must be fast or slow`. The `stages` output maps every lane to its stage, and
+  `staged` is `true` when a lane is slow. The stage changes no selection: a slow lane runs on the
+  same events, tiers and paths as a fast one. Only the caller's `needs:` order it after the fast
+  gate ([test-tiers.md](test-tiers.md#stages)).
 - The `contracts` lane follows its `events` and `tier`. Within them, the contracts plan decides
   whether it runs.
 
@@ -270,6 +277,8 @@ both selectors run, fail, and fall back. A consumer job then runs on the decoded
 |---|---|
 | `lanes` | JSON object, one boolean per lane. Pass it to ci-gate.yml as plan. |
 | `lane-class` | JSON object, lane to light, heavy or hosted. |
+| `stages` | JSON object, lane to fast or slow (lane key stage, default fast). Pass it to ci-gate.yml as stages. |
+| `staged` | true when a lane is slow, so the caller runs a fast gate before the slow jobs. |
 | `heavy` | true when the heavy tier (T3) runs: dispatch, a schedule with new commits, the heavy label, a release PR, an RC tag. |
 | `heavy-reason` | Why heavy is true or false. |
 | `tiers` | JSON list of the tiers this run covers, of pr, queue and heavy. Gate a job with contains(fromJSON(needs.plan.outputs.tiers), 'queue'). |

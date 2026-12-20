@@ -50,6 +50,12 @@ RED = [
 DISPATCH_ONLY = {"g-rust-fail": ("failure",), "g-timeout": ("failure", "cancelled")}
 GATES = {"gate-rust": "pass", "gate-skipped": "fail"}
 DISPATCH_GATES = {"gate-rust-fail": "fail", "gate-timeout": "fail"}
+# Stages (docs/test-tiers.md#stages): job -> result on every event, and the gate verdicts.
+STAGE_RESULTS = {"st-fast": "success", "st-slow": "success", "st-fast-red": "skipped", "st-slow-red": "skipped"}
+STAGE_GATES = {"stage-gate-green": "pass", "stage-required-green": "pass", "stage-gate-red": "fail", "stage-required-red": "fail"}
+# On workflow_dispatch: the fast job and the fast gate fail for real, the slow job is skipped.
+DISPATCH_STAGE_RESULTS = {"g-stage-fast": "failure", "g-stage-gate": "failure", "g-stage-slow": "skipped"}
+LIVE_STAGES = {"lint": "fast", "build": "fast", "never": "slow"}
 # case -> (shards, tests in total)
 SHARDED = {"st-rust": (3, 13), "st-python": (3, 21), "st-vitest": (3, 10), "st-bun": (3, 10), "st-go": (3, 4)}
 LIVE_LANES = {
@@ -123,7 +129,11 @@ def main() -> int:
             if result(job) != "skipped":
                 problems.append(f"{job}: result {result(job)}, expected skipped outside workflow_dispatch")
 
+    problems += check_stages(needs, dispatch)
+
     out = needs.get("plan-live", {}).get("outputs", {})
+    if json.loads(out.get("stages") or "{}") != LIVE_STAGES or out.get("staged") != "true":
+        problems.append(f"plan-live: stages {out.get('stages')!r}, staged {out.get('staged')!r}; expected {LIVE_STAGES}, 'true'")
     want_lanes = LIVE_LANES.get(event)
     if want_lanes is not None:
         got = json.loads(out.get("lanes") or "{}")
@@ -165,6 +175,35 @@ def main() -> int:
         print(f"::error::{p}")
     print(f"{'FAIL' if problems else 'pass'}: {len(problems)} problems")
     return 1 if problems else 0
+
+
+def check_stages(needs: dict, dispatch: bool) -> list[str]:
+    """The staged pipelines: a slow job runs only after a passing fast gate, and the required gate
+    fails once the fast stage fails."""
+    problems = []
+
+    def result(job: str) -> str:
+        return needs.get(job, {}).get("result", "missing")
+
+    def verdict(job: str) -> str | None:
+        return needs.get(job, {}).get("outputs", {}).get("verdict")
+
+    for job, want in STAGE_RESULTS.items():
+        if result(job) != want:
+            problems.append(f"{job}: result {result(job)}, expected {want}")
+    for job, want in STAGE_GATES.items():
+        if verdict(job) != want:
+            problems.append(f"{job}: verdict {verdict(job)!r}, expected {want!r}")
+    for job, want in DISPATCH_STAGE_RESULTS.items():
+        want = want if dispatch else "skipped"
+        if result(job) != want:
+            problems.append(f"{job}: result {result(job)}, expected {want}")
+    want = "fail" if dispatch else None
+    if verdict("g-stage-required") != want:
+        problems.append(f"g-stage-required: verdict {verdict('g-stage-required')!r}, expected {want!r}")
+    if not problems:
+        print("pass stages: the slow jobs ran after a green fast stage and were skipped after a red one")
+    return problems
 
 
 def check_since(needs: dict, event: str) -> list[str]:

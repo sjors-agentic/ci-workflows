@@ -10,7 +10,8 @@
 # Red cases (a failing test, no tests, a golden diff, a failing page, macOS desktop, the unbuilt
 # service type) run with dry-run, so the run stays green and their `failed` output must be true.
 # The gate cases that need a real failed or timed-out job (g-*) run on workflow_dispatch only;
-# the passing and the skipped gate cases run on every event. A separate file from
+# the passing and the skipped gate cases run on every event, and so do the green and red stage
+# pipelines; g-stage-* fails a fast job for real on workflow_dispatch. A separate file from
 # self-test.yml, which is near GitHub's workflow size limit; fold it into self-test.yml's gate
 # once the v2 blocks have landed.
 name: self-test-blocks-e
@@ -113,6 +114,9 @@ jobs:
       setup: '{"tools": "rust@1.100.1", "install-dirs": ["fixtures/test/rust"]}'
       features: extra,fail
       name: st-g-rust-fail
+      # Two legs that both fail: with fail-fast, the first failure cancels the other leg.
+      shards: 2
+      fail-fast-events: '["workflow_dispatch"]'
 
   t-python:
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
@@ -288,6 +292,128 @@ jobs:
       needs: ${{ toJSON(needs) }}
       plan: '{"t-skipped": true}'
       planner: gate-planner
+      dry-run: true
+
+  # --- Stages (docs/test-tiers.md#stages). Each pipeline has a fast job, a fast gate, a slow job that
+  # needs the gate's pass verdict, and a required gate that names the fast gate in stage-gate.
+  # green: everything passes. red: the selected fast job is skipped, the fast gate's dry-run verdict
+  # is fail, so the slow job is skipped and the required gate fails. g-stage-*: on
+  # workflow_dispatch only, the fast job fails and the fast gate fails for real (no dry-run).
+  st-fast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: echo "a fast job that passes"
+  stage-gate-green:
+    needs: [gate-planner, st-fast]
+    if: ${{ always() }}
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: ${{ toJSON(needs) }}
+      plan: '{"st-fast": true, "st-slow": true}'
+      planner: gate-planner
+      stage: fast
+      stages: '{"st-fast": "fast", "st-slow": "slow"}'
+      dry-run: true
+  st-slow:
+    needs: [gate-planner, stage-gate-green]
+    if: ${{ !cancelled() && needs.stage-gate-green.outputs.verdict == 'pass' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: echo "a slow job after a green fast stage"
+  stage-required-green:
+    needs: [gate-planner, stage-gate-green, st-fast, st-slow]
+    if: ${{ always() }}
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: ${{ toJSON(needs) }}
+      plan: '{"st-fast": true, "st-slow": true}'
+      planner: gate-planner
+      stage-gate: stage-gate-green
+      dry-run: true
+
+  st-fast-red:
+    if: ${{ github.event_name == 'no-such-event' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: echo "never runs"
+  stage-gate-red:
+    needs: [gate-planner, st-fast-red]
+    if: ${{ always() }}
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: ${{ toJSON(needs) }}
+      plan: '{"st-fast-red": true, "st-slow-red": true}'
+      planner: gate-planner
+      stage: fast
+      stages: '{"st-fast-red": "fast", "st-slow-red": "slow"}'
+      dry-run: true
+  st-slow-red:
+    needs: [gate-planner, stage-gate-red]
+    if: ${{ !cancelled() && needs.stage-gate-red.outputs.verdict == 'pass' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: echo "must be skipped after a failed fast stage"
+  stage-required-red:
+    needs: [gate-planner, stage-gate-red, st-fast-red, st-slow-red]
+    if: ${{ always() }}
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: ${{ toJSON(needs) }}
+      plan: '{"st-fast-red": true, "st-slow-red": true}'
+      planner: gate-planner
+      stage-gate: stage-gate-red
+      dry-run: true
+
+  g-stage-fast:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: |
+          echo "::error::a deliberate fast-stage failure"
+          exit 1
+  g-stage-gate:
+    needs: [gate-planner, g-stage-fast]
+    if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: ${{ toJSON(needs) }}
+      plan: '{"g-stage-fast": true, "g-stage-slow": true}'
+      planner: gate-planner
+      stage: fast
+      stages: '{"g-stage-fast": "fast", "g-stage-slow": "slow"}'
+  g-stage-slow:
+    needs: [gate-planner, g-stage-gate]
+    if: ${{ !cancelled() && needs.g-stage-gate.outputs.verdict == 'pass' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: {}
+    steps:
+      - run: sleep 600
+  g-stage-required:
+    needs: [gate-planner, g-stage-gate, g-stage-fast, g-stage-slow]
+    if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: ${{ toJSON(needs) }}
+      plan: '{"g-stage-fast": true, "g-stage-slow": true}'
+      planner: gate-planner
+      stage-gate: g-stage-gate
       dry-run: true
 
   # --- e2e.yml: cli (wheel and archive, golden pass and diff), web (Playwright), refusals.
@@ -484,7 +610,7 @@ jobs:
 
   # --- assertions and the gate.
   assert-blocks-e:
-    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events, since-live, since-missing, since-event]
+    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, st-fast, stage-gate-green, st-slow, stage-required-green, st-fast-red, stage-gate-red, st-slow-red, stage-required-red, g-stage-fast, g-stage-gate, g-stage-slow, g-stage-required, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events, since-live, since-missing, since-event]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

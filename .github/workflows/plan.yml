@@ -108,6 +108,12 @@ on:
       lane-class:
         description: JSON object, lane to light, heavy or hosted.
         value: ${{ jobs.plan.outputs.lane-class }}
+      stages:
+        description: JSON object, lane to fast or slow (lane key stage, default fast). Pass it to ci-gate.yml as stages.
+        value: ${{ jobs.plan.outputs.stages }}
+      staged:
+        description: true when a lane is slow, so the caller runs a fast gate before the slow jobs.
+        value: ${{ jobs.plan.outputs.staged }}
       heavy:
         description: "true when the heavy tier (T3) runs: dispatch, a schedule with new commits, the heavy label, a release PR, an RC tag."
         value: ${{ jobs.plan.outputs.heavy }}
@@ -187,6 +193,8 @@ jobs:
     outputs:
       lanes: ${{ steps.plan.outputs.lanes }}
       lane-class: ${{ steps.plan.outputs.lane-class }}
+      stages: ${{ steps.plan.outputs.stages }}
+      staged: ${{ steps.plan.outputs.staged }}
       heavy: ${{ steps.plan.outputs.heavy }}
       heavy-reason: ${{ steps.plan.outputs.heavy-reason }}
       tiers: ${{ steps.plan.outputs.tiers }}

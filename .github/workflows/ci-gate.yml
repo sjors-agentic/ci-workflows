@@ -10,6 +10,11 @@
 # array means "selected" (agentic-packages' changed-package matrix). none: every gated job must
 # succeed. A draft PR fails with "Mark the PR ready for review". Logic: ci-standard C4.
 #
+# Stages (docs/test-tiers.md#stages): with stage fast, the gate judges only the lanes that
+# `stages` marks fast, whether or not the PR is ready for review; slow jobs need this fast gate. The required gate
+# names the fast gate in stage-gate: that job is no lane and must succeed, and a selected slow job
+# skipped after a failed fast stage is reported as such.
+#
 # The required status context is "ci-gate / verdict" (caller job / called job). On a private
 # repository under GitHub Free there are no rulesets, so the gate is a signal only.
 name: ci-gate
@@ -35,6 +40,18 @@ on:
         default: booleans
       advisory:
         description: Space-separated job ids in `needs` the gate reports but never fails on.
+        type: string
+        default: ""
+      stage:
+        description: "Empty: judge every gated job. fast: the fast gate; judge only the lanes `stages` marks fast, whether or not the PR is ready for review."
+        type: string
+        default: ""
+      stages:
+        description: plan.yml's stages output, a JSON object of lane to fast or slow. Required with stage fast.
+        type: string
+        default: ""
+      stage-gate:
+        description: Job id of the fast gate inside `needs`, in the required gate of a staged caller. It is no lane and must succeed.
         type: string
         default: ""
       dry-run:
@@ -73,6 +90,9 @@ jobs:
           PLANNER: ${{ inputs.planner }}
           ADAPTER: ${{ inputs.plan-adapter }}
           ADVISORY: ${{ inputs.advisory }}
+          STAGE: ${{ inputs.stage }}
+          STAGES: ${{ inputs.stages }}
+          STAGE_GATE: ${{ inputs.stage-gate }}
           DRY_RUN: ${{ inputs.dry-run }}
         run: |
           set -euo pipefail
@@ -82,7 +102,7 @@ jobs:
             if [ "$1" = fail ] && [ "$DRY_RUN" != true ]; then exit 1; fi
             exit 0
           }
-          if [ "$DRAFT" = true ] && [ "$DRY_RUN" != true ]; then
+          if [ "$DRAFT" = true ] && [ "$DRY_RUN" != true ] && [ "$STAGE" != fast ]; then
             echo "::error::draft PR: CI did not run. Mark the PR ready for review."
             finish fail
           fi
@@ -90,34 +110,56 @@ jobs:
             booleans | matrix | none) ;;
             *) echo "::error::plan-adapter must be booleans, matrix or none, not '$ADAPTER'"; finish fail ;;
           esac
+          case "$STAGE" in
+            "" | fast) ;;
+            *) echo "::error::stage must be empty or fast, not '$STAGE'"; finish fail ;;
+          esac
           echo "$NEEDS" | jq -c 'map_values(.result)'
-          bad=$(jq -r --arg plan "${PLAN:-}" --arg planner "$PLANNER" --arg adapter "$ADAPTER" --arg advisory "$ADVISORY" '
+          bad=$(jq -r --arg plan "${PLAN:-}" --arg planner "$PLANNER" --arg adapter "$ADAPTER" --arg advisory "$ADVISORY" \
+            --arg stage "$STAGE" --arg stages "${STAGES:-}" --arg sg "${STAGE_GATE:-}" '
             ($advisory | split(" ") | map(select(. != ""))) as $adv
-            | if $adapter == "none" then
-                (to_entries[] | select(.key as $k | $adv | index($k) | not) | select(.value.result != "success")
-                  | "\(.key): result \(.value.result)")
+            | (if $sg == "" then "success" else (.[$sg].result // "missing") end) as $sgr
+            # A selected job that the failed fast stage skipped, or any other result.
+            | def judged($j; $r): if $r == "skipped" and $sgr != "success" then "\($j): selected, skipped because the fast stage failed"
+                else "\($j): selected, result \($r)" end;
+            (if $sg != "" and $sgr != "success" then "\($sg): the fast stage failed (result \($sgr))" else empty end),
+            (if $adapter == "none" then
+                (to_entries[] | select(.key as $k | ($adv | index($k) | not) and $k != $sg) | select(.value.result != "success")
+                  | judged(.key; .value.result))
               else
                 (try ($plan | fromjson) catch null) as $raw
                 | (if $adapter == "matrix" and ($raw | type) == "object"
-                   then $raw | map_values(if type == "array" then length > 0 else . end) else $raw end) as $p
-                | ([keys[] | select(. != $planner and (. as $k | $adv | index($k) | not))] | sort) as $jobs
+                   then $raw | map_values(if type == "array" then length > 0 else . end) else $raw end) as $all
+                | (if $stages == "" then null else (try ($stages | fromjson) catch "invalid") end) as $st
+                | ([keys[] | select(. != $planner and . != $sg and (. as $k | $adv | index($k) | not))] | sort) as $jobs
+                | (if $stage == "fast" and ($all | type) == "object" and ($st | type) == "object"
+                   then $all | with_entries(select($st[.key] == "fast")) else $all end) as $p
                 | if (has($planner) | not) then "\($planner): not in needs"
                   elif .[$planner].result != "success" then "\($planner): \(.[$planner].result)"
-                  elif ($p | type) != "object" then "\($planner): no plan"
+                  elif ($all | type) != "object" then "\($planner): no plan"
+                  elif $sg != "" and ($all | has($sg)) then "stage-gate \($sg) is a plan key; name the fast gate job"
+                  elif $stage == "fast" and $st == null then "stage fast needs stages (plan.yml outputs.stages)"
+                  elif $st != null and ($st | type) != "object" then "stages is not a JSON object"
+                  elif $st != null and ([$st[] | select(. != "fast" and . != "slow")] | length) > 0 then
+                    "stages values must be fast or slow: \($stages)"
+                  elif $st != null and ($st | keys | sort) != ($all | keys | sort) then
+                    "stages keys \($st | keys | sort | join(",")) differ from the plan keys \($all | keys | sort | join(","))"
+                  elif $stage == "fast" and ([$jobs[] | select($st[.] == "slow")] | length) > 0 then
+                    "slow jobs \([$jobs[] | select($st[.] == "slow")] | join(",")) in the fast gate; it needs the fast jobs only"
                   elif ($p | keys | sort) != $jobs then
                     "plan keys \($p | keys | sort | join(",")) differ from the gated jobs \($jobs | join(","))"
                   else
                     ($p | to_entries[] | select(.value | type != "boolean")
                       | "\(.key): plan value \(.value | tojson) is not a boolean"),
                     (to_entries[] | select(.key as $k | $jobs | index($k)) | .key as $j | .value.result as $r
-                      | if $p[$j] == true then (if $r == "success" then empty else "\($j): selected, result \($r)" end)
+                      | if $p[$j] == true then (if $r == "success" then empty else judged($j; $r) end)
                         else (if $r == "skipped" then empty else "\($j): not selected, result \($r)" end)
                         end)
                   end
-              end' <<<"$NEEDS")
+              end)' <<<"$NEEDS")
           if [ -n "$bad" ]; then
             while IFS= read -r line; do echo "::error::$line"; done <<<"$bad"
             finish fail
           fi
-          echo "all gated jobs match the plan"
+          if [ "$STAGE" = fast ]; then echo "all fast jobs match the plan"; else echo "all gated jobs match the plan"; fi
           finish pass
