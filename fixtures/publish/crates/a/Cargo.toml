@@ -4,5 +4,5 @@ version = "1.2.3"
 edition = "2021"
 description = "Publish fixture crate a"
 license = "Apache-2.0"
-repository = "https://github.com/srobroek/ci-workflows"
+repository = "https://github.com/sjors-agentic/ci-workflows"
 

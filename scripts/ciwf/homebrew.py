@@ -283,7 +283,7 @@ def open_pr(api: Api, tap_path: str, content: bytes, name: str, version: str, au
                 "title": f"{name} {version}",
                 "head": branch,
                 "base": default,
-                "body": f"Rendered by srobroek/ci-workflows publish-homebrew{f' in {run_url}' if run_url else ''}.",
+                "body": f"Rendered by sjors-agentic/ci-workflows publish-homebrew{f' in {run_url}' if run_url else ''}.",
             },
         )
     if auto_merge:

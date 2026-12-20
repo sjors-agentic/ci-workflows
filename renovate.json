@@ -2,7 +2,7 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": [
     "Onboarding config for the Mend Renovate app.",
-    "Not final: ci-workflows v1 is not tagged yet, so this repo has no shared preset to extend. When v1 is tagged, this file switches to the shared preset, github>srobroek/ci-workflows//renovate/default.",
+    "Not final: ci-workflows v1 is not tagged yet, so this repo has no shared preset to extend. When v1 is tagged, this file switches to the shared preset, github>sjors-agentic/ci-workflows//renovate/default.",
     "Do not edit it for the v1 work in PR 1 (renovate/default.json, renovate/ci-workflows.json on feat/ci-workflows-v1)."
   ],
   "extends": [

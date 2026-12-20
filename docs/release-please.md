@@ -4,7 +4,7 @@ Opens the release PR and creates releases. It runs one job that declares `conten
 `pull-requests: write`, so the caller grants both.
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 name: release
 on:
   push:
@@ -12,7 +12,7 @@ on:
 permissions: {}
 jobs:
   release:
-    uses: srobroek/ci-workflows/.github/workflows/release-please.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/release-please.yml@<sha> # vX.Y.Z
     permissions:
       contents: write
       pull-requests: write

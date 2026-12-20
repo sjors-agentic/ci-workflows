@@ -6,14 +6,14 @@ Call it first in `nightly.yml`, and pass its `changed` output to plan.yml as `ni
 ```yaml
 jobs:
   since:
-    uses: srobroek/ci-workflows/.github/workflows/nightly-since.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/nightly-since.yml@<40-hex> # vX.Y.Z
     permissions:
       contents: read
       actions: read
   plan:
     needs: since
     if: ${{ !cancelled() }}
-    uses: srobroek/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
     permissions:
       contents: read
     with:

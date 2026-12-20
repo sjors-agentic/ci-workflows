@@ -3,12 +3,12 @@
 The single required check. The caller's gate job calls it with `if: always()`:
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 jobs:
   ci-gate:
     if: ${{ always() }}
     needs: [changes, lint, test]
-    uses: srobroek/ci-workflows/.github/workflows/ci-gate.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/ci-gate.yml@<sha> # vX.Y.Z
     permissions: {}
     with:
       needs: ${{ toJSON(needs) }}

@@ -4,7 +4,7 @@
 
 - release-please creates the `vX.Y.Z` tags in this repository (release type `simple`).
   `release.yml` then moves `v<major>` to the new release.
-- Pin `srobroek/ci-workflows/.github/workflows/<file>.yml@<40-hex> # vX.Y.Z`. Renovate
+- Pin `sjors-agentic/ci-workflows/.github/workflows/<file>.yml@<40-hex> # vX.Y.Z`. Renovate
   updates the SHA and the comment. `@v1` is for trying the workflows out, and zizmor flags it.
 
 ## What counts as breaking
@@ -140,7 +140,7 @@ shard has its own gate. The ruleset `main` requires `self-test` (GitHub Actions,
 failing shard does not block a merge. A ruleset owner runs, once the shards are on the default branch:
 
 ```sh
-gh api repos/srobroek/ci-workflows/rulesets/30000154 > ruleset.json
+gh api repos/sjors-agentic/ci-workflows/rulesets/30000154 > ruleset.json
 jq '{name, target, enforcement, conditions, rules: (.rules | map(
       if .type == "required_status_checks"
       then .parameters.required_status_checks += [
@@ -148,7 +148,7 @@ jq '{name, target, enforcement, conditions, rules: (.rules | map(
         {context: "self-test-supply", integration_id: 15368},
         {context: "self-test-cache", integration_id: 15368}]
       else . end))}' ruleset.json |
-  gh api -X PUT repos/srobroek/ci-workflows/rulesets/30000154 --input -
+  gh api -X PUT repos/sjors-agentic/ci-workflows/rulesets/30000154 --input -
 ```
 
 ### Self-test path filters

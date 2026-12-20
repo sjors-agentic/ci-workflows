@@ -13,7 +13,7 @@ package and runs `ciwf-hook <name>`.
 The managed-CI header and the version line are:
 
 ```text
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 # ciwf: template vX.Y.Z (copier update to regenerate)
 ```
 
@@ -21,7 +21,7 @@ The managed-CI header and the version line are:
 
 ```yaml
 repos:
-  - repo: https://github.com/srobroek/ci-workflows
+  - repo: https://github.com/sjors-agentic/ci-workflows
     rev: v2.1.0
     hooks:
       - id: ciwf-header

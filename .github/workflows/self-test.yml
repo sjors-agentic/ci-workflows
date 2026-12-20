@@ -260,8 +260,8 @@ jobs:
       build-recipe: build
       root: fixtures/docs
       output-dir: out
-      target-repo: srobroek/ci-workflows
-      publish-from: srobroek/ci-workflows
+      target-repo: sjors-agentic/ci-workflows
+      publish-from: sjors-agentic/ci-workflows
       publish-ref: self-test-never-publishes
 
   # Dry runs: validate the inputs and config, resolve bot-login; no token, no release-please run.

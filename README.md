@@ -74,7 +74,7 @@ run restores; only `merge_group` runs and default-branch `push` or `schedule` ru
 ## Quick start
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 name: ci
 on:
   pull_request:
@@ -82,7 +82,7 @@ on:
 permissions: {}
 jobs:
   supply-chain:
-    uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/supply-chain.yml@<40-hex> # vX.Y.Z
     permissions:
       contents: read
     with:
@@ -125,7 +125,7 @@ trusted jobs to the pool ([docs/select-runner.md](docs/select-runner.md#pool_for
 `app-private-key` secret are deprecated and ignored.
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 name: ci
 on:
   pull_request:
@@ -149,7 +149,7 @@ jobs:
         run: echo 'plan={"lint":true,"test":true,"supply-chain":true}' >> "$GITHUB_OUTPUT"
 
   select-light:
-    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read, pull-requests: read}
     with:
       class: light # one call for the light class
@@ -158,7 +158,7 @@ jobs:
 
   # One selector per heavy job.
   select-test:
-    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read, pull-requests: read}
     with:
       class: heavy
@@ -168,7 +168,7 @@ jobs:
   lint:
     needs: [changes, select-light]
     if: ${{ !cancelled() && fromJSON(needs.changes.outputs.plan).lint }}
-    uses: srobroek/ci-workflows/.github/workflows/lint.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/lint.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
     with:
       runs-on: ${{ needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
@@ -189,13 +189,13 @@ jobs:
   supply-chain:
     needs: changes
     if: ${{ fromJSON(needs.changes.outputs.plan).supply-chain }}
-    uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/supply-chain.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
 
   ci-gate:
     if: ${{ always() }}
     needs: [changes, lint, test, supply-chain]
-    uses: srobroek/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
     permissions: {}
     with:
       needs: ${{ toJSON(needs) }}
@@ -219,7 +219,7 @@ group's caches are invisible to them).
 - The audit and cache-saving jobs do not need `since`, so they run every night.
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 name: nightly
 on:
   schedule:
@@ -228,12 +228,12 @@ on:
 permissions: {}
 jobs:
   since:
-    uses: srobroek/ci-workflows/.github/workflows/nightly-since.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/nightly-since.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read, actions: read}
   plan:
     needs: since
     if: ${{ !cancelled() }}
-    uses: srobroek/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
     with:
       nightly-changed: ${{ needs.since.outputs.changed }}
@@ -248,21 +248,21 @@ jobs:
     with:
       runs-on: ${{ needs.plan.outputs.runs-on-heavy }}
   lint:
-    uses: srobroek/ci-workflows/.github/workflows/lint.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/lint.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
   supply-chain:
-    uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/supply-chain.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
   security:
-    uses: srobroek/ci-workflows/.github/workflows/security.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/security.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read, actions: read}
   secrets-scan:
-    uses: srobroek/ci-workflows/.github/workflows/secrets-scan.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/secrets-scan.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
   sarif-supply-chain:
     needs: supply-chain
     if: ${{ !cancelled() && needs.supply-chain.outputs.sarif == 'true' }}
-    uses: srobroek/ci-workflows/.github/workflows/sarif-upload.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/sarif-upload.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read, security-events: write, actions: read}
     with:
       artifact-name: sarif-supply-chain
@@ -270,7 +270,7 @@ jobs:
   sarif-security:
     needs: security
     if: ${{ !cancelled() && needs.security.outputs.sarif == 'true' }}
-    uses: srobroek/ci-workflows/.github/workflows/sarif-upload.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/sarif-upload.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read, security-events: write, actions: read}
     with:
       artifact-name: sarif-security
@@ -278,13 +278,13 @@ jobs:
   sarif-secrets-scan:
     needs: secrets-scan
     if: ${{ !cancelled() && needs.secrets-scan.outputs.sarif == 'true' }}
-    uses: srobroek/ci-workflows/.github/workflows/sarif-upload.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/sarif-upload.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read, security-events: write, actions: read}
     with:
       artifact-name: sarif-secrets-scan
       category-prefix: secrets-scan
   codeql:
-    uses: srobroek/ci-workflows/.github/workflows/codeql.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/codeql.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read, security-events: write, actions: read}
     with:
       languages: '["actions", "rust"]'
@@ -295,11 +295,11 @@ and nowhere else: no ruleset requires them.
 
 ## Renovate presets
 
-- `"github>srobroek/ci-workflows//renovate/default"` sets weekly updates, automerge for minor and
+- `"github>sjors-agentic/ci-workflows//renovate/default"` sets weekly updates, automerge for minor and
   patch updates at 1.0 or later once CI passes (production dependencies included), automerge for
   digest, pin and lock file maintenance updates, and dashboard approval for majors and 0.x minors.
   It also includes the preset below.
-- `"github>srobroek/ci-workflows//renovate/ci-workflows"` bumps the ci-workflows pins at any
+- `"github>sjors-agentic/ci-workflows//renovate/ci-workflows"` bumps the ci-workflows pins at any
   time, with no release-age wait, and automerges minor, patch and digest updates.
 
 The ci-workflows pins are a fast lane. They are our own releases, already reviewed in this repository
@@ -357,7 +357,7 @@ automerge, approval, group), and checks that no branch mixes `deps:routine` with
 `security`.
 
 To run the same cases against another repository's preset, pass local JSON files; they merge in
-order, a later file overriding an earlier one. A `github>srobroek/ci-workflows//renovate/<name>`
+order, a later file overriding an earlier one. A `github>sjors-agentic/ci-workflows//renovate/<name>`
 extends resolves to this checkout, so a preset that extends this one needs only its own file. Any
 other `github>` extends cannot be resolved offline: it is skipped with a note, so add its file to
 the list. The check refuses what it cannot evaluate faithfully and exits non-zero: an extends with a
@@ -375,7 +375,7 @@ organisation config is not relied on.
 
 1. This preset holds every shared rule.
 2. An organisation that needs its own rules keeps them in an organisation preset
-   (`github>srobroek/ci-workflows//renovate/<org>`, or a `<org>/renovate-config` repository),
+   (`github>sjors-agentic/ci-workflows//renovate/<org>`, or a `<org>/renovate-config` repository),
    which extends this one.
 3. A repository's `renovate.json5` extends this preset, or its organisation preset, and keeps
    only the rules that this repository needs.
@@ -384,7 +384,7 @@ organisation config is not relied on.
 
 A repository's own package rules come after both presets, so they win. Any repository rule that sets
 `groupName` or `schedule` for github-actions must exclude the pins with
-`"matchPackageNames": ["!srobroek/ci-workflows"]`. Otherwise the rule takes the pins back: they join
+`"matchPackageNames": ["!sjors-agentic/ci-workflows"]`. Otherwise the rule takes the pins back: they join
 its group's branch (for example `renovate/github-actions-non-major`) and the fast lane is lost. A rule
 grouping several managers, such as `"matchManagers": ["npm", "github-actions"]` with
 `"groupName": "{{manager}} non-major"`, needs the same exclusion. `scripts/renovate_rules_check.mjs`

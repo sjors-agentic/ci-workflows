@@ -1,7 +1,7 @@
 ---
 # Remote prek hooks of ci-workflows (docs/presets/hooks.md). A repository
 # uses them with:
-#   - repo: https://github.com/srobroek/ci-workflows
+#   - repo: https://github.com/sjors-agentic/ci-workflows
 #     rev: vX.Y.Z
 #     hooks:
 #       - id: ciwf-header

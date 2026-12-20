@@ -75,14 +75,14 @@ gh variable delete POOL_SHARE -R <owner>/<repo>
 
 ```yaml
   select-test:
-    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@<sha> # vX.Y.Z
     with:
       class: heavy
       job-key: test            # one distinct key per selector
       pool-share: "20"         # per job; omit it to read vars.POOL_SHARE, then 50
 
   select-light:
-    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@<sha> # vX.Y.Z
     with:
       class: light
       job-key: light
@@ -102,11 +102,11 @@ One call serves a class of jobs. Call it once per heavy job with its own `job-ke
 light class.
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 jobs:
   # One call for the light class: lint and docs.
   select-light:
-    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@<sha> # vX.Y.Z
     permissions:
       contents: read
       pull-requests: read
@@ -117,7 +117,7 @@ jobs:
 
   # One call per heavy job.
   select-test:
-    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@<sha> # vX.Y.Z
     permissions:
       contents: read
       pull-requests: read
@@ -129,7 +129,7 @@ jobs:
   lint:
     needs: select-light
     if: ${{ !cancelled() }}
-    uses: srobroek/ci-workflows/.github/workflows/lint.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/lint.yml@<sha> # vX.Y.Z
     permissions:
       contents: read
     with:

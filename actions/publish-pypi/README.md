@@ -18,7 +18,7 @@ publish-pypi:
       with: {persist-credentials: false, sparse-checkout: .github}
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with: {name: final-mypkg-any, path: dist}  # only the Python distributions; mypkg is the Python component
-    - uses: srobroek/ci-workflows/actions/publish-pypi@<sha> # vX.Y.Z
+    - uses: sjors-agentic/ci-workflows/actions/publish-pypi@<sha> # vX.Y.Z
       with:
         tag: ${{ github.ref_name }}
 ```

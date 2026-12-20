@@ -24,7 +24,7 @@ files it reads, and each has its own input switch:
 Call it nightly, where Scorecard runs:
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 on:
   schedule:
     - cron: "23 3 * * *"
@@ -33,7 +33,7 @@ permissions:
   contents: read
 jobs:
   security:
-    uses: srobroek/ci-workflows/.github/workflows/security.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/security.yml@<sha> # vX.Y.Z
     permissions:
       contents: read
       actions: read

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ciwf_hooks import manifest as mf
 
-HEADER = "# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows."
+HEADER = "# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows."
 
 
 def line2(version: str) -> str:
