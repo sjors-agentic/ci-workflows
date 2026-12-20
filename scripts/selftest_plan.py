@@ -45,6 +45,9 @@ class Scenario:
     fails_with: str = ""  # a substring of the ::error:: line when plan must fail
 
 
+SIX_AND_SIX = json.dumps({"lanes": {"small": {"class": "light", "jobs": 6}, "big": {"class": "heavy", "jobs": 6}}})
+
+
 def pr(ref: str = "feature", author: str = "someone", head_repo: str = "ciwf/fixture", labels: tuple[str, ...] = ()) -> dict:
     return {
         "pull_request": {
@@ -662,6 +665,24 @@ SCENARIOS = [
         {},
         {"n-heavy": "7", "route-heavy": "hosted"},
         env={"CIWF_LANES": json.dumps({"lanes": {"big": {"class": "heavy", "jobs": 7}}})},
+    ),
+    # A private org: inline routing sends light to pool-x86-large too, so 6 + 6 overflows its 6 runners;
+    # the selectors keep two pools and two caps.
+    Scenario(
+        "pool-cap-private-org-selectors",
+        "schedule",
+        {},
+        {"route-light": "pool", "route-heavy": "pool", "selector-light": "pool", "selector-heavy": "pool"},
+        env={"CIWF_LANES": SIX_AND_SIX},
+        repository={"private": True, "owner": {"type": "Organization", "login": "ciwf"}, "default_branch": "main"},
+    ),
+    Scenario(
+        "pool-cap-private-org-inline",
+        "schedule",
+        {},
+        {"route-light": "hosted", "route-heavy": "pool", "runs-on-heavy": '["self-hosted","linux","x64","pool-x86-large"]'},
+        env={"CIWF_LANES": SIX_AND_SIX, "CIWF_ROUTING": "inline"},
+        repository={"private": True, "owner": {"type": "Organization", "login": "ciwf"}, "default_branch": "main"},
     ),
     Scenario(
         "hosted-only-override",

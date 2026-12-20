@@ -412,6 +412,32 @@ def test_a_retry_mapping_may_not_name_the_planner_or_the_stage_gate(tmp_path, ma
     assert f"{reserved} is the planner or the stage-gate job" in errors[0]
 
 
+def test_a_blank_planner_fails_an_adapter_that_reads_a_plan(tmp_path):
+    retries = json.dumps({"": {"job": "test-shard", "plan": "test-retry-plan", "retry": "test-retry"}})
+    needs = {"lint": "success", **RETRY_JOBS}
+    verdict, errors = gate(tmp_path, needs, plan=RETRY_PLAN, retries=retries, planner="")
+    assert verdict == "fail"
+    assert errors[0].startswith("planner must name the planner job")
+
+
+def test_a_blank_planner_is_fine_without_a_plan(tmp_path):
+    assert gate(tmp_path, {"lint": "success"}, planner="", adapter="none") == ("pass", [])
+
+
+@pytest.mark.parametrize(
+    "retries",
+    [
+        '{"": {"job": "test-shard", "plan": "test-retry-plan", "retry": "test-retry"}}',
+        '{"tests": {"job": "", "plan": "test-retry-plan", "retry": "test-retry"}}',
+    ],
+)
+def test_retry_keys_and_ids_must_be_non_empty(tmp_path, retries):
+    needs = {**RETRY_NEEDS, **RETRY_JOBS}
+    verdict, errors = gate(tmp_path, needs, plan=RETRY_PLAN, retries=retries)
+    assert verdict == "fail"
+    assert errors[0].startswith("retries must be a JSON object")
+
+
 @pytest.mark.parametrize("raw", [" ", "\n", "[]", "null", "{}", '{"plan": {"result": "success"}} {}'])
 def test_needs_must_be_one_non_empty_object(tmp_path, raw):
     verdict, errors = gate(tmp_path, {}, raw_needs=raw, adapter="none")

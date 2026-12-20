@@ -84,7 +84,7 @@ gated set, so the plan has the key `tests` and no `test-shard`, `test-retry-plan
 retry, and a failure with no retry planned, fail the gate under the key `tests`. A failed retry planner cannot
 authorize a recovery; a first run that succeeded needs none.
 
-Each mapping must name three different jobs, all in `needs`, and no job may appear in two mappings. The plan
+Each mapping must name three different jobs, all in `needs`, under a non-empty plan key, and no job may appear in two mappings. The plan
 key is the first job's own id or an id no other need has, and no mapping may name the planner or the
 stage-gate job. Anything else fails the gate before it folds, so a missing job, a fold over an unrelated job or
 a folded control job never passes.

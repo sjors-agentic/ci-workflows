@@ -121,6 +121,10 @@ jobs:
             echo "::error::pass stage fast (fast gate) or stage-gate (required gate), not both"
             finish fail
           fi
+          if [ "$ADAPTER" != none ] && [ -z "$PLANNER" ]; then
+            echo "::error::planner must name the planner job in needs; pass plan-adapter none for a gate without a plan"
+            finish fail
+          fi
           if [ "$ADAPTER" = none ] && { [ "$STAGE" = fast ] || [ -n "$STAGES" ]; }; then
             echo "::error::stage and stages need plan-adapter booleans or matrix"
             finish fail
@@ -135,7 +139,7 @@ jobs:
           fi
           # A retry adapter folds a job, its retry planner and its retry into one plan key, so the gate reads the
           # first run unless the planner asked for a retry and the retry passed.
-          if ! shape=$(jq -r 'if type == "object" and all(.[]; type == "object" and (.job | type == "string") and (.plan | type == "string") and (.retry | type == "string")) then "ok" else "bad" end' <<<"$RETRIES" 2>/dev/null) || [ "$shape" != ok ]; then
+          if ! shape=$(jq -r 'if type == "object" and all(keys[]; . != "") and all(.[]; type == "object" and all(.job, .plan, .retry; type == "string" and . != "")) then "ok" else "bad" end' <<<"$RETRIES" 2>/dev/null) || [ "$shape" != ok ]; then
             echo "::error::retries must be a JSON object of plan key to {job, plan, retry}, not '$RETRIES'"
             finish fail
           fi

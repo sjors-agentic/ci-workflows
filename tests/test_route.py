@@ -169,5 +169,7 @@ def test_the_launcher_never_imports_a_module_from_the_working_directory(tmp_path
         "GITHUB_OUTPUT": str(tmp_path / "out"),
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
     }
-    subprocess.run(["bash", str(launcher), "route"], cwd=tmp_path, env=env, capture_output=True, text=True, check=False)
+    proc = subprocess.run(["bash", str(launcher), "route"], cwd=tmp_path, env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "routes=" in (tmp_path / "out").read_text(encoding="utf-8")
     assert not marker.exists()
