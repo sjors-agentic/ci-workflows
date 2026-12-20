@@ -232,7 +232,7 @@ def test_pip_audit_with_only_local_packages_writes_an_empty_report(tmp_path, mon
 
 
 def osv_runner(tmp_path, **extra):
-    p = plan() | {"ignore_file": "", "excludes": [], "osv_call_analysis": True} | extra
+    p = plan() | {"ignore_file": "", "excludes": [], "osv_call_analysis": True, "go_call_analysis": True} | extra
     return supply_run.Runner(p, str(tmp_path / "out"), str(tmp_path / "sarif"))
 
 
@@ -248,13 +248,15 @@ def fake_osv(monkeypatch, codes, have_go=True):
     return calls
 
 
-@pytest.mark.parametrize(("rc", "retry"), [(0, False), (1, False), (128, False), (127, True), (2, True), (130, True)])
-def test_osv_tool_error_is_anything_but_clean_findings_or_no_packages(rc, retry):
+@pytest.mark.parametrize(
+    ("rc", "retry"), [(0, False), (1, False), (2, False), (128, False), (130, False), (-9, False), (-11, False), (127, True)]
+)
+def test_osv_tool_error_is_only_the_general_error_127(rc, retry):
     assert supply_run.osv_tool_error(rc) is retry
 
 
-@pytest.mark.parametrize("rc", [0, 1, 128])
-def test_osv_scanner_is_not_retried_on_a_completed_run(tmp_path, monkeypatch, rc):
+@pytest.mark.parametrize("rc", [0, 1, 2, 128, 130, -9])
+def test_osv_scanner_is_not_retried_except_on_127(tmp_path, monkeypatch, rc):
     calls = fake_osv(monkeypatch, [rc])
     [rec] = osv_runner(tmp_path).osv_scanner()
     assert len(calls) == 1 and supply_run.NO_GO_CALL_ANALYSIS not in calls[0]
@@ -268,7 +270,8 @@ def test_osv_scanner_tool_error_retries_once_without_go_call_analysis(tmp_path, 
     assert supply_run.NO_GO_CALL_ANALYSIS not in calls[0] and supply_run.NO_GO_CALL_ANALYSIS in calls[1]
     assert rec["rc"] == 0 and rec["first_rc"] == 127  # the verdict judges the re-run
     out = capsys.readouterr().out
-    assert "::warning::osv-scanner exited 127" in out and "--no-call-analysis=go" in out
+    assert "::warning::osv-scanner exited 127; Go call analysis may have failed to load a package" in out
+    assert "re-running with --no-call-analysis=go" in out
 
 
 def test_osv_scanner_retry_that_finds_advisories_keeps_exit_1(tmp_path, monkeypatch):
@@ -294,3 +297,9 @@ def test_osv_scanner_sarif_comes_from_the_retry_arguments(tmp_path, monkeypatch)
     calls = fake_osv(monkeypatch, [127, 1, 1])
     osv_runner(tmp_path, sarif=True).osv_scanner()
     assert len(calls) == 3 and "sarif" in calls[2] and supply_run.NO_GO_CALL_ANALYSIS in calls[2]
+
+
+def test_osv_scanner_is_not_retried_when_the_plan_has_no_go_call_analysis(tmp_path, monkeypatch):
+    calls = fake_osv(monkeypatch, [127])
+    [rec] = osv_runner(tmp_path, go_call_analysis=False).osv_scanner()
+    assert len(calls) == 1 and rec["rc"] == 127 and "first_rc" not in rec

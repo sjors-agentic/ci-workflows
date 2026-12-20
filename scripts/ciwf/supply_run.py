@@ -23,11 +23,12 @@ from ciwf.results import drop_excluded_results, read_zizmor_sarif
 
 CARGO_DENY_FINDINGS_MASK = 15
 NO_GO_CALL_ANALYSIS = "--no-call-analysis=go"
+OSV_GENERAL_ERROR = 127
 
 
 def osv_tool_error(rc: int) -> bool:
-    """osv-scanner exits 0 (clean), 1 (findings), 128 (no packages); anything else is a tool error."""
-    return rc not in (0, 1, 128)
+    """osv-scanner's general error (127). Other statuses, such as a negative signal number, are not retried."""
+    return rc == OSV_GENERAL_ERROR
 
 
 def valid_sarif(path: str) -> bool:
@@ -97,15 +98,18 @@ class Runner:
         if not (self.plan.get("osv_call_analysis", True) and shutil.which("go")):
             args += [NO_GO_CALL_ANALYSIS]
         rc = run(args + ["--all-packages", "--format", "json", "--output-file", out, root])
-        if osv_tool_error(rc) and NO_GO_CALL_ANALYSIS not in args and shutil.which("osv-scanner"):
+        if (
+            osv_tool_error(rc)
+            and self.plan["go_call_analysis"]
+            and NO_GO_CALL_ANALYSIS not in args
+            and shutil.which("osv-scanner")
+        ):
             # Go call analysis needs the Go toolchain to load every package; a cgo package without its
             # system headers (libasound2-dev, libgl1-mesa-dev) fails the whole scan. Judge the re-run.
             gha.annotate(
                 "warning",
-                f"osv-scanner exited {rc}, a tool error rather than a finding (Go call analysis cannot load a package, "
-                "for example a cgo package without its system libraries). Re-running with --no-call-analysis=go: "
-                "Go vulnerabilities are then reported without reachability. "
-                "Set osv-call-analysis: false to skip the first attempt.",
+                f"osv-scanner exited {rc}; Go call analysis may have failed to load a package "
+                "(for example cgo system libraries); re-running with --no-call-analysis=go",
             )
             args += [NO_GO_CALL_ANALYSIS]
             record["first_rc"] = rc
