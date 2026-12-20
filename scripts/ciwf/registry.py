@@ -461,11 +461,21 @@ def cmd_npm_publish() -> int:
             raise CiwfError(
                 f"{path}: package version is {version}, tag {target.parsed.tag} is {target.stamp_version}; run version-stamp before publishing"
             )
+        configured = (meta.get("publishConfig") or {}).get("tag")
+        if configured is not None and configured != dist_tag:
+            raise CiwfError(
+                f"{path}: publishConfig.tag is '{configured}', but tag {target.parsed.tag} publishes to dist-tag '{dist_tag}'; "
+                "remove publishConfig.tag"
+            )
         if npm_has_version(name, version):
             gha.annotate("notice", f"{name}@{version} is already on the registry; skipped")
             continue
         # An absolute path: npm reads `packages/web` as a git spec and `pkgdir` as a registry name.
-        cmd = ["npm", "publish", str(Path(path).resolve()), "--access", access, "--tag", dist_tag]
+        cmd = ["npm", "publish", str(Path(path).resolve()), "--access", access]
+        if dist_tag != "latest":
+            cmd += ["--tag", dist_tag]
+        # For latest, the tag stays implicit: npm then refuses a version below the highest one it has, so a
+        # late re-run of an older release cannot move latest backward.
         if provenance:
             cmd.append("--provenance")
         if dry_run:

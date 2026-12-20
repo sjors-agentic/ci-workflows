@@ -544,6 +544,28 @@ def test_npm_publish_provenance_only_when_asked(fams, out, tmp_path, monkeypatch
     assert len(json.loads(outputs(out)["published"])) == 1
 
 
+def test_npm_publish_leaves_latest_implicit_on_a_stable_tag(fams, out, tmp_path, monkeypatch):
+    calls = npm_env(monkeypatch, tmp_path, version="1.2.3")
+    monkeypatch.setenv("CIWF_TAG", STABLE)
+    monkeypatch.setattr(registry, "npm_has_version", lambda n, v: False)
+    registry.cmd_npm_publish()
+    # No --tag: npm applies latest itself and refuses a version below the highest one it has.
+    assert calls == [["npm", "publish", str(tmp_path / "pkgdir"), "--access", "public"]]
+    assert json.loads(outputs(out)["published"])[0]["dist-tag"] == "latest"
+
+
+@pytest.mark.parametrize(("tag", "version", "configured"), [(STABLE, "1.2.3", "beta"), (RC, "1.2.3-rc.1", "latest")])
+def test_npm_publish_refuses_a_conflicting_publish_config_tag(fams, tmp_path, monkeypatch, tag, version, configured):
+    npm_env(monkeypatch, tmp_path, version=version)
+    (tmp_path / "pkgdir" / "package.json").write_text(
+        json.dumps({"name": "demo", "version": version, "publishConfig": {"tag": configured}})
+    )
+    monkeypatch.setenv("CIWF_TAG", tag)
+    monkeypatch.setattr(registry, "npm_has_version", lambda n, v: pytest.fail("refused before the registry check"))
+    with pytest.raises(CiwfError, match=f"publishConfig.tag is '{configured}'"):
+        registry.cmd_npm_publish()
+
+
 def test_npm_publish_skips_a_published_version(fams, out, tmp_path, monkeypatch):
     calls = npm_env(monkeypatch, tmp_path)
     monkeypatch.setattr(registry, "npm_has_version", lambda n, v: True)
