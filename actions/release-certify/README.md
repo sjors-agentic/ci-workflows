@@ -24,7 +24,7 @@ code; it reads the families file and the release-please config through the API a
 
 | Input | Type | Default | Description |
 |---|---|---|---|
-| `mode` | string | required | pr: W1, a non-release PR head (pull_request_target). reconcile: W2, every release-PR and queue head. |
+| `mode` | string | required | pr: W1, a non-release PR head (pull_request, or the deprecated pull_request_target). reconcile: W2, every release-PR and queue head. |
 | `app-token` | string | required | The release App installation token (actions/create-github-app-token output). |
 | `app-slug` | string | `""` | The release App's slug; only its check runs count as certificates. Empty takes bot-login without [bot]. |
 | `bot-login` | string | required | The release App's bot login (vars.RELEASE_APP_BOT_LOGIN); the release-PR author and the release author. |
