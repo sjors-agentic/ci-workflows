@@ -174,6 +174,37 @@ heavy:
 The audits and the cache-saving calls in `nightly.yml` run every night, whatever `changed` says.
 New advisories appear without a commit ([caching.md](caching.md#who-saves)).
 
+## The light profile
+
+A private repository on GitHub Free pays for every hosted minute. It can't read org secrets, and
+it has no rulesets, so no check is required and no merge queue exists. The light profile keeps the
+pull request checks and drops the scheduled and heavy runs. It changes caller parameters only. The
+jobs stay the standard ones.
+
+| Setting | Standard | Light profile |
+|---|---|---|
+| Pull request tier | lint, security, supply-chain, secrets, the test lanes, `ci-gate` | the same |
+| `pull_request` types | `opened, synchronize, reopened, ready_for_review, labeled` | the same without `labeled` |
+| `ci.yml` schedule | nightly | none |
+| Merge queue | a `merge_group` trigger where a queue exists | none: `merge-queue: false`, no `merge_group` |
+| Heavy tier (T3) | schedule, dispatch, the `ci:heavy` label, the release PR | dispatch and the release flow only |
+| plan inputs | defaults | `heavy-events: '["workflow_dispatch"]'`, `heavy-label: ""`, `merge-queue: false` |
+| `nightly.yml` | a nightly cron, with the heavy tier | a weekly cron, with no `since`, `plan` or `heavy` job |
+| CodeQL | nightly, on public repositories | none: private repositories on Free have no code scanning |
+| Runners | the selector, in org repositories | GitHub-hosted only, in personal repositories |
+
+- Every job keeps `timeout-minutes`.
+- `ci.yml` keeps `cancel-in-progress` on `pull_request`.
+- The `changes` paths filter keeps a docs-only pull request out of the test lanes.
+- The heavy tier still blocks a release. The release-please PR (`release-pr-heavy: true`) and the
+  release-candidate run start it.
+- A repository without a heavy suite drops the `heavy` lane and job.
+- `ci-gate / verdict` runs on every pull request, but no ruleset requires it. Before you merge, read
+  it.
+
+Name the profile in a comment at the top of `ci.yml`, so the next reader knows why `ci.yml` has no
+schedule.
+
 ## The merge-queue budget
 
 The budget of a merge group is about 10 minutes of wall time, from `checks_requested` to the last
