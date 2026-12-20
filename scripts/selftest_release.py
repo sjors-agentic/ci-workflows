@@ -4,7 +4,9 @@ PR, an RC cut, certification, and a stable promotion that stages a draft and nev
     python scripts/selftest_release.py setup     # base branch, release-PR branch and the PR
     python scripts/selftest_release.py wait      # the fixture release run on CIWF_TAG succeeds
     python scripts/selftest_release.py assert-before  # V7 on the release-PR head before any RC
-    python scripts/selftest_release.py assert-rc      # certificate, V5, published prerelease
+    python scripts/selftest_release.py assert-rc      # certificate, V5, published immutable
+                                                      # prerelease that refuses an upload and a
+                                                      # tag move
     python scripts/selftest_release.py promote   # fast-forward the base branch, tag stable
     python scripts/selftest_release.py assert-stable  # draft staged, never published (the
                                                       # stable run passing proves provenance found
@@ -21,6 +23,7 @@ import json
 import os
 import sys
 import time
+import urllib.parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__))))
 
@@ -233,6 +236,34 @@ def cmd_assert_before() -> int:
     return finish(problems)
 
 
+def refused(write) -> tuple[bool, str]:
+    """(True, message) when GitHub refuses the write for a reason other than a missing grant.
+    A write that succeeds, or a permission denial, is (False, message)."""
+    try:
+        write()
+    except ApiError as exc:
+        return exc.status in (403, 409, 422) and DENIED not in str(exc), f"{exc.status} {exc}"
+    return False, "accepted"
+
+
+def check_immutable(a: Api, rel: dict, tag: str, base: str, problems: list[str]) -> None:
+    """The published RC is immutable: GitHub refuses a new asset and a tag move, and neither
+    changes the release. A wrong success is reported; cleanup still deletes the release and tag."""
+    expect(rel.get("immutable") is True, f"the RC release is immutable ({rel.get('immutable')!r})", problems)
+    before = sorted(x["name"] for x in rel["assets"])
+    upload = rel["upload_url"].split("{", 1)[0] + "?" + urllib.parse.urlencode({"name": "ciwf-immutable-probe.txt"})
+    ok, why = refused(lambda: a.upload(upload, b"must be refused\n", "text/plain"))
+    expect(ok, f"an asset upload to the published RC is refused ({why})", problems)
+    ok, why = refused(lambda: a.send("PATCH", f"/repos/{{repo}}/git/refs/tags/{tag}", {"sha": base, "force": True}))
+    expect(ok, f"moving the RC tag is refused ({why})", problems)
+    after = a.get(f"/repos/{{repo}}/releases/{rel['id']}")
+    expect(sorted(x["name"] for x in after["assets"]) == before, "the RC assets are unchanged", problems)
+    obj = a.get(f"/repos/{{repo}}/git/ref/tags/{tag}")["object"]
+    while obj["type"] == "tag":
+        obj = a.get(f"/repos/{{repo}}/git/tags/{obj['sha']}")["object"]
+    expect(obj["sha"] != base, "the RC tag still points at its commit", problems)
+
+
 def cmd_assert_rc() -> int:
     a = api()
     tag, sha, head = gha.env("CIWF_TAG"), gha.env("CIWF_TAG_SHA"), gha.env("CIWF_HEAD_SHA")
@@ -245,6 +276,8 @@ def cmd_assert_rc() -> int:
         v = tag.removeprefix(PREFIX + "v")
         want = sorted(["SHA256SUMS", "release-manifest.json", f"ciwf-selftest-{v}.tar.gz", f"ciwf-selftest-{v}.tar.gz.spdx.json"])
         expect(names_ == want, f"RC assets {names_}", problems)
+        # The write probes need contents: write, so they use the release App token.
+        check_immutable(api("CIWF_APP_TOKEN"), rel, tag, gha.env("CIWF_BASE_SHA"), problems)
     if gha.env("CIWF_CERTIFY") != "true":
         gha.annotate(
             "warning",

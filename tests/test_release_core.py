@@ -382,3 +382,45 @@ def test_expected_assets_fill_placeholders_and_skip_comments():
         "app-1.0.0-rc.1.tar.gz",
         "app-1.0.0rc1.whl",
     ]
+
+
+# --- immutable releases (release-publish publish) ---------------------------------------------------
+
+
+def test_an_immutable_release_has_no_problem():
+    assert publish.immutable_problem({"tag_name": "v1.0.0", "immutable": True}) == ""
+
+
+@pytest.mark.parametrize("value", [False, None])
+def test_a_mutable_release_names_the_setting_and_the_opt_out(value):
+    problem = publish.immutable_problem({"tag_name": "v1.0.0", "immutable": value})
+    assert problem.startswith("release v1.0.0 is published but not immutable")
+    assert "immutable-releases" in problem and "immutable-releases: false" in problem
+
+
+class _Reads:
+    def __init__(self, answers: list[bool]) -> None:
+        self.answers, self.paths = answers, []
+
+    def get(self, path: str):
+        self.paths.append(path)
+        return {"id": 7, "immutable": self.answers.pop(0)}
+
+
+def test_wait_immutable_rereads_until_the_release_reports_immutable():
+    api, naps = _Reads([False, True]), []
+    rel = publish.wait_immutable(api, {"id": 7, "immutable": False}, sleep=naps.append)  # type: ignore[arg-type]
+    assert rel["immutable"] is True
+    assert api.paths == ["/repos/{repo}/releases/7"] * 2 and len(naps) == 2
+
+
+def test_wait_immutable_gives_up_after_its_tries():
+    api = _Reads([False, False, False])
+    rel = publish.wait_immutable(api, {"id": 7}, tries=3, sleep=lambda _s: None)  # type: ignore[arg-type]
+    assert rel["immutable"] is False and len(api.paths) == 3
+
+
+def test_wait_immutable_reads_nothing_when_the_patch_answer_is_immutable():
+    api = _Reads([])
+    assert publish.wait_immutable(api, {"id": 7, "immutable": True}, sleep=lambda _s: None)["immutable"] is True  # type: ignore[arg-type]
+    assert api.paths == []

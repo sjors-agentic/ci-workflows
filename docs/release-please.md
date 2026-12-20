@@ -57,6 +57,35 @@ empty and the job falls back to `GITHUB_TOKEN`.
 `packages/server--release_created`. `dry-run: true` validates the inputs, the config and the
 manifest, and resolves `bot-login`. It mints no token and runs no release-please.
 
+## Immutable releases
+
+Enable GitHub immutable releases on every repository that publishes releases:
+`gh api -X PUT repos/<owner>/<repo>/immutable-releases`. The setting covers only releases
+published after you enable it. On a published immutable release, GitHub does this:
+
+- It refuses to add, replace or delete an asset.
+- It refuses to move or delete the tag while the release exists.
+- It keeps the tag name reserved, even after you delete the release.
+- It accepts edits to these fields: title, notes, prerelease flag, latest flag.
+
+Caller rules:
+
+- **A caller that attaches assets:** set `"draft": true` and `"force-tag-creation": true` in
+  `release-please-config.json`, at the top level or per package. Upload every asset to the
+  unpublished release. Then publish it with `actions/release-publish` `publish`, or with
+  `gh release edit <tag> --draft=false`. Find the unpublished release by listing releases,
+  because `GET releases/tags/<tag>` omits it.
+- **A caller without assets:** needs neither option. release-please publishes the release.
+- **Never `draft` alone:** without `force-tag-creation`, GitHub creates the tag only at publish.
+  release-please then can't find the last published release in its following run. The `dry-run`
+  config check fails such a config.
+- **Attestations:** `actions/attest` writes to the attestations API, not to the release. It can
+  run before or after publish. Upload a bundle that ships as a release asset before publish.
+- **Recovery:** fix a failure after publish with a new version. Never delete and re-create the
+  release.
+
+The `v<major>` tag that `release.yml` moves has no release, so immutability doesn't lock it.
+
 ## Which callers switch
 
 - **Keep local:** platevault (two phases, provenance in `environment: release`) and
