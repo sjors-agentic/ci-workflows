@@ -38,7 +38,9 @@ publish-npm:
    itself; any other value fails before npm runs.
    - `dry-run` must be exactly `true` or `false`.
    - On a real run the job needs `id-token: write`. With `environment: auto` the job's OIDC
-     `environment` claim must be `npm`. With `environment: none` the claim must be absent.
+     `environment` claim must be `npm`. With `environment: none` the claim must be absent. Any
+     other value names the environment the claim must equal, for a trust entry that names
+     another environment.
 3. `npm-check` requires npm 11.5.1 and later, and Node 22.14.0 and later.
 4. `npm publish <path> --access <access> --tag <dist-tag>` runs for each package.
    - `<path>` is the absolute path of the checked directory or tarball. So npm never reads
@@ -78,7 +80,7 @@ describes.
 | `tag` | string | required | The release tag, such as `github.ref_name` on a tag push. |
 | `component` | string | `""` | Component of the families file. Empty reads it from the tag. |
 | `families-file` | string | `.github/release-families.yml` | The tag-family table. |
-| `environment` | string | `auto` | Auto checks the job's OIDC token for environment npm. None is for a repository without environments (design §17.4). |
+| `environment` | string | `auto` | Auto checks the job's OIDC token for environment npm. None expects no environment (design §17.4). A name expects that environment. |
 | `dry-run` | string | `false` | Exactly true or false. true adds npm's --dry-run and skips the environment claim check. |
 
 #### Outputs
