@@ -39,6 +39,7 @@ on:
       - "scripts/ciwf/ghapi.py"
       - "scripts/ciwf/globs.py"
       - "scripts/ciwf/plan.py"
+      - "scripts/ciwf/runner.py"
       - "scripts/ciwf/setup_ci.py"
       - "scripts/ciwf/since.py"
       - "scripts/ciwf/testrun.py"

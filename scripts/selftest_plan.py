@@ -671,6 +671,61 @@ SCENARIOS = [
         env={"CIWF_LANES": json.dumps({"lanes": {"image": {"requires": ["docker"], "class": "light"}}})},
         fails_with="lane image needs a hosted runner (docker); remove the pool override",
     ),
+    # Inline routing (docs/plan.md#routing-inline): plan answers runs-on itself and no selector job runs.
+    Scenario(
+        "inline-pr-pool",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {
+            "route-light": "pool",
+            "selector-light": "inline",
+            "selector-heavy": "inline",
+            "runs-on-light": '["self-hosted","linux","x64","pool-x86"]',
+            "runs-on-heavy": '"ubuntu-latest"',
+        },
+        payload=pr(),
+        env={"CIWF_ROUTING": "inline"},
+    ),
+    Scenario(
+        "inline-pr-share-zero",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {"route-light": "pool", "selector-light": "inline", "runs-on-light": '"ubuntu-latest"'},
+        payload=pr(),
+        env={"CIWF_ROUTING": "inline", "CIWF_POOL_SHARE_LIGHT_VAR": "0"},
+    ),
+    Scenario(
+        "inline-pool-off",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {"selector-light": "inline", "runs-on-light": '"ubuntu-latest"'},
+        payload=pr(),
+        env={"CIWF_ROUTING": "inline", "CIWF_POOL_OFF": "true"},
+    ),
+    Scenario(
+        "inline-fork-pr-hosted",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {"route-light": "hosted", "selector-light": "inline", "runs-on-light": '"ubuntu-latest"', "trusted": "false"},
+        payload=pr(head_repo="fork/fixture"),
+        env={"CIWF_ROUTING": "inline"},
+    ),
+    Scenario(
+        "selectors-keep-the-selector-job",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {"route-light": "pool", "selector-light": "pool", "runs-on-light": '"ubuntu-latest"'},
+        payload=pr(),
+    ),
+    Scenario(
+        "routing-must-be-known",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {},
+        payload=pr(),
+        env={"CIWF_ROUTING": "both"},
+        fails_with="routing must be selectors or inline",
+    ),
 ]
 
 

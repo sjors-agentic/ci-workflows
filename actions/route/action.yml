@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/route: the select-runner decision for many job keys, as a step in a job that already runs
+# (docs/select-runner.md#route-step). It replaces one select-runner.yml call, and so one hosted queue
+# turn, per class or shard. Each key is routed as a select-runner.yml call with the same job-key would
+# route it in the same run attempt; routing is best-effort.
+#
+# A composite action cannot read `vars`, so the caller passes POOL_OFF, POOL_FORCE, POOL_SHARE,
+# POOL_SHARE_LIGHT and BLACKSMITH_ENABLED as inputs. A merge group that would take the pool reads
+# the merge queue once, with the token: grant the job `contents: read` and `pull-requests: read`.
+name: route
+description: Choose runners for several job keys in one step (the select-runner decision, best-effort).
+
+inputs:
+  routes:
+    description: 'JSON object, job key to light, heavy, hosted or hosted-heavy. For example {"tests-1":"heavy","docs":"light"}.'
+    required: true
+  pool-off:
+    description: Pass vars.POOL_OFF. 'true' keeps every key off the pool.
+    default: ""
+  pool-force:
+    description: Pass vars.POOL_FORCE. 'true' sends every trusted key to the pool.
+    default: ""
+  pool-share:
+    description: "Percent (0..100) of a public organization repository's heavy keys that take the pool. Pass vars.POOL_SHARE; empty means 50."
+    default: ""
+  pool-share-light:
+    description: "Percent (0..100) of a public organization repository's light keys that take the pool. Pass vars.POOL_SHARE_LIGHT; empty means 100."
+    default: ""
+  blacksmith:
+    description: "'true' lets an organization repository fall back to Blacksmith on odd run numbers. Pass vars.BLACKSMITH_ENABLED || 'false'."
+    default: "false"
+  fallback:
+    description: Fallback runner label. Empty computes it.
+    default: ""
+  github-token:
+    description: Token for the merge-queue read of a merge group that would take the pool.
+    default: ${{ github.token }}
+
+outputs:
+  routes:
+    description: "JSON object, key to a JSON-encoded runs-on value. Decode twice: fromJSON(fromJSON(needs.<job>.outputs.routes)['key'] || '\"ubuntu-latest\"')."
+    value: ${{ steps.route.outputs.routes }}
+  reasons:
+    description: JSON object, key to why.
+    value: ${{ steps.route.outputs.reasons }}
+  pooled:
+    description: JSON list of the keys that took the pool.
+    value: ${{ steps.route.outputs.pooled }}
+
+runs:
+  using: composite
+  steps:
+    - name: route
+      id: route
+      shell: bash
+      env:
+        CIWF_ROUTES: ${{ inputs.routes }}
+        CIWF_POOL_OFF: ${{ inputs.pool-off }}
+        CIWF_POOL_FORCE: ${{ inputs.pool-force }}
+        CIWF_POOL_SHARE_INPUT: ${{ inputs.pool-share }}
+        CIWF_POOL_SHARE_LIGHT_INPUT: ${{ inputs.pool-share-light }}
+        CIWF_BLACKSMITH: ${{ inputs.blacksmith || 'false' }}
+        CIWF_FALLBACK: ${{ inputs.fallback }}
+        CIWF_OWNER_TYPE: ${{ github.event.repository.owner.type }}
+        CIWF_PRIVATE: ${{ github.event.repository.private }}
+        CIWF_RUN_NUMBER: ${{ github.run_number }}
+        CIWF_RUN_ID: ${{ github.run_id }}
+        CIWF_RUN_ATTEMPT: ${{ github.run_attempt }}
+        CIWF_EVENT: ${{ github.event_name }}
+        CIWF_ACTOR: ${{ github.actor }}
+        CIWF_REPOSITORY: ${{ github.repository }}
+        CIWF_REF: ${{ github.ref }}
+        CIWF_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        CIWF_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        CIWF_MG_BASE_REF: ${{ github.event.merge_group.base_ref }}
+        CIWF_MG_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        CIWF_MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" route

@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# The gate step shared by .github/workflows/ci-gate.yml (embedded by scripts/embed.py) and
+# actions/ci-gate (run from this path). Inputs arrive as environment variables: DRAFT, NEEDS,
+# PLAN, PLANNER, ADAPTER, ADVISORY, STAGE, STAGES, STAGE_GATE, RETRIES and DRY_RUN; the verdict
+# goes to $GITHUB_OUTPUT. tests/test_ci_gate.py runs this file on synthetic needs.
+
+set -euo pipefail
+finish() { # verdict
+  echo "verdict=$1" >> "$GITHUB_OUTPUT"
+  echo "### ci-gate: $1" >> "$GITHUB_STEP_SUMMARY"
+  if [ "$1" = fail ] && [ "$DRY_RUN" != true ]; then exit 1; fi
+  exit 0
+}
+if [ "$DRAFT" = true ] && [ "$DRY_RUN" != true ] && [ "$STAGE" != fast ]; then
+  echo "::error::draft PR: CI did not run. Mark the PR ready for review."
+  finish fail
+fi
+case "$ADAPTER" in
+  booleans | matrix | none) ;;
+  *) echo "::error::plan-adapter must be booleans, matrix or none, not '$ADAPTER'"; finish fail ;;
+esac
+case "$STAGE" in
+  "" | fast) ;;
+  *) echo "::error::stage must be empty or fast, not '$STAGE'"; finish fail ;;
+esac
+if [ "$STAGE" = fast ] && [ -n "$STAGE_GATE" ]; then
+  echo "::error::pass stage fast (fast gate) or stage-gate (required gate), not both"
+  finish fail
+fi
+if [ "$ADAPTER" = none ] && { [ "$STAGE" = fast ] || [ -n "$STAGES" ]; }; then
+  echo "::error::stage and stages need plan-adapter booleans or matrix"
+  finish fail
+fi
+RETRIES=${RETRIES:-}
+[ -n "$RETRIES" ] || RETRIES='{}'
+# A retry adapter folds a job, its retry planner and its retry into one plan key, so the gate reads the
+# first run unless the planner asked for a retry and the retry passed.
+if ! shape=$(jq -r 'if type == "object" and all(.[]; type == "object" and (.job | type == "string") and (.plan | type == "string") and (.retry | type == "string")) then "ok" else "bad" end' <<<"$RETRIES" 2>/dev/null) || [ "$shape" != ok ]; then
+  echo "::error::retries must be a JSON object of plan key to {job, plan, retry}, not '$RETRIES'"
+  finish fail
+fi
+NEEDS=$(jq -c --argjson r "$RETRIES" '
+reduce ($r | to_entries[]) as $e (.;
+  $e.value as $v
+  | (.[$v.job].result // "missing") as $first
+  | (if $first != "success" and ((.[$v.plan].outputs.retry // "") == "true") and ((.[$v.retry].result // "") == "success")
+   then "success" else $first end) as $eff
+  | del(.[$v.job], .[$v.plan], .[$v.retry])
+  | .[$e.key] = {result: $eff})' <<<"$NEEDS")
+echo "$NEEDS" | jq -c 'map_values(.result)'
+bad=$(jq -r --arg plan "${PLAN:-}" --arg planner "$PLANNER" --arg adapter "$ADAPTER" --arg advisory "$ADVISORY" \
+  --arg stage "$STAGE" --arg stages "${STAGES:-}" --arg sg "${STAGE_GATE:-}" '
+($advisory | split(" ") | map(select(. != ""))) as $adv
+| . as $needs
+| (if $sg == "" then "success" else (.[$sg].result // "missing") end) as $sgr
+| ($stages != "") as $has_st
+| (if $has_st then (try ($stages | fromjson) catch "invalid") else null end) as $st
+| (if $sg != "" and $sgr != "success" then "\($sg): the fast stage failed (result \($sgr))" else empty end),
+(if $adapter == "none" then
+  (to_entries[] | select(.key as $k | ($adv | index($k) | not) and $k != $sg) | select(.value.result != "success")
+   | "\(.key): result \(.value.result)")
+ else
+  (try ($plan | fromjson) catch null) as $raw
+  | (if $adapter == "matrix" and ($raw | type) == "object"
+   then $raw | map_values(if type == "array" then length > 0 else . end) else $raw end) as $all
+  | [keys[] | select(. != $planner and . != $sg)] as $needed
+  | ([$needed[] | select(. as $k | $adv | index($k) | not)] | sort) as $jobs
+| (if $sg == "" and $has_st and ($st | type) == "object"
+ then [$jobs[] | select($st[.] == "fast" and ($needs[.].result != "success" and $needs[.].result != "skipped"))] | length > 0
+ else false end) as $fast_bad
+  | (if $stage == "fast" and ($all | type) == "object" and ($st | type) == "object"
+   then $all | with_entries(select($st[.key] == "fast")) else $all end) as $p
+  | if (has($planner) | not) then "\($planner): not in needs"
+   elif .[$planner].result != "success" then "\($planner): \(.[$planner].result)"
+   elif ($all | type) != "object" then "\($planner): no plan"
+   elif $sg != "" and ($all | has($sg)) then "stage-gate \($sg) is a plan key"
+   elif $stage == "fast" and ($has_st | not) then "stage fast needs stages"
+   elif $has_st and ($st | type) != "object" then "stages is not a JSON object"
+   elif $has_st and ([$st[] | select(. != "fast" and . != "slow")] | length) > 0 then
+    "stages values must be fast or slow: \($stages)"
+   elif $has_st and ($st | keys | sort) != ($all | keys | sort) then
+    "stages keys \($st | keys | sort | join(",")) differ from the plan keys \($all | keys | sort | join(","))"
+   elif $stage == "fast" and ([$needed[] | select($st[.] == "slow")] | length) > 0 then
+    "slow jobs \([$needed[] | select($st[.] == "slow")] | join(",")) in the fast gate"
+   elif ($p | keys | sort) != $jobs then
+    "plan keys \($p | keys | sort | join(",")) differ from the gated jobs \($jobs | join(","))"
+   else
+    ($p | to_entries[] | select(.value | type != "boolean")
+     | "\(.key): plan value \(.value | tojson) is not a boolean"),
+    (to_entries[] | select(.key as $k | $jobs | index($k)) | .key as $j | .value.result as $r
+     | if $p[$j] == true then
+       (if $r == "success" then empty
+       elif $r == "skipped" and ($sgr != "success" or $fast_bad) and $has_st and $st[$j] == "slow"
+       then "\($j): selected, skipped because the fast stage failed"
+       else "\($j): selected, result \($r)" end)
+      else (if $r == "skipped" then empty else "\($j): not selected, result \($r)" end)
+      end)
+   end
+ end)' <<<"$NEEDS")
+if [ -n "$bad" ]; then
+  while IFS= read -r line; do echo "::error::$line"; done <<<"$bad"
+  finish fail
+fi
+echo "all gated jobs match the plan"
+finish pass

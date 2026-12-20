@@ -15,19 +15,21 @@ import yaml
 
 GATE = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci-gate.yml"
 SCRIPT = yaml.safe_load(GATE.read_text(encoding="utf-8"))["jobs"]["verdict"]["steps"][0]["run"]
+SHARED = Path(__file__).resolve().parent.parent / "scripts" / "snippets" / "ci-gate.sh"
 
 pytestmark = pytest.mark.skipif(shutil.which("jq") is None, reason="the gate step runs jq")
 
 
-def gate(tmp_path: Path, needs: dict[str, str], **inputs: str) -> tuple[str, list[str]]:
-    """The verdict and the ::error:: lines for `needs` (job id to result) and the gate inputs."""
+def gate(tmp_path: Path, needs: dict[str, str], outputs: dict | None = None, **inputs: str) -> tuple[str, list[str]]:
+    """The verdict and the ::error:: lines for `needs` (job id to result), the jobs' outputs and the gate inputs."""
     out = tmp_path / "out"
+    outs = outputs or {}
     env = {
         "PATH": os.environ["PATH"],
         "GITHUB_OUTPUT": str(out),
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
         "DRAFT": inputs.pop("draft", "false"),
-        "NEEDS": json.dumps({k: {"result": v} for k, v in needs.items()}),
+        "NEEDS": json.dumps({k: {"result": v, **({"outputs": outs[k]} if k in outs else {})} for k, v in needs.items()}),
         "PLAN": inputs.pop("plan", ""),
         "PLANNER": inputs.pop("planner", "plan"),
         "ADAPTER": inputs.pop("adapter", "booleans"),
@@ -35,6 +37,7 @@ def gate(tmp_path: Path, needs: dict[str, str], **inputs: str) -> tuple[str, lis
         "STAGE": inputs.pop("stage", ""),
         "STAGES": inputs.pop("stages", ""),
         "STAGE_GATE": inputs.pop("stage_gate", ""),
+        "RETRIES": inputs.pop("retries", ""),
         "DRY_RUN": "false",
     }
     assert not inputs, f"unknown inputs {inputs}"
@@ -270,3 +273,92 @@ def test_none_takes_a_stage_gate(tmp_path):
     )
     green = {"lint": "success", "fast-gate": "success", "integration": "success"}
     assert gate(tmp_path, green, adapter="none", stage_gate="fast-gate") == ("pass", [])
+
+
+# --- the composite action runs the same script the reusable workflow embeds
+
+
+def test_the_embedded_copy_is_the_shared_script():
+    shared = SHARED.read_text(encoding="utf-8").split("\n\n", 1)[1]
+    embedded = "\n".join(line for line in SCRIPT.splitlines() if not line.strip().startswith(("# >>> script", "# <<< script")))
+    assert embedded.strip() == shared.strip()
+
+
+# --- stages without a fast gate job: the slow jobs `needs` the fast jobs directly
+
+
+def test_a_failed_fast_job_explains_the_skipped_slow_jobs_without_a_fast_gate(tmp_path):
+    needs = {"plan": "success", "lint": "success", "unit": "failure", "integration": "skipped", "e2e": "skipped"}
+    verdict, errors = gate(tmp_path, needs, plan=PLAN, stages=STAGES)
+    assert verdict == "fail"
+    assert "unit: selected, result failure" in errors
+    assert "integration: selected, skipped because the fast stage failed" in errors
+    assert not any(e.startswith("e2e") for e in errors)
+
+
+def test_a_skipped_slow_job_is_still_an_error_when_no_fast_job_failed(tmp_path):
+    needs = {**FAST_OK, "integration": "skipped", "e2e": "skipped"}
+    verdict, errors = gate(tmp_path, needs, plan=PLAN, stages=STAGES)
+    assert verdict == "fail"
+    assert errors == ["integration: selected, result skipped"]
+
+
+def test_every_selected_job_passing_with_stages_and_no_fast_gate_passes(tmp_path):
+    needs = {**FAST_OK, "integration": "success", "e2e": "skipped"}
+    assert gate(tmp_path, needs, plan=PLAN, stages=STAGES) == ("pass", [])
+
+
+# --- retries: a job, its retry planner and its retry fold into one plan key
+
+RETRY_PLAN = json.dumps({"lint": True, "tests": True, "wheels": False})
+RETRIES = json.dumps({"tests": {"job": "test-shard", "plan": "test-retry-plan", "retry": "test-retry"}})
+RETRY_NEEDS = {"plan": "success", "lint": "success", "wheels": "skipped"}
+
+
+def test_a_first_run_that_passes_needs_no_retry(tmp_path):
+    needs = {**RETRY_NEEDS, "test-shard": "success", "test-retry-plan": "success", "test-retry": "skipped"}
+    outputs = {"test-retry-plan": {"retry": "false"}}
+    assert gate(tmp_path, needs, outputs, plan=RETRY_PLAN, retries=RETRIES) == ("pass", [])
+
+
+def test_an_infrastructure_failure_that_passes_its_retry_passes(tmp_path):
+    needs = {**RETRY_NEEDS, "test-shard": "failure", "test-retry-plan": "success", "test-retry": "success"}
+    outputs = {"test-retry-plan": {"retry": "true"}}
+    assert gate(tmp_path, needs, outputs, plan=RETRY_PLAN, retries=RETRIES) == ("pass", [])
+
+
+def test_a_retry_that_fails_fails_the_gate_under_the_plan_key(tmp_path):
+    needs = {**RETRY_NEEDS, "test-shard": "failure", "test-retry-plan": "success", "test-retry": "failure"}
+    outputs = {"test-retry-plan": {"retry": "true"}}
+    assert gate(tmp_path, needs, outputs, plan=RETRY_PLAN, retries=RETRIES) == ("fail", ["tests: selected, result failure"])
+
+
+def test_a_shard_failure_with_no_retry_planned_fails(tmp_path):
+    needs = {**RETRY_NEEDS, "test-shard": "failure", "test-retry-plan": "success", "test-retry": "skipped"}
+    outputs = {"test-retry-plan": {"retry": "false"}}
+    assert gate(tmp_path, needs, outputs, plan=RETRY_PLAN, retries=RETRIES)[0] == "fail"
+
+
+def test_a_passing_retry_does_not_rescue_a_plan_that_never_asked_for_it(tmp_path):
+    needs = {**RETRY_NEEDS, "test-shard": "failure", "test-retry-plan": "success", "test-retry": "success"}
+    assert gate(tmp_path, needs, {"test-retry-plan": {"retry": ""}}, plan=RETRY_PLAN, retries=RETRIES)[0] == "fail"
+
+
+def test_a_missing_retry_job_fails_the_gate(tmp_path):
+    needs = {**RETRY_NEEDS, "test-retry-plan": "success", "test-retry": "skipped"}
+    verdict, errors = gate(tmp_path, needs, plan=RETRY_PLAN, retries=RETRIES)
+    assert (verdict, errors) == ("fail", ["tests: selected, result missing"])
+
+
+def test_an_unselected_job_with_retries_skips(tmp_path):
+    plan = json.dumps({"lint": True, "tests": False, "wheels": False})
+    needs = {**RETRY_NEEDS, "test-shard": "skipped", "test-retry-plan": "skipped", "test-retry": "skipped"}
+    assert gate(tmp_path, needs, plan=plan, retries=RETRIES) == ("pass", [])
+
+
+@pytest.mark.parametrize("retries", ["[]", "{bad", '{"tests": {"job": "a"}}', '{"tests": "a"}'])
+def test_retries_must_be_an_object_of_job_plan_retry(tmp_path, retries):
+    needs = {**RETRY_NEEDS, "test-shard": "success"}
+    verdict, errors = gate(tmp_path, needs, plan=RETRY_PLAN, retries=retries)
+    assert verdict == "fail"
+    assert errors and errors[0].startswith("retries must be a JSON object")

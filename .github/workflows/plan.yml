@@ -89,6 +89,10 @@ on:
         description: Fallback runner label for both classes. Empty computes it (design §17.1).
         type: string
         default: ""
+      routing:
+        description: "selectors: select-light and select-heavy jobs run the pinned selector (an idle check). inline: plan answers runs-on itself with the fixed split of select-runner.yml (POOL_OFF, POOL_FORCE, POOL_SHARE, POOL_SHARE_LIGHT), no selector job runs and the idle check is gone (docs/plan.md#routing-inline)."
+        type: string
+        default: selectors
       min-idle-light:
         description: The light selector's min-idle. 0 means 1; a nonzero value must stay within the T7 cap.
         type: number
@@ -128,10 +132,10 @@ on:
         value: ${{ jobs.plan.outputs.release-pr }}
       runs-on-light:
         description: JSON runs-on for light lanes.
-        value: ${{ jobs.select-light.outputs.runs-on || jobs.plan.outputs.fallback-light }}
+        value: ${{ jobs.select-light.outputs.runs-on || jobs.plan.outputs.runs-on-light }}
       runs-on-heavy:
         description: JSON runs-on for heavy lanes.
-        value: ${{ jobs.select-heavy.outputs.runs-on || jobs.plan.outputs.fallback-heavy }}
+        value: ${{ jobs.select-heavy.outputs.runs-on || jobs.plan.outputs.runs-on-heavy }}
       route-light:
         description: pool when the light selector ran, else hosted.
         value: ${{ jobs.plan.outputs.route-light }}
@@ -207,6 +211,10 @@ jobs:
       route-heavy: ${{ steps.plan.outputs.route-heavy }}
       fallback-light: ${{ steps.plan.outputs.fallback-light }}
       fallback-heavy: ${{ steps.plan.outputs.fallback-heavy }}
+      selector-light: ${{ steps.plan.outputs.selector-light }}
+      selector-heavy: ${{ steps.plan.outputs.selector-heavy }}
+      runs-on-light: ${{ steps.plan.outputs.runs-on-light }}
+      runs-on-heavy: ${{ steps.plan.outputs.runs-on-heavy }}
       route-reason: ${{ steps.plan.outputs.route-reason }}
       trusted: ${{ steps.plan.outputs.trusted }}
       profile: ${{ steps.plan.outputs.profile }}
@@ -266,6 +274,11 @@ jobs:
           CIWF_FALLBACK: ${{ inputs.fallback }}
           CIWF_MIN_IDLE_LIGHT: ${{ inputs.min-idle-light }}
           CIWF_MIN_IDLE_HEAVY: ${{ inputs.min-idle-heavy }}
+          CIWF_ROUTING: ${{ inputs.routing }}
+          CIWF_POOL_OFF: ${{ vars.POOL_OFF }}
+          CIWF_POOL_FORCE: ${{ vars.POOL_FORCE }}
+          CIWF_POOL_SHARE_VAR: ${{ vars.POOL_SHARE }}
+          CIWF_POOL_SHARE_LIGHT_VAR: ${{ vars.POOL_SHARE_LIGHT }}
           CIWF_CAPACITY_FILE: .ci-workflows/presets/pool/capacity.yml
         run: PYTHONPATH=.ci-workflows/scripts python3 -P -m ciwf.plan
 
@@ -273,7 +286,7 @@ jobs:
   select-light:
     name: select-light
     needs: plan
-    if: ${{ needs.plan.outputs.route-light == 'pool' }}
+    if: ${{ needs.plan.outputs.selector-light == 'pool' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -294,7 +307,7 @@ jobs:
   select-heavy:
     name: select-heavy
     needs: plan
-    if: ${{ needs.plan.outputs.route-heavy == 'pool' }}
+    if: ${{ needs.plan.outputs.selector-heavy == 'pool' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

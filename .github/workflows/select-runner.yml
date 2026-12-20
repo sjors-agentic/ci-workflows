@@ -575,62 +575,138 @@ jobs:
            if bucket < share:
             return Route("pool", name, f"bucket {bucket} is below share {num(share)}", cls)
            return Route("fallback", name, f"bucket {bucket} is not below share {num(share)}", cls)
-          def main() -> int:
-           try:
-            run_number = int(gha.env("CIWF_RUN_NUMBER", "0"))
-           except ValueError as exc:
-            raise CiwfError("run number is not an integer") from exc
-           blacksmith = gha.env("CIWF_BLACKSMITH", "false")
-           if blacksmith not in ("true", "false"):
-            raise CiwfError(f"blacksmith must be 'true' or 'false', not '{blacksmith}'")
-           cls = gha.env("CIWF_CLASS", "light") or "light"
-           off = os.environ.get("CIWF_POOL_OFF", "")
-           owner_type = gha.env("CIWF_OWNER_TYPE", "")
-           event = gha.env("CIWF_EVENT")
-           repository = gha.env("CIWF_REPOSITORY")
-           untrusted_why = untrusted(
-               event=event,
-               actor=gha.env("CIWF_ACTOR"),
-               head_repo=gha.env("CIWF_HEAD_REPO"),
-               repository=repository,
-               ref=os.environ.get("CIWF_REF", ""),
-               default_branch=os.environ.get("CIWF_DEFAULT_BRANCH", ""),
-           )
+          @dataclass(frozen=True)
+          class Context:
+           """The run facts every routing decision reads; `from_env` fills it from the CIWF_* variables."""
+           run_number: int
+           blacksmith: bool
+           owner_type: str
+           private: str
+           event: str
+           actor: str
+           repository: str
+           head_repo: str
+           ref: str
+           default_branch: str
+           off: str
+           force: str
+           run_id: str
+           run_attempt: str
+           workflow: str
+           fallback: str
+           share_input: str
+           share_var: str
+           share_light_input: str
+           share_light_var: str
+           mg_base_ref: str
+           mg_head_ref: str
+           mg_head_sha: str
+           token: str
+           @classmethod
+           def from_env(cls) -> Context:
+            try:
+             run_number = int(gha.env("CIWF_RUN_NUMBER", "0"))
+            except ValueError as exc:
+             raise CiwfError("run number is not an integer") from exc
+            blacksmith = gha.env("CIWF_BLACKSMITH", "false")
+            if blacksmith not in ("true", "false"):
+             raise CiwfError(f"blacksmith must be 'true' or 'false', not '{blacksmith}'")
+            return cls(
+                run_number=run_number,
+                blacksmith=blacksmith == "true",
+                owner_type=gha.env("CIWF_OWNER_TYPE", ""),
+                private=gha.env("CIWF_PRIVATE"),
+                event=gha.env("CIWF_EVENT"),
+                actor=gha.env("CIWF_ACTOR"),
+                repository=gha.env("CIWF_REPOSITORY"),
+                head_repo=gha.env("CIWF_HEAD_REPO"),
+                ref=os.environ.get("CIWF_REF", ""),
+                default_branch=os.environ.get("CIWF_DEFAULT_BRANCH", ""),
+                off=os.environ.get("CIWF_POOL_OFF", ""),
+                force=os.environ.get("CIWF_POOL_FORCE", ""),
+                run_id=gha.env("CIWF_RUN_ID"),
+                run_attempt=gha.env("CIWF_RUN_ATTEMPT", "1"),
+                workflow=gha.env("GITHUB_WORKFLOW"),
+                fallback=gha.env("CIWF_FALLBACK", ""),
+                share_input=os.environ.get("CIWF_POOL_SHARE_INPUT", ""),
+                share_var=os.environ.get("CIWF_POOL_SHARE_VAR", ""),
+                share_light_input=os.environ.get("CIWF_POOL_SHARE_LIGHT_INPUT", ""),
+                share_light_var=os.environ.get("CIWF_POOL_SHARE_LIGHT_VAR", ""),
+                mg_base_ref=gha.env("CIWF_MG_BASE_REF"),
+                mg_head_ref=gha.env("CIWF_MG_HEAD_REF"),
+                mg_head_sha=gha.env("CIWF_MG_HEAD_SHA"),
+                token=gha.env("GH_TOKEN"),
+            )
+           def untrusted_why(self) -> str | None:
+            return untrusted(
+                event=self.event,
+                actor=self.actor,
+                head_repo=self.head_repo,
+                repository=self.repository,
+                ref=self.ref,
+                default_branch=self.default_branch,
+            )
+          @dataclass(frozen=True)
+          class Decision:
+           cls: str
+           job_key: str
+           route: str  # which rule decided
+           pooled: bool
+           runs_on: str  # JSON: the pool label list, or the fallback label
+           fallback: str
+           fallback_why: str
+           why: str
+           slot: int
+           share: float
+           share_source: str
+           pool_class: str  # the class whose pool labels a pool route uses
+           @property
+           def pool(self) -> list[str]:
+            return pool_list(self.pool_class)
+           @property
+           def detail(self) -> str:
+            return f"bucket {self.slot}, share {num(self.share)} ({self.share_source})"
+           @property
+           def reason(self) -> str:
+            head = f"{self.route}: {self.why}"
+            text = head if self.pooled else f"{head}: fallback ({self.fallback_why})"
+            return f"{text}; {self.detail}".replace("\n", " ")
+          def shares(ctx: Context, cls: str) -> tuple[float, str, str | None]:
+           """(share, source, warning) of one class. Only that class's value counts, so a bad value for the other class raises no warning."""
            if cls == "light":
-            share, share_source, share_warning = parse_share(
-                os.environ.get("CIWF_POOL_SHARE_LIGHT_INPUT", ""),
-                os.environ.get("CIWF_POOL_SHARE_LIGHT_VAR", ""),
+            return parse_share(
+                ctx.share_light_input,
+                ctx.share_light_var,
                 input_name="pool-share-light input",
                 var_name="POOL_SHARE_LIGHT",
                 default=DEFAULT_SHARE_LIGHT,
             )
-           else:
-            share, share_source, share_warning = parse_share(
-                os.environ.get("CIWF_POOL_SHARE_INPUT", ""), os.environ.get("CIWF_POOL_SHARE_VAR", "")
-            )
-           if share_warning:
-            gha.annotate("warning", f"select-runner: {share_warning}")
-           job_key = os.environ.get("CIWF_JOB_KEY", "") or f"{gha.env('GITHUB_WORKFLOW')}:{cls}"
-           slot = bucket(gha.env("CIWF_RUN_ID"), gha.env("CIWF_RUN_ATTEMPT", "1"), job_key)
+           return parse_share(ctx.share_input, ctx.share_var)
+          def default_job_key(ctx: Context, cls: str) -> str:
+           return f"{ctx.workflow}:{cls}"
+          def decide(
+              ctx: Context, cls: str, job_key: str = "", *, trust: Callable[[], tuple[bool, str]] | None = None
+          ) -> tuple[Decision, str | None]:
+           """Route one class for one job key. Returns the decision and a share warning, if any.
+
+              `trust` answers the merge-queue check; it is called at most once per call, and only for a merge group
+              that would take the pool, so a caller routing many keys passes a memoized one."""
+           check_class(cls)
+           share, share_source, warning = shares(ctx, cls)
+           job_key = job_key or default_job_key(ctx, cls)
+           slot = bucket(ctx.run_id, ctx.run_attempt, job_key)
            chosen = route(
-               off=off,
-               untrusted_why=untrusted_why,
-               force=os.environ.get("CIWF_POOL_FORCE", ""),
-               owner_type=owner_type,
-               private=gha.env("CIWF_PRIVATE"),
+               off=ctx.off,
+               untrusted_why=ctx.untrusted_why(),
+               force=ctx.force,
+               owner_type=ctx.owner_type,
+               private=ctx.private,
                cls=cls,
                bucket=slot,
                share=share,
            )
-           if chosen.mode == "pool" and event == "merge_group":
-            api = Api(gha.env("GH_TOKEN"), repository, base=gha.env("GITHUB_API_URL") or API, tries=2, delay=5.0)
-            trusted, group_why = merge_group_trust(
-                api.graphql,
-                repository=repository,
-                base_ref=gha.env("CIWF_MG_BASE_REF"),
-                head_ref=gha.env("CIWF_MG_HEAD_REF"),
-                head_sha=gha.env("CIWF_MG_HEAD_SHA"),
-            )
+           if chosen.mode == "pool" and ctx.event == "merge_group":
+            trusted, group_why = (trust or (lambda: queue_trust(ctx)))()
             chosen = (
                 Route("pool", chosen.name, f"{chosen.why}; {group_why}", chosen.pool_class)
                 if trusted
@@ -638,42 +714,83 @@ jobs:
             )
            label, why = fallback_label(
                cls=cls,
-               override=gha.env("CIWF_FALLBACK", ""),
-               blacksmith=blacksmith == "true",
-               owner_type=owner_type,
-               run_number=run_number,
-               pool_off=chosen.mode == "fallback" or event == "merge_group",
+               override=ctx.fallback,
+               blacksmith=ctx.blacksmith,
+               owner_type=ctx.owner_type,
+               run_number=ctx.run_number,
+               pool_off=chosen.mode == "fallback" or ctx.event == "merge_group",
            )
-           pool = pool_list(chosen.pool_class)
            pooled = chosen.mode == "pool"
-           runs_on = json.dumps(pool if pooled else label, separators=(",", ":"))
-           reason = f"{chosen.name}: {chosen.why}" if pooled else f"{chosen.name}: {chosen.why}: fallback ({why})"
-           detail = f"bucket {slot}, share {num(share)} ({share_source})"
+           runs_on = json.dumps(pool_list(chosen.pool_class) if pooled else label, separators=(",", ":"))
+           decision = Decision(
+               cls=cls,
+               job_key=job_key,
+               route=chosen.name,
+               pooled=pooled,
+               runs_on=runs_on,
+               fallback=label,
+               fallback_why=why,
+               why=chosen.why,
+               slot=slot,
+               share=share,
+               share_source=share_source,
+               pool_class=chosen.pool_class,
+           )
+           return decision, warning
+          def hosted(ctx: Context, cls: str, job_key: str, why: str = "kept hosted by the caller") -> Decision:
+           """A key the caller keeps off the pool: the fallback label, with no split and no API call."""
+           label, fb_why = fallback_label(
+               cls=cls,
+               override=ctx.fallback,
+               blacksmith=ctx.blacksmith,
+               owner_type=ctx.owner_type,
+               run_number=ctx.run_number,
+               pool_off=True,
+           )
+           return Decision(
+               cls=cls, job_key=job_key, route="hosted", pooled=False, runs_on=json.dumps(label), fallback=label,
+               fallback_why=fb_why, why=why, slot=0, share=0.0, share_source="n/a", pool_class=cls,
+           )  # fmt: skip
+          def queue_trust(ctx: Context) -> tuple[bool, str]:
+           api = Api(ctx.token, ctx.repository, base=gha.env("GITHUB_API_URL") or API, tries=2, delay=5.0)
+           return merge_group_trust(
+               api.graphql,
+               repository=ctx.repository,
+               base_ref=ctx.mg_base_ref,
+               head_ref=ctx.mg_head_ref,
+               head_sha=ctx.mg_head_sha,
+           )
+          def main() -> int:
+           ctx = Context.from_env()
+           cls = gha.env("CIWF_CLASS", "light") or "light"
+           d, warning = decide(ctx, cls, os.environ.get("CIWF_JOB_KEY", ""))
+           if warning:
+            gha.annotate("warning", f"select-runner: {warning}")
            gha.write_outputs(
                {
-                   "labels": ", ".join(pool),
-                   "pool-json": json.dumps(pool, separators=(",", ":")),
-                   "fallback": label,
-                   "fallback-json": json.dumps(label),
-                   "fallback-reason": why,
-                   "mode": "pool" if pooled else "fallback",
-                   "mode-reason": chosen.why,
-                   "route": chosen.name,
-                   "bucket": str(slot),
-                   "share": f"{num(share)}",
-                   "runs-on": runs_on,
-                   "self-hosted": "true" if pooled else "false",
-                   "reason": f"{reason}; {detail}".replace("\n", " "),
+                   "labels": ", ".join(d.pool),
+                   "pool-json": json.dumps(d.pool, separators=(",", ":")),
+                   "fallback": d.fallback,
+                   "fallback-json": json.dumps(d.fallback),
+                   "fallback-reason": d.fallback_why,
+                   "mode": "pool" if d.pooled else "fallback",
+                   "mode-reason": d.why,
+                   "route": d.route,
+                   "bucket": str(d.slot),
+                   "share": f"{num(d.share)}",
+                   "runs-on": d.runs_on,
+                   "self-hosted": "true" if d.pooled else "false",
+                   "reason": d.reason,
                }
            )
-           print(f"class {cls}: route {chosen.name}, runs-on {runs_on}: {chosen.why}; {detail}")
+           print(f"class {cls}: route {d.route}, runs-on {d.runs_on}: {d.why}; {d.detail}")
            gha.write_summary(
-               f"select-runner: route `{chosen.name}` gives `{runs_on}` for class {cls}. {chosen.why}. "
-               f"Bucket {slot}, share {num(share)} ({share_source}), job key `{job_key}`. "
-               f"Fallback: {label} ({why}). Routing is best-effort."
+               f"select-runner: route `{d.route}` gives `{d.runs_on}` for class {cls}. {d.why}. "
+               f"Bucket {d.slot}, share {num(d.share)} ({d.share_source}), job key `{d.job_key}`. "
+               f"Fallback: {d.fallback} ({d.fallback_why}). Routing is best-effort."
            )
-           if not pooled:
-            gha.annotate("notice", f"select-runner: the fallback, because {chosen.why}")
+           if not d.pooled:
+            gha.annotate("notice", f"select-runner: the fallback, because {d.why}")
            return 0
           if __name__ == "__main__":
            gha.run_main(main)

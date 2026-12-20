@@ -27,7 +27,7 @@ import re
 import subprocess
 from dataclasses import dataclass, field
 
-from ciwf import gha
+from ciwf import gha, runner
 from ciwf.gha import CiwfError
 from ciwf.globs import glob_match
 
@@ -652,6 +652,57 @@ def routes(
     return route, notes
 
 
+def pool_context(ev: Event, *, owner_type: str, private: bool, blacksmith: bool, override: str) -> runner.Context:
+    """The run facts select-runner.yml would read, for inline routing (CIWF_ROUTING inline)."""
+    head_repo = ((ev.pr.get("head") or {}).get("repo") or {}).get("full_name", "")
+    return runner.Context(
+        run_number=ev.run_number,
+        blacksmith=blacksmith,
+        owner_type=owner_type,
+        private=str(private).lower(),
+        event=ev.name,
+        actor=ev.actor,
+        repository=ev.repository,
+        head_repo=head_repo,
+        ref=ev.ref,
+        default_branch=ev.repo.get("default_branch") or "",
+        off=os.environ.get("CIWF_POOL_OFF", ""),
+        force=os.environ.get("CIWF_POOL_FORCE", ""),
+        run_id=gha.env("GITHUB_RUN_ID"),
+        run_attempt=gha.env("GITHUB_RUN_ATTEMPT", "1"),
+        workflow=gha.env("GITHUB_WORKFLOW"),
+        fallback=override,
+        share_input="",
+        share_var=os.environ.get("CIWF_POOL_SHARE_VAR", ""),
+        share_light_input="",
+        share_light_var=os.environ.get("CIWF_POOL_SHARE_LIGHT_VAR", ""),
+        mg_base_ref="",
+        mg_head_ref="",
+        mg_head_sha="",
+        token="",
+    )
+
+
+def inline_runs_on(route: dict, fb: dict, ctx: runner.Context) -> tuple[dict[str, str], dict[str, str]]:
+    """(runs-on JSON, reason) per class, decided here instead of by a select-runner job.
+
+    A class that `routes` kept hosted keeps plan's fallback label. A class that routes to the pool
+    gets the select-runner decision (the fixed split, POOL_OFF and POOL_FORCE), with the pool labels
+    when it takes the pool and plan's fallback label when it does not. A run on a merge queue branch
+    is always hosted in `routes`, so this makes no queue read."""
+    out, why = {}, {}
+    for cls in ("light", "heavy"):
+        if route[cls] != "pool":
+            out[cls], why[cls] = json.dumps(fb[cls]), "hosted"
+            continue
+        decision, warning = runner.decide(ctx, cls, trust=lambda: (False, "plan makes no queue read"))
+        if warning:
+            gha.annotate("warning", f"plan: {warning}")
+        out[cls] = decision.runs_on if decision.pooled else json.dumps(fb[cls])
+        why[cls] = decision.reason
+    return out, why
+
+
 def min_idle_for(override: int) -> int:
     """The selector's min-idle: 1 (one idle runner sends the class to the pool), or a nonzero
     override."""
@@ -910,12 +961,22 @@ def main() -> int:
     fb = fallbacks(blacksmith=bs, run_number=ev.run_number, override=override)
     check_blacksmith_labels([*fb.values(), override], blacksmith=bs, owner_type=owner_type, enabled=enabled)
 
+    routing = gha.env("CIWF_ROUTING", "selectors")
+    if routing not in ("selectors", "inline"):
+        raise CiwfError(f"routing must be selectors or inline, not '{routing}'")
+    runs_on = {cls: json.dumps(fb[cls]) for cls in fb}
+    inline_why = {}
+    if routing == "inline":
+        ctx = pool_context(ev, owner_type=owner_type, private=private, blacksmith=bs, override=override)
+        runs_on, inline_why = inline_runs_on(route, fb, ctx)
+
     lane_class = {name: lane.cls for name, lane in lanes.items()}
     stages = {name: lane.stage for name, lane in lanes.items()}
     reason = (
         f"event {ev.name}; {trust_why}; light {n['light']} -> {route['light']}, heavy {n['heavy']} -> {route['heavy']}"
         + ("; release PR" if release_only else "")
         + (f"; {'; '.join(notes)}" if notes else "")
+        + ("; inline: " + "; ".join(f"{c}: {w}" for c, w in inline_why.items()) if inline_why else "")
     )
     outputs = {
         "lanes": json.dumps(sel.lanes, separators=(",", ":")),
@@ -932,6 +993,11 @@ def main() -> int:
         "min-idle-heavy": str(min_idle_for(min_idle["heavy"])),
         "route-light": route["light"],
         "route-heavy": route["heavy"],
+        # The selector job runs only in selectors mode; inline mode answers in runs-on-* below.
+        "selector-light": route["light"] if routing == "selectors" else "inline",
+        "selector-heavy": route["heavy"] if routing == "selectors" else "inline",
+        "runs-on-light": runs_on["light"],
+        "runs-on-heavy": runs_on["heavy"],
         "fallback-light": json.dumps(fb["light"]),
         "fallback-heavy": json.dumps(fb["heavy"]),
         "trusted": str(is_trusted).lower(),
