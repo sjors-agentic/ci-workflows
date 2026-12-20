@@ -5,8 +5,10 @@
 #
 # rc-gate.yml: the release and merge gate, T8 (docs/rc-gate.md; design §6.9, §6.11).
 #
-#   pr         W1. pull_request_target for a PR that is not a release PR: posts release/rc-gate
-#              (V1-V3) on its head. Concurrency rc-gate-pr-<number>, superseding (T5).
+#   pr         W1. pull_request (or the deprecated pull_request_target) for a PR that is not a
+#              release PR: posts release/rc-gate (V1-V3) on its head. Concurrency
+#              rc-gate-pr-<number>, superseding (T5). A pull_request from a fork skips it: the
+#              run gets no secrets, so it cannot mint the App token and posts no status.
 #   reconcile  W2. Every other trigger: release PRs, workflow_run of release (in_progress and
 #              completed), merge_group and workflow_dispatch (run-id). Issues and revokes RC
 #              certificates, then posts release/rc-gate on every release-PR and merge-queue head.
@@ -14,8 +16,10 @@
 #              A pull_request run of the PR workflow that carries the heavy tier
 #              (docs/test-tiers.md) starts it only for a release-PR branch; other PR runs skip it.
 #
-# Neither job checks out the caller: on pull_request_target the PR's code is untrusted. The
-# families file and the release-please config are read through the API at the default branch.
+# Neither job checks out the caller: the PR's code is untrusted. The families file and the
+# release-please config are read through the API at the default branch. On pull_request the
+# caller's workflow file comes from the PR head, so a same-repository author with write access
+# can change it; write access already grants that trust (docs/rc-gate.md#trust).
 # Reads use GITHUB_TOKEN; the release App token writes check runs and statuses (§17).
 # Both jobs hold a secret and a write token, so they run on GitHub-hosted runners (§1).
 name: rc-gate
@@ -36,7 +40,7 @@ on:
         type: string
         default: .github/release-families.yml
       release-head-prefix:
-        description: Head-ref prefix of release PRs, to route their pull_request_target events to reconcile. The families file's release-pr.head-ref decides identity.
+        description: Head-ref prefix of release PRs, to route their pull_request and pull_request_target events to reconcile. The families file's release-pr.head-ref decides identity.
         type: string
         default: release-please--
       run-id:
@@ -51,6 +55,10 @@ on:
         description: Branch whose release PRs and queue are judged. Empty takes the families file's base-branch.
         type: string
         default: ""
+      force-reconcile:
+        description: Run reconcile on any event, a PR event included. Only self-tests set it.
+        type: boolean
+        default: false
     secrets:
       app-private-key:
         description: The release App's private key (secrets.RELEASE_APP_PRIVATE_KEY).
@@ -65,8 +73,13 @@ permissions: {}
 jobs:
   pr:
     name: rc-gate / pr
+    # pull_request_target is deprecated: GitHub blocks it in public repositories unless an Actions
+    # event policy allows it. A fork's pull_request has no secrets, so it skips both jobs.
     if: >-
-      github.event_name == 'pull_request_target' &&
+      !inputs.force-reconcile &&
+      (github.event_name == 'pull_request_target' ||
+       (github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository)) &&
       !(github.event.pull_request.user.login == inputs.bot-login &&
         github.event.pull_request.head.repo.full_name == github.repository &&
         startsWith(github.event.pull_request.head.ref, inputs.release-head-prefix))
@@ -123,11 +136,13 @@ jobs:
   reconcile:
     name: rc-gate / reconcile
     if: >-
-      (github.event_name != 'pull_request_target' && github.event_name != 'workflow_run') ||
+      inputs.force-reconcile ||
+      (github.event_name != 'pull_request' && github.event_name != 'pull_request_target' &&
+       github.event_name != 'workflow_run') ||
       (github.event_name == 'workflow_run' &&
        (github.event.workflow_run.event != 'pull_request' ||
         startsWith(github.event.workflow_run.head_branch, inputs.release-head-prefix))) ||
-      (github.event_name == 'pull_request_target' &&
+      ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') &&
        github.event.pull_request.user.login == inputs.bot-login &&
        github.event.pull_request.head.repo.full_name == github.repository &&
        startsWith(github.event.pull_request.head.ref, inputs.release-head-prefix))

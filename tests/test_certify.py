@@ -650,10 +650,11 @@ def test_reconcile_certifies_before_it_judges():
     assert [(s["state"], s["sha"]) for s in w.f.statuses] == [("success", w.head)]
 
 
-def test_reconcile_finds_a_completed_candidate_without_its_trigger():
+@pytest.mark.parametrize("event_name", ["pull_request", "pull_request_target"])
+def test_reconcile_finds_a_completed_candidate_without_its_trigger(event_name):
     w = World()
     w.candidate_ok()
-    certify.run_reconcile(w.gate(), "pull_request_target", {})
+    certify.run_reconcile(w.gate(), event_name, {"pull_request": w.pr})
     assert must(w.f.status_of(w.head))["state"] == "success"
 
 
@@ -685,6 +686,12 @@ def test_w1_never_writes_a_release_pr_head():
     w = World()
     certify.run_pr(w.gate(), {"pull_request": w.pr})
     assert w.f.statuses == []
+
+
+def test_w1_needs_a_pull_request_payload():
+    w = World()
+    with pytest.raises(CiwfError, match="pull_request or pull_request_target"):
+        certify.run_pr(w.gate(), {})
 
 
 def test_w1_never_writes_a_head_shared_with_a_release_pr():

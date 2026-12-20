@@ -10,7 +10,7 @@ repository that releases through a families file. The heavy tier blocks every re
 # Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
 name: rc-gate
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
     types: [checks_requested]
@@ -43,8 +43,14 @@ jobs:
 
 | Job | Writer | Runs on | Writes |
 |---|---|---|---|
-| `pr` | W1 | `pull_request_target` for a PR that is not a release PR | `release/rc-gate` on the PR head: V1, V2 or V3 |
-| `reconcile` | W2 | every other event, and `pull_request_target` for a release PR | certificates, then `release/rc-gate` on every open release-PR head and merge-queue head |
+| `pr` | W1 | `pull_request` for a same-repository PR that is not a release PR | `release/rc-gate` on the PR head: V1, V2 or V3 |
+| `reconcile` | W2 | every other event, and `pull_request` for a release PR | certificates, then `release/rc-gate` on every open release-PR head and merge-queue head |
+
+`pull_request_target` routes the same way, and its `pr` job also covers fork PRs. It is
+deprecated. Since 2 December 2026, GitHub blocks it in public repositories unless an Actions
+event policy allows it, and the run ends in `startup_failure`. Existing callers keep working
+where the policy allows it. Change the trigger to `pull_request`, as the caller template shows.
+Support for `pull_request_target` stays for a deprecation period.
 
 A `workflow_run` event of a `pull_request` run starts `reconcile` only on a branch that starts with
 `release-head-prefix`. The `pull_request` runs of `ci` on other branches skip the job. Every other
@@ -59,6 +65,35 @@ A release PR has three properties:
 `reconcile` runs in the concurrency group `rc-reconcile` with `cancel-in-progress: false` and
 `queue: max` (design §20.7, T5). Neither job checks out the caller's code. Both read the
 families file and the release-please config through the API at the default branch.
+
+## Fork PRs
+
+A `pull_request` run from a fork gets no secrets, so neither job can mint the App token. Both
+jobs skip, and the run succeeds without a `release/rc-gate` status on the head of the fork PR. A
+fork PR is never a release PR, so it needs no certificate. Nothing writes its V2 or V3 verdict.
+
+A ruleset that requires `release/rc-gate` on PR heads therefore blocks every fork PR. Make it a
+required check only in a repository that takes no fork PRs. A fork PR can still land from a
+branch in the repository that carries its commits.
+
+A Dependabot `pull_request` run gets only Dependabot secrets. Store
+`RELEASE_APP_PRIVATE_KEY` as a Dependabot secret too, or the `pr` job fails on its PRs.
+
+## Trust
+
+On `pull_request`, GitHub runs the caller's workflow file from the PR head. The caller pins
+`rc-gate.yml` by SHA. A same-repository author can still edit the caller in the PR:
+
+- change that pin or the inputs;
+- add a job that reads the App key.
+
+Only an author with write access can push a same-repository branch. Write access already grants
+that trust, because such an author can change any workflow on any branch. Fork PRs get no
+secrets ([Fork PRs](#fork-prs)).
+
+The shared workflow checks out only ci-workflows at `job.workflow_sha`, never the code of the
+PR. It reads the families file and the release-please config at the default branch. Without an
+edit to the caller, a PR cannot change the verdict logic or the release-owned fields.
 
 ## The certificate
 
@@ -151,10 +186,11 @@ G):
 | `app-client-id` | string | required | The release App's client ID (vars.RELEASE_APP_CLIENT_ID). |
 | `bot-login` | string | required | The release App's bot login (vars.RELEASE_APP_BOT_LOGIN). |
 | `families-file` | string | `.github/release-families.yml` | The tag-family table, read at the default branch. |
-| `release-head-prefix` | string | `release-please--` | Head-ref prefix of release PRs, to route their pull_request_target events to reconcile. The families file's release-pr.head-ref decides identity. |
+| `release-head-prefix` | string | `release-please--` | Head-ref prefix of release PRs, to route their pull_request and pull_request_target events to reconcile. The families file's release-pr.head-ref decides identity. |
 | `run-id` | string | `""` | workflow_dispatch: a release run to certify (owner recovery, T8 B6). |
 | `config-ref` | string | `""` | Ref for the families file and release-please config. Empty is the default branch; only self-tests set it. |
 | `base-branch` | string | `""` | Branch whose release PRs and queue are judged. Empty takes the families file's base-branch. |
+| `force-reconcile` | boolean | `false` | Run reconcile on any event, a PR event included. Only self-tests set it. |
 
 #### Outputs
 
