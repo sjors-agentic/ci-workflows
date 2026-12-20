@@ -697,7 +697,7 @@ def run_pr(g: Gate, event: dict[str, Any]) -> int:
     """W1 (B1): a non-release PR head gets V2 or V3. Release PRs and shared heads are W2's."""
     pull = event.get("pull_request") or {}
     if not pull:
-        raise CiwfError("the pr job runs on pull_request_target only")
+        raise CiwfError("the pr job runs on pull_request or pull_request_target only")
     head = pull["head"]["sha"]
     if g.is_release_pr(pull):
         gha.annotate("notice", f"#{pull['number']} is a release PR; the reconcile job writes {CONTEXT} on it")
