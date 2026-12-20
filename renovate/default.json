@@ -17,7 +17,7 @@
   "platformAutomerge": false,
   "ignorePaths": ["**/node_modules/**", "**/vendor/**", "**/.venv/**", "**/third_party/**", ".specify/**"],
   "vulnerabilityAlerts": {
-    "labels": ["security"],
+    "labels": ["dependencies", "security"],
     "minimumReleaseAge": null
   },
   "lockFileMaintenance": {
@@ -27,6 +27,11 @@
     "minimumReleaseAge": null
   },
   "packageRules": [
+    {
+      "description": "Label routine updates deps:routine (plus dependencies), so a notification filter can hide them. labels replaces rather than merges, so every labelling rule here repeats dependencies. Majors and 0.x minors replace this with major below. Vulnerability alerts replace it with security through vulnerabilityAlerts, which Renovate applies as a forced rule after all packageRules. Use labels, never addLabels, for these: addLabels would keep deps:routine on a security PR.",
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest", "lockFileMaintenance"],
+      "labels": ["dependencies", "deps:routine"]
+    },
     {
       "description": "One PR per manager for minor and patch updates.",
       "matchUpdateTypes": ["minor", "patch"],
@@ -53,14 +58,14 @@
     {
       "description": "Majors wait for dashboard approval.",
       "matchUpdateTypes": ["major"],
-      "labels": ["major"],
+      "labels": ["dependencies", "major"],
       "dependencyDashboardApproval": true
     },
     {
       "description": "A 0.x minor can break: treat it as a major.",
       "matchCurrentVersion": "/^0\\./",
       "matchUpdateTypes": ["minor"],
-      "labels": ["major"],
+      "labels": ["dependencies", "major"],
       "dependencyDashboardApproval": true
     }
   ]

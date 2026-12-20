@@ -301,6 +301,28 @@ and nowhere else: no ruleset requires them.
 
 Append `#vX.Y.Z` to a preset to pin it.
 
+The default preset labels every Renovate PR, so notification filters can tell routine updates
+from ones that need a person:
+
+| PR | Labels |
+|---|---|
+| minor, patch, digest, pin, pinDigest, lock file maintenance | `dependencies`, `deps:routine` |
+| major, or a minor of a 0.x version | `dependencies`, `major` |
+| vulnerability fix | `dependencies`, `security` |
+
+Renovate's `labels` option replaces earlier values rather than adding to them. A repository
+that sets `labels` in a package rule for minor or patch updates, or sets
+`vulnerabilityAlerts.labels`, overrides these. A repository that uses `addLabels` keeps
+`deps:routine` on a security PR.
+
+Layers, from shared to local:
+
+1. This preset holds every shared rule.
+2. An organisation's inherited config (`<org>/renovate-config`, `org-inherited-config.json`)
+   extends it and adds that organisation's rules only.
+3. A repository's `renovate.json5` extends it, or relies on the inherited config, and keeps
+   only the rules that this repository needs.
+
 ## Versioning
 
 Releases are `vX.Y.Z` tags. `v1` follows the latest `v1.Y.Z`. The rules for breaking changes,
