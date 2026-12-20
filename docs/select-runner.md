@@ -349,20 +349,22 @@ Go, just, prek, sccache and gh. It has no Docker.
 
 ## Self-test
 
-The `self-test.yml` workflow calls the selector without an App key. The `runner-light`,
-`runner-light-none`, `runner-heavy-blacksmith`, `runner-override` and `runner-trust` calls take the
-route their repository and event give. `runner-heavy-blacksmith` passes `pool-share: "100"` and
-`runner-override` passes `"0"`. A public organization repository must send the first to the pool.
-It must send the second to the fallback. `runner-light` leaves the light share at its default (100),
-so a public organization repository sends it to the pool. `runner-light-none` passes
-`pool-share-light: "0"` and goes to the fallback.
-`scripts/selftest_assert.py` mirrors the rules and compares each call's
-outputs, including the `reason`. The `runner-trust` call has the documented grant. The
-`runner-modes` job runs [scripts/selftest_runner.py](../scripts/selftest_runner.py) with the env the
-workflow sets. Its cases cover each route and the precedence between them. They also cover the
-bucket (computed with `hashlib`, apart from the script), the share and its clamp, POOL_FORCE,
-POOL_OFF and fork pull requests. They also cover merge groups against a local stand-in for the queue API, and
-check that a hosted route makes no query. The stand-in answers with one of these:
+The `self-test.yml` workflow calls the selector without an App key. Four calls take the route their
+repository and event give:
+
+- `runner-light` leaves the light share at its default (100). A public organization repository
+  sends it to the pool. The cases of `runner-modes` cover `pool-share-light: "0"`.
+- `runner-heavy-blacksmith` passes `pool-share: "100"`. It goes to the pool.
+- `runner-override` passes `pool-share: "0"`. It goes to the fallback.
+- `runner-trust` has the documented grant.
+
+`scripts/selftest_assert.py` mirrors the rules and compares each call's outputs, including the
+`reason` of `runner-trust`. The `runner-modes` job runs
+[scripts/selftest_runner.py](../scripts/selftest_runner.py) with the env the workflow sets. Its
+cases cover each route and the precedence between them. They also cover the bucket (computed with
+`hashlib`, apart from the script), both shares and their clamp, POOL_FORCE, POOL_OFF and fork pull
+requests. Merge groups run against a local stand-in for the queue API, and a hosted route
+must make no query. The stand-in answers with one of these:
 
 - PRs from this repository;
 - a fork ahead of the group, or behind it;
