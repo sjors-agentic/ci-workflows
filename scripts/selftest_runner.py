@@ -1,4 +1,4 @@
-"""Self-test of select-runner.yml's trust, POOL_FORCE and POOL_OFF decision, end to end through `ciwf.runner`.
+"""Self-test of select-runner.yml's trust, POOL_STATE, POOL_FORCE and POOL_OFF decision, end to end through `ciwf.runner`.
 
 `python3 scripts/selftest_runner.py` runs `python -m ciwf.runner` once per case, with the env that
 select-runner.yml sets, and checks the step outputs it writes. A merge-group case points
@@ -17,7 +17,12 @@ or a body that is not JSON, or at a closed port. The cases:
 - a fork in the group, or an entry ahead of it missing from the answer, gives the fallback, in
   both modes;
 - a query that fails (HTTP 500, a GraphQL error, a body that is not JSON, no server) gives the
-  fallback, in both modes.
+  fallback, in both modes;
+- a fresh POOL_STATE that says the class is full gives the fallback with no idle check and no
+  queue read, and the step summary says `pool full since <since>, flaps <n>`. A missing, invalid,
+  stale, unknown-version or open state leaves the idle check to decide. Light is full only when
+  every host key is full. POOL_FORCE=true ignores the state, POOL_FORCE=overflow gives the pool
+  unless the state is full, and POOL_OFF and trust beat both.
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -57,6 +63,25 @@ GAP_AHEAD = queue(entry(7, 2, False, SHA))
 GRAPHQL_ERROR = (200, json.dumps({"errors": [{"message": "Resource not accessible by integration"}]}).encode())
 
 
+def ps(age: int = 0, **classes: str) -> str:
+    """A POOL_STATE value with `ts` at `age` seconds before the case runs: `ps(heavy="full")`."""
+    body: dict = {"v": 1, "ts": "@ts@"}
+    for key, status in classes.items():
+        body[key] = {"state": status, "free": 0 if status == "full" else 2, "since": 1797749800, "flaps": 3}
+    return json.dumps(body).replace('"@ts@"', "@ts@") + f"@{age}"
+
+
+FULL_WHY = "pool full since 1797749800, flaps 3"
+
+
+def state_value(spec: str) -> str:
+    """Resolve ps()'s `@ts@` against the clock; any other value passes through as it is."""
+    body, sep, age = spec.rpartition("@")
+    if not sep or "@ts@" not in body or not age.lstrip("-").isdigit():
+        return spec
+    return body.replace("@ts@", str(int(time.time()) - int(age)))
+
+
 @dataclass
 class Case:
     name: str
@@ -74,6 +99,8 @@ class Case:
     env: dict[str, str] = field(default_factory=dict)
     fallback: str = ""  # the caller's `fallback` input
     want_fallback: str = "ubuntu-latest"  # the fallback-json the step must write
+    state: str = ""  # the POOL_STATE value: ps(...), or a raw string
+    cls: str = "heavy"  # the job class
 
 
 CASES = [
@@ -207,6 +234,181 @@ CASES = [
         queries=2,
     ),
     Case("group-api-down", "merge_group", {"mode": "fallback"}, force="true", reason="(ApiError)"),
+    # POOL_STATE. A full class goes to the fallback with no idle check and no queue read.
+    Case(
+        "state-full-heavy",
+        "push",
+        {"mode": "fallback"},
+        state=ps(heavy="full"),
+        reason=FULL_WHY,
+        summary=FULL_WHY,
+    ),
+    Case("state-full-pr", "pull_request", {"mode": "fallback"}, state=ps(heavy="full"), head_repo=OWNER_REPO, reason=FULL_WHY),
+    Case("state-full-near-stale", "push", {"mode": "fallback"}, state=ps(590, heavy="full"), reason=FULL_WHY),
+    Case("state-full-future-edge", "push", {"mode": "fallback"}, state=ps(-60, heavy="full"), reason=FULL_WHY),
+    Case("state-full-light", "push", {"mode": "fallback"}, state=ps(light="full"), cls="light", reason=FULL_WHY),
+    Case(
+        "state-full-light-hosts",
+        "push",
+        {"mode": "fallback"},
+        state=ps(light_desktop="full", light_ci="full"),
+        cls="light",
+        reason=FULL_WHY,
+    ),
+    Case("state-mixed-light-hosts", "push", {"mode": "select"}, state=ps(light_desktop="full", light_ci="open"), cls="light"),
+    Case("state-open-light-host-only", "push", {"mode": "select"}, state=ps(light_ci="open"), cls="light"),
+    Case("state-light-full-heavy-open", "push", {"mode": "select"}, state=ps(heavy="open", light="full")),
+    Case("state-heavy-full-light-job", "push", {"mode": "select"}, state=ps(heavy="full"), cls="light"),
+    Case("state-open", "push", {"mode": "select"}, state=ps(heavy="open"), reason="pool open (POOL_STATE)"),
+    # Ignored: today's behaviour, the idle check.
+    Case("state-stale", "push", {"mode": "select"}, state=ps(601, heavy="full"), reason="POOL_STATE is stale"),
+    Case("state-future", "push", {"mode": "select"}, state=ps(-61, heavy="full"), reason="in the future"),
+    Case("state-bad-json", "push", {"mode": "select"}, state="{", reason="not valid JSON"),
+    Case("state-not-an-object", "push", {"mode": "select"}, state="[]", reason="not a JSON object"),
+    Case(
+        "state-unknown-version",
+        "push",
+        {"mode": "select"},
+        state=ps(heavy="full").replace('"v": 1', '"v": 2'),
+        reason="unknown version",
+    ),
+    Case("state-bad-entry", "push", {"mode": "select"}, state=ps(heavy="shut"), reason="malformed heavy entry"),
+    Case("state-unset", "push", {"mode": "select"}),
+    # POOL_FORCE: true ignores the state; overflow is the pool unless full.
+    Case("state-full-force-true", "push", {"mode": "force", "pool-json": HEAVY}, force="true", state=ps(heavy="full")),
+    Case("state-overflow-open", "push", {"mode": "force", "pool-json": HEAVY}, force="overflow", state=ps(heavy="open")),
+    Case("state-overflow-unset", "push", {"mode": "force", "pool-json": HEAVY}, force="overflow"),
+    Case("state-overflow-stale", "push", {"mode": "force", "pool-json": HEAVY}, force="overflow", state=ps(900, heavy="full")),
+    Case("state-overflow-mixed-case", "push", {"mode": "force", "pool-json": HEAVY}, force="OverFlow", state=ps(heavy="open")),
+    Case(
+        "state-overflow-full",
+        "push",
+        {"mode": "fallback"},
+        force="overflow",
+        state=ps(heavy="full"),
+        reason=FULL_WHY,
+        summary=FULL_WHY,
+    ),
+    # POOL_OFF beats the state, with or without a force.
+    Case(
+        "state-off-beats-open",
+        "push",
+        {"mode": "fallback"},
+        off="true",
+        force="overflow",
+        state=ps(heavy="open"),
+        reason="pool off (POOL_OFF)",
+    ),
+    Case(
+        "state-off-beats-force",
+        "push",
+        {"mode": "fallback"},
+        off="true",
+        force="true",
+        state=ps(heavy="full"),
+        reason="pool off (POOL_OFF)",
+    ),
+    # Trust comes before the state: an untrusted run says why, whatever the state is.
+    Case(
+        "state-full-dependabot",
+        "pull_request",
+        {"mode": "fallback"},
+        actor="dependabot[bot]",
+        head_repo=OWNER_REPO,
+        state=ps(heavy="full"),
+        reason="Dependabot",
+    ),
+    Case(
+        "state-open-fork-overflow",
+        "pull_request",
+        {"mode": "fallback"},
+        force="overflow",
+        state=ps(heavy="open"),
+        reason="another repository",
+    ),
+    # A pool label as the `fallback` input must not send a full pool's job to the pool.
+    Case("state-full-pool-fallback", "push", {"mode": "fallback"}, fallback="pool-x86", state=ps(heavy="full"), reason=FULL_WHY),
+    Case(
+        "state-full-pool-fallback-blacksmith",
+        "push",
+        {"mode": "fallback"},
+        fallback="pool-x86-large",
+        state=ps(heavy="full"),
+        env={"CIWF_BLACKSMITH": "true", "CIWF_OWNER_TYPE": "Organization", "CIWF_RUN_NUMBER": "3"},
+        want_fallback="blacksmith-4vcpu-ubuntu-2404",
+    ),
+    Case(
+        "state-open-pool-fallback-kept",
+        "push",
+        {"mode": "select"},
+        fallback="pool-x86",
+        state=ps(heavy="open"),
+        want_fallback="pool-x86",
+    ),
+    Case(
+        "state-full-hosted-fallback-wins",
+        "push",
+        {"mode": "fallback"},
+        fallback="ubuntu-24.04",
+        state=ps(heavy="full"),
+        want_fallback="ubuntu-24.04",
+    ),
+    # A full pool makes no merge queue query; an open one reads the queue as before.
+    Case(
+        "state-full-group",
+        "merge_group",
+        {"mode": "fallback"},
+        state=ps(heavy="full"),
+        answer=SAME_REPO,
+        reason=FULL_WHY,
+        queries=0,
+    ),
+    Case(
+        "state-full-group-overflow",
+        "merge_group",
+        {"mode": "fallback"},
+        force="overflow",
+        state=ps(heavy="full"),
+        answer=SAME_REPO,
+        reason=FULL_WHY,
+        queries=0,
+    ),
+    Case(
+        "state-full-group-force",
+        "merge_group",
+        {"mode": "force", "pool-json": HEAVY},
+        force="true",
+        state=ps(heavy="full"),
+        answer=SAME_REPO,
+        queries=1,
+    ),
+    Case(
+        "state-open-group",
+        "merge_group",
+        {"mode": "select"},
+        state=ps(heavy="open"),
+        answer=SAME_REPO,
+        reason="#5, #7",
+        queries=1,
+    ),
+    Case(
+        "state-open-group-overflow",
+        "merge_group",
+        {"mode": "force", "pool-json": HEAVY},
+        force="overflow",
+        state=ps(heavy="open"),
+        answer=SAME_REPO,
+        queries=1,
+    ),
+    Case(
+        "state-open-group-fork-overflow",
+        "merge_group",
+        {"mode": "fallback"},
+        force="overflow",
+        state=ps(heavy="open"),
+        answer=FORK_AHEAD,
+        reason="PR #5 in the group",
+    ),
 ]
 
 
@@ -259,12 +461,13 @@ def run(case: Case, tmp: Path) -> list[str]:
         "GITHUB_STEP_SUMMARY": str(summary_file),
         "GITHUB_API_URL": server.url if server else closed_port(),
         "GH_TOKEN": "selftest-token",
-        "CIWF_CLASS": "heavy",
+        "CIWF_CLASS": case.cls,
         "CIWF_BLACKSMITH": "false",
         "CIWF_FALLBACK": case.fallback,
         "CIWF_RUN_NUMBER": "3",
         "CIWF_POOL_FORCE": case.force,
         "CIWF_POOL_OFF": case.off,
+        "CIWF_POOL_STATE": state_value(case.state),
         "CIWF_EVENT": case.event,
         "CIWF_ACTOR": case.actor,
         "CIWF_REPOSITORY": OWNER_REPO,

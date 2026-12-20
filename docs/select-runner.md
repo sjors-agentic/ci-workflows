@@ -134,6 +134,72 @@ the head commit. The group may use the pool only when that entry and every entry
 
 The `reason` output says which rule applied.
 
+## POOL_STATE
+
+The pool hosts publish how full each class is, in the organization variable `POOL_STATE`
+(contract v1). A job that would wait in a full pool goes to the fallback instead. It returns to
+the pool as soon as the hosts publish room. The selector reads `vars.POOL_STATE` itself. A
+reusable workflow sees the variables of the caller's repository and organization, so the caller
+passes nothing. The `pool-state` input exists only so the self-test can pass a fixture. Leave it
+empty.
+
+The value is compact JSON:
+
+```json
+{"v":1,"ts":1797750000,"heavy":{"state":"open","free":2,"since":1797749000,"flaps":0},"light":{"state":"full","free":0,"since":1797749800,"flaps":3}}
+```
+
+The selector decides on `state` alone. `free` is for diagnostics. For the job's class:
+
+| Published state | Result |
+|---|---|
+| `full` | The fallback, with no idle check and no queue read. The `reason` output and the step summary say `pool full since <since>, flaps <n>`. |
+| `open` | The idle check decides, as without `POOL_STATE`. |
+| Missing or ignored | The idle check decides, as without `POOL_STATE`. The `reason` output says why the value was ignored. |
+
+The heavy class reads `heavy`. The light class is the org's own, summed over its hosts. It reads
+`light` and every `light_<host>` key (`light_desktop`, `light_ci`). It is full only when every
+present key is full, because a host with room can still take the job. For several full light keys
+the reason names the latest `since` and the highest `flaps`.
+
+The selector ignores the whole value, with today's behaviour, when it:
+
+- is empty, is not JSON or is not a JSON object;
+- has a `v` other than the integer 1;
+- has no numeric `ts`, or a `ts` more than 10 minutes old. A publisher that stops writing
+  therefore stops affecting routing after 10 minutes. Exactly 10 minutes still counts as fresh;
+- has a `ts` more than 60 seconds ahead of the runner's clock. A small lead is clock skew, and a
+  larger one means a clock that cannot be trusted;
+- has no entry for the job's class, or an entry whose `state` is neither `open` nor `full`. One
+  bad entry ignores the value, so a bad write never closes the pool.
+
+The selector holds no state, so the first run after the hosts publish `open` routes to the pool
+again. A job that already waits on a pool label when the pool fills keeps waiting: GitHub cannot
+move it.
+
+How it combines with the switches, strongest first:
+
+1. `POOL_OFF` is `true`: the fallback on every event. The state is not read.
+2. Trust: an untrusted run gets the fallback, whatever the state or the force says. The
+   [Trust](#trust) section lists these runs.
+3. `POOL_FORCE` is `true`: the pool labels, with no idle check. The state is ignored.
+4. `POOL_FORCE` is `overflow`: the pool labels with no idle check, unless the class is full, which
+   gives the fallback. A missing, ignored or `open` state keeps the pool. The value compares as
+   `true` does: case does not matter, whitespace does.
+5. Otherwise a full class gives the fallback, and anything else the idle check.
+
+A `fallback` input can name a pool runner (`self-hosted` or a `pool-x86*` label). A full pool
+ignores such an input, as `POOL_OFF` does. The selector computes the hosted or Blacksmith
+fallback instead. A merge group on a full pool takes the fallback without reading the queue.
+Routing is best-effort.
+
+Set the variable by hand to try it. The hosts overwrite it on their next heartbeat, within 5
+minutes:
+
+```sh
+gh variable set POOL_STATE --org <org> --visibility all --body '{"v":1,"ts":'"$(date +%s)"',"heavy":{"state":"full","free":0,"since":0,"flaps":0}}'
+```
+
 ## POOL_FORCE
 
 Set the variable `POOL_FORCE` to `true` to send every trusted routed job to the pool without an
@@ -150,7 +216,9 @@ selector skips the idle check. A trusted run then gets the class's pool labels, 
 the App key. The trust rules above still apply. A fork, a Dependabot run, a `pull_request_target`
 run and a dispatch off the default branch keep the fallback. A merge group still reads the
 queue, and an untrusted group keeps the fallback. Each forced job waits for a pool slot, because
-nothing checks for idle runners. Any other value, or no variable, restores selector routing. Delete the
+nothing checks for idle runners. `POOL_FORCE=true` also ignores [`POOL_STATE`](#pool_state). The
+value `overflow` is the softer form: the pool, with no idle check, unless the published state says
+the class is full. Any other value, or no variable, restores selector routing. Delete the
 variable with `gh variable delete POOL_FORCE -R <owner>/<repo>`.
 
 ### Skip the selector jobs
@@ -237,10 +305,11 @@ earlier step. Use that label in the consumer's expression. Routing stays best-ef
 ## Fallback
 
 Without POOL_FORCE, the pool wins when the selector sees `min-idle` idle runners. Otherwise the job
-gets the fallback:
+gets the fallback. A fresh `POOL_STATE` that says the class is full skips the idle check and takes
+the fallback directly:
 
-1. the `fallback` input, when it is non-empty, unless `POOL_OFF` is on and the input names a pool
-   runner;
+1. the `fallback` input, when it is non-empty, unless `POOL_OFF` is on or the pool is full and the
+   input names a pool runner;
 2. Blacksmith (`blacksmith-2vcpu-ubuntu-2404` for light, `blacksmith-4vcpu-ubuntu-2404` for heavy)
    when `blacksmith` is `'true'`, the repository owner is an organization and the run number is
    odd. Blacksmith works only for organization-owned repositories and needs its GitHub App on the
@@ -268,7 +337,8 @@ every call then takes its fallback. The `runner-trust` call passes the documente
 of `reason`. The `runner-modes` job runs
 [scripts/selftest_runner.py](../scripts/selftest_runner.py) with the env the workflow sets. Its
 cases cover POOL_FORCE on trusted and untrusted runs, and POOL_OFF alone and with POOL_FORCE, with no
-API call. They also cover merge groups against a
+API call. They cover `POOL_STATE` too: full, open, stale, invalid and unknown-version values, mixed light
+hosts, `POOL_FORCE=overflow`, and the precedence of `POOL_OFF` and trust. They also cover merge groups against a
 local stand-in for the queue API. The stand-in answers with one of these:
 
 - PRs from this repository;
@@ -276,7 +346,11 @@ local stand-in for the queue API. The stand-in answers with one of these:
 - an HTTP error or a GraphQL error;
 - a body that is not JSON.
 
-One more case points the selector at a closed port.
+One more case points the selector at a closed port. The `runner-state` call passes a fixture
+`pool-state` input: a fresh value that says the heavy class is full. Without an override it must
+take the fallback and report `pool full since 1, flaps 2`. The `runner-state-fixture` job writes
+the fixture. Its `ts` must be fresh. `tests/test_runner.py` holds the unit tests of the
+parser and of each branch of the decision. They include the 10-minute age limit and the clock-skew edge.
 
 ## Interface
 
@@ -292,6 +366,7 @@ One more case points the selector at a closed port.
 | `fallback` | string | `""` | Fallback runner label. Empty computes it (see blacksmith). |
 | `blacksmith` | string | `false` | 'true' lets an organization repository fall back to Blacksmith on odd run numbers. Callers pass vars.BLACKSMITH_ENABLED \|\| 'false'. |
 | `app-client-id` | string | `Iv23liL0O77mmlrJuQgw` | Client ID of the GitHub App that may read the pool's runners. |
+| `pool-state` | string | `""` | Replaces vars.POOL_STATE, for self-tests. Leave it empty: the workflow reads the caller's variable. |
 
 #### Outputs
 

@@ -894,6 +894,25 @@ jobs:
     with:
       class: heavy
 
+  # POOL_STATE: a fixture that says the heavy class is full. Its ts must be current, so a job writes it.
+  runner-state-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      value: ${{ steps.fixture.outputs.value }}
+    steps:
+      - id: fixture
+        run: echo "value={\"v\":1,\"ts\":$(date +%s),\"heavy\":{\"state\":\"full\",\"free\":0,\"since\":1,\"flaps\":2}}" >> "$GITHUB_OUTPUT"
+
+  runner-state:
+    needs: runner-state-fixture
+    uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      class: heavy
+      pool-state: ${{ needs.runner-state-fixture.outputs.value }}
+
   # POOL_FORCE, POOL_OFF, fork pull requests, Dependabot and merge-group trust, against a stand-in queue API.
   runner-modes:
     runs-on: ubuntu-latest
@@ -1066,7 +1085,7 @@ jobs:
         run: python3 scripts/selftest_assert.py lint
 
   assert-runner:
-    needs: [runner-light, runner-heavy-blacksmith, runner-override, runner-trust]
+    needs: [runner-light, runner-heavy-blacksmith, runner-override, runner-trust, runner-state]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

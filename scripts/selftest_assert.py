@@ -158,7 +158,7 @@ EXPECT: dict[str, dict[str, dict]] = {
     },
     # Filled in by runner_expectations(): they depend on the event, the actor, the ref, POOL_FORCE,
     # the owner type and the run number.
-    "runner": {"runner-light": {}, "runner-heavy-blacksmith": {}, "runner-override": {}, "runner-trust": {}},
+    "runner": {"runner-light": {}, "runner-heavy-blacksmith": {}, "runner-override": {}, "runner-trust": {}, "runner-state": {}},
     "pr-title": {"pr-title-accepted": {"verdict": "pass"}, "pr-title-rejected": {"verdict": "fail"}},
     "docs": {"docs": {"published": ""}},
     # cache-*-cold and cache-*-warm run the same call twice; warm needs cold. Only merge_group and
@@ -457,11 +457,17 @@ def runner_expectations() -> None:
     untrusted run takes its fallback, and so does every run under POOL_OFF. A trusted run takes the pool labels under POOL_FORCE, else
     its fallback (no key). In a merge group only runner-trust can read the queue: it may go
     either way, by the live queue, and runner-modes checks each queue answer. The others fall
-    back. Only runner-trust checks the reason."""
+    back. Only runner-trust and runner-state check the reason.
+
+    runner-state passes a fresh POOL_STATE fixture that says the heavy class is full (since 1, flaps 2).
+    POOL_OFF and trust still come first, and POOL_FORCE=true ignores the state. Otherwise the call
+    takes the fallback with the full-pool reason: POOL_FORCE=overflow and a merge group included,
+    and a merge group makes no queue read."""
     org = os.environ.get("OWNER_TYPE") == "Organization"
     odd = int(os.environ.get("RUN_NUMBER") or "0") % 2 == 1
     event, repo, ref = os.environ.get("EVENT", ""), os.environ.get("REPO", ""), os.environ.get("REF", "")
     force = os.environ.get("POOL_FORCE", "").lower() == "true"
+    overflow = os.environ.get("POOL_FORCE", "").lower() == "overflow"
     off = os.environ.get("POOL_OFF", "").lower() == "true"
     if os.environ.get("ACTOR") == "dependabot[bot]":
         untrusted = "a Dependabot run"
@@ -480,6 +486,7 @@ def runner_expectations() -> None:
         "runner-override": ("pool-x86-large", "ubuntu-24.04", ""),
         "runner-trust": ("pool-x86-large", "ubuntu-latest", "trust"),
     }
+    # With no POOL_STATE variable on this repository, overflow is the pool with no idle check.
     for job, (pool, label, check_reason) in calls.items():
         hosted = {"runs-on": json.dumps(label), "self-hosted": "false", "fallback": label}
         forced = {
@@ -488,7 +495,7 @@ def runner_expectations() -> None:
             "fallback": label,
         }
         if check_reason:
-            forced["reason"] = "POOL_FORCE is 'true': the pool labels, with no idle check"
+            forced["reason"] = f"POOL_FORCE is '{'true' if force else 'overflow'}': the pool labels, with no idle check"
         if off:
             # POOL_OFF beats POOL_FORCE and trust: every call falls back, with no queue read.
             exp = {**hosted, **({"reason": "pool off (POOL_OFF): fallback (blacksmith disabled)"} if check_reason else {})}
@@ -503,12 +510,35 @@ def runner_expectations() -> None:
         elif event == "merge_group":
             selected = {**hosted, "reason": f"^{no_key}; every PR in the merge group is from this repository: #"}
             rejected = {**hosted, "reason": "^merge group: "}
-            exp = {"any": [forced if force else selected, rejected]}
-        elif force:
+            exp = {"any": [forced if force or overflow else selected, rejected]}
+        elif force or overflow:
             exp = forced
         else:
             exp = {**hosted, **({"reason": f"{no_key}; trusted run"} if check_reason else {})}
         EXPECT["runner"][job] = exp
+    EXPECT["runner"]["runner-state"] = state_expectation(off=off, untrusted=untrusted, force=force, event=event)
+
+
+def state_expectation(*, off: bool, untrusted: str, force: bool, event: str) -> dict:
+    """What runner-state returns: a full heavy class, no App key, permissions: {}."""
+    label = "ubuntu-latest"
+    hosted = {"runs-on": json.dumps(label), "self-hosted": "false", "fallback": label}
+    if off:
+        return {**hosted, "reason": "pool off (POOL_OFF): fallback (blacksmith disabled)"}
+    if untrusted:
+        return {**hosted, "reason": f"{untrusted} never uses the pool: fallback (blacksmith disabled)"}
+    if force and event == "merge_group":
+        # POOL_FORCE=true ignores the state, so the group's queue is read, and permissions: {} cannot read it.
+        return {**hosted, "reason": "^merge group: "}
+    if force:
+        pool = json.dumps(["self-hosted", "linux", "x64", "pool-x86-large"], separators=(",", ":"))
+        return {
+            "runs-on": pool,
+            "self-hosted": "true",
+            "fallback": label,
+            "reason": "POOL_FORCE is 'true': the pool labels, with no idle check",
+        }
+    return {**hosted, "reason": "pool full since 1, flaps 2: fallback (blacksmith disabled)"}
 
 
 def main() -> int:

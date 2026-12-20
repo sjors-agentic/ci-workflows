@@ -14,16 +14,23 @@ The mode says what the workflow does next:
   `pull_request_target` and a pull request event whose head is not this repository never use the
   pool. A merge group may use the pool only when its own PR and every PR queued ahead of it come
   from this repository; any error reading the queue counts as a fork.
-- `force`: the caller's POOL_FORCE variable is 'true'. The output is the pool labels, with no API
-  call and no idle check.
+- `force`: the caller's POOL_FORCE variable is 'true', or it is 'overflow' and the pool is not
+  full. The output is the pool labels, with no API call and no idle check.
 - `select`: ask the pinned selector for an idle runner.
+
+POOL_STATE is the capacity the pool hosts publish (docs/select-runner.md, "POOL_STATE"). A trusted
+run that is not forced and not switched off reads it: a full class takes the fallback with no idle
+check and no queue read. A missing, unparseable, stale or unknown-version value is ignored, and
+the idle check decides as before. POOL_FORCE=true ignores the state, and POOL_OFF beats everything.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -55,6 +62,9 @@ query($owner: String!, $name: String!, $branch: String!) {
 QUEUE_REF = re.compile(r"gh-readonly-queue/(?P<base>.+)/pr-(?P<number>\d+)-[0-9a-f]{40}")
 SHA = re.compile(r"[0-9a-f]{40}")
 OFF_WHY = "pool off (POOL_OFF)"
+STATE_VERSION = 1
+STATE_MAX_AGE = 600  # seconds: a `ts` older than 10 minutes is stale
+STATE_FUTURE = 60  # seconds of clock skew tolerated between the publisher and this runner
 
 
 def check_class(cls: str) -> str:
@@ -171,9 +181,18 @@ def is_on(value: str) -> bool:
     return value.lower() == "true"
 
 
-def decide(*, untrusted_why: str | None, group: tuple[bool, str] | None, force: str, off: str = "") -> tuple[str, str]:
+def decide(
+    *,
+    untrusted_why: str | None,
+    group: tuple[bool, str] | None,
+    force: str,
+    off: str = "",
+    state: tuple[str, str] = ("ignored", ""),
+) -> tuple[str, str]:
     """(mode, why): fallback, force or select. POOL_OFF comes first and beats POOL_FORCE. Then trust
-    comes, so POOL_FORCE never sends an untrusted run or merge group to the pool."""
+    comes, so POOL_FORCE never sends an untrusted run or merge group to the pool. Then POOL_FORCE=true
+    ignores `state`. POOL_FORCE=overflow sends the run to the pool unless `state` is full. Otherwise a
+    full `state` takes the fallback, and anything else is left to the idle check."""
     if is_on(off):
         return "fallback", OFF_WHY
     if untrusted_why:
@@ -182,7 +201,79 @@ def decide(*, untrusted_why: str | None, group: tuple[bool, str] | None, force: 
         return "fallback", f"merge group: {group[1]}"
     if is_on(force):
         return "force", "POOL_FORCE is 'true': the pool labels, with no idle check"
-    return "select", group[1] if group else "trusted run"
+    if state[0] == "full":
+        return "fallback", state[1]
+    if is_overflow(force):
+        return "force", f"POOL_FORCE is 'overflow': the pool labels, with no idle check{state_note(state)}"
+    return "select", (group[1] if group else "trusted run") + state_note(state)
+
+
+def is_overflow(value: str) -> bool:
+    return value.lower() == "overflow"
+
+
+def _number(value: Any) -> float | None:
+    """A finite JSON number, else None. A bool is not a number here, and NaN never compares fresh."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return value
+
+
+def pool_state(raw: str, cls: str, now: float) -> tuple[str, str]:
+    """Read the published POOL_STATE for one class: (status, why).
+
+    `status` is `full` when the class is full, `open` when it is not, and `ignored` when the
+    variable cannot be used. `why` is the step-summary text: `pool full since <since>, flaps <n>`
+    for full, and the reason for ignored (empty when the variable is not set).
+
+    Ignored: not set, not JSON, not an object, a `v` other than 1, a missing or non-numeric `ts`,
+    a `ts` more than STATE_MAX_AGE seconds old or more than STATE_FUTURE seconds ahead of `now`
+    (a clock that far off cannot be trusted), no entry for the class, or an entry that is malformed
+    (its `state` is neither `open` nor `full`). A malformed entry ignores the whole variable, so a
+    bad write never turns into a full pool.
+
+    Heavy reads the `heavy` key. Light reads `light` and every `light_<host>` key; it is full only
+    when every present key is full, since a free host can still take the job."""
+    text = raw.strip()
+    if not text:
+        return "ignored", ""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return "ignored", "POOL_STATE is not valid JSON"
+    if not isinstance(data, dict):
+        return "ignored", "POOL_STATE is not a JSON object"
+    version = data.get("v")
+    if type(version) is not int or version != STATE_VERSION:
+        return "ignored", f"POOL_STATE has an unknown version ({json.dumps(version)[:20]})"
+    ts = _number(data.get("ts"))
+    if ts is None:
+        return "ignored", "POOL_STATE has no numeric ts"
+    age = now - ts
+    if age > STATE_MAX_AGE:
+        return "ignored", f"POOL_STATE is stale ({int(age)} s old)"
+    if age < -STATE_FUTURE:
+        return "ignored", f"POOL_STATE ts is {int(-age)} s in the future"
+    names = ["heavy"] if cls == "heavy" else sorted(k for k in data if k == "light" or k.startswith("light_"))
+    present = [data[name] for name in names if name in data]
+    if not present:
+        return "ignored", f"POOL_STATE has no {cls} entry"
+    entries = [e for e in present if isinstance(e, dict) and e.get("state") in ("open", "full")]
+    if len(entries) != len(present):
+        return "ignored", f"POOL_STATE has a malformed {cls} entry"
+    if any(e["state"] == "open" for e in entries):
+        return "open", ""
+    since = [n for e in entries if (n := _number(e.get("since"))) is not None]
+    flaps = [n for e in entries if (n := _number(e.get("flaps"))) is not None]
+    return "full", f"pool full since {int(max(since)) if since else 'unknown'}, flaps {int(max(flaps)) if flaps else 'unknown'}"
+
+
+def state_note(state: tuple[str, str]) -> str:
+    """What the reason says about a state that did not decide: nothing when the variable is unset."""
+    status, why = state
+    if status == "open":
+        return "; pool open (POOL_STATE)"
+    return f"; {why}, so the idle check decides" if status == "ignored" and why else ""
 
 
 def main() -> int:
@@ -195,13 +286,17 @@ def main() -> int:
         raise CiwfError(f"blacksmith must be 'true' or 'false', not '{blacksmith}'")
     cls = gha.env("CIWF_CLASS", "light") or "light"
     off = os.environ.get("CIWF_POOL_OFF", "")
+    force = os.environ.get("CIWF_POOL_FORCE", "")
+    state = pool_state(os.environ.get("CIWF_POOL_STATE", ""), check_class(cls), time.time())
+    # POOL_FORCE=true ignores the state, so only the other values act on a full pool.
+    pool_full = state[0] == "full" and not is_on(force)
     label, why = fallback_label(
         cls=cls,
         override=gha.env("CIWF_FALLBACK", ""),
         blacksmith=blacksmith == "true",
         owner_type=gha.env("CIWF_OWNER_TYPE", ""),
         run_number=run_number,
-        pool_off=is_on(off),
+        pool_off=is_on(off) or pool_full,
     )
     event = gha.env("CIWF_EVENT")
     repository = gha.env("CIWF_REPOSITORY")
@@ -216,8 +311,8 @@ def main() -> int:
         default_branch=os.environ.get("CIWF_DEFAULT_BRANCH", ""),
     )
     group = None
-    # POOL_OFF skips the queue read: the fallback is certain, so it needs no API call.
-    if event == "merge_group" and not untrusted_why and not is_on(off):
+    # POOL_OFF and a full pool skip the queue read: the fallback is certain, so it needs no API call.
+    if event == "merge_group" and not untrusted_why and not is_on(off) and not pool_full:
         api = Api(gha.env("GH_TOKEN"), repository, base=gha.env("GITHUB_API_URL") or API, tries=2, delay=5.0)
         group = merge_group_trust(
             api.graphql,
@@ -226,7 +321,7 @@ def main() -> int:
             head_ref=gha.env("CIWF_MG_HEAD_REF"),
             head_sha=gha.env("CIWF_MG_HEAD_SHA"),
         )
-    mode, mode_why = decide(untrusted_why=untrusted_why, group=group, force=os.environ.get("CIWF_POOL_FORCE", ""), off=off)
+    mode, mode_why = decide(untrusted_why=untrusted_why, group=group, force=force, off=off, state=state)
     gha.write_outputs(
         {
             "labels": pool_labels(cls),
@@ -241,6 +336,8 @@ def main() -> int:
     print(f"class {cls}: pool '{pool_labels(cls)}', fallback {label} ({why}); mode {mode}: {mode_why}")
     if is_on(off):
         gha.write_summary(f"select-runner: {OFF_WHY}: the fallback {label} ({why}); routing is best-effort.")
+    if mode == "fallback" and pool_full and mode_why == state[1]:
+        gha.write_summary(f"select-runner: {mode_why}: the fallback {label} ({why}); routing is best-effort.")
     if mode == "fallback":
         gha.annotate("notice", f"select-runner: the fallback, because {mode_why}")
     return 0

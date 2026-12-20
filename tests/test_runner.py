@@ -1,6 +1,8 @@
-"""select-runner.yml's trust rules: untrusted runs, merge-group trust and POOL_FORCE (ciwf.runner)."""
+"""select-runner.yml's trust rules, POOL_STATE and POOL_FORCE (ciwf.runner)."""
 
 from __future__ import annotations
+
+import json
 
 import pytest
 from ciwf import runner
@@ -189,3 +191,219 @@ def test_pool_off_reason():
 @pytest.mark.parametrize(("cls", "labels"), [("light", "pool-x86"), ("heavy", "pool-x86-large")])
 def test_pool_list_is_the_forced_runs_on(cls, labels):
     assert runner.pool_list(cls) == ["self-hosted", "linux", "x64", labels]
+
+
+NOW = 1_797_750_000.0
+
+
+def state(**fields) -> str:
+    """A POOL_STATE value; `ts` defaults to now and `v` to 1. A None field is left out."""
+    body = {"v": 1, "ts": int(NOW), **fields}
+    return json.dumps({k: v for k, v in body.items() if v is not None})
+
+
+def cls_state(name: str, status: str, since: int = 1_797_749_800, flaps: int = 3) -> dict:
+    return {name: {"state": status, "free": 0 if status == "full" else 2, "since": since, "flaps": flaps}}
+
+
+FULL_HEAVY = state(**cls_state("heavy", "full"))
+FULL = "pool full since 1797749800, flaps 3"
+
+
+@pytest.mark.parametrize(
+    ("raw", "cls", "expected"),
+    [
+        # open and full, per class
+        (state(**cls_state("heavy", "open")), "heavy", ("open", "")),
+        (FULL_HEAVY, "heavy", ("full", FULL)),
+        (state(**cls_state("light", "full")), "light", ("full", FULL)),
+        (state(**cls_state("light", "open")), "light", ("open", "")),
+        # The other class does not decide this one.
+        (FULL_HEAVY, "light", ("ignored", "POOL_STATE has no light entry")),
+        (state(**cls_state("light", "full")), "heavy", ("ignored", "POOL_STATE has no heavy entry")),
+        (state(**cls_state("heavy", "full"), **cls_state("light", "open")), "heavy", ("full", FULL)),
+        (state(**cls_state("heavy", "full"), **cls_state("light", "open")), "light", ("open", "")),
+    ],
+)
+def test_pool_state_classes(raw, cls, expected):
+    assert runner.pool_state(raw, cls, NOW) == expected
+
+
+@pytest.mark.parametrize(
+    ("hosts", "expected"),
+    [
+        # Light is full only when every present host key is full.
+        ({"light_desktop": "full", "light_ci": "full"}, "full"),
+        ({"light_desktop": "full", "light_ci": "open"}, "open"),
+        ({"light_desktop": "open", "light_ci": "full"}, "open"),
+        ({"light_desktop": "open", "light_ci": "open"}, "open"),
+        ({"light_desktop": "full"}, "full"),
+        ({"light_ci": "open"}, "open"),
+        # A plain `light` key counts as one more host.
+        ({"light": "full", "light_ci": "open"}, "open"),
+        ({"light": "full", "light_ci": "full"}, "full"),
+    ],
+)
+def test_pool_state_mixed_light_hosts(hosts, expected):
+    raw = state(**{k: cls_state(k, v)[k] for k, v in hosts.items()})
+    assert runner.pool_state(raw, "light", NOW)[0] == expected
+
+
+def test_pool_state_full_light_hosts_report_the_latest_since_and_most_flaps():
+    raw = state(**cls_state("light_desktop", "full", since=100, flaps=1), **cls_state("light_ci", "full", since=200, flaps=4))
+    assert runner.pool_state(raw, "light", NOW) == ("full", "pool full since 200, flaps 4")
+
+
+def test_pool_state_full_without_since_or_flaps():
+    raw = state(heavy={"state": "full"})
+    assert runner.pool_state(raw, "heavy", NOW) == ("full", "pool full since unknown, flaps unknown")
+
+
+@pytest.mark.parametrize(
+    ("raw", "why"),
+    [
+        ("", ""),
+        ("  \n", ""),
+        ("{", "POOL_STATE is not valid JSON"),
+        ("not json", "POOL_STATE is not valid JSON"),
+        ("[1]", "POOL_STATE is not a JSON object"),
+        ("null", "POOL_STATE is not a JSON object"),
+        (state(v=2, **cls_state("heavy", "full")), "POOL_STATE has an unknown version (2)"),
+        (state(v="1", **cls_state("heavy", "full")), 'POOL_STATE has an unknown version ("1")'),
+        (state(v=True, **cls_state("heavy", "full")), "POOL_STATE has an unknown version (true)"),
+        (state(v=1.0, **cls_state("heavy", "full")), "POOL_STATE has an unknown version (1.0)"),
+        ('{"ts":1797750000,"heavy":{"state":"full"}}', "POOL_STATE has an unknown version (null)"),
+        (state(ts=None, **cls_state("heavy", "full")), "POOL_STATE has no numeric ts"),
+        (state(ts="1797750000", **cls_state("heavy", "full")), "POOL_STATE has no numeric ts"),
+        (state(ts=True, **cls_state("heavy", "full")), "POOL_STATE has no numeric ts"),
+        ('{"v":1,"ts":NaN,"heavy":{"state":"full"}}', "POOL_STATE has no numeric ts"),
+        # A malformed entry ignores the whole variable: a bad write must not close the pool.
+        (state(heavy={"state": "closed"}), "POOL_STATE has a malformed heavy entry"),
+        (state(heavy={"free": 0}), "POOL_STATE has a malformed heavy entry"),
+        (state(heavy="full"), "POOL_STATE has a malformed heavy entry"),
+        (state(heavy=None), "POOL_STATE has no heavy entry"),
+    ],
+)
+def test_pool_state_ignored_heavy(raw, why):
+    assert runner.pool_state(raw, "heavy", NOW) == ("ignored", why)
+
+
+def test_pool_state_malformed_light_host_ignores_the_variable():
+    raw = state(light_desktop={"state": "full"}, light_ci={"state": "weird"})
+    assert runner.pool_state(raw, "light", NOW) == ("ignored", "POOL_STATE has a malformed light entry")
+
+
+@pytest.mark.parametrize(
+    ("age", "status"),
+    [
+        (0, "full"),
+        (599, "full"),
+        # "More than 10 minutes old" is stale: exactly 10 minutes still counts.
+        (600, "full"),
+        (601, "ignored"),
+        (3600, "ignored"),
+    ],
+)
+def test_pool_state_age(age, status):
+    raw = state(ts=int(NOW) - age, **cls_state("heavy", "full"))
+    assert runner.pool_state(raw, "heavy", NOW)[0] == status
+
+
+@pytest.mark.parametrize(
+    ("ahead", "status"),
+    [
+        # The publisher's clock may run ahead of the runner's by up to a minute.
+        (1, "full"),
+        (60, "full"),
+        (61, "ignored"),
+        (86_400, "ignored"),
+    ],
+)
+def test_pool_state_clock_skew(ahead, status):
+    raw = state(ts=int(NOW) + ahead, **cls_state("heavy", "full"))
+    got = runner.pool_state(raw, "heavy", NOW)
+    assert got[0] == status
+    if status == "ignored":
+        assert "in the future" in got[1]
+
+
+def test_pool_state_stale_reason_names_the_age():
+    raw = state(ts=int(NOW) - 900, **cls_state("heavy", "full"))
+    assert runner.pool_state(raw, "heavy", NOW) == ("ignored", "POOL_STATE is stale (900 s old)")
+
+
+FULL_STATE = ("full", FULL)
+OPEN_STATE = ("open", "")
+NO_STATE = ("ignored", "")
+STALE_STATE = ("ignored", "POOL_STATE is stale (900 s old)")
+
+
+@pytest.mark.parametrize(
+    ("force", "off", "st", "mode"),
+    [
+        # No usable state: today's behaviour.
+        ("", "", NO_STATE, "select"),
+        ("", "", STALE_STATE, "select"),
+        ("true", "", STALE_STATE, "force"),
+        # open: the idle check, as before.
+        ("", "", OPEN_STATE, "select"),
+        ("true", "", OPEN_STATE, "force"),
+        # full: the fallback, with no idle check.
+        ("", "", FULL_STATE, "fallback"),
+        ("false", "", FULL_STATE, "fallback"),
+        ("yes", "", FULL_STATE, "fallback"),
+        # POOL_FORCE=true ignores the state.
+        ("true", "", FULL_STATE, "force"),
+        ("TRUE", "", FULL_STATE, "force"),
+        # overflow: the pool unless full, with no idle check.
+        ("overflow", "", NO_STATE, "force"),
+        ("overflow", "", STALE_STATE, "force"),
+        ("overflow", "", OPEN_STATE, "force"),
+        ("Overflow", "", OPEN_STATE, "force"),
+        ("overflow", "", FULL_STATE, "fallback"),
+        (" overflow", "", OPEN_STATE, "select"),
+        # POOL_OFF beats everything.
+        ("", "true", OPEN_STATE, "fallback"),
+        ("true", "true", FULL_STATE, "fallback"),
+        ("true", "true", OPEN_STATE, "fallback"),
+        ("overflow", "true", OPEN_STATE, "fallback"),
+        ("overflow", "true", NO_STATE, "fallback"),
+    ],
+)
+def test_decide_pool_state(force, off, st, mode):
+    assert runner.decide(untrusted_why=None, group=None, force=force, off=off, state=st)[0] == mode
+
+
+def test_decide_full_reason_is_the_state_text():
+    assert runner.decide(untrusted_why=None, group=None, force="", state=FULL_STATE) == ("fallback", FULL)
+    assert runner.decide(untrusted_why=None, group=None, force="overflow", state=FULL_STATE) == ("fallback", FULL)
+
+
+def test_decide_off_reason_beats_a_full_pool():
+    assert runner.decide(untrusted_why=None, group=None, force="", off="true", state=FULL_STATE) == (
+        "fallback",
+        "pool off (POOL_OFF)",
+    )
+
+
+@pytest.mark.parametrize("force", ["", "true", "overflow"])
+@pytest.mark.parametrize("st", [NO_STATE, OPEN_STATE, FULL_STATE])
+def test_decide_trust_beats_pool_state_and_force(force, st):
+    # An untrusted run never reaches the pool: not by POOL_FORCE, overflow or an open pool.
+    assert runner.decide(untrusted_why="a Dependabot run", group=None, force=force, state=st)[0] == "fallback"
+    assert runner.decide(untrusted_why=None, group=(False, "no"), force=force, state=st)[0] == "fallback"
+
+
+def test_decide_select_reason_notes_the_state():
+    reason = runner.decide(untrusted_why=None, group=None, force="", state=OPEN_STATE)[1]
+    assert reason == "trusted run; pool open (POOL_STATE)"
+    reason = runner.decide(untrusted_why=None, group=None, force="", state=STALE_STATE)[1]
+    assert reason == "trusted run; POOL_STATE is stale (900 s old), so the idle check decides"
+    assert runner.decide(untrusted_why=None, group=None, force="", state=NO_STATE)[1] == "trusted run"
+
+
+def test_decide_overflow_reason():
+    assert runner.decide(untrusted_why=None, group=None, force="overflow", state=OPEN_STATE) == (
+        "force",
+        "POOL_FORCE is 'overflow': the pool labels, with no idle check; pool open (POOL_STATE)",
+    )

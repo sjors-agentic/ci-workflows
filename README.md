@@ -112,6 +112,10 @@ grants `contents: read` and `pull-requests: read` for the merge-queue check. Set
 `POOL_FORCE` to `true` to send trusted jobs to the pool without an idle check
 ([docs/select-runner.md](docs/select-runner.md#pool_force)). Set `POOL_OFF` to `true` to stop all
 routing to the pool during an incident ([docs/select-runner.md](docs/select-runner.md#pool_off)).
+The selector also reads the pool's published capacity, the organization variable `POOL_STATE`.
+A class that the hosts report as full goes to the fallback with no idle check. A missing or stale
+value changes nothing ([docs/select-runner.md](docs/select-runner.md#pool_state)). `POOL_FORCE`
+set to `overflow` sends jobs to the pool unless it is full.
 
 ```yaml
 # Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
