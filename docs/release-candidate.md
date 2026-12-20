@@ -83,6 +83,17 @@ selector counts the heavy lanes. The stable tag runs no heavy tier: the certifie
 already passed it. The self-test fixture (`self-test-release-fixture.yml`) has a `heavy` job with
 this name, and its families file declares `heavy`, so every self-test candidate needs it.
 
+## Immutable releases
+
+The families file key `immutable-releases` defaults to `true`. With it, certify refuses a
+candidate release that GitHub reports as mutable (T3 row 3). The `publish` mode of
+`release-publish` fails on such a release too. Its `stage` mode creates the candidate
+unpublished and uploads every asset before `publish`. So the flow works with the setting.
+
+Enable the
+setting with `gh api -X PUT repos/<owner>/<repo>/immutable-releases`. Until then, set
+`immutable-releases: false` ([release-please.md](release-please.md#immutable-releases)).
+
 ## Channels in the families file
 
 A component names where its candidates publish with `channels` (design §8.5):

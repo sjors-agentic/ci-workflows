@@ -12,6 +12,8 @@
 #   cut            release-candidate.yml tags the PR head ciwf-selftest-v<version>-rc.1; the tag
 #                  starts self-test-release-fixture.yml (stage, gate, publish a prerelease).
 #   certify        rc-gate reconcile with the run id (B6): the certificate, then V5 on the PR head.
+#                  The published RC must be immutable (the repository setting is on): GitHub
+#                  refuses an extra asset and a tag move, so every asset went up on the draft.
 #   promote        fast-forward the base branch to the PR head and tag the stable version. The
 #                  fixture run checks the certified candidate, stages a draft and never publishes.
 #   cleanup        always: close the PR, delete the fixture releases, tags and branches.
@@ -238,8 +240,12 @@ jobs:
     steps:
       - *checkout
       - *uv
+      - *app
       - env:
           CIWF_TOKEN: ${{ github.token }}
+          # The immutability probes (an asset upload, a tag move) need contents: write.
+          CIWF_APP_TOKEN: ${{ steps.app.outputs.token }}
+          CIWF_BASE_SHA: ${{ needs.fixture.outputs.base-sha }}
           CIWF_TAG: ${{ needs.cut.outputs.tag }}
           CIWF_TAG_SHA: ${{ needs.wait-rc.outputs.sha }}
           CIWF_HEAD_SHA: ${{ needs.fixture.outputs.head-sha }}

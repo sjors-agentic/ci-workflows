@@ -80,8 +80,13 @@ The release blocks have five more self-test files:
   and checks the artifacts with `scripts/selftest_build.py`.
 - `self-test-release.yml` runs one release candidate end to end on a disposable fixture
   (`fixtures/release/`), through the release App. It creates a base branch and an App-authored
-  release PR, cuts an RC and certifies it. It then tags the stable version and checks that the
-  stable run stages an unpublished release. It deletes every branch, tag and release it made.
+  release PR, cuts an RC and certifies it. The action `release-publish` creates the RC
+  unpublished, uploads its assets, then publishes the RC. This repository has immutable releases
+  enabled. The job `assert-rc` checks that GitHub reports the RC as immutable and refuses one more asset
+  and a move of its tag. The workflow then tags the stable version and checks that the stable
+  run stages an unpublished release. It deletes every branch, tag and release it made. Each
+  run's tags carry the run id, because GitHub never reuses the tag name of a deleted immutable
+  release.
   `self-test-release-fixture.yml` is the fixture's `release.yml`. It starts only on
   `ciwf-selftest-v*` tags.
 - `self-test-sign.yml` signs `fixtures/sign/` with throwaway minisign keys and a throwaway

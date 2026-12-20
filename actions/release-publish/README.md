@@ -24,7 +24,11 @@ Every write uses the release App token, so the release is App-authored. Pass the
 ### `publish` and `public`
 
 `publish` publishes the staged release. An RC family publishes a prerelease. Only the root
-component's stable family moves GitHub's latest release.
+component's stable family moves GitHub's latest release. With `immutable-releases: true` in
+the families file (the default), `publish` then fails unless GitHub reports the release as
+immutable. Enable the repository setting, or set `immutable-releases: false`. `stage` uploads every
+asset before `publish`. GitHub refuses uploads to a published immutable release
+([docs/release-please.md](../../docs/release-please.md#immutable-releases)).
 
 `public` downloads every asset without a token and compares it with the manifest.
 
