@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable
@@ -45,6 +46,25 @@ def rust_workspaces(root: str, files: list[str], metadata: Callable[[str], dict]
 def cache_workspaces(workspaces: list[dict]) -> str:
     """Swatinem/rust-cache `workspaces` lines (`<dir> -> target`) for the workspaces cargo resolved."""
     return "\n".join(f"{ws['target']} -> target" for ws in workspaces if "error" not in ws)
+
+
+FEATURE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./+:-]*")
+
+
+def clippy_feature_args(text: str) -> list[str]:
+    """The `clippy-features` input as clippy flags. Empty is today's behaviour (the default
+    features), `all` is `--all-features`, and anything else is a comma or space separated list of
+    feature names for `--features`."""
+    text = (text or "").strip()
+    if not text:
+        return []
+    if text == "all":
+        return ["--all-features"]
+    names = [n for n in re.split(r"[,\s]+", text) if n]
+    bad = [n for n in names if not FEATURE.fullmatch(n)]
+    if bad or not names:
+        raise CiwfError(f"clippy-features must be empty, 'all' or a list of feature names, not '{text}'")
+    return ["--features", ",".join(names)]
 
 
 PARTS = ("prek", "lang", "typecheck", "config")
@@ -126,7 +146,17 @@ def plan_v1_checks(
             checks.append(
                 {
                     "name": "clippy",
-                    "cmd": ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"],
+                    "cmd": [
+                        "cargo",
+                        "clippy",
+                        "--workspace",
+                        "--all-targets",
+                        "--locked",
+                        *cfg.get("clippy_features", []),
+                        "--",
+                        "-D",
+                        "warnings",
+                    ],
                     "cwd": d,
                 }
             )
@@ -214,9 +244,13 @@ def main() -> int:
         out["parts"] = json.dumps(parts, separators=(",", ":"))
         out["v2"] = str(bool({"typecheck", "config"} & set(parts)) or elsewhere).lower()
         out["typecheck-elsewhere"] = str(elsewhere).lower()
-        # In the typecheck leg, the lint leg's built-in clippy covers Rust (no recipe replaces it).
+        # In the typecheck leg, the lint leg's built-in clippy covers Rust unless a listed recipe
+        # replaces it. A recipe the justfile does not list falls back to the built-ins, so it
+        # counts as no recipe: both legs read the same justfile and reach the same answer.
         group, full = gha.env("CIWF_GROUP", "all"), parse_parts(gha.env("CIWF_PARTS"))
-        out["clippy-elsewhere"] = str(group == "typecheck" and "lang" in full and not gha.env("CIWF_RECIPE")).lower()
+        recipe = gha.env("CIWF_RECIPE")
+        covered = group == "typecheck" and "lang" in full and not recipe_listed(recipe, root)
+        out["clippy-elsewhere"] = str(covered).lower()
         gha.write_outputs(out)
         return 0
     if sys.argv[1:] == ["verdict"]:
@@ -235,6 +269,7 @@ def main() -> int:
         "pyright_version": gha.env("PYRIGHT_VERSION"),
         "parts": parse_parts(gha.env("CIWF_PARTS")),
         "typecheck_elsewhere": gha.env("CIWF_TYPECHECK_ELSEWHERE") == "true",
+        "clippy_features": clippy_feature_args(gha.env("CIWF_CLIPPY_FEATURES")),
     }
     files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
     results: dict[str, dict] = {}

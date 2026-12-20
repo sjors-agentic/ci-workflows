@@ -99,6 +99,7 @@ rust-cache restores under `root` is not linted.
 | `parts` | string | `""` | JSON array of prek, lang, typecheck and config. Empty means v1: ["prek","lang"]. |
 | `typecheck-required` | boolean | `false` | Fail when a detected language has no configured type checker (not run). false reports it as not run. |
 | `typecheck-job` | boolean | `false` | true runs the typecheck part in a parallel leg, lint (typecheck). The verdict and results outputs cover both legs. |
+| `clippy-features` | string | `""` | Cargo features for the built-in clippy: empty (the default features, as before), 'all' for --all-features, or a comma-separated list for --features. Ignored when a listed recipe replaces the built-ins. |
 | `config` | string | `{}` | JSON object of actions/validate-config inputs for the config part: extra, exclude, yamllint-config, and the yamllint, schemastore, taplo and cargo-target-dir switches. |
 
 #### Outputs

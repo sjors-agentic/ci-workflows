@@ -158,12 +158,36 @@ def test_a_blocked_rust_guard_runs_no_repository_command(tmp_path, monkeypatch, 
     assert 'languages=["rust"]' in text and "verdict=error" in text
 
 
+def fake_just(monkeypatch, summary: str | None):
+    """`just --summary` answers `summary`; None makes it fail, as a missing justfile does."""
+
+    def run(cmd, **kwargs):
+        assert cmd == ["just", "--summary"]
+        if summary is None:
+            raise lint.subprocess.CalledProcessError(1, cmd)
+        return lint.subprocess.CompletedProcess(cmd, 0, stdout=summary)
+
+    monkeypatch.setattr(lint.subprocess, "run", run)
+
+
 @pytest.mark.parametrize(
-    ("group", "recipe", "want"),
-    [("typecheck", "", "true"), ("typecheck", "lint", "false"), ("lint", "", "false"), ("all", "", "false")],
+    ("group", "recipe", "summary", "want"),
+    [
+        ("typecheck", "", "check lint", "true"),
+        # A listed recipe replaces the built-in clippy, so the typecheck leg runs cargo check itself.
+        ("typecheck", "lint", "check lint", "false"),
+        # A recipe the justfile does not list (or no justfile) falls back to the built-ins, so the
+        # lint leg runs clippy and the typecheck leg must not run cargo check a second time.
+        ("typecheck", "lint", "check test", "true"),
+        ("typecheck", "lint", None, "true"),
+        ("lint", "", "check lint", "false"),
+        ("lint", "lint", "check test", "false"),
+        ("all", "", "check lint", "false"),
+    ],
 )
-def test_the_typecheck_leg_counts_on_the_lint_legs_clippy(tmp_path, monkeypatch, group, recipe, want):
+def test_the_typecheck_leg_counts_on_the_lint_legs_clippy(tmp_path, monkeypatch, group, recipe, summary, want):
     out = tmp_path / "out"
+    fake_just(monkeypatch, summary)
     monkeypatch.setattr("sys.argv", ["lint", "parts"])
     for k, v in {
         "GITHUB_OUTPUT": str(out),
@@ -174,3 +198,42 @@ def test_the_typecheck_leg_counts_on_the_lint_legs_clippy(tmp_path, monkeypatch,
         monkeypatch.setenv(k, v)
     assert lint.main() == 0
     assert f"clippy-elsewhere={want}" in out.read_text().splitlines()
+
+
+def clippy_cmd(tmp_path, **over) -> list[str]:
+    (tmp_path / "Cargo.toml").write_text("[package]\nname='x'\n")
+    meta = lambda manifest: {"workspace_root": str(tmp_path), "target_directory": str(tmp_path / "target")}
+    checks = lint.plan_checks(cfg(tmp_path, ["rust"], parts=["lang"], **over), ["Cargo.toml"], meta)
+    return next(c["cmd"] for c in checks if c["name"] == "clippy")
+
+
+@pytest.mark.parametrize(
+    ("text", "args"),
+    [
+        ("", []),
+        ("  ", []),
+        ("all", ["--all-features"]),
+        ("serde", ["--features", "serde"]),
+        ("serde, tokio  full", ["--features", "serde,tokio,full"]),
+        ("dep/feat,pkg:feat", ["--features", "dep/feat,pkg:feat"]),
+    ],
+)
+def test_clippy_feature_args(text, args):
+    assert lint.clippy_feature_args(text) == args
+
+
+@pytest.mark.parametrize("text", ["--all-features", "a;b", "$(x)", "-x", "a b'c"])
+def test_clippy_feature_args_reject_flags_and_shell(text):
+    with pytest.raises(CiwfError, match="clippy-features"):
+        lint.clippy_feature_args(text)
+
+
+def test_clippy_runs_the_default_features_unless_asked(tmp_path):
+    want = ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]
+    assert clippy_cmd(tmp_path) == want
+    assert clippy_cmd(tmp_path, clippy_features=[]) == want
+
+
+def test_clippy_takes_the_feature_flags_before_the_lint_arguments(tmp_path):
+    cmd = clippy_cmd(tmp_path, clippy_features=["--features", "serde"])
+    assert cmd == ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--features", "serde", "--", "-D", "warnings"]
