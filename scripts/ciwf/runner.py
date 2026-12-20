@@ -17,13 +17,16 @@ The route, first match wins (`route()`):
 3. `force`: the caller's POOL_FORCE variable is 'true': the class's own pool labels.
 4. `personal`: the owner is a user account: hosted.
 5. `private-org`: a private repository in an organization: pool-x86-large, for every class.
-6. `public-light`: a public organization repository, class `light`: hosted.
+6. `public-light`: a public organization repository, class `light`: pool-x86 when
+   `bucket < share`, else hosted.
 7. `public-heavy`: a public organization repository, class `heavy`: pool-x86-large when
    `bucket < share`, else hosted.
 
 `bucket` is `int(sha256(f"{run_id}:{run_attempt}:{job_key}").hexdigest()[:8], 16) % 100`, so it is
 the same for every call with the same key in one run attempt, and different keys spread. `share`
-is the `pool-share` input, else the POOL_SHARE variable, else 50, clamped to 0..100.
+is, for class `heavy`, the `pool-share` input, else the POOL_SHARE variable, else 50; for class
+`light`, the `pool-share-light` input, else the POOL_SHARE_LIGHT variable, else 100. It is clamped
+to 0..100.
 
 A merge group that would take the pool reads the merge queue with the caller's GITHUB_TOKEN. It
 keeps the pool only when its own PR and every PR queued ahead of it come from this repository; any
@@ -70,6 +73,7 @@ QUEUE_REF = re.compile(r"gh-readonly-queue/(?P<base>.+)/pr-(?P<number>\d+)-[0-9a
 SHA = re.compile(r"[0-9a-f]{40}")
 OFF_WHY = "pool off (POOL_OFF)"
 DEFAULT_SHARE = 50.0
+DEFAULT_SHARE_LIGHT = 100.0
 NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
 
 
@@ -212,21 +216,29 @@ def _decimal(raw: str) -> Decimal:
         return Decimal(-1000 if raw.startswith("-") else 1000)
 
 
-def parse_share(from_input: str, from_var: str) -> tuple[float, str, str | None]:
-    """(share, source, warning). The input wins over POOL_SHARE, which wins over the default 50.
-    The value is clamped to 0..100; one that is not a number gives 50 and a warning."""
-    for raw, source in ((from_input, "pool-share input"), (from_var, "POOL_SHARE")):
+def parse_share(
+    from_input: str,
+    from_var: str,
+    *,
+    input_name: str = "pool-share input",
+    var_name: str = "POOL_SHARE",
+    default: float = DEFAULT_SHARE,
+) -> tuple[float, str, str | None]:
+    """(share, source, warning). The input wins over the variable, which wins over `default` (50 for
+    heavy jobs; the light share passes its own names and 100). The value is clamped to 0..100; one
+    that is not a number gives `default` and a warning."""
+    for raw, source in ((from_input, input_name), (from_var, var_name)):
         raw = raw.strip()
         if not raw:
             continue
         if not NUMBER.fullmatch(raw):
-            return DEFAULT_SHARE, f"{source} (invalid)", f"{source} '{raw}' is not a number; using {num(DEFAULT_SHARE)}"
+            return default, f"{source} (invalid)", f"{source} '{raw}' is not a number; using {num(default)}"
         # Decimal parses any exponent exactly, so '1e999' clamps to 100 instead of overflowing.
         value = _decimal(raw)
         clamped = min(Decimal(100), max(Decimal(0), value))
         share = float(clamped)
         return share, source, None if clamped == value else f"{source} {raw} is outside 0..100; using {num(share)}"
-    return DEFAULT_SHARE, "default", None
+    return default, "default", None
 
 
 @dataclass(frozen=True)
@@ -255,11 +267,10 @@ def route(
         )
     if is_on(private):
         return Route("pool", "private-org", "a private organization repository always uses the pool", "heavy")
-    if cls == "light":
-        return Route("fallback", "public-light", "a light job in a public organization repository stays hosted", cls)
+    name = f"public-{cls}"
     if bucket < share:
-        return Route("pool", "public-heavy", f"bucket {bucket} is below share {num(share)}", "heavy")
-    return Route("fallback", "public-heavy", f"bucket {bucket} is not below share {num(share)}", cls)
+        return Route("pool", name, f"bucket {bucket} is below share {num(share)}", cls)
+    return Route("fallback", name, f"bucket {bucket} is not below share {num(share)}", cls)
 
 
 def main() -> int:
@@ -285,9 +296,19 @@ def main() -> int:
         ref=os.environ.get("CIWF_REF", ""),
         default_branch=os.environ.get("CIWF_DEFAULT_BRANCH", ""),
     )
-    share, share_source, share_warning = parse_share(
-        os.environ.get("CIWF_POOL_SHARE_INPUT", ""), os.environ.get("CIWF_POOL_SHARE_VAR", "")
-    )
+    # Only the share of this call's class counts, so a bad value for the other class raises no warning.
+    if cls == "light":
+        share, share_source, share_warning = parse_share(
+            os.environ.get("CIWF_POOL_SHARE_LIGHT_INPUT", ""),
+            os.environ.get("CIWF_POOL_SHARE_LIGHT_VAR", ""),
+            input_name="pool-share-light input",
+            var_name="POOL_SHARE_LIGHT",
+            default=DEFAULT_SHARE_LIGHT,
+        )
+    else:
+        share, share_source, share_warning = parse_share(
+            os.environ.get("CIWF_POOL_SHARE_INPUT", ""), os.environ.get("CIWF_POOL_SHARE_VAR", "")
+        )
     if share_warning:
         gha.annotate("warning", f"select-runner: {share_warning}")
     job_key = os.environ.get("CIWF_JOB_KEY", "") or f"{gha.env('GITHUB_WORKFLOW')}:{cls}"

@@ -871,6 +871,7 @@ jobs:
     permissions: {}
     with:
       class: light
+      pool-share-light: "100" # pinned, so a POOL_SHARE_LIGHT variable does not change the expected route
       min-idle: 1 # deprecated and ignored; kept to prove existing callers still work
       blacksmith: ${{ 'false' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
 

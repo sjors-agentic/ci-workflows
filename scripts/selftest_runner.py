@@ -6,10 +6,13 @@ GITHUB_API_URL at a local server that answers the merge queue query with a fixtu
 or a body that is not JSON, or at a closed port. The cases:
 
 - the fixed split: a user-owned repository stays hosted, a private organization repository always
-  uses the pool, a public one sends light jobs to the hosted fallback and heavy jobs to the pool
-  when `bucket < share` (the bucket is computed here with hashlib, independently of the script);
-- the share: the input beats POOL_SHARE, which beats the default 50; values clamp to 0..100; a
+  uses the pool, a public one sends light and heavy jobs to the pool when `bucket < share` and
+  the rest to the hosted fallback (the bucket is computed here with hashlib, independently of the
+  script);
+- the heavy share: the input beats POOL_SHARE, which beats the default 50; values clamp to 0..100; a
   value that is not a number gives 50 and a warning;
+- the light share: `pool-share-light` beats POOL_SHARE_LIGHT, which beats the default 100, with the
+  same clamp; POOL_SHARE does not move light jobs and POOL_SHARE_LIGHT does not move heavy ones;
 - a route that takes the fallback makes no merge-queue query, and one that takes the pool reads it;
 - POOL_FORCE on a trusted pull request gives the pool labels, with no query;
 - POOL_FORCE never reaches a fork pull request, a Dependabot run, a push to a merge queue branch
@@ -90,6 +93,8 @@ class Case:
     cls: str = "heavy"
     share_input: str = ""  # the pool-share input
     share_var: str = ""  # vars.POOL_SHARE
+    light_input: str = ""  # the pool-share-light input
+    light_var: str = ""  # vars.POOL_SHARE_LIGHT
     job_key: str = JOB_KEY
     warns: str = ""  # a substring a ::warning:: annotation must hold
 
@@ -252,17 +257,159 @@ CASES = [
         share_input="0",
         summary="a private organization repository always uses the pool",
     ),
-    Case("public-light", "push", {"mode": "fallback", "route": "public-light"}, private="false", cls="light", share_input="100"),
+    # Light jobs of a public repository: the default share is 100, so they use the pool until lowered.
+    Case(
+        "public-light-default",
+        "push",
+        {"mode": "pool", "route": "public-light", "pool-json": LIGHT, "share": "100"},
+        private="false",
+        cls="light",
+        summary="(default)",
+    ),
+    Case(
+        "public-light-none",
+        "push",
+        {"mode": "fallback", "route": "public-light", "share": "0"},
+        private="false",
+        cls="light",
+        light_input="0",
+        reason="is not below share 0",
+    ),
+    Case(
+        "public-light-below",
+        "push",
+        {"mode": "pool", "route": "public-light", "pool-json": LIGHT, "bucket": str(BUCKET), "share": str(BUCKET + 1)},
+        private="false",
+        cls="light",
+        light_input=str(BUCKET + 1),
+        summary=f"Bucket {BUCKET}, share {BUCKET + 1} (pool-share-light input)",
+    ),
+    Case(
+        "public-light-at",
+        "push",
+        {"mode": "fallback", "route": "public-light", "bucket": str(BUCKET), "share": str(BUCKET)},
+        private="false",
+        cls="light",
+        light_input=str(BUCKET),
+    ),
+    Case(
+        "public-light-var",
+        "push",
+        {"mode": "fallback", "route": "public-light", "share": "0"},
+        private="false",
+        cls="light",
+        light_var="0",
+        summary="(POOL_SHARE_LIGHT)",
+    ),
+    Case(
+        "public-light-input-beats-var",
+        "push",
+        {"mode": "pool", "route": "public-light", "share": "100"},
+        private="false",
+        cls="light",
+        light_input="100",
+        light_var="0",
+    ),
+    # POOL_SHARE moves heavy jobs only; POOL_SHARE_LIGHT moves light jobs only.
+    Case(
+        "public-light-ignores-heavy-share",
+        "push",
+        {"mode": "pool", "route": "public-light", "share": "100"},
+        private="false",
+        cls="light",
+        share_input="0",
+        share_var="0",
+    ),
+    Case(
+        "public-heavy-ignores-light-share",
+        "push",
+        {"mode": "pool" if BUCKET < 50 else "fallback", "route": "public-heavy", "share": "50"},
+        private="false",
+        light_input="0",
+        light_var="0",
+    ),
+    Case(
+        "public-light-clamp-high",
+        "push",
+        {"mode": "pool", "share": "100"},
+        private="false",
+        cls="light",
+        light_input="250",
+        warns="outside 0..100",
+    ),
+    Case(
+        "public-light-clamp-low",
+        "push",
+        {"mode": "fallback", "share": "0"},
+        private="false",
+        cls="light",
+        light_input="-3",
+        warns="outside 0..100",
+    ),
+    Case(
+        "public-light-not-a-number",
+        "push",
+        {"mode": "pool", "share": "100"},
+        private="false",
+        cls="light",
+        light_input="lots",
+        warns="not a number; using 100",
+    ),
+    # A bad value for the other class raises no warning.
+    Case(
+        "public-light-ignores-bad-heavy-share",
+        "push",
+        {"mode": "pool", "share": "100"},
+        private="false",
+        cls="light",
+        share_input="lots",
+    ),
     Case(
         "public-light-group",
+        "merge_group",
+        {"mode": "pool", "route": "public-light", "pool-json": LIGHT},
+        private="false",
+        cls="light",
+        answer=SAME_REPO,
+        queries=1,
+    ),
+    Case(
+        "public-light-group-fork",
+        "merge_group",
+        {"mode": "fallback", "route": "untrusted"},
+        private="false",
+        cls="light",
+        answer=FORK_AHEAD,
+        reason="PR #5 in the group",
+        queries=1,
+    ),
+    Case(
+        "public-light-group-hosted",
         "merge_group",
         {"mode": "fallback", "route": "public-light"},
         private="false",
         cls="light",
+        light_input="0",
         answer=SAME_REPO,
         queries=0,
     ),
-    Case("public-unknown-visibility", "push", {"mode": "fallback", "route": "public-light"}, private="", cls="light"),
+    Case(
+        "public-light-pr-fork",
+        "pull_request",
+        {"mode": "fallback", "route": "untrusted"},
+        private="false",
+        cls="light",
+        head_repo="someone/fixture",
+    ),
+    Case("public-light-off", "push", {"mode": "fallback", "route": "off"}, private="false", cls="light", off="true"),
+    Case("public-light-personal", "push", {"mode": "fallback", "route": "personal"}, owner="User", private="false", cls="light"),
+    Case(
+        "public-unknown-visibility",
+        "push",
+        {"mode": "pool", "route": "public-light", "pool-json": LIGHT},
+        private="",
+        cls="light",
+    ),
     Case(
         "public-heavy-all",
         "push",
@@ -377,6 +524,7 @@ CASES = [
         {"mode": "fallback", "route": "public-light"},
         private="false",
         cls="light",
+        light_input="0",
         fallback="pool-x86",
         answer=FORK_AHEAD,
         queries=0,
@@ -394,6 +542,7 @@ CASES = [
         {"mode": "fallback", "route": "public-light", "self-hosted": "false", "runs-on": '"ubuntu-latest"'},
         private="false",
         cls="light",
+        light_input="0",
         fallback="pool-x86",
     ),
     Case(
@@ -402,6 +551,7 @@ CASES = [
         {"mode": "fallback", "route": "public-light", "self-hosted": "false", "runs-on": '"ubuntu-latest"'},
         private="false",
         cls="light",
+        light_input="0",
         fallback="Linux",
     ),
     Case(
@@ -410,6 +560,7 @@ CASES = [
         {"mode": "fallback", "route": "public-light", "self-hosted": "false", "runs-on": '"ubuntu-latest"'},
         private="false",
         cls="light",
+        light_input="0",
         fallback="x64",
         answer=SAME_REPO,
         queries=0,
@@ -510,6 +661,8 @@ def run(case: Case, tmp: Path) -> list[str]:
         "CIWF_JOB_KEY": case.job_key,
         "CIWF_POOL_SHARE_INPUT": case.share_input,
         "CIWF_POOL_SHARE_VAR": case.share_var,
+        "CIWF_POOL_SHARE_LIGHT_INPUT": case.light_input,
+        "CIWF_POOL_SHARE_LIGHT_VAR": case.light_var,
         "CIWF_BLACKSMITH": "false",
         "CIWF_FALLBACK": case.fallback,
         "CIWF_RUN_NUMBER": "3",

@@ -167,8 +167,12 @@ def route(**kw):
         ({"private": "true"}, "pool", "private-org", "heavy"),
         ({"private": "true", "cls": "light"}, "pool", "private-org", "heavy"),
         ({"private": "TRUE", "bucket": 99, "share": 0.0}, "pool", "private-org", "heavy"),
-        # 6. a public organization repository: light is hosted, heavy follows bucket < share
-        ({"cls": "light", "bucket": 0, "share": 100.0}, "fallback", "public-light", "light"),
+        # 6. a public organization repository: light and heavy both follow bucket < share
+        ({"cls": "light", "bucket": 0, "share": 100.0}, "pool", "public-light", "light"),
+        ({"cls": "light", "bucket": 99, "share": 100.0}, "pool", "public-light", "light"),
+        ({"cls": "light", "bucket": 49, "share": 50.0}, "pool", "public-light", "light"),
+        ({"cls": "light", "bucket": 50, "share": 50.0}, "fallback", "public-light", "light"),
+        ({"cls": "light", "bucket": 0, "share": 0.0}, "fallback", "public-light", "light"),
         ({"bucket": 49}, "pool", "public-heavy", "heavy"),
         ({"bucket": 50}, "fallback", "public-heavy", "heavy"),
         ({"bucket": 0, "share": 0.0}, "fallback", "public-heavy", "heavy"),
@@ -184,10 +188,12 @@ def route(**kw):
         # 2. untrusted beats POOL_FORCE and the private-organization rule
         ({"untrusted_why": "a Dependabot run", "force": "true", "private": "true"}, "fallback", "untrusted", "heavy"),
         ({"untrusted_why": "a pull request from another repository", "bucket": 0}, "fallback", "untrusted", "heavy"),
+        ({"untrusted_why": "a Dependabot run", "cls": "light", "bucket": 0, "share": 100.0}, "fallback", "untrusted", "light"),
         # 1. POOL_OFF beats everything
         ({"off": "true", "force": "true", "private": "true"}, "fallback", "off", "heavy"),
         ({"off": "TRUE", "untrusted_why": "a Dependabot run"}, "fallback", "off", "heavy"),
         ({"off": "true", "owner_type": "User"}, "fallback", "off", "heavy"),
+        ({"off": "true", "cls": "light", "bucket": 0, "share": 100.0}, "fallback", "off", "light"),
         # only 'true' without case turns POOL_OFF on
         ({"off": "yes", "private": "true"}, "pool", "private-org", "heavy"),
         ({"off": " true", "private": "true"}, "pool", "private-org", "heavy"),
@@ -205,6 +211,8 @@ def test_route_reasons():
     assert route(owner_type="User").why == "the owner is a user account"
     assert route(bucket=7, share=33.0).why == "bucket 7 is below share 33"
     assert route(bucket=40, share=33.0).why == "bucket 40 is not below share 33"
+    assert route(cls="light", bucket=7, share=33.0).why == "bucket 7 is below share 33"
+    assert route(cls="light", bucket=40, share=33.0).why == "bucket 40 is not below share 33"
 
 
 def test_route_rejects_an_unknown_class():
@@ -301,6 +309,45 @@ def test_bucket_spreads_jobs_of_one_run():
 def test_parse_share(from_input, from_var, share, source, warns):
     got_share, got_source, warning = runner.parse_share(from_input, from_var)
     assert (got_share, got_source, warning is not None) == (share, source, warns)
+
+
+@pytest.mark.parametrize(
+    ("from_input", "from_var", "share", "source", "warns"),
+    [
+        # the light share defaults to 100, so a public light job uses the pool until the owner lowers it
+        ("", "", 100.0, "default", False),
+        ("30", "70", 30.0, "pool-share-light input", False),
+        ("", "70", 70.0, "POOL_SHARE_LIGHT", False),
+        ("0", "70", 0.0, "pool-share-light input", False),
+        ("150", "", 100.0, "pool-share-light input", True),
+        ("", "-5", 0.0, "POOL_SHARE_LIGHT", True),
+        # not a number: the light default 100 and a warning, and it does not fall through to the variable
+        ("abc", "70", 100.0, "pool-share-light input (invalid)", True),
+        ("", "50%", 100.0, "POOL_SHARE_LIGHT (invalid)", True),
+        ("1e999", "", 100.0, "pool-share-light input", True),
+    ],
+)
+def test_parse_share_light(from_input, from_var, share, source, warns):
+    got_share, got_source, warning = runner.parse_share(
+        from_input,
+        from_var,
+        input_name="pool-share-light input",
+        var_name="POOL_SHARE_LIGHT",
+        default=runner.DEFAULT_SHARE_LIGHT,
+    )
+    assert (got_share, got_source, warning is not None) == (share, source, warns)
+    if "invalid" in source:
+        assert warning is not None
+        assert "using 100" in warning
+
+
+@pytest.mark.parametrize("share", [10, 25, 50, 75, 90])
+def test_light_bucket_spreads_within_five_points_of_the_share(share):
+    pooled = sum(
+        route(cls="light", bucket=runner.bucket(str(run_id), "1", "light"), share=float(share)).mode == "pool"
+        for run_id in range(1000)
+    )
+    assert abs(pooled / 1000 * 100 - share) <= 5
 
 
 @pytest.mark.parametrize(("cls", "labels"), [("light", "pool-x86"), ("heavy", "pool-x86-large")])
