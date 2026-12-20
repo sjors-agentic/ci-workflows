@@ -5,7 +5,12 @@
 // this checks what the rules do.
 //
 // Run through `just renovate`, which puts the pinned renovate package on PATH:
-//   npm exec --yes --package renovate@45.35.2 -- node scripts/renovate_rules_check.mjs
+//   npm exec --yes --package renovate@45.35.2 -- node scripts/renovate_rules_check.mjs [preset.json ...]
+// With no argument it checks renovate/default.json. To check another repository's preset against
+// the same cases, pass local JSON files; they merge in order, later files overriding earlier ones.
+// A github>srobroek/ci-workflows//renovate/<name> extends resolves to this checkout, so a preset
+// that extends this one needs only its own file. Any other github> extends is skipped with a note:
+// add its file to the list.
 // Set RENOVATE_DIR to a renovate package directory to bypass the PATH lookup. RENOVATE_VERSION
 // (default: the version in justfile's renovate_version) must equal the loaded package's version.
 //
@@ -53,19 +58,36 @@ const { applyPackageRules } = await load("util/package-rules/index.js");
 const { applyUpdateConfig } = await load("workers/repository/updates/flatten.js");
 const { generateBranchConfig } = await load("workers/repository/updates/generate.js");
 
-const readJson = (p) => JSON.parse(readFileSync(path.join(repo, p), "utf8"));
+const PRESET_REF = /^github>srobroek\/ci-workflows\/\/renovate\/([\w-]+)(?:#.*)?$/;
 
-// The preset extends config:recommended and helpers:pinGitHubActionDigests (internal presets, no
-// network) and, via github>, ci-workflows.json: read that one from the working tree, so the check
-// covers uncommitted edits. Rules apply in extends order, then the preset's own rules.
+// Presets come from the working tree, so the check covers uncommitted edits. config:recommended
+// and the other internal presets resolve offline. A github> extends of this repository's own
+// presets (renovate/<name>.json here) is read from this checkout and expanded recursively. Any
+// other github> extends cannot be resolved offline: pass the file as an argument instead.
+const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
+
+async function expand(file) {
+  const preset = readJson(file);
+  let acc = {};
+  for (const e of preset.extends ?? []) {
+    const own = PRESET_REF.exec(e);
+    if (own) acc = mergeChildConfig(acc, await expand(path.join(repo, "renovate", `${own[1]}.json`)));
+    else if (e.startsWith("github>")) console.warn(`note: ${file}: ${e} is not resolved offline; pass its file as an argument`);
+    else acc = mergeChildConfig(acc, (await resolveConfigPresets({ extends: [e] }, {})).config);
+  }
+  const { extends: _extends, ...rest } = preset;
+  return mergeChildConfig(acc, rest);
+}
+
+// Argument: local preset JSON files, merged in order (default renovate/default.json). A later file
+// overrides an earlier one like an extending preset overrides the one it extends, and its
+// packageRules come after. Relative paths are relative to the current directory.
 async function buildConfig() {
-  const preset = readJson("renovate/default.json");
-  const internal = preset.extends.filter((e) => !e.startsWith("github>"));
-  const { config: base } = await resolveConfigPresets({ extends: internal }, {});
-  const own = { ...preset };
-  delete own.extends;
-  own.packageRules = [...readJson("renovate/ci-workflows.json").packageRules, ...preset.packageRules];
-  return mergeChildConfig(mergeChildConfig(getConfig(), base), own);
+  const files = process.argv.slice(2);
+  if (!files.length) files.push(path.join(repo, "renovate", "default.json"));
+  let merged = getConfig();
+  for (const f of files) merged = mergeChildConfig(merged, await expand(path.resolve(f)));
+  return merged;
 }
 
 const config = await buildConfig();
@@ -277,35 +299,39 @@ const cases = [
   { name: "ci-workflows pin v1.2.0 -> v1.2.1 still automerges",
     upgrades: [action("srobroek/ci-workflows", "patch", "v1.2.0", "v1.2.1")],
     expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
-  { name: "GHSA alert, stable minor (force path): security, own PR, no automerge",
+  { name: "GHSA alert, stable minor (force path): security, own PR, automerges",
     upgrades: [npm("lodash", "minor", "4.1.0", "4.2.0", { isVulnerabilityAlert: false })],
     alert: { firstPatchedVersion: "4.2.0" },
-    expect: [{ labels: SECURITY, automerge: false, approval: false, group: null, size: 1 }] },
+    expect: [{ labels: SECURITY, automerge: true, approval: false, group: null, size: 1 }] },
   { name: "GHSA alert, 0.x patch (force path)",
     upgrades: [npm("tool", "patch", "0.4.0", "0.4.1")],
     alert: { firstPatchedVersion: "0.4.1" },
-    expect: [{ labels: SECURITY, automerge: false, approval: false, group: null, size: 1 }] },
+    expect: [{ labels: SECURITY, automerge: true, approval: false, group: null, size: 1 }] },
   { name: "GHSA alert, major (force path): no dashboard approval",
     upgrades: [npm("lodash", "major", "4.1.0", "5.0.0")],
     alert: { firstPatchedVersion: "5.0.0" },
-    expect: [{ labels: SECURITY, automerge: false, approval: false, group: null, size: 1 }] },
+    expect: [{ labels: SECURITY, automerge: true, approval: false, group: null, size: 1 }] },
+  { name: "GHSA alert, 0.x minor (force path): automerges like any security fix",
+    upgrades: [npm("tool", "minor", "0.4.0", "0.5.0")],
+    alert: { firstPatchedVersion: "0.5.0" },
+    expect: [{ labels: SECURITY, automerge: true, approval: false, group: null, size: 1 }] },
   { name: "GHSA alert alongside a stable minor: separate PRs",
     upgrades: [npm("lodash", "minor", "4.1.0", "4.2.0"), npm("chalk", "minor", "5.1.0", "5.2.0")],
     alerts: { lodash: { firstPatchedVersion: "4.2.0" } },
     expect: [
-      { labels: SECURITY, automerge: false, approval: false, group: null, size: 1 },
+      { labels: SECURITY, automerge: true, approval: false, group: null, size: 1 },
       { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
     ] },
   { name: "security:php2shell (docker php 8.2.34 -> 8.2.35): security, no force",
     upgrades: [dep("dockerfile", "docker", "docker", "php", "patch", "8.2.34", "8.2.35")],
-    expect: [{ labels: SECURITY, automerge: false, approval: false, group: null, size: 1 }] },
+    expect: [{ labels: SECURITY, automerge: true, approval: false, group: null, size: 1 }] },
   { name: "php2shell alongside a stable patch in the same manager: separate PRs",
     upgrades: [
       dep("dockerfile", "docker", "docker", "php", "patch", "8.2.34", "8.2.35"),
       dep("dockerfile", "docker", "docker", "node", "patch", "22.1.0", "22.1.1"),
     ],
     expect: [
-      { labels: SECURITY, automerge: false, approval: false, group: null, size: 1 },
+      { labels: SECURITY, automerge: true, approval: false, group: null, size: 1 },
       { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
     ] },
   { name: "replacement", upgrades: [npm("old-pkg", "replacement", "1.0.0", "1.0.0", { newName: "new-pkg" })],
@@ -343,7 +369,7 @@ const pairs = [
     upgrades: [npm("lodash", "minor", "4.1.0", "4.2.0"), npm("lodash", "minor", "4.5.0", "4.6.0")],
     alerts: { lodash: { firstPatchedVersion: "4.2.0" } },
     expect: [
-      { labels: SECURITY, automerge: false, approval: false, group: null, size: 1 },
+      { labels: SECURITY, automerge: true, approval: false, group: null, size: 1 },
       { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
     ] },
   { name: "same dependency, two files: php2shell fix + routine php patch",
@@ -352,7 +378,7 @@ const pairs = [
       dep("dockerfile", "docker", "docker", "php", "patch", "8.2.40", "8.2.41"),
     ],
     expect: [
-      { labels: SECURITY, automerge: false, approval: false, group: null, size: 1 },
+      { labels: SECURITY, automerge: true, approval: false, group: null, size: 1 },
       { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
     ] },
 ];

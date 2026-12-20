@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "srobroek default: weekly grouped updates, automerge for minor, patch and digest updates at 1.0 or later, routine/major/security labels, ci-workflows fast lane.",
+  "description": "srobroek default: weekly grouped updates, automerge for minor, patch and digest updates at 1.0 or later, routine/major/security labels, security fixes automerge, ci-workflows fast lane.",
   "extends": [
     "config:recommended",
     "helpers:pinGitHubActionDigests",
@@ -19,7 +19,7 @@
   "labels": ["dependencies"],
   "vulnerabilityAlerts": {
     "labels": ["dependencies", "security"],
-    "automerge": false,
+    "automerge": true,
     "minimumReleaseAge": null
   },
   "lockFileMaintenance": {
@@ -88,11 +88,11 @@
       "branchTopic": "{{{depNameSanitized}}}-{{{newMajor}}}.{{{newMinor}}}.x"
     },
     {
-      "description": "Vulnerability fixes keep the security label, stay out of every group, skip dashboard approval and do not automerge, so a person sees them. Last, so it overrides every rule above. This catches updates that config:recommended's security:php2shell marks isVulnerabilityAlert without force; Renovate's vulnerabilityAlerts option covers the rest. The branchTopic is Renovate's own vulnerability topic, so a fix never shares a branch with a routine update of the same dependency.",
+      "description": "Vulnerability fixes keep the security label, stay out of every group, skip dashboard approval and automerge once CI passes, through the usual PR automerge and merge queue. Security fixes automerge once CI passes, including a major fix version or a 0.x minor; CI and the merge queue are the guard. Last, so it overrides every rule above, including the major and 0.x rules. This catches updates that config:recommended's security:php2shell marks isVulnerabilityAlert without force; Renovate's vulnerabilityAlerts option covers the rest. The branchTopic is Renovate's own vulnerability topic, so a fix never shares a branch with a routine update of the same dependency. A repository opts out by setting vulnerabilityAlerts.automerge to false and overriding this rule.",
       "matchJsonata": ["isVulnerabilityAlert = true"],
       "labels": ["dependencies", "security"],
       "groupName": null,
-      "automerge": false,
+      "automerge": true,
       "dependencyDashboardApproval": false,
       "branchTopic": "{{{datasource}}}-{{{depNameSanitized}}}-vulnerability"
     }

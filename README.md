@@ -322,13 +322,18 @@ from ones that need a person:
 |---|---|
 | minor, patch, digest, pin, pinDigest, lock file maintenance | `dependencies`, `deps:routine` |
 | major, or a minor of a 0.x version | `dependencies`, `major` |
-| vulnerability fix | `dependencies`, `security` |
+| vulnerability fix (automerges once CI passes, any version) | `dependencies`, `security` |
 | any other update (`replacement`, `rollback`) | `dependencies` |
 
-Vulnerability fixes get their own PR, need no dashboard approval and never automerge, so a person
-sees each one. This covers Renovate's `vulnerabilityAlerts` and the updates that
-`config:recommended`'s `security:php2shell` flags without `force`, through a last rule that
-matches `isVulnerabilityAlert`.
+Vulnerability fixes get their own PR, need no dashboard approval and automerge once CI passes,
+through the usual PR automerge and merge queue. Security fixes automerge once CI passes, including a
+major fix version or a 0.x minor; CI and the merge queue are the guard. The last rule overrides the
+major and 0.x rules, and `minimumReleaseAge` is `null`, so a fix does not wait. This covers
+Renovate's `vulnerabilityAlerts` and the updates that `config:recommended`'s `security:php2shell`
+flags without `force`, through a last rule that matches `isVulnerabilityAlert`. A repository opts
+out by setting `vulnerabilityAlerts.automerge` to `false`; a `php2shell` update, which does not go
+through `vulnerabilityAlerts`, also needs its own package rule with `matchJsonata:
+["isVulnerabilityAlert = true"]` and `automerge: false`.
 
 Renovate's `labels` option replaces earlier values rather than adding to them. A repository
 that sets `labels` in a package rule for minor or patch updates, or sets
@@ -337,7 +342,20 @@ that sets `labels` in a package rule for minor or patch updates, or sets
 
 `just renovate` validates the preset files, then runs `scripts/renovate_rules_check.mjs`, which
 evaluates the rules with the pinned Renovate's own evaluator over a table of cases (labels,
-automerge, approval, group).
+automerge, approval, group), and checks that no branch mixes `deps:routine` with `major` or
+`security`.
+
+To run the same cases against another repository's preset, pass local JSON files; they merge in
+order, a later file overriding an earlier one. A `github>srobroek/ci-workflows//renovate/<name>`
+extends resolves to this checkout, so a preset that extends this one needs only its own file. Any
+other `github>` extends cannot be resolved offline: it is skipped with a note, so add its file to
+the list. The cases expect this preset's behaviour, so an override (for example
+`vulnerabilityAlerts.automerge: false`) shows up as failing security cases.
+
+```sh
+npx --yes --package renovate@<renovate_version> -- node scripts/renovate_rules_check.mjs \
+  /path/to/other-repo/renovate/org.json
+```
 
 Layers, from shared to local. Each layer names the one above it in `extends`; Mend's inherited
 organisation config is not relied on.
