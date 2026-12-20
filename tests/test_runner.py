@@ -225,6 +225,15 @@ def test_bucket_is_deterministic_and_changes_with_each_part():
     assert others != {base}
 
 
+def test_bucket_depends_on_the_run_attempt():
+    # Known values: the attempt is part of the hash input, so a re-run draws again.
+    assert [runner.bucket("123", a, "test") for a in ("1", "2", "3")] == [9, 8, 24]
+
+
+def test_a_share_just_above_the_bucket_keeps_its_value_in_the_reason():
+    assert route(bucket=50, share=50.00001).why == "bucket 50 is below share 50.00001"
+
+
 @pytest.mark.parametrize("share", [10, 25, 50, 75, 90])
 def test_bucket_spreads_within_five_points_of_the_share(share):
     keys = range(1000)
@@ -257,7 +266,11 @@ def test_bucket_spreads_jobs_of_one_run():
         ("", "50%", 50.0, "POOL_SHARE (invalid)", True),
         ("", "nan", 50.0, "POOL_SHARE (invalid)", True),
         ("", "inf", 50.0, "POOL_SHARE (invalid)", True),
-        ("1e2", "", 50.0, "pool-share input (invalid)", True),
+        ("1e2", "", 100.0, "pool-share input", False),
+        ("1e999", "", 50.0, "pool-share input (invalid)", True),
+        (".5", "", 0.5, "pool-share input", False),
+        ("50.", "", 50.0, "pool-share input", False),
+        ("1_0", "", 50.0, "pool-share input (invalid)", True),
     ],
 )
 def test_parse_share(from_input, from_var, share, source, warns):

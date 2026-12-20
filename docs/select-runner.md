@@ -169,8 +169,7 @@ Upgrading from v1.2.0 or earlier: the `select` job used to drop every grant (`pe
 It now keeps the caller's. A calling job with `permissions: {}` keeps working, and only its merge
 groups lose the pool. A calling job without a `permissions` block gets the workflow's or the
 repository's default grant, which can include write scopes. Set the two read scopes on every
-call. This workflow leaves the optional `token` input of the pinned `meabed/select-runner` step
-unset. Version 3.0.0 declares no default for it, so the step gets no `GITHUB_TOKEN`.
+call.
 
 A workflow that calls the selector can itself be called with `workflow_call`. When its selector
 calls request `pull-requests: read`, its own caller must grant that scope to the job that calls
@@ -277,8 +276,8 @@ gh variable set POOL_OFF --body true --org <org> --visibility all
 ```
 
 With the switch on, the selector returns the fallback on every event, the merge queue included.
-The fallback is the hosted runner, or the Blacksmith round-robin where the caller enabled it. A
-`fallback` input that names a pool runner (`self-hosted` or a `pool-x86*` label) does not apply
+The fallback is the hosted runner. Where the caller enabled it, the Blacksmith round-robin applies.
+A `fallback` input that names a pool runner (`self-hosted` or a `pool-x86*` label) does not apply
 under `POOL_OFF`: the selector computes the hosted or Blacksmith fallback instead, and the `reason`
 output says so. A hosted `fallback` input still wins. The
 selector makes no API call and reads no merge queue. `POOL_OFF` wins over `POOL_FORCE` and over
@@ -314,8 +313,8 @@ earlier step. Use that label in the consumer's expression. Routing stays best-ef
 
 A job that the [routing rules](#routing) do not send to the pool gets the fallback:
 
-1. the `fallback` input, when it is non-empty, unless `POOL_OFF` is on and the input names a pool
-   runner;
+1. the `fallback` input, when it is non-empty. An input that names a pool runner is ignored under
+   `POOL_OFF`, for an untrusted run and in a merge group;
 2. Blacksmith (`blacksmith-2vcpu-ubuntu-2404` for light, `blacksmith-4vcpu-ubuntu-2404` for heavy)
    when `blacksmith` is `'true'`, the repository owner is an organization and the run number is
    odd. Blacksmith works only for organization-owned repositories and needs its GitHub App on the

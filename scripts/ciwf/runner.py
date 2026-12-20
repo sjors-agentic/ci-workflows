@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 from collections.abc import Callable
@@ -68,7 +69,7 @@ QUEUE_REF = re.compile(r"gh-readonly-queue/(?P<base>.+)/pr-(?P<number>\d+)-[0-9a
 SHA = re.compile(r"[0-9a-f]{40}")
 OFF_WHY = "pool off (POOL_OFF)"
 DEFAULT_SHARE = 50.0
-NUMBER = re.compile(r"[+-]?\d+(?:\.\d+)?")
+NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
 
 
 def check_class(cls: str) -> str:
@@ -185,6 +186,11 @@ def is_on(value: str) -> bool:
     return value.lower() == "true"
 
 
+def num(value: float) -> str:
+    """A share for a reason: the shortest form that keeps the value ('50', '33.5', '50.00001')."""
+    return f"{value:.10g}"
+
+
 def bucket(run_id: str, run_attempt: str, job_key: str) -> int:
     """0..99, fixed for one run attempt and job key; different keys spread evenly."""
     digest = hashlib.sha256(f"{run_id}:{run_attempt}:{job_key}".encode()).hexdigest()
@@ -199,10 +205,12 @@ def parse_share(from_input: str, from_var: str) -> tuple[float, str, str | None]
         if not raw:
             continue
         if not NUMBER.fullmatch(raw):
-            return DEFAULT_SHARE, f"{source} (invalid)", f"{source} '{raw}' is not a number; using {DEFAULT_SHARE:g}"
+            return DEFAULT_SHARE, f"{source} (invalid)", f"{source} '{raw}' is not a number; using {num(DEFAULT_SHARE)}"
         value = float(raw)
+        if not math.isfinite(value):
+            return DEFAULT_SHARE, f"{source} (invalid)", f"{source} '{raw}' is not a number; using {num(DEFAULT_SHARE)}"
         clamped = min(100.0, max(0.0, value))
-        return clamped, source, None if clamped == value else f"{source} {raw} is outside 0..100; using {clamped:g}"
+        return clamped, source, None if clamped == value else f"{source} {raw} is outside 0..100; using {num(clamped)}"
     return DEFAULT_SHARE, "default", None
 
 
@@ -235,8 +243,8 @@ def route(
     if cls == "light":
         return Route("fallback", "public-light", "a light job in a public organization repository stays hosted", cls)
     if bucket < share:
-        return Route("pool", "public-heavy", f"bucket {bucket} is below share {share:g}", "heavy")
-    return Route("fallback", "public-heavy", f"bucket {bucket} is not below share {share:g}", cls)
+        return Route("pool", "public-heavy", f"bucket {bucket} is below share {num(share)}", "heavy")
+    return Route("fallback", "public-heavy", f"bucket {bucket} is not below share {num(share)}", cls)
 
 
 def main() -> int:
@@ -250,14 +258,6 @@ def main() -> int:
     cls = gha.env("CIWF_CLASS", "light") or "light"
     off = os.environ.get("CIWF_POOL_OFF", "")
     owner_type = gha.env("CIWF_OWNER_TYPE", "")
-    label, why = fallback_label(
-        cls=cls,
-        override=gha.env("CIWF_FALLBACK", ""),
-        blacksmith=blacksmith == "true",
-        owner_type=owner_type,
-        run_number=run_number,
-        pool_off=is_on(off),
-    )
     event = gha.env("CIWF_EVENT")
     repository = gha.env("CIWF_REPOSITORY")
     untrusted_why = untrusted(
@@ -302,11 +302,21 @@ def main() -> int:
             if trusted
             else Route("fallback", "untrusted", f"merge group: {group_why}", cls)
         )
+    # A fallback input that names a pool runner never applies where trust matters: POOL_OFF, an untrusted
+    # run and a merge group (a hosted route there makes no queue read) take the computed label.
+    label, why = fallback_label(
+        cls=cls,
+        override=gha.env("CIWF_FALLBACK", ""),
+        blacksmith=blacksmith == "true",
+        owner_type=owner_type,
+        run_number=run_number,
+        pool_off=is_on(off) or bool(untrusted_why) or event == "merge_group",
+    )
     pool = pool_list(chosen.pool_class)
     pooled = chosen.mode == "pool"
     runs_on = json.dumps(pool if pooled else label, separators=(",", ":"))
     reason = f"{chosen.name}: {chosen.why}" if pooled else f"{chosen.name}: {chosen.why}: fallback ({why})"
-    detail = f"bucket {slot}, share {share:g} ({share_source})"
+    detail = f"bucket {slot}, share {num(share)} ({share_source})"
     gha.write_outputs(
         {
             "labels": ", ".join(pool),
@@ -318,7 +328,7 @@ def main() -> int:
             "mode-reason": chosen.why,
             "route": chosen.name,
             "bucket": str(slot),
-            "share": f"{share:g}",
+            "share": f"{num(share)}",
             "runs-on": runs_on,
             "self-hosted": "true" if pooled else "false",
             "reason": f"{reason}; {detail}".replace("\n", " "),
@@ -327,7 +337,7 @@ def main() -> int:
     print(f"class {cls}: route {chosen.name}, runs-on {runs_on}: {chosen.why}; {detail}")
     gha.write_summary(
         f"select-runner: route `{chosen.name}` gives `{runs_on}` for class {cls}. {chosen.why}. "
-        f"Bucket {slot}, share {share:g} ({share_source}), job key `{job_key}`. "
+        f"Bucket {slot}, share {num(share)} ({share_source}), job key `{job_key}`. "
         f"Fallback: {label} ({why}). Routing is best-effort."
     )
     if not pooled:

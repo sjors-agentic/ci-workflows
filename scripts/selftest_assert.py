@@ -524,7 +524,11 @@ def runner_expectations() -> None:
             chosen = {**pooled("pool-x86-large"), **reason(f"{route}: ")}
             if not private and not share:
                 # The default share (50) depends on the hash of this run: either answer is right.
-                exp = {"any": [chosen, {**hosted, **reason("public-heavy: bucket ")}]}
+                alternatives = [chosen, {**hosted, **reason("public-heavy: bucket ")}]
+                if event == "merge_group":
+                    # The pool route reads the queue; a failed or inconclusive read keeps the fallback.
+                    alternatives.append({**hosted, **reason("untrusted: merge group: ")})
+                exp = {"any": alternatives}
             elif event == "merge_group" and not check_reason:
                 # These calls grant permissions: {}, so the queue read fails and the group falls back.
                 exp = hosted

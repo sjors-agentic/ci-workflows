@@ -370,6 +370,40 @@ CASES = [
         answer=SAME_REPO,
         queries=0,
     ),
+    # A fallback input that names a pool runner never applies in a merge group or to an untrusted run.
+    Case(
+        "public-light-group-pool-fallback",
+        "merge_group",
+        {"mode": "fallback", "route": "public-light"},
+        private="false",
+        cls="light",
+        fallback="pool-x86",
+        answer=FORK_AHEAD,
+        queries=0,
+    ),
+    Case(
+        "untrusted-pool-fallback",
+        "pull_request",
+        {"mode": "fallback", "route": "untrusted"},
+        head_repo="someone/fixture",
+        fallback="pool-x86-large",
+    ),
+    Case(
+        "public-light-push-pool-fallback-kept",
+        "push",
+        {"mode": "fallback", "route": "public-light"},
+        private="false",
+        cls="light",
+        fallback="pool-x86",
+        want_fallback="pool-x86",
+    ),
+    Case(
+        "share-decimal",
+        "push",
+        {"mode": "fallback", "route": "public-heavy", "share": "0.5"},
+        private="false",
+        share_input=".5",
+    ),
     Case(
         "force-light", "push", {"mode": "pool", "route": "force", "pool-json": LIGHT}, private="false", cls="light", force="true"
     ),

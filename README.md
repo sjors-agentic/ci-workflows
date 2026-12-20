@@ -106,7 +106,8 @@ settings.
 with its own `job-key`: here `select-test` feeds `test`. The split is fixed and makes no idle check
 or API call. A private organization repository always uses the pool. A public organization
 repository sends its light jobs to the hosted fallback. It sends a share of its heavy jobs to the
-pool. Set the share with the `pool-share` input, the variable `POOL_SHARE`, or the default 50. A personal repository stays hosted. Routing is best-effort: a routed job waits
+pool. Set the share with the `pool-share` input, the variable `POOL_SHARE`, or the default 50. A
+repository `POOL_SHARE` overrides the organization value, and `pool-share` overrides both. A personal repository stays hosted. Routing is best-effort: a routed job waits
 for a pool slot when the pool is busy. Jobs that need Docker, secrets or write grants stay on
 hosted runners. The required `ci-gate` never needs a selector. Fork pull requests, Dependabot runs
 and merge groups that hold a fork PR always get the fallback. Each call grants `contents: read` and
