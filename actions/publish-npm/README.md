@@ -41,10 +41,9 @@ publish-npm:
      `environment` claim must be `npm`. With `environment: none` the claim must be absent.
 3. `npm-check` requires npm 11.5.1 and later, and Node 22.14.0 and later.
 4. `npm publish <path> --access <access> --tag <dist-tag>` runs for each package.
-   - For `latest`, the action leaves `--tag` out and npm applies `latest` itself. npm then
-     refuses a version below the highest one it has. A late re-run of an older release
-     therefore cannot move `latest` backward.
-   - A `publishConfig.tag` in `package.json` that differs from the dist-tag fails.
+   - Before a stable publish, the action reads npm's `latest` dist-tag. It fails when `latest`
+     points at a higher version, so a late re-run of an older release cannot move `latest`
+     backward. npm skips its own check of this when `--tag` is explicit.
    - `<path>` is the absolute path of the checked directory or tarball. So npm never reads
      `packages/web` as a git spec, or `pkgdir` as a registry name.
    - The package version must equal the tag's version, which `version-stamp` writes in an earlier

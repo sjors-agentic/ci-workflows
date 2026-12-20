@@ -440,6 +440,29 @@ def npm_has_version(name: str, version: str) -> bool:
     raise CiwfError(f"npm view {name}@{version} failed: {r.stderr.strip()[:300]}")
 
 
+def npm_latest(name: str) -> str | None:
+    """The version npm's `latest` dist-tag points at, or None for a package npm does not have yet."""
+    r = subprocess.run(["npm", "view", name, "dist-tags.latest"], capture_output=True, text=True, check=False)
+    if r.returncode == 0:
+        return r.stdout.strip() or None
+    if "E404" in r.stderr or "404" in r.stderr:
+        return None
+    raise CiwfError(f"npm view {name} dist-tags.latest failed: {r.stderr.strip()[:300]}")
+
+
+def check_latest_moves_forward(name: str, version: str) -> None:
+    """Refuse a stable publish that would point `latest` at a lower version.
+
+    `--tag latest` is explicit, so npm's own check (it refuses to apply latest implicitly to a version below
+    the highest one) does not run. A late re-run of an older release would otherwise move latest backward."""
+    current = npm_latest(name)
+    if current is not None and version_tuple(current) > version_tuple(version):
+        raise CiwfError(
+            f"{name}: dist-tag latest is {current}, higher than {version}; publishing {version} would move latest "
+            "backward. Publish it by hand with another dist-tag if it must be on the registry"
+        )
+
+
 def cmd_npm_publish() -> int:
     target = load_target("npm")
     dry_run = parse_dry_run()
@@ -461,21 +484,13 @@ def cmd_npm_publish() -> int:
             raise CiwfError(
                 f"{path}: package version is {version}, tag {target.parsed.tag} is {target.stamp_version}; run version-stamp before publishing"
             )
-        configured = (meta.get("publishConfig") or {}).get("tag")
-        if configured is not None and configured != dist_tag:
-            raise CiwfError(
-                f"{path}: publishConfig.tag is '{configured}', but tag {target.parsed.tag} publishes to dist-tag '{dist_tag}'; "
-                "remove publishConfig.tag"
-            )
         if npm_has_version(name, version):
             gha.annotate("notice", f"{name}@{version} is already on the registry; skipped")
             continue
+        if dist_tag == "latest":
+            check_latest_moves_forward(name, version)
         # An absolute path: npm reads `packages/web` as a git spec and `pkgdir` as a registry name.
-        cmd = ["npm", "publish", str(Path(path).resolve()), "--access", access]
-        if dist_tag != "latest":
-            cmd += ["--tag", dist_tag]
-        # For latest, the tag stays implicit: npm then refuses a version below the highest one it has, so a
-        # late re-run of an older release cannot move latest backward.
+        cmd = ["npm", "publish", str(Path(path).resolve()), "--access", access, "--tag", dist_tag]
         if provenance:
             cmd.append("--provenance")
         if dry_run:
