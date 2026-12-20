@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.9.0](https://github.com/srobroek/ci-workflows/compare/v1.8.0...v1.9.0) (2026-12-20)
+
+
+### Features
+
+* **rc-gate:** run on pull_request; pull_request_target is deprecated ([89b47c3](https://github.com/srobroek/ci-workflows/commit/89b47c32f5b6a0e17c2cbbb03c6b14e8b09c8a1f))
+
 ## [1.8.0](https://github.com/srobroek/ci-workflows/compare/v1.7.0...v1.8.0) (2026-12-20)
 
 
