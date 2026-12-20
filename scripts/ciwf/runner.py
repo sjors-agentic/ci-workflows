@@ -1,8 +1,9 @@
 """select-runner.yml: the pool labels for a job class, the fallback, and whether the run may use the pool.
 
 One call selects one class. `light` maps to the pool-x86 runners (2 CPU / 4 GB) and `heavy` to
-pool-x86-large (4 CPU / 6 GB). A non-empty `fallback` input wins. Otherwise the fallback is
-Blacksmith only when the caller enabled it, the repository belongs to an organization (Blacksmith
+pool-x86-large (4 CPU / 6 GB). A non-empty `fallback` input wins, except that POOL_OFF ignores one
+that names a pool runner, because the kill switch must never send a job to the pool. Otherwise the
+fallback is Blacksmith only when the caller enabled it, the repository belongs to an organization (Blacksmith
 works only for org-owned repositories) and the run number is odd, so hosted and Blacksmith minutes
 are spent about evenly; in every other case it is ubuntu-latest.
 
@@ -70,11 +71,27 @@ def pool_labels(cls: str) -> str:
     return ", ".join(pool_list(cls))
 
 
-def fallback_label(*, cls: str, override: str, blacksmith: bool, owner_type: str, run_number: int) -> tuple[str, str]:
-    """Return (label, why)."""
+def is_pool_label(label: str) -> bool:
+    """Whether a runs-on label names a pool runner: `self-hosted` or a `pool-x86*` label. Actions
+    matches labels without case."""
+    low = label.strip().lower()
+    return low == "self-hosted" or low.startswith("pool-x86")
+
+
+def fallback_label(
+    *, cls: str, override: str, blacksmith: bool, owner_type: str, run_number: int, pool_off: bool = False
+) -> tuple[str, str]:
+    """Return (label, why). With `pool_off`, an override that names a pool runner is ignored and the
+    label is computed as if the input were empty; a hosted override still wins."""
     check_class(cls)
-    if override.strip():
+    skipped = bool(override.strip()) and pool_off and is_pool_label(override)
+    if override.strip() and not skipped:
         return override.strip(), "fallback input"
+    label, why = _computed_fallback(cls=cls, blacksmith=blacksmith, owner_type=owner_type, run_number=run_number)
+    return label, f"{why}; the fallback input '{override.strip()}' names a pool runner" if skipped else why
+
+
+def _computed_fallback(*, cls: str, blacksmith: bool, owner_type: str, run_number: int) -> tuple[str, str]:
     if not blacksmith:
         return HOSTED, "blacksmith disabled"
     if owner_type != "Organization":
@@ -177,12 +194,14 @@ def main() -> int:
     if blacksmith not in ("true", "false"):
         raise CiwfError(f"blacksmith must be 'true' or 'false', not '{blacksmith}'")
     cls = gha.env("CIWF_CLASS", "light") or "light"
+    off = os.environ.get("CIWF_POOL_OFF", "")
     label, why = fallback_label(
         cls=cls,
         override=gha.env("CIWF_FALLBACK", ""),
         blacksmith=blacksmith == "true",
         owner_type=gha.env("CIWF_OWNER_TYPE", ""),
         run_number=run_number,
+        pool_off=is_on(off),
     )
     event = gha.env("CIWF_EVENT")
     repository = gha.env("CIWF_REPOSITORY")
@@ -196,7 +215,6 @@ def main() -> int:
         ref=os.environ.get("CIWF_REF", ""),
         default_branch=os.environ.get("CIWF_DEFAULT_BRANCH", ""),
     )
-    off = os.environ.get("CIWF_POOL_OFF", "")
     group = None
     # POOL_OFF skips the queue read: the fallback is certain, so it needs no API call.
     if event == "merge_group" and not untrusted_why and not is_on(off):
@@ -208,9 +226,7 @@ def main() -> int:
             head_ref=gha.env("CIWF_MG_HEAD_REF"),
             head_sha=gha.env("CIWF_MG_HEAD_SHA"),
         )
-    mode, mode_why = decide(
-        untrusted_why=untrusted_why, group=group, force=os.environ.get("CIWF_POOL_FORCE", ""), off=off
-    )
+    mode, mode_why = decide(untrusted_why=untrusted_why, group=group, force=os.environ.get("CIWF_POOL_FORCE", ""), off=off)
     gha.write_outputs(
         {
             "labels": pool_labels(cls),

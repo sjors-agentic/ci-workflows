@@ -11,6 +11,8 @@ or a body that is not JSON, or at a closed port. The cases:
 - POOL_FORCE reads its value without case, as Actions compares strings;
 - POOL_OFF gives the fallback with no query, on every event and in a merge group, and it beats
   POOL_FORCE;
+- POOL_OFF ignores a `fallback` input that names a pool runner and computes the hosted or Blacksmith
+  fallback; a hosted `fallback` input still wins, and with POOL_OFF off the pool label stays;
 - a merge group whose PRs are all from this repository may use the pool, in both modes;
 - a fork in the group, or an entry ahead of it missing from the answer, gives the fallback, in
   both modes;
@@ -70,6 +72,8 @@ class Case:
     ref: str = ""  # github.ref; empty: refs/heads/main, or the queue ref for merge_group
     queries: int | None = None  # queries the server must have seen; a failed one is tried twice
     env: dict[str, str] = field(default_factory=dict)
+    fallback: str = ""  # the caller's `fallback` input
+    want_fallback: str = "ubuntu-latest"  # the fallback-json the step must write
 
 
 CASES = [
@@ -143,6 +147,37 @@ CASES = [
         off="true",
         answer=SAME_REPO,
         reason="pool off (POOL_OFF)",
+        queries=0,
+    ),
+    # A caller whose `fallback:` is a pool label: the kill switch must still leave the pool.
+    Case(
+        "off-pool-fallback",
+        "push",
+        {"mode": "fallback"},
+        off="true",
+        fallback="pool-x86",
+        reason="pool off (POOL_OFF)",
+        env={"CIWF_BLACKSMITH": "true", "CIWF_OWNER_TYPE": "Organization", "CIWF_RUN_NUMBER": "3"},
+        want_fallback="blacksmith-4vcpu-ubuntu-2404",
+    ),
+    Case("off-pool-fallback-hosted", "push", {"mode": "fallback"}, off="true", fallback="pool-x86-large"),
+    Case("off-self-hosted-fallback", "push", {"mode": "fallback"}, off="true", fallback="Self-Hosted"),
+    Case(
+        "off-hosted-fallback-wins",
+        "push",
+        {"mode": "fallback"},
+        off="true",
+        fallback="ubuntu-24.04",
+        want_fallback="ubuntu-24.04",
+    ),
+    Case("pool-fallback-kept", "push", {"mode": "select"}, fallback="pool-x86", want_fallback="pool-x86"),
+    Case(
+        "off-group-pool-fallback",
+        "merge_group",
+        {"mode": "fallback"},
+        off="true",
+        fallback="pool-x86-large",
+        answer=SAME_REPO,
         queries=0,
     ),
     Case("group-trusted-auto", "merge_group", {"mode": "select"}, answer=SAME_REPO, reason="#5, #7", queries=1),
@@ -226,6 +261,7 @@ def run(case: Case, tmp: Path) -> list[str]:
         "GH_TOKEN": "selftest-token",
         "CIWF_CLASS": "heavy",
         "CIWF_BLACKSMITH": "false",
+        "CIWF_FALLBACK": case.fallback,
         "CIWF_RUN_NUMBER": "3",
         "CIWF_POOL_FORCE": case.force,
         "CIWF_POOL_OFF": case.off,
@@ -251,7 +287,7 @@ def run(case: Case, tmp: Path) -> list[str]:
         return [f"exit {proc.returncode}: {proc.stdout}{proc.stderr}"]
     got = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines() if "=" in line)
     errs = [f"{k} {got.get(k)!r}, expected {v!r}" for k, v in case.expect.items() if got.get(k) != v]
-    if got.get("fallback-json") != '"ubuntu-latest"':
+    if got.get("fallback-json") != json.dumps(case.want_fallback):
         errs.append(f"fallback-json {got.get('fallback-json')!r}")
     if case.reason and case.reason not in got.get("mode-reason", ""):
         errs.append(f"mode-reason {got.get('mode-reason')!r} lacks {case.reason!r}")
