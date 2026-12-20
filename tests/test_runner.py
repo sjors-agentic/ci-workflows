@@ -230,8 +230,24 @@ def test_bucket_depends_on_the_run_attempt():
     assert [runner.bucket("123", a, "test") for a in ("1", "2", "3")] == [9, 8, 24]
 
 
-def test_a_share_just_above_the_bucket_keeps_its_value_in_the_reason():
-    assert route(bucket=50, share=50.00001).why == "bucket 50 is below share 50.00001"
+@pytest.mark.parametrize("share", [50.00001, 50.000000001])
+def test_a_share_just_above_the_bucket_keeps_its_value_in_the_reason(share):
+    assert route(bucket=50, share=share).why == f"bucket 50 is below share {share!r}"
+
+
+@pytest.mark.parametrize("label", ["self-hosted", "Self-Hosted", "linux", "X64", "pool-x86", "pool-x86-large"])
+def test_pool_labels_are_never_a_protected_fallback(label):
+    assert runner.is_pool_label(label)
+    got, why = runner.fallback_label(
+        cls="light", override=label, blacksmith=False, owner_type="Organization", run_number=1, pool_off=True
+    )
+    assert got == "ubuntu-latest"
+    assert "names a pool runner" in why
+
+
+@pytest.mark.parametrize("label", ["ubuntu-latest", "ubuntu-24.04", "blacksmith-4vcpu-ubuntu-2404", "macos-14"])
+def test_hosted_labels_are_a_valid_fallback(label):
+    assert not runner.is_pool_label(label)
 
 
 @pytest.mark.parametrize("share", [10, 25, 50, 75, 90])
@@ -267,7 +283,9 @@ def test_bucket_spreads_jobs_of_one_run():
         ("", "nan", 50.0, "POOL_SHARE (invalid)", True),
         ("", "inf", 50.0, "POOL_SHARE (invalid)", True),
         ("1e2", "", 100.0, "pool-share input", False),
-        ("1e999", "", 50.0, "pool-share input (invalid)", True),
+        ("1e999", "", 100.0, "pool-share input", True),
+        ("-1e999", "", 0.0, "pool-share input", True),
+        ("1" + "0" * 3000 + "!", "", 50.0, "pool-share input (invalid)", True),
         (".5", "", 0.5, "pool-share input", False),
         ("50.", "", 50.0, "pool-share input", False),
         ("1_0", "", 50.0, "pool-share input (invalid)", True),

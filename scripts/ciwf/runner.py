@@ -2,8 +2,9 @@
 
 One call routes one class of the caller's jobs with no idle check and no GitHub App. `light` maps
 to the pool-x86 runners (2 CPU / 4 GB) and `heavy` to pool-x86-large (4 CPU / 6 GB). A non-empty
-`fallback` input wins, except that POOL_OFF ignores one that names a pool runner, because the
-kill switch must never send a job to the pool. Otherwise the fallback is Blacksmith only when the
+`fallback` input wins, except that a route that stays off the pool (POOL_OFF, an untrusted run, a
+hosted split result) and a merge group ignore one that names a pool runner, because a fallback must
+never send a job to the pool. Otherwise the fallback is Blacksmith only when the
 caller enabled it, the repository belongs to an organization (Blacksmith works only for
 organization-owned repositories) and the run number is odd, so hosted and Blacksmith minutes are
 spent about evenly; in every other case it is ubuntu-latest.
@@ -33,11 +34,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 from ciwf import gha
@@ -69,7 +70,7 @@ QUEUE_REF = re.compile(r"gh-readonly-queue/(?P<base>.+)/pr-(?P<number>\d+)-[0-9a
 SHA = re.compile(r"[0-9a-f]{40}")
 OFF_WHY = "pool off (POOL_OFF)"
 DEFAULT_SHARE = 50.0
-NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 
 
 def check_class(cls: str) -> str:
@@ -87,10 +88,10 @@ def pool_labels(cls: str) -> str:
 
 
 def is_pool_label(label: str) -> bool:
-    """Whether a runs-on label names a pool runner: `self-hosted` or a `pool-x86*` label. Actions
-    matches labels without case."""
+    """Whether a runs-on label names a pool runner: one of the base labels (`self-hosted`, `linux`,
+    `x64`) or a `pool-x86*` label. Actions matches labels without case."""
     low = label.strip().lower()
-    return low == "self-hosted" or low.startswith("pool-x86")
+    return low in POOL_BASE or low.startswith("pool-x86")
 
 
 def fallback_label(
@@ -187,8 +188,9 @@ def is_on(value: str) -> bool:
 
 
 def num(value: float) -> str:
-    """A share for a reason: the shortest form that keeps the value ('50', '33.5', '50.00001')."""
-    return f"{value:.10g}"
+    """A share for a reason: the shortest form that round-trips ('50', '33.5', '50.00001')."""
+    text = repr(value)
+    return text.removesuffix(".0")
 
 
 def bucket(run_id: str, run_attempt: str, job_key: str) -> int:
@@ -206,11 +208,11 @@ def parse_share(from_input: str, from_var: str) -> tuple[float, str, str | None]
             continue
         if not NUMBER.fullmatch(raw):
             return DEFAULT_SHARE, f"{source} (invalid)", f"{source} '{raw}' is not a number; using {num(DEFAULT_SHARE)}"
-        value = float(raw)
-        if not math.isfinite(value):
-            return DEFAULT_SHARE, f"{source} (invalid)", f"{source} '{raw}' is not a number; using {num(DEFAULT_SHARE)}"
-        clamped = min(100.0, max(0.0, value))
-        return clamped, source, None if clamped == value else f"{source} {raw} is outside 0..100; using {num(clamped)}"
+        # Decimal parses any exponent exactly, so '1e999' clamps to 100 instead of overflowing.
+        value = Decimal(raw)
+        clamped = min(Decimal(100), max(Decimal(0), value))
+        share = float(clamped)
+        return share, source, None if clamped == value else f"{source} {raw} is outside 0..100; using {num(share)}"
     return DEFAULT_SHARE, "default", None
 
 
@@ -302,15 +304,15 @@ def main() -> int:
             if trusted
             else Route("fallback", "untrusted", f"merge group: {group_why}", cls)
         )
-    # A fallback input that names a pool runner never applies where trust matters: POOL_OFF, an untrusted
-    # run and a merge group (a hosted route there makes no queue read) take the computed label.
+    # A fallback input that names a pool runner never applies to a route that stays off the pool, nor in
+    # a merge group (a hosted route there makes no queue read): the computed label takes its place.
     label, why = fallback_label(
         cls=cls,
         override=gha.env("CIWF_FALLBACK", ""),
         blacksmith=blacksmith == "true",
         owner_type=owner_type,
         run_number=run_number,
-        pool_off=is_on(off) or bool(untrusted_why) or event == "merge_group",
+        pool_off=chosen.mode == "fallback" or event == "merge_group",
     )
     pool = pool_list(chosen.pool_class)
     pooled = chosen.mode == "pool"
