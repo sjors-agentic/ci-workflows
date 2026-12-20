@@ -82,7 +82,9 @@ Rules:
 - The heavy lane (`tier: heavy`) is `stage: slow`. It runs beside the other slow jobs, not after
   them.
 - Test shards pass `fail-fast-events: '["merge_group"]'` to test.yml. One failed shard already
-  ejects the group, so the other shards stop. OS and version matrices keep running every leg.
+  ejects the group, so the other shards stop. The setting covers the whole OS by shard matrix of
+  the call. A caller that needs every OS result keeps it off for that call, or makes one call
+  per OS. OS and version matrices keep running every leg.
 - Agents and people waiting on a PR use `gh pr checks --watch --fail-fast`. Each fast job is its
   own check and reports as soon as it ends.
 
@@ -103,15 +105,27 @@ jobs:
   plan:
     uses: srobroek/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
+    with:
+      bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}
     secrets:
       RUNNER_SELECT_APP_KEY: ${{ secrets.RUNNER_SELECT_APP_KEY }}
 
-  lint: # fast; unit is the same
+  lint:
     needs: plan
     if: ${{ !cancelled() && fromJSON(needs.plan.outputs.lanes).lint }}
     uses: srobroek/ci-workflows/.github/workflows/lint.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
     with:
+      runs-on: ${{ needs.plan.outputs.runs-on-light }}
+
+  unit: # routing is best-effort: the pool when idle, else the fallback
+    needs: plan
+    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.lanes).unit }}
+    uses: srobroek/ci-workflows/.github/workflows/test.yml@<40-hex> # vX.Y.Z
+    permissions: {contents: read}
+    with:
+      runner: nextest
+      args: --lib
       runs-on: ${{ needs.plan.outputs.runs-on-light }}
 
   fast-gate:
@@ -137,6 +151,14 @@ jobs:
       fail-fast-events: '["merge_group"]'
       runs-on: ${{ needs.plan.outputs.runs-on-heavy }}
 
+  heavy: # slow; the repository's heavy.yml (below)
+    needs: [plan, fast-gate]
+    if: ${{ !cancelled() && needs.fast-gate.outputs.verdict == 'pass' && fromJSON(needs.plan.outputs.lanes).heavy }}
+    uses: ./.github/workflows/heavy.yml
+    permissions: {contents: read}
+    with:
+      runs-on: ${{ needs.plan.outputs.runs-on-heavy }}
+
   ci-gate:
     if: ${{ always() }}
     needs: [plan, fast-gate, lint, unit, integration, heavy]
@@ -147,6 +169,7 @@ jobs:
       plan: ${{ needs.plan.outputs.lanes }}
       planner: plan
       stage-gate: fast-gate
+      stages: ${{ needs.plan.outputs.stages }}
 ```
 
 - The fast gate `needs:` the planner and the fast jobs only. It is not a required check. It
@@ -154,8 +177,8 @@ jobs:
   PR.
 - A slow job tests `needs.fast-gate.outputs.verdict == 'pass'` behind `!cancelled() &&`, next to
   its lane.
-- The required gate needs every job and names the fast gate in `stage-gate`. It never needs a
-  selector. After a failed fast stage it lists each skipped slow job as
+- The required gate needs every job, names the fast gate in `stage-gate` and passes `stages`. It
+  never needs a selector. After a failed fast stage it lists each skipped slow job as
   `skipped because the fast stage failed`, and fails.
 - **Pool routing.** plan.yml's selectors run when the plan does, so a slow job uses an idle check
   that is one fast stage old. A routed job that finds no free slot waits for one. A repository

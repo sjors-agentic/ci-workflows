@@ -114,9 +114,42 @@ jobs:
       setup: '{"tools": "rust@1.100.1", "install-dirs": ["fixtures/test/rust"]}'
       features: extra,fail
       name: st-g-rust-fail
-      # Two legs that both fail: with fail-fast, the first failure cancels the other leg.
+  # test.yml fail-fast-events: leg 1 fails after 20 s, so the opted-in event cancels leg 2, which
+  # would sleep for 10 minutes. assert-fail-fast reads both legs from the jobs API.
+  g-fail-fast:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+    with:
+      runner: custom
+      working-directory: fixtures/test/python
+      setup: '{"install": "none"}'
+      command: 'if [ {k} = 1 ]; then sleep 20; exit 1; fi; sleep 600'
       shards: 2
       fail-fast-events: '["workflow_dispatch"]'
+      timeout-minutes: 15
+      name: st-fail-fast
+  assert-fail-fast:
+    needs: g-fail-fast
+    if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          legs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name | startswith("g-fail-fast / ")) | "\(.name)=\(.conclusion)"' | sort)
+          echo "$legs"
+          grep -q ' 1/2=failure$' <<<"$legs"
+          grep -q ' 2/2=cancelled$' <<<"$legs"
 
   t-python:
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
@@ -335,6 +368,7 @@ jobs:
       plan: '{"st-fast": true, "st-slow": true}'
       planner: gate-planner
       stage-gate: stage-gate-green
+      stages: '{"st-fast": "fast", "st-slow": "slow"}'
       dry-run: true
 
   st-fast-red:
@@ -374,6 +408,7 @@ jobs:
       plan: '{"st-fast-red": true, "st-slow-red": true}'
       planner: gate-planner
       stage-gate: stage-gate-red
+      stages: '{"st-fast-red": "fast", "st-slow-red": "slow"}'
       dry-run: true
 
   g-stage-fast:
@@ -414,6 +449,7 @@ jobs:
       plan: '{"g-stage-fast": true, "g-stage-slow": true}'
       planner: gate-planner
       stage-gate: g-stage-gate
+      stages: '{"g-stage-fast": "fast", "g-stage-slow": "slow"}'
       dry-run: true
 
   # --- e2e.yml: cli (wheel and archive, golden pass and diff), web (Playwright), refusals.
@@ -610,7 +646,7 @@ jobs:
 
   # --- assertions and the gate.
   assert-blocks-e:
-    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, st-fast, stage-gate-green, st-slow, stage-required-green, st-fast-red, stage-gate-red, st-slow-red, stage-required-red, g-stage-fast, g-stage-gate, g-stage-slow, g-stage-required, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events, since-live, since-missing, since-event]
+    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, st-fast, stage-gate-green, st-slow, stage-required-green, st-fast-red, stage-gate-red, st-slow-red, stage-required-red, g-stage-fast, g-stage-gate, g-stage-slow, g-stage-required, g-fail-fast, assert-fail-fast, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events, since-live, since-missing, since-event]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

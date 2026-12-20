@@ -68,7 +68,7 @@ and actions/test from its own steps instead, because a reusable workflow cannot 
 | `args` | string | `""` | Extra arguments for the runner. |
 | `os` | string | `["ubuntu-latest"]` | JSON list of runner images. ubuntu-latest legs use runs-on instead. |
 | `shards` | number | `1` | Number of shards, 1 to 16. Set it from a measurement (design §5.1). |
-| `fail-fast-events` | string | `[]` | JSON list of events on which one failed leg cancels the other legs, for example ["merge_group"]. Empty: every leg runs to the end. |
+| `fail-fast-events` | string | `[]` | JSON list of events, for example ["merge_group"]. On them, one failed leg cancels the other legs. [] runs every leg. |
 | `shard-strategy` | string | `native` | native or hash (actions/test). |
 | `setup` | string | `{}` | JSON object of actions/setup-ci inputs, for example {"install-dirs": [".", "ui"], "tools": "rust"}. cargo-nextest (and cargo-llvm-cov with coverage) are added for runner nextest. |
 | `junit` | string | `summary` | summary, artifact or off. |

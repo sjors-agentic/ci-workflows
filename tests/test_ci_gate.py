@@ -81,7 +81,7 @@ def test_a_draft_fails_the_required_gate(tmp_path):
 
 
 def test_none_needs_every_job_green(tmp_path):
-    assert gate(tmp_path, {"lint": "success", "unit": "failure"}, adapter="none") == ("fail", ["unit: selected, result failure"])
+    assert gate(tmp_path, {"lint": "success", "unit": "failure"}, adapter="none") == ("fail", ["unit: result failure"])
 
 
 # --- the fast gate
@@ -134,6 +134,30 @@ def test_a_bad_stage_setup_fails_the_fast_gate(tmp_path, needs, stages, error):
     assert errors[0].startswith(error)
 
 
+def test_a_slow_job_marked_advisory_is_still_refused_in_the_fast_gate(tmp_path):
+    needs = {**FAST_OK, "integration": "success"}
+    verdict, errors = gate(tmp_path, needs, plan=PLAN, stage="fast", stages=STAGES, advisory="integration")
+    assert verdict == "fail"
+    assert errors == ["slow jobs integration in the fast gate; it needs the fast jobs only"]
+
+
+@pytest.mark.parametrize(
+    ("inputs", "error"),
+    [
+        (
+            {"stage": "fast", "stages": STAGES, "stage_gate": "fast-gate"},
+            "stage fast is the fast gate and stage-gate is the required gate",
+        ),
+        ({"adapter": "none", "stage": "fast"}, "stage and stages need plan-adapter booleans or matrix"),
+        ({"adapter": "none", "stages": STAGES}, "stage and stages need plan-adapter booleans or matrix"),
+    ],
+)
+def test_conflicting_stage_inputs_fail(tmp_path, inputs, error):
+    verdict, errors = gate(tmp_path, FAST_OK, plan=PLAN, **inputs)
+    assert verdict == "fail"
+    assert errors == [error + ("; pass one of them" if "stage-gate is" in error else "")]
+
+
 def test_an_unknown_stage_fails(tmp_path):
     assert gate(tmp_path, FAST_OK, plan=PLAN, stage="slow", stages=STAGES) == (
         "fail",
@@ -152,12 +176,12 @@ def test_the_fast_gate_works_with_a_matrix_plan(tmp_path):
 
 def test_the_required_gate_passes_a_green_staged_run(tmp_path):
     needs = {**FAST_OK, "fast-gate": "success", "integration": "success", "e2e": "skipped"}
-    assert gate(tmp_path, needs, plan=PLAN, stage_gate="fast-gate") == ("pass", [])
+    assert gate(tmp_path, needs, plan=PLAN, stage_gate="fast-gate", stages=STAGES) == ("pass", [])
 
 
 def test_the_required_gate_names_the_slow_jobs_a_failed_fast_stage_skipped(tmp_path):
     needs = {**FAST_OK, "lint": "failure", "fast-gate": "failure", "integration": "skipped", "e2e": "skipped"}
-    assert gate(tmp_path, needs, plan=PLAN, stage_gate="fast-gate") == (
+    assert gate(tmp_path, needs, plan=PLAN, stage_gate="fast-gate", stages=STAGES) == (
         "fail",
         [
             "fast-gate: the fast stage failed (result failure)",
@@ -165,6 +189,36 @@ def test_the_required_gate_names_the_slow_jobs_a_failed_fast_stage_skipped(tmp_p
             "integration: selected, skipped because the fast stage failed",
         ],
     )
+
+
+def test_a_skipped_fast_job_keeps_its_own_diagnostic_in_the_required_gate(tmp_path):
+    needs = {**FAST_OK, "unit": "skipped", "fast-gate": "failure", "integration": "skipped", "e2e": "skipped"}
+    assert gate(tmp_path, needs, plan=PLAN, stage_gate="fast-gate", stages=STAGES) == (
+        "fail",
+        [
+            "fast-gate: the fast stage failed (result failure)",
+            "unit: selected, result skipped",
+            "integration: selected, skipped because the fast stage failed",
+        ],
+    )
+
+
+def test_without_stages_the_required_gate_reports_a_plain_skip(tmp_path):
+    needs = {**FAST_OK, "lint": "failure", "fast-gate": "failure", "integration": "skipped", "e2e": "skipped"}
+    assert gate(tmp_path, needs, plan=PLAN, stage_gate="fast-gate") == (
+        "fail",
+        [
+            "fast-gate: the fast stage failed (result failure)",
+            "lint: selected, result failure",
+            "integration: selected, result skipped",
+        ],
+    )
+
+
+@pytest.mark.parametrize("stages", ["null", "[]", '"fast"'])
+def test_stages_that_is_no_object_fails_the_required_gate(tmp_path, stages):
+    needs = {**FAST_OK, "fast-gate": "success", "integration": "success", "e2e": "skipped"}
+    assert gate(tmp_path, needs, plan=PLAN, stage_gate="fast-gate", stages=stages) == ("fail", ["stages is not a JSON object"])
 
 
 def test_the_required_gate_fails_when_the_named_fast_gate_is_absent(tmp_path):
@@ -189,13 +243,15 @@ def test_without_stage_gate_a_job_named_fast_gate_stays_a_gated_job(tmp_path):
     assert errors == ["plan keys e2e,integration,lint,unit differ from the gated jobs e2e,fast-gate,integration,lint,unit"]
 
 
-def test_none_names_the_slow_jobs_a_failed_fast_stage_skipped(tmp_path):
+def test_none_takes_a_stage_gate(tmp_path):
     needs = {"lint": "failure", "fast-gate": "failure", "integration": "skipped"}
     assert gate(tmp_path, needs, adapter="none", stage_gate="fast-gate") == (
         "fail",
         [
             "fast-gate: the fast stage failed (result failure)",
-            "lint: selected, result failure",
-            "integration: selected, skipped because the fast stage failed",
+            "lint: result failure",
+            "integration: result skipped",
         ],
     )
+    green = {"lint": "success", "fast-gate": "success", "integration": "success"}
+    assert gate(tmp_path, green, adapter="none", stage_gate="fast-gate") == ("pass", [])

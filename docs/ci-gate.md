@@ -36,10 +36,11 @@ A staged caller runs its fast jobs first and its slow jobs after them
   the planner and the fast jobs only. It judges the lanes that `stages` marks fast, and ignores
   whether a PR is ready for review. Its `verdict` output is `pass` or `fail`. A slow job runs on
   `needs.fast-gate.outputs.verdict == 'pass'`.
-- **The required gate** `needs:` every job, `fast-gate` included, and passes
-  `stage-gate: fast-gate`. That job is no lane and must succeed. A slow job that the plan
-  selected and that the failed fast stage skipped is reported as
-  `<job>: selected, skipped because the fast stage failed`.
+- **The required gate** `needs:` every job, `fast-gate` included. It passes
+  `stage-gate: fast-gate` and `stages`. That job is no lane and must succeed. A slow job that
+  the plan selected and that the failed fast stage skipped is reported as
+  `<job>: selected, skipped because the fast stage failed`. Without `stages`, the report is the
+  plain `<job>: selected, result skipped`.
 
 The fast gate fails with a message when:
 
@@ -49,7 +50,8 @@ The fast gate fails with a message when:
 - its fast jobs differ from the fast plan keys.
 
 The required gate fails when `needs` lacks the `stage-gate` job, when that job did not succeed, or
-when it is a plan key.
+when it is a plan key. A call fails at once when it passes both `stage: fast` and `stage-gate`,
+or `stage` or `stages` with `plan-adapter: none`. With `none`, `stage-gate` works as above.
 
 A private repository on GitHub Free has no rulesets, so the gate there is a signal only (owner
 decision 3).
@@ -68,8 +70,8 @@ decision 3).
 | `planner` | string | `changes` | Job id of the planner inside `needs`; it must succeed and is not itself in the plan. Ignored with plan-adapter none. |
 | `plan-adapter` | string | `booleans` | booleans: a plan of booleans. matrix: booleans or lists (non-empty means selected). none: no plan; every gated job must succeed. |
 | `advisory` | string | `""` | Space-separated job ids in `needs` the gate reports but never fails on. |
-| `stage` | string | `""` | Empty: judge every gated job. fast: the fast gate; judge only the lanes `stages` marks fast, whether or not the PR is ready for review. |
-| `stages` | string | `""` | plan.yml's stages output, a JSON object of lane to fast or slow. Required with stage fast. |
+| `stage` | string | `""` | Empty: every gated job. `fast`: the fast gate, which judges the fast lanes only and passes PRs that are not ready for review. |
+| `stages` | string | `""` | The stages output of plan.yml. The fast gate requires it. In the required gate it names the slow jobs that a failed fast stage skipped. |
 | `stage-gate` | string | `""` | Job id of the fast gate inside `needs`, in the required gate of a staged caller. It is no lane and must succeed. |
 | `dry-run` | boolean | `false` | Self-test only. Report the verdict in the `verdict` output and always exit 0. |
 | `runs-on` | string | `ubuntu-latest` | Runner label. Keep it hosted; the gate must never wait on a pool. |

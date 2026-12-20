@@ -38,7 +38,7 @@ on:
         type: number
         default: 1
       fail-fast-events:
-        description: 'JSON list of events on which one failed leg cancels the other legs, for example ["merge_group"]. Empty: every leg runs to the end.'
+        description: 'JSON list of events, for example ["merge_group"]. On them, one failed leg cancels the other legs. [] runs every leg.'
         type: string
         default: "[]"
       shard-strategy:

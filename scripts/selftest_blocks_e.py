@@ -47,7 +47,12 @@ RED = [
 ]
 # Real failures for the gate, on workflow_dispatch only. GitHub ends a job that passes
 # timeout-minutes as cancelled or failure; either must fail the gate.
-DISPATCH_ONLY = {"g-rust-fail": ("failure",), "g-timeout": ("failure", "cancelled")}
+DISPATCH_ONLY = {
+    "g-rust-fail": ("failure",),
+    "g-timeout": ("failure", "cancelled"),
+    "g-fail-fast": ("failure",),
+    "assert-fail-fast": ("success",),
+}
 GATES = {"gate-rust": "pass", "gate-skipped": "fail"}
 DISPATCH_GATES = {"gate-rust-fail": "fail", "gate-timeout": "fail"}
 # Stages (docs/test-tiers.md#stages): job -> result on every event, and the gate verdicts.

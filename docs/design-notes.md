@@ -198,8 +198,8 @@ Rules for the template and the standard:
 - **Slow jobs.** A slow job `needs: [plan, fast-gate]` and runs
   `if: ${{ !cancelled() && needs.fast-gate.outputs.verdict == 'pass' && fromJSON(needs.plan.outputs.lanes).<lane> }}`.
   The test reads the verdict output, so it also holds for a gate in `dry-run`.
-- **Required gate.** `ci-gate` adds `fast-gate` to its `needs` and passes `stage-gate: fast-gate`.
-  That job is no lane. It must succeed. A slow job that the
+- **Required gate.** `ci-gate` adds `fast-gate` to its `needs`, and passes
+  `stage-gate: fast-gate` and `stages`. That job is no lane. It must succeed. A slow job that the
   plan selected and that was skipped after a failed fast stage is reported as
   `<job>: selected, skipped because the fast stage failed`. The gate still fails, now within
   minutes.

@@ -1,3 +1,4 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
 ---
 # SPDX-License-Identifier: Apache-2.0
 # yamllint disable rule:line-length
@@ -12,8 +13,9 @@
 #
 # Stages (docs/test-tiers.md#stages): with stage fast, the gate judges only the lanes that
 # `stages` marks fast, whether or not the PR is ready for review; slow jobs need this fast gate. The required gate
-# names the fast gate in stage-gate: that job is no lane and must succeed, and a selected slow job
-# skipped after a failed fast stage is reported as such.
+# names the fast gate in stage-gate: that job is no lane and must succeed. With stages too, a
+# selected slow job skipped after a failed fast stage is reported as such. stage and stage-gate
+# together, or stage or stages with plan-adapter none, fail.
 #
 # The required status context is "ci-gate / verdict" (caller job / called job). On a private
 # repository under GitHub Free there are no rulesets, so the gate is a signal only.
@@ -43,11 +45,11 @@ on:
         type: string
         default: ""
       stage:
-        description: "Empty: judge every gated job. fast: the fast gate; judge only the lanes `stages` marks fast, whether or not the PR is ready for review."
+        description: "Empty: every gated job. `fast`: the fast gate, which judges the fast lanes only and passes PRs that are not ready for review."
         type: string
         default: ""
       stages:
-        description: plan.yml's stages output, a JSON object of lane to fast or slow. Required with stage fast.
+        description: The stages output of plan.yml. The fast gate requires it. In the required gate it names the slow jobs that a failed fast stage skipped.
         type: string
         default: ""
       stage-gate:
@@ -114,45 +116,57 @@ jobs:
             "" | fast) ;;
             *) echo "::error::stage must be empty or fast, not '$STAGE'"; finish fail ;;
           esac
+          if [ "$STAGE" = fast ] && [ -n "$STAGE_GATE" ]; then
+            echo "::error::stage fast is the fast gate and stage-gate is the required gate; pass one of them"
+            finish fail
+          fi
+          if [ "$ADAPTER" = none ] && { [ "$STAGE" = fast ] || [ -n "$STAGES" ]; }; then
+            echo "::error::stage and stages need plan-adapter booleans or matrix"
+            finish fail
+          fi
           echo "$NEEDS" | jq -c 'map_values(.result)'
           bad=$(jq -r --arg plan "${PLAN:-}" --arg planner "$PLANNER" --arg adapter "$ADAPTER" --arg advisory "$ADVISORY" \
             --arg stage "$STAGE" --arg stages "${STAGES:-}" --arg sg "${STAGE_GATE:-}" '
             ($advisory | split(" ") | map(select(. != ""))) as $adv
             | (if $sg == "" then "success" else (.[$sg].result // "missing") end) as $sgr
-            # A selected job that the failed fast stage skipped, or any other result.
-            | def judged($j; $r): if $r == "skipped" and $sgr != "success" then "\($j): selected, skipped because the fast stage failed"
-                else "\($j): selected, result \($r)" end;
-            (if $sg != "" and $sgr != "success" then "\($sg): the fast stage failed (result \($sgr))" else empty end),
+            | ($stages != "") as $has_st
+            | (if $has_st then (try ($stages | fromjson) catch "invalid") else null end) as $st
+            | (if $sg != "" and $sgr != "success" then "\($sg): the fast stage failed (result \($sgr))" else empty end),
             (if $adapter == "none" then
                 (to_entries[] | select(.key as $k | ($adv | index($k) | not) and $k != $sg) | select(.value.result != "success")
-                  | judged(.key; .value.result))
+                  | "\(.key): result \(.value.result)")
               else
                 (try ($plan | fromjson) catch null) as $raw
                 | (if $adapter == "matrix" and ($raw | type) == "object"
                    then $raw | map_values(if type == "array" then length > 0 else . end) else $raw end) as $all
-                | (if $stages == "" then null else (try ($stages | fromjson) catch "invalid") end) as $st
-                | ([keys[] | select(. != $planner and . != $sg and (. as $k | $adv | index($k) | not))] | sort) as $jobs
+                | [keys[] | select(. != $planner and . != $sg)] as $needed
+                | ([$needed[] | select(. as $k | $adv | index($k) | not)] | sort) as $jobs
                 | (if $stage == "fast" and ($all | type) == "object" and ($st | type) == "object"
                    then $all | with_entries(select($st[.key] == "fast")) else $all end) as $p
                 | if (has($planner) | not) then "\($planner): not in needs"
                   elif .[$planner].result != "success" then "\($planner): \(.[$planner].result)"
                   elif ($all | type) != "object" then "\($planner): no plan"
                   elif $sg != "" and ($all | has($sg)) then "stage-gate \($sg) is a plan key; name the fast gate job"
-                  elif $stage == "fast" and $st == null then "stage fast needs stages (plan.yml outputs.stages)"
-                  elif $st != null and ($st | type) != "object" then "stages is not a JSON object"
-                  elif $st != null and ([$st[] | select(. != "fast" and . != "slow")] | length) > 0 then
+                  elif $stage == "fast" and ($has_st | not) then "stage fast needs stages (plan.yml outputs.stages)"
+                  elif $has_st and ($st | type) != "object" then "stages is not a JSON object"
+                  elif $has_st and ([$st[] | select(. != "fast" and . != "slow")] | length) > 0 then
                     "stages values must be fast or slow: \($stages)"
-                  elif $st != null and ($st | keys | sort) != ($all | keys | sort) then
+                  elif $has_st and ($st | keys | sort) != ($all | keys | sort) then
                     "stages keys \($st | keys | sort | join(",")) differ from the plan keys \($all | keys | sort | join(","))"
-                  elif $stage == "fast" and ([$jobs[] | select($st[.] == "slow")] | length) > 0 then
-                    "slow jobs \([$jobs[] | select($st[.] == "slow")] | join(",")) in the fast gate; it needs the fast jobs only"
+                  elif $stage == "fast" and ([$needed[] | select($st[.] == "slow")] | length) > 0 then
+                    "slow jobs \([$needed[] | select($st[.] == "slow")] | join(",")) in the fast gate; it needs the fast jobs only"
                   elif ($p | keys | sort) != $jobs then
                     "plan keys \($p | keys | sort | join(",")) differ from the gated jobs \($jobs | join(","))"
                   else
                     ($p | to_entries[] | select(.value | type != "boolean")
                       | "\(.key): plan value \(.value | tojson) is not a boolean"),
                     (to_entries[] | select(.key as $k | $jobs | index($k)) | .key as $j | .value.result as $r
-                      | if $p[$j] == true then (if $r == "success" then empty else judged($j; $r) end)
+                      | if $p[$j] == true then
+                          (if $r == "success" then empty
+                           # The special message only for a slow lane, so a skipped fast job keeps its own diagnostic.
+                           elif $r == "skipped" and $sgr != "success" and $has_st and $st[$j] == "slow"
+                           then "\($j): selected, skipped because the fast stage failed"
+                           else "\($j): selected, result \($r)" end)
                         else (if $r == "skipped" then empty else "\($j): not selected, result \($r)" end)
                         end)
                   end
