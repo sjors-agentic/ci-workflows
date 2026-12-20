@@ -1,51 +1,13 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": [
-    "Onboarding config for the Mend Renovate app.",
-    "Not final: ci-workflows v1 is not tagged yet, so this repo has no shared preset to extend. When v1 is tagged, this file switches to the shared preset, github>srobroek/ci-workflows//renovate/default.",
-    "Do not edit it for the v1 work in PR 1 (renovate/default.json, renovate/ci-workflows.json on feat/ci-workflows-v1)."
-  ],
+  "description": "This repository's own Renovate config. It extends the shared preset it publishes (renovate/default.json on main) and keeps only what is specific to this repository.",
   "extends": [
-    "config:recommended",
-    "helpers:pinGitHubActionDigests",
+    "github>srobroek/ci-workflows//renovate/default",
     "customManagers:githubActionsVersions"
   ],
-  "timezone": "Asia/Dubai",
-  "schedule": [
-    "before 6am on Monday"
-  ],
   "ignorePaths": [
-    "fixtures/**",
-    "**/node_modules/**",
-    "**/vendor/**"
+    "fixtures/**"
   ],
-  "dependencyDashboard": {
-    "enabled": true
-  },
-  "prConcurrentLimit": 5,
-  "prHourlyLimit": 2,
-  "automergeType": "pr",
-  "platformAutomerge": false,
-  "internalChecksFilter": "strict",
-  "minimumReleaseAge": "3 days",
-  "rangeStrategy": "update-lockfile",
-  "labels": [
-    "dependencies"
-  ],
-  "vulnerabilityAlerts": {
-    "labels": [
-      "security"
-    ],
-    "minimumReleaseAge": null
-  },
-  "lockFileMaintenance": {
-    "enabled": true,
-    "schedule": [
-      "before 6am on the first day of the month"
-    ],
-    "automerge": true,
-    "minimumReleaseAge": null
-  },
   "packageRules": [
     {
       "description": "CHECKOV_VERSION and PIP_AUDIT_VERSION move with UV_EXCLUDE_NEWER in security.yml and supply-chain.yml; bump each pair by hand",
@@ -54,40 +16,6 @@
         "pip-audit"
       ],
       "enabled": false
-    },
-    {
-      "description": "GitHub Actions minor, patch, digest and pin updates in one PR",
-      "matchManagers": [
-        "github-actions"
-      ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch",
-        "digest",
-        "pin",
-        "pinDigest"
-      ],
-      "groupName": "github actions"
-    },
-    {
-      "description": "Automerge digest and pin updates once CI passes",
-      "matchUpdateTypes": [
-        "digest",
-        "pin",
-        "pinDigest"
-      ],
-      "automerge": true
-    },
-    {
-      "description": "Major updates wait for approval on the Dependency Dashboard, then open their own PR and carry a label",
-      "matchUpdateTypes": [
-        "major"
-      ],
-      "labels": [
-        "dependencies",
-        "major"
-      ],
-      "dependencyDashboardApproval": true
     }
   ]
 }
