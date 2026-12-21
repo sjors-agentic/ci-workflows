@@ -98,7 +98,35 @@ env:
   CARGO_NET_RETRY: "10"
 
 jobs:
+  # Rejects a value that would pick the wrong or a paid runner, before any runner starts. A typo in
+  # `macro` must not select Gen 2, and walltime is the macro job's mode, not a hosted one.
+  check:
+    name: check the inputs
+    if: ${{ github.event_name != 'merge_group' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check the inputs
+        env:
+          MODE: ${{ inputs.mode }}
+          ARCH: ${{ inputs.arch }}
+          MACRO: ${{ inputs.macro }}
+        run: |
+          set -euo pipefail
+          case "$MODE" in
+            simulation | memory | simulation,memory) ;;
+            *) echo "::error::mode must be simulation, memory or simulation,memory, not '$MODE': walltime runs through macro"; exit 1 ;;
+          esac
+          jq -e 'type == "array" and length > 0 and all(.[]; . == "x64" or . == "arm64")' <<<"$ARCH" >/dev/null \
+            || { echo "::error::arch must be a JSON list of x64 and arm64, not '$ARCH'"; exit 1; }
+          case "$MACRO" in
+            none | gen1 | gen2 | both) ;;
+            *) echo "::error::macro must be none, gen1, gen2 or both, not '$MACRO'"; exit 1 ;;
+          esac
+
   simulation:
+    needs: check
     name: codspeed ${{ inputs.mode }} (${{ matrix.arch }})
     # No merge_group. A relabel of a pull request that is not `bench:macro` has nothing new to measure.
     if: ${{ github.event_name != 'merge_group' && !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'bench:macro') }}
@@ -167,6 +195,7 @@ jobs:
           cache-key: ${{ fromJSON(inputs.setup)['cache-key'] || '' }}
           cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}
           system-packages: ${{ fromJSON(inputs.setup)['system-packages'] || '' }}
+          playwright: ${{ fromJSON(inputs.setup).playwright || '' }}
 
       - name: Build
         if: ${{ inputs.build != '' }}
@@ -201,19 +230,25 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   macro:
+    needs: check
     name: codspeed walltime (${{ matrix.gen }})
     # Walltime spends credits: schedule, a manual dispatch that says so, the `bench:macro` label on a
     # pull request from this repository (a fork cannot reach the runner), or a release candidate.
+    # A fork pull request never reaches a macro runner, whatever `release` says, and a label other
+    # than `bench:macro` does not requeue the paid jobs.
     if: >-
-      ${{ inputs.macro != 'none' && github.event_name != 'merge_group' && (
-        github.event_name == 'schedule'
-        || inputs.release
-        || (github.event_name == 'workflow_dispatch' && inputs.macro-test)
-        || (github.event_name == 'pull_request'
-            && github.event.pull_request.head.repo.full_name == github.repository
-            && contains(github.event.pull_request.labels.*.name, 'bench:macro'))) }}
+      ${{ inputs.macro != 'none' && github.event_name != 'merge_group'
+        && (github.event_name != 'pull_request'
+            || (github.event.pull_request.head.repo.full_name == github.repository
+                && !(github.event.action == 'labeled' && github.event.label.name != 'bench:macro')))
+        && (github.event_name == 'schedule'
+            || inputs.release
+            || (github.event_name == 'workflow_dispatch' && inputs.macro-test)
+            || (github.event_name == 'pull_request'
+                && contains(github.event.pull_request.labels.*.name, 'bench:macro'))) }}
     runs-on: ${{ matrix.gen == 'gen1' && 'codspeed-macro-arm64-graviton-ubuntu-22-04' || 'codspeed-macro-x64-ryzen-9950x-ubuntu-24-04' }}
-    timeout-minutes: ${{ inputs.macro-timeout-minutes }}
+    # A caller may lower the cap but not raise it: the credits are the org's.
+    timeout-minutes: ${{ inputs.macro-timeout-minutes > 15 && 15 || inputs.macro-timeout-minutes }}
     permissions:
       contents: read
       id-token: write
@@ -278,6 +313,7 @@ jobs:
           cache-key: ${{ fromJSON(inputs.setup)['cache-key'] || '' }}
           cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}
           system-packages: ${{ fromJSON(inputs.setup)['system-packages'] || '' }}
+          playwright: ${{ fromJSON(inputs.setup).playwright || '' }}
 
       - name: Build
         if: ${{ (inputs.macro-build || inputs.build) != '' }}

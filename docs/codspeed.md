@@ -69,6 +69,10 @@ default branch is the baseline.
        with: { command: cargo codspeed run, build: cargo codspeed build, macro: both, release: true }
    ```
 
+## Inputs are checked
+
+A first job rejects `mode` values other than `simulation`, `memory` and `simulation,memory` (walltime is the macro jobs' mode), an `arch` list with anything but `x64` and `arm64`, and a `macro` value other than `none`, `gen1`, `gen2` and `both`. Both jobs need it.
+
 ## Walltime on macro runners
 
 Set `macro: gen1`, `gen2` or `both`, and `macro-command` (and `macro-build`) when the macro jobs
@@ -78,11 +82,11 @@ run other benchmarks than the simulation. The macro jobs run when one of these h
 - the event is `workflow_dispatch` and `macro-test` is true. A plain dispatch runs simulation only,
   because CodSpeed uses dispatch for backtests and a backtest would spend credits;
 - the event is `pull_request`, the head is in this repository, and the PR has the label `bench:macro`.
-  A fork cannot reach the runner. Adding any other label does not start another simulation run;
+  A fork cannot reach the runner, with `release: true` too. Adding any other label does not start another simulation run;
 - `release: true`.
 
 A generation's job waits for the other (`max-parallel: 1`): Hobby gives one macro job at a time.
-`macro-timeout-minutes` (15 by default) caps a run at 15 × the rate: at most $0.48 on Gen 1 and $0.96
+`macro-timeout-minutes` (15 by default, and 15 is the ceiling: a higher value is clamped) caps a run at 15 × the rate: at most $0.48 on Gen 1 and $0.96
 on Gen 2. Hobby includes $50 of credits a month, shared by the organization, with no rollover. A
 nightly run of both generations at 15 minutes costs about $43 a month, so run Gen 2 nightly and Gen 1
 weekly where the budget is short. When the credits run out CodSpeed pauses the macro jobs until
@@ -96,7 +100,7 @@ pull request could otherwise run its own workflow on the label.
 
 The caller grants `id-token: write`, for a public and a private repository alike, and the action
 logs in with OIDC. No `CODSPEED_TOKEN` exists. A pull request from a fork gets no token, and CodSpeed
-falls back to a tokenless upload for a public repository (untested). The workflow does not take a token
+falls back to a tokenless upload for a public repository (untested). Leave the repository setting "Send write tokens to workflows from fork pull requests" off (the default): with it on, a fork's workflow could mint the OIDC token. The workflow does not take a token
 input, so a secret never reaches the job.
 
 ## Toolchains

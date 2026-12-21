@@ -238,6 +238,14 @@ def test_gungraun_profile_without_total_metrics_is_unreadable(tmp_path, profile)
     assert benchmarks == {} and len(unreadable) == 1 and "data.total.metrics" in unreadable[0]
 
 
+def test_gungraun_malformed_profile_after_a_good_one_is_unreadable(tmp_path):
+    summary = gungraun_summary(ir=5)
+    summary["profiles"].append({"tool": "Callgrind"})
+    write(tmp_path / "target" / "gungraun" / "p" / "summary.json", summary)
+    benchmarks, unreadable = bench.collect("gungraun", tmp_path, tmp_path / "out")
+    assert benchmarks == {} and len(unreadable) == 1 and "data.total.metrics" in unreadable[0]
+
+
 def test_criterion_malformed_median_is_unreadable(tmp_path):
     write(tmp_path / "target" / "criterion" / "g" / "new" / "estimates.json", {"median": {"point_estimate": "fast"}})
     benchmarks, unreadable = bench.collect("criterion", tmp_path, tmp_path / "out")

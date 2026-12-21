@@ -33,7 +33,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('self-test-codspeed-pr-{0}', github.event.pull_request.number) || format('self-test-codspeed-run-{0}', github.run_id) }}
+  group: ${{ (github.event_name == 'pull_request' && !(github.event.action == 'labeled' && github.event.label.name != 'bench:macro')) && format('self-test-codspeed-pr-{0}', github.event.pull_request.number) || format('self-test-codspeed-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

@@ -323,7 +323,9 @@ jobs:
            return out
           def first_instruction_count(profiles: list) -> dict | None:
            """The total Ir of the first profile that counts it (another tool's profile has none); None when no
-              profile does. A profile without `data.total.metrics`, or that counts Ir but not as a number, is a ValueError."""
+              profile does. Every profile is checked first: one without `data.total.metrics`, or that counts Ir but not
+              as a number, is a ValueError, whatever its position."""
+           found: dict | None = None
            for profile in profiles:
             try:
              metrics = profile["data"]["total"]["metrics"]
@@ -332,10 +334,12 @@ jobs:
             if not isinstance(metrics, dict) or "Ir" not in metrics:
              continue
             try:
-             return metric(metrics["Ir"]["values"]["new"], "Ir")
+             ir = metric(metrics["Ir"]["values"]["new"], "Ir")
             except (KeyError, TypeError, ValueError) as exc:
              raise ValueError(f"malformed Ir total ({exc!r})") from None
-           return None
+            if found is None:
+             found = ir
+           return found
           def parse_pytest_benchmark(data: dict) -> dict[str, dict]:
            """--benchmark-json: stats.median is in seconds."""
            return {
