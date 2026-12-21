@@ -1,0 +1,34 @@
+# Shared nextest defaults for the `ci` profile. A repository copies this file to
+# .config/ciwf/nextest.toml; actions/test passes it as a tool config, so the repository's own
+# .config/nextest.toml wins key by key (docs/presets/nextest.md).
+#
+# Retries are not set here. actions/test adds --retries on merge_group only (the `flaky` input).
+
+[profile.ci]
+fail-fast = false
+# Warn after 30 s, kill after four periods (2 minutes).
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[profile.ci.junit]
+path = "junit.xml"
+
+# Per-test overrides. Copy one into the repository's .config/nextest.toml and edit the filter.
+#
+# A test that is flaky for a known reason, under a bead. nextest still retries it only when the
+# run has retries, and JUnit reports it as a pass:
+#
+#   [[profile.ci.overrides]]
+#   filter = 'test(/::flaky_/)'
+#   retries = 3
+#   junit.flaky-fail-status = "success"
+#
+# A test that needs a longer budget:
+#
+#   [[profile.ci.overrides]]
+#   filter = 'test(/::integration::/)'
+#   slow-timeout = { period = "60s", terminate-after = 5 }
+#
+# Quarantine. Put the filterset in a file and pass quarantine-file (docs/test.md); the action then
+# excludes the tests from the gate run and lists them in the step summary:
+#
+#   quarantine.txt:   test(/::quarantine::/) | test(=tests::known_flaky)

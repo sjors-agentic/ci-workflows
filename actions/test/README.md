@@ -33,7 +33,7 @@ grant.
 
 | `runner` | Command (`command` replaces it) | Shard | JUnit | Coverage |
 |---|---|---|---|---|
-| `nextest` | `cargo nextest run --workspace --locked --profile ci` | `--partition hash:k/n` | a tool config adds `[profile.ci.junit]`; a repository's own `.config/nextest.toml` keeps precedence key by key | `cargo llvm-cov nextest --lcov` or `--cobertura` (needs `cargo-llvm-cov` and the `llvm-tools-preview` component) |
+| `nextest` | `cargo nextest run --workspace --locked --profile ci` | `--partition hash:k/n` | a tool config adds `[profile.ci.junit]`, and `.config/ciwf/nextest.toml` ([preset](../../docs/presets/nextest.md)) is passed too when present; a repository's own `.config/nextest.toml` keeps precedence key by key | `cargo llvm-cov nextest --lcov` or `--cobertura` (needs `cargo-llvm-cov` and the `llvm-tools-preview` component) |
 | `pytest` | `uv run pytest -q` | `pytest-split` (`--splits n --group k`) when importable, else test files hashed | `--junitxml` | `--cov --cov-report=lcov:` or `xml:` (needs pytest-cov) |
 | `vitest` | `<pm> vitest run`, with pnpm, bun or npx chosen by the lockfile | `--shard=k/n` | `--reporter=junit` | `--coverage.reporter=lcov` or `cobertura` (needs `@vitest/coverage-v8`) |
 | `bun` | `bun test` | test files hashed | `--reporter=junit` | `--coverage-reporter=lcov` |
@@ -52,13 +52,73 @@ grant.
 - `shard-strategy: hash` hashes test files (Go: packages) for every runner. A hash shard
   with no files fails with `shard k/n has no ...`; lower the shard count.
 
+## Timings, retries, quarantine, changed-only runs
+
+Every input here is off by default except `durations` and `uv-compile-bytecode`. The page
+[docs/test.md](../../docs/test.md#inputs-by-example) shows each by example; this is the reference.
+
+| Input | Values | Effect |
+|---|---|---|
+| `durations` | N, default 20 | Lists the N slowest tests in the step summary, from the JUnit `time`. pytest also gets `--durations=N`. A positive N uploads `junit-<id>` on a trusted default-branch run, even when the tests pass. A trusted run is a push to that branch, or a schedule. The file is the baseline for a test report. `0` turns both off. |
+| `flaky` | `off`, `report`, `fail` | The runner's own per-test retry, on `merge_group` only. Elsewhere the action turns it off and prints a notice. `fail` also fails the step after any retry. |
+| `retries` | 1 to 10, default 2 | Retries per failing test. |
+| `quarantine` | `include`, `exclude`, `only` | `exclude` skips the quarantined tests (the gate run), `only` runs just them (the nightly). `include` runs everything. |
+| `quarantine-file` | path | nextest only: a file holding the filterset. |
+| `affected` | `off`, `auto` | On a pull request, vitest gets `--changed <base>` and Playwright `--only-changed=<base>`, with the pull request's base sha. The action turns it off on `merge_group`, `push`, `schedule` and the heavy tier (`heavy-tier: true`). Other runners have no native mode. |
+| `xdist` | `off`, `auto` | pytest `-n auto --dist <xdist-dist>`. `xdist-dist` is `load`, `loadgroup`, `loadscope` or `worksteal`. |
+| `uv-compile-bytecode` | `true`, `false` | Sets `UV_COMPILE_BYTECODE=1` for the run unless the runner already sets it. |
+
+Retries per runner:
+
+| Runner | Flags | Retried tests are found in |
+|---|---|---|
+| `nextest` | `--retries N`; `fail` adds `--flaky-result fail` | JUnit `flakyFailure`, `flakyError`, `rerunFailure`, `rerunError` |
+| `pytest` | `--reruns N` (pytest-rerunfailures) | JUnit: one `testcase` per attempt, the last attempt is the result |
+| `go` | gotestsum `--rerun-fails=N --rerun-fails-max-failures=10 --packages <targets>` | JUnit: one `testcase` per attempt (`untested` against gotestsum) |
+| `vitest` | `--retry N` | a JSON report, because vitest's JUnit does not mark a retry (a pass with failure messages) |
+| `playwright` | `--retries=N`; `fail` adds `--fail-on-flaky-tests` | a JSON report (status `flaky`), because the JUnit report has no mark |
+| `bun`, `custom` | none | none: the notice says no test is retried |
+
+Every retried test goes to the step summary and the `flaky` output (a JSON list), under a note
+that each needs a bead. A retry is a stopgap.
+
+Quarantine per runner:
+
+| Runner | `exclude` | `only` |
+|---|---|---|
+| `nextest` | `-E 'not (<filterset>)'` | `-E '(<filterset>)'` |
+| `pytest` | `-m "not quarantine"` | `-m quarantine` |
+| `vitest` | `--testNamePattern` with a negative lookahead on `@quarantine` | `--testNamePattern=@quarantine` |
+| `playwright` | `--grep-invert=@quarantine` | `--grep=@quarantine` |
+
+- Nothing configured means nothing happens, and a notice says so. That covers nextest without
+  `quarantine-file`, and a runner with no filter. `only` is an error for such a runner.
+- `args` must not carry its own `-E` (nextest) or `-m` (pytest).
+- The summary lists the quarantined tests: `cargo nextest list`, `pytest --collect-only`,
+  `vitest list` and `playwright test --list`. It lists nothing when `command` replaces the
+  default command of vitest or playwright, and says so.
+- A `quarantine: only` or changed-only run may select no test. That is not a failure for it, and
+  nextest gets `--no-tests=pass`, vitest `--passWithNoTests` and Playwright `--pass-with-no-tests`.
+
+`affected` needs the base commit in the checkout (`fetch-depth: 0`). test.yml fetches it when
+`affected` is `auto`. Without the commit, the step turns `affected` off and prints a notice.
+
+The action does not pass pnpm `--filter "...[<base>]"`. That filter runs the tests once per
+package and writes one JUnit report per package. This action keeps one report. vitest's
+`--changed` follows imports across workspace projects.
+
+`xdist` and sharding: pytest-split (or the hash shard) picks the tests of this job first. Then
+xdist spreads that subset over the CPUs of the runner. pytest-cov combines the worker data itself,
+so `coverage` keeps working. `-n auto` counts the CPUs the container shows. On a pool runner with a
+CPU quota, that is more than the quota. There, pass `args: -n 2` and leave `xdist` off.
+
 ## Results
 
 - A JUnit report with no test cases fails the step. A filter or a shard that selects nothing
   therefore fails. nextest also gets `--no-tests=fail`, and pytest exits 5 by itself.
 - `junit: summary` (default) writes the counts and up to 50 failed test names to the step
-  summary. It uploads `junit-<id>` (7 days) only when the step failed. `artifact` always uploads
-  it. `off` does neither.
+  summary. It uploads `junit-<id>` (7 days) when the step failed, and on a trusted default-branch
+  run while `durations` is positive. `artifact` always uploads it. `off` does neither.
 - With `coverage` set, `coverage-<id>` is uploaded (3 days), or sent to Codecov with
   `codecov-action` v7.1.1 and `use_oidc: true`.
 - `<id>` is `<name>-<os>-<arch>-<k>of<n>`, with `name` defaulting to
@@ -76,7 +136,7 @@ grant.
 | `args` | string | `""` | Extra arguments, shell-split and appended to the command. |
 | `shard` | string | `1/1` | This job's shard as k/n. |
 | `shard-strategy` | string | `native` | native: the runner's own partition, where the runner offers one. hash: hash test files (Go: packages) into n buckets. |
-| `junit` | string | `summary` | summary: failed tests to the step summary, the XML uploaded only on failure. artifact: always upload. off: neither. |
+| `junit` | string | `summary` | summary: failed tests to the step summary, the XML uploaded on failure and on a trusted default-branch run (push or schedule; see durations). artifact: always upload. off: neither. |
 | `coverage` | string | `off` | off, lcov or cobertura (Go writes a cover profile). |
 | `coverage-upload` | string | `artifact` | artifact: upload coverage-<id>. codecov: codecov-action with OIDC; hosted runners only, and the job needs id-token: write. |
 | `working-directory` | string | `.` | Directory to run in, relative to the repository root. |
@@ -85,6 +145,16 @@ grant.
 | `archive` | string | `""` | nextest only. Path of a `cargo nextest archive` file to run instead of building. |
 | `junit-path` | string | `""` | custom only. Where the command writes its JUnit report, relative to working-directory. |
 | `coverage-path` | string | `""` | custom only. Where the command writes its coverage file, relative to working-directory. |
+| `durations` | string | `20` | List the N slowest tests in the step summary. A positive N also uploads the JUnit file on trusted default-branch runs, for test-report. 0 turns both off. |
+| `flaky` | string | `off` | off, report or fail. Use the runner's own per-test retry, on merge_group only. Elsewhere a notice says it is off. fail also fails the step after any retry. The summary lists every retried test. |
+| `retries` | string | `2` | Retries per failing test when flaky is not off, 1 to 10. |
+| `quarantine` | string | `include` | include: run every test. exclude: skip the quarantined tests. only: run just them. With nothing configured, nothing happens. nextest needs quarantine-file. The other runners use the quarantine marker or the @quarantine tag. |
+| `quarantine-file` | string | `""` | nextest only. A file holding the nextest filterset that selects the quarantined tests, relative to working-directory. Lines starting with |
+| `affected` | string | `off` | off, or auto. On a pull request, vitest and playwright run only what changed since the base sha. merge_group, push, schedule and the heavy tier run everything. The checkout needs the base commit (fetch-depth: 0). |
+| `heavy-tier` | string | `false` | Set true on a heavy-tier lane (needs.plan.outputs.heavy). affected is then off. |
+| `xdist` | string | `off` | pytest only. off, or auto: pytest -n auto --dist <xdist-dist> (needs pytest-xdist). |
+| `xdist-dist` | string | `load` | pytest only. load, loadgroup, loadscope or worksteal. |
+| `uv-compile-bytecode` | string | `true` | true sets UV_COMPILE_BYTECODE=1 for the run, unless the runner already sets it. A uv run that syncs then byte-compiles what it installs. |
 | `name` | string | `""` | Artifact name prefix. Default <runner>-<working-directory>; set it when one job runs the same runner twice. |
 
 #### Outputs
@@ -96,5 +166,6 @@ grant.
 | `junit-path` | The JUnit file (one per line with doctests). |
 | `coverage-path` | The coverage file, when one was written. |
 | `id` | The artifact suffix, <name>-<os>-<arch>-<k>of<n>. |
+| `flaky` | JSON list of the test ids that were retried or flaky. |
 
 <!-- interface:end -->

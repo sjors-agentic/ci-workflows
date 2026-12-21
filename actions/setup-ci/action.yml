@@ -28,6 +28,9 @@ inputs:
   install-dirs:
     description: JSON array of directories with lockfiles, relative to the repository root.
     default: '["."]'
+  uv-compile-bytecode:
+    description: "true exports UV_COMPILE_BYTECODE=1 for the job, so uv byte-compiles what it installs. A value already set on the runner wins."
+    default: "true"
   cargo-tools:
     description: taiki-e/install-action tool list for CI-only cargo binaries, for example cargo-nextest,cargo-llvm-cov.
     default: ""
@@ -94,6 +97,7 @@ runs:
         CIWF_CACHE_SAVE: ${{ inputs.cache-save }}
         CIWF_SYSTEM_PACKAGES: ${{ inputs.system-packages }}
         CIWF_PLAYWRIGHT: ${{ inputs.playwright }}
+        CIWF_UV_COMPILE_BYTECODE: ${{ inputs.uv-compile-bytecode }}
         CIWF_EVENT: ${{ github.event_name }}
         CIWF_REF: ${{ github.ref }}
         CIWF_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

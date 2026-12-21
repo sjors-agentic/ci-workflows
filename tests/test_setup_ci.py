@@ -191,11 +191,30 @@ def test_plan_writes_outputs_and_env(tmp_path, monkeypatch):
         "CIWF_POOL_CLASS": "heavy",
     }.items():
         monkeypatch.setenv(k, v)
+    monkeypatch.delenv("UV_COMPILE_BYTECODE", raising=False)
     assert setup_ci.plan() == 0
     text = out.read_text()
     for line in ("pool=true", "pool-class=heavy", "may-save=false", "hosted=false", 'families={"npm":["web"]}'):
         assert line in text.splitlines()
-    assert env.read_text().splitlines() == ["MISE_LOCKED=1", "UV_LINK_MODE=copy"]
+    assert env.read_text().splitlines() == ["MISE_LOCKED=1", "UV_LINK_MODE=copy", "UV_COMPILE_BYTECODE=1"]
+
+
+@pytest.mark.parametrize(
+    ("input_value", "preset", "want"),
+    [("true", None, ["UV_COMPILE_BYTECODE=1"]), ("false", None, []), ("true", "0", [])],
+)
+def test_uv_compile_bytecode_is_on_unless_turned_off_or_set_by_the_caller(tmp_path, monkeypatch, input_value, preset, want):
+    env = tmp_path / "env"
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setenv("GITHUB_ENV", str(env))
+    monkeypatch.setenv("CIWF_INSTALL", "none")
+    monkeypatch.setenv("CIWF_UV_COMPILE_BYTECODE", input_value)
+    monkeypatch.delenv("UV_COMPILE_BYTECODE", raising=False)
+    if preset:
+        monkeypatch.setenv("UV_COMPILE_BYTECODE", preset)
+    assert setup_ci.plan() == 0
+    assert (env.read_text().splitlines() if env.exists() else []) == want
 
 
 def test_a_missing_package_manager_names_the_lockfile(tmp_path, monkeypatch):
