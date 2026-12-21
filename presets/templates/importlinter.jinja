@@ -1,0 +1,15 @@
+{#- Copy to .importlinter (docs/presets/README.md#templates). One variable: package_name, the top-level
+    Python package. The contracts name the repository's own layers, so edit them after the template renders. -#}
+[importlinter]
+root_package = {{ package_name }}
+
+# Layers, highest first: a module may import the ones below it, never the ones above it.
+# Uncomment and replace the module names.
+#
+# [importlinter:contract:layers]
+# name = Layers
+# type = layers
+# layers =
+#     {{ package_name }}.cli
+#     {{ package_name }}.core
+#     {{ package_name }}.util
