@@ -225,6 +225,12 @@ def test_a_root_toolchain_file_selects_everything_on_a_pull_request(tmp_path, to
     assert res.all and res.languages["rust"].reason == f"shared input changed: {toolchain}"
 
 
+@pytest.mark.parametrize("path", [".gitattributes", ".github/ISSUE_TEMPLATE/false-positive.yml", ".github/workflows/ci.yml"])
+def test_repository_files_a_test_can_read_are_shared_inputs(tmp_path, path):
+    res = run_plan(tmp_path, rust_tools(tmp_path), [entry("rust")], "pr", [path], shared_on=affected.DEFAULT_SHARED_ON)
+    assert res.all and res.languages["rust"].reason == f"shared input changed: {path}"
+
+
 def test_shared_inputs_on_is_configurable(tmp_path):
     res = run_plan(tmp_path, rust_tools(tmp_path), [entry("rust")], "pr", ["Cargo.lock"], shared_on=("pr", "merge_group"))
     assert res.all
@@ -295,6 +301,8 @@ def test_an_unavailable_tool_selects_everything_without_running_it(tmp_path):
     assert tools.calls == []
     idle = run_plan(tmp_path, tools, [entry("rust", dir="crates")], "pr", ["LICENSE"], unavailable=["rust"])
     assert idle.languages["rust"].empty and not idle.all  # nothing changed under crates/, and LICENSE is ignored
+    # A path under an unavailable language is not claimed, so the unmapped fallback selects everything.
+    assert res.all
 
 
 def test_cargo_metadata_with_another_format_version_fails_closed(tmp_path):

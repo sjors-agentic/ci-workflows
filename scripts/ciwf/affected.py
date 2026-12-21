@@ -48,14 +48,9 @@ MODES = ("pr", "merge_group", "full")
 # docs feed no test lists them in `ignore` itself.
 DEFAULT_IGNORE = (
     "LICENSE*",
-    ".github/ISSUE_TEMPLATE/**",
-    ".github/CODEOWNERS",
     "CODEOWNERS",
-    ".github/dependabot.yml",
     "renovate.json",
-    ".github/renovate.json",
     ".gitignore",
-    ".gitattributes",
     ".editorconfig",
     ".copier-answers.yml",
 )
@@ -91,8 +86,10 @@ DEFAULT_SHARED = (
     "**/*.schema.json",
     "**/*.proto",
     "**/*.tsp",
-    ".github/workflows/**",
-    ".github/actions/**",
+    # A test can read any .github file (an issue form it regenerates), and a workflow change can change any run.
+    ".github/**",
+    # Line endings and filters change the bytes a test reads.
+    ".gitattributes",
     "Taskfile.yml",
     "Taskfile.yaml",
     "taskfiles/**",

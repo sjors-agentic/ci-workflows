@@ -67,10 +67,8 @@ Each path goes through these rules in order:
    package graph does not name those readers. Source is `*.rs` and `Cargo.toml` for Rust, `*.py`,
    `*.pyi` and `pyproject.toml` for Python, and the script files and `package.json` for TypeScript.
    Go is exempt: gta reports the packages that embed a file or read it as testdata.
-4. **`ignore`** drops a path that no package owns. Default: `LICENSE*`,
-   `.github/ISSUE_TEMPLATE/**`, `.github/CODEOWNERS`, `CODEOWNERS`, `.github/dependabot.yml`,
-   `renovate.json`, `.github/renovate.json`, `.gitignore`, `.gitattributes`, `.editorconfig`,
-   `.copier-answers.yml`. Docs and Markdown are not on the list, because a test can embed them. A
+4. **`ignore`** drops a path that no package owns. Default: `LICENSE*`, `CODEOWNERS`,
+   `renovate.json`, `.gitignore`, `.editorconfig`, `.copier-answers.yml`. Docs and Markdown are not on the list, because a test can embed them. A
    repository whose docs feed no test adds `docs/**` and `**/*.md`. Setting `ignore` replaces the
    list.
 5. **`unmapped`** handles a path that no package owns and no `ignore` glob matches. The action
@@ -87,7 +85,8 @@ Default `shared-inputs`, anchored at the repository root. Setting `shared-inputs
 - Go: `go.mod`, `go.sum`, `go.work`, `go.work.sum`.
 - Tools: `mise.toml`, `mise.lock`, `.tool-versions`, `Taskfile.yml`, `Taskfile.yaml`, `taskfiles/**`.
 - Contracts: `contracts/**`, `schemas/**`, `**/*.schema.json`, `**/*.proto`, `**/*.tsp`.
-- CI: `.github/workflows/**`, `.github/actions/**`.
+- Repository: `.github/**` (a test can read an issue form, and a workflow can change any run) and
+  `.gitattributes` (line endings change the bytes a test reads).
 
 Globs use `*` and `?` within one directory and `**/` for any number of directories.
 
@@ -159,8 +158,9 @@ without it, as below.
 A tool can exit non-zero, print something the code does not understand, or not exist. Each makes
 that language `all`, with the error as `reason` and an error annotation on the run.
 
-A failed language claims no path. Its changed paths are then unmapped, so every language selects
-everything. The failed language keeps its own reason and annotation.
+A failed language claims no path. A changed path that no working language claims and no `ignore`
+glob drops is unmapped, so under `unmapped: auto` every language selects everything. The failed
+language keeps its own reason and annotation.
 
 A missing base commit or a failed diff makes every language `all`.
 
