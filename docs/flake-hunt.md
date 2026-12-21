@@ -85,7 +85,12 @@ Flaky: the test passes and fails in one run. Failing: the test fails every time.
   Keep `--reruns` out of `addopts` and use it on `merge_group` runs only.
 - It does not fail the job for a flaky test. Only an error does, and the `verdict` output is then
   `error`. These are errors:
-  - no JUnit report;
+  - no JUnit report, unless pytest exited 5 (no tests collected). nextest and gotestsum write a
+    report when no test ran;
+  - a JUnit report that is not XML, or lacks the whole-number `tests`, `failures` and `errors` counts
+    its runner always writes;
+  - a Go package that did not build: gotestsum's `errors` count on `testsuites` is above 0, whether
+    or not other tests failed;
   - a runner that did not finish: it exited with a status other than pass, test failure or no tests.
     A pytest collection error and a missing binary are examples;
   - a test-failure exit with no failed test in the report;

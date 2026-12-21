@@ -47,6 +47,7 @@ PYTEST_REPEAT_VERSION = "0.9.4"
 NEXTEST_PROFILE = "ciwf-flake-hunt"
 NEXTEST_QUARANTINE = "test(/::quarantine::/)"
 PYTEST_NO_TESTS_RC = 5
+JUNIT_COUNTS = ("tests", "failures", "errors")
 # Exit statuses that mean the runner ran the tests, whatever the outcome (pytest 5: nothing collected;
 # nextest 100: a test failed). Any other status is an execution error, with or without a JUnit report:
 # a pytest collection error is exit 2 and still writes a report that holds one failing "test". A
@@ -168,9 +169,10 @@ def cargo_packages(cwd: str) -> dict[str, str]:
             continue
         try:
             with open(os.path.join(cwd, path), "rb") as f:
-                name = tomllib.load(f).get("package", {}).get("name", "")
+                package = tomllib.load(f).get("package", {})
         except (OSError, tomllib.TOMLDecodeError):
             continue
+        name = package.get("name", "") if isinstance(package, dict) else ""
         if CARGO_NAME.match(str(name)):
             found[os.path.dirname(path) or "."] = name
     return found
@@ -343,10 +345,31 @@ def strip_repeat(name: str, count: int) -> str:
     return name[: m.start()] + (f"[{m.group(1)}]" if m.group(1) else "")
 
 
-def read_outcomes(path: str, runner: str, count: int) -> list[tuple[str, bool]]:
-    """(test id, passed) for every executed test case. Skipped cases are not counted."""
+def junit_count(element: ET.Element, attribute: str) -> int:
+    raw = element.get(attribute, "")
+    if not re.fullmatch(r"[0-9]+", raw):
+        raise ValueError(f"<{element.tag}> has no whole-number {attribute} attribute")
+    return int(raw)
+
+
+def read_junit(path: str, runner: str, count: int) -> tuple[list[tuple[str, bool]], int]:
+    """(test id and passed for every executed test case, errors the report counts outside its test cases).
+    Skipped cases are not counted. Raises ET.ParseError or ValueError unless the report has the shape its writer
+    always gives it: nextest and gotestsum put the whole-number `tests`, `failures` and `errors` counts on the
+    root `testsuites`, pytest on each `testsuite`. An empty or foreign document is no evidence that nothing failed.
+    Only gotestsum's `errors` is read as a count of its own: it counts the packages that did not build or run,
+    and those have no test case."""
+    root = ET.parse(path).getroot()
+    if root.tag != "testsuites":
+        raise ValueError(f"the root element is <{root.tag}>, not <testsuites>")
+    counted = list(root.findall("testsuite")) if runner == "pytest" else [root]
+    if not counted:
+        raise ValueError("no <testsuite> element")
+    for element in counted:
+        for attribute in JUNIT_COUNTS:
+            junit_count(element, attribute)
     out = []
-    for case in ET.parse(path).getroot().iter("testcase"):
+    for case in root.iter("testcase"):
         if case.find("skipped") is not None:
             continue
         name = case.get("name", "")
@@ -355,7 +378,7 @@ def read_outcomes(path: str, runner: str, count: int) -> list[tuple[str, bool]]:
         classname = case.get("classname", "")
         test_id = ".".join(p for p in (classname, name) if p)
         out.append((test_id, case.find("failure") is None and case.find("error") is None))
-    return out
+    return out, junit_count(root, "errors") if runner == "go" else 0
 
 
 def aggregate(outcomes: Iterable[tuple[str, bool, bool]]) -> dict[str, Tally]:
@@ -429,6 +452,8 @@ def summary(inp: Inputs, classes: dict[str, list[dict]], tests: int, base: str, 
 def run_step(step: Step, cwd: str) -> int:
     print(f"::group::{step.label}: {shlex.join(step.argv)}", flush=True)
     print("::endgroup::", flush=True)
+    if os.path.isfile(step.junit):
+        os.remove(step.junit)  # a report left by an earlier run is no evidence for this one
     try:
         return subprocess.run([shutil.which(step.argv[0]) or step.argv[0], *step.argv[1:]], cwd=cwd, check=False).returncode
     except FileNotFoundError:
@@ -447,19 +472,25 @@ def collect(inp: Inputs, steps: list[Step], cwd: str) -> tuple[list[tuple[str, b
         if bad_exit:
             errors.append(f"{step.label}: {inp.runner} exited {rc}; it did not finish running the tests")
         if not os.path.isfile(step.junit):
-            if rc == 0 or (inp.runner == "pytest" and rc == PYTEST_NO_TESTS_RC):
+            # Every runner writes a report when it runs no test (nextest and gotestsum with zero tests, pytest with
+            # none collected), so only pytest's own exit status confirms that no test ran.
+            if inp.runner == "pytest" and rc == PYTEST_NO_TESTS_RC:
                 notices.append(f"{step.label}: no tests ran (exit {rc})")
             elif not bad_exit:
                 errors.append(f"{step.label}: no JUnit report was written (exit {rc})")
             continue
         try:
-            read = read_outcomes(step.junit, inp.runner, inp.count)
-        except ET.ParseError as exc:
-            errors.append(f"{step.label}: the JUnit report is not valid XML ({exc})")
+            read, suite_errors = read_junit(step.junit, inp.runner, inp.count)
+        except (ET.ParseError, ValueError) as exc:
+            errors.append(f"{step.label}: the JUnit report is not valid ({exc})")
             continue
         outcomes += [(i, ok, step.quarantine) for i, ok in read]
+        if suite_errors:
+            errors.append(
+                f"{step.label}: {inp.runner} counted {suite_errors} error(s) outside its tests; a package did not build or run"
+            )
         failure_exit = rc != 0 and not (inp.runner == "pytest" and rc == PYTEST_NO_TESTS_RC)
-        if failure_exit and not bad_exit and not any(not ok for _, ok in read):
+        if failure_exit and not bad_exit and not suite_errors and not any(not ok for _, ok in read):
             errors.append(f"{step.label}: {inp.runner} exited {rc} but its report lists no failed test; the run itself failed")
     return outcomes, errors, notices
 

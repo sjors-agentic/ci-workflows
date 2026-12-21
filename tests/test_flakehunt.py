@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -105,6 +106,13 @@ def test_cargo_packages_map_directories_to_package_names(git_repo):
     git_repo.write("crates/a/inner/Cargo.toml", '[package]\nname = "a-inner"\n')
     git_repo.commit()
     assert flakehunt.cargo_packages(str(git_repo.path)) == {"crates/a": "a", "crates/a/inner": "a-inner"}
+
+
+def test_a_cargo_manifest_whose_package_is_not_a_table_is_skipped(git_repo):
+    git_repo.write("a/Cargo.toml", "package = 1\n")
+    git_repo.write("b/Cargo.toml", '[package]\nname = "b"\n')
+    git_repo.commit()
+    assert flakehunt.cargo_packages(str(git_repo.path)) == {"b": "b"}
 
 
 def test_nextest_scope_is_the_package_owning_each_changed_rust_file():
@@ -270,7 +278,14 @@ def test_go_without_a_quarantine_has_no_quarantine_step(tmp_path, monkeypatch):
 
 # --- JUnit and counts -----------------------------------------------------------------------------
 
-JUNIT = """<testsuites>
+
+def report(body: str = "", errors: int = 0) -> str:
+    """A JUnit report in the shape nextest, pytest and gotestsum write: counts on <testsuites> and on <testsuite>."""
+    counts = f'tests="{body.count("<testcase")}" failures="{body.count("<failure")}" errors="{errors}"'
+    return f"<testsuites {counts}><testsuite {counts}>{body}</testsuite></testsuites>"
+
+
+JUNIT = """<testsuites tests="6" failures="1" errors="1">
 <testsuite name="fx@stress-0">
   <testcase classname="fx" name="solid"/>
   <testcase classname="fx" name="flaky"><failure message="x"/></testcase>
@@ -287,7 +302,7 @@ JUNIT = """<testsuites>
 def test_outcomes_skip_skipped_cases_and_read_failures_and_errors(tmp_path):
     path = tmp_path / "j.xml"
     path.write_text(JUNIT)
-    assert flakehunt.read_outcomes(str(path), "nextest", 2) == [
+    assert flakehunt.read_junit(str(path), "nextest", 2)[0] == [
         ("fx.solid", True),
         ("fx.flaky", False),
         ("fx.solid", True),
@@ -307,10 +322,10 @@ def test_pytest_repeat_suffix_is_removed(name, want):
 def test_repeated_pytest_cases_aggregate_to_one_test(tmp_path):
     path = tmp_path / "j.xml"
     path.write_text(
-        '<testsuite><testcase classname="t" name="test_a[1-2]"/>'
-        '<testcase classname="t" name="test_a[2-2]"><failure/></testcase></testsuite>'
+        report('<testcase classname="t" name="test_a[1-2]"/><testcase classname="t" name="test_a[2-2]"><failure/></testcase>')
     )
-    tallies = flakehunt.aggregate((i, ok, False) for i, ok in flakehunt.read_outcomes(str(path), "pytest", 2))
+    outcomes, _ = flakehunt.read_junit(str(path), "pytest", 2)
+    tallies = flakehunt.aggregate((i, ok, False) for i, ok in outcomes)
     assert tallies == {"t.test_a": flakehunt.Tally(passed=1, failed=1)}
 
 
@@ -382,11 +397,65 @@ def collect_exits(tmp_path, monkeypatch, runner, exits, *, xml=None, quarantine=
     return flakehunt.collect(inputs(runner=runner), steps, str(tmp_path))
 
 
-def test_a_missing_report_is_an_error_unless_no_tests_ran(tmp_path, monkeypatch):
-    outcomes, errors, notices = collect_exits(tmp_path, monkeypatch, "go", {"required": 1, "empty": 0})
+@pytest.mark.parametrize(("runner", "rc"), [("go", 1), ("go", 0), ("nextest", 0), ("nextest", 100), ("pytest", 0), ("pytest", 1)])
+def test_a_missing_report_is_an_error_even_after_exit_0(tmp_path, monkeypatch, runner, rc):
+    outcomes, errors, notices = collect_exits(tmp_path, monkeypatch, runner, {"changed": rc})
     assert outcomes == []
-    assert errors == ["required: no JUnit report was written (exit 1)"]
-    assert notices == ["empty: no tests ran (exit 0)"]
+    assert errors == [f"changed: no JUnit report was written (exit {rc})"]
+    assert notices == []
+
+
+def test_a_report_left_by_an_earlier_run_is_not_evidence_for_this_one(tmp_path):
+    stale = tmp_path / "go-changed.xml"
+    stale.write_text(report('<testcase classname="t" name="a"/>'))
+    step = flakehunt.Step("changed", [sys.executable, "-c", "pass"], str(stale))
+    outcomes, errors, _ = flakehunt.collect(inputs(runner="go"), [step], str(tmp_path))
+    assert outcomes == []
+    assert errors == ["changed: no JUnit report was written (exit 0)"]
+
+
+@pytest.mark.parametrize("runner", ["go", "nextest", "pytest"])
+@pytest.mark.parametrize(
+    "xml",
+    [
+        "<testsuites/>",
+        "<testsuite/>",
+        "<testsuites><testsuite/></testsuites>",
+        "<testsuites tests='1' failures='0'><testsuite tests='1' failures='0'/></testsuites>",
+        "<testsuites tests='x' failures='0' errors='0'><testsuite tests='x' failures='0' errors='0'/></testsuites>",
+        "<html/>",
+    ],
+)
+def test_a_report_without_its_counts_is_an_error_even_after_exit_0(tmp_path, monkeypatch, runner, xml):
+    outcomes, errors, _ = collect_exits(tmp_path, monkeypatch, runner, {"changed": 0}, xml=xml)
+    assert outcomes == []
+    assert len(errors) == 1
+    assert errors[0].startswith("changed: the JUnit report is not valid (")
+
+
+def test_a_go_build_error_beside_a_failed_test_is_an_error(tmp_path, monkeypatch):
+    xml = report('<testcase classname="ok" name="TestA"><failure/></testcase>', errors=1)
+    outcomes, errors, _ = collect_exits(tmp_path, monkeypatch, "go", {"changed": 1}, xml=xml)
+    assert outcomes == [("ok.TestA", False, False)]
+    assert errors == ["changed: go counted 1 error(s) outside its tests; a package did not build or run"]
+
+
+def test_a_go_build_error_with_no_failed_test_is_one_error(tmp_path, monkeypatch):
+    _, errors, _ = collect_exits(tmp_path, monkeypatch, "go", {"changed": 1}, xml=report(errors=2))
+    assert errors == ["changed: go counted 2 error(s) outside its tests; a package did not build or run"]
+
+
+def test_a_go_build_error_is_an_error_after_exit_0(tmp_path, monkeypatch):
+    _, errors, _ = collect_exits(
+        tmp_path, monkeypatch, "go", {"changed": 0}, xml=report('<testcase classname="t" name="a"/>', errors=1)
+    )
+    assert len(errors) == 1
+
+
+def test_an_error_test_case_is_not_a_go_build_error(tmp_path, monkeypatch):
+    xml = report('<testcase classname="t" name="a"><error/></testcase>')
+    _, errors, _ = collect_exits(tmp_path, monkeypatch, "pytest", {"changed": 1}, xml=xml)
+    assert errors == []
 
 
 def test_pytest_exit_5_is_no_tests_not_an_error(tmp_path, monkeypatch):
@@ -402,21 +471,21 @@ def test_a_quarantine_step_whose_runner_is_missing_is_an_error(tmp_path, monkeyp
 
 @pytest.mark.parametrize(("runner", "rc"), [("pytest", 2), ("pytest", 4), ("nextest", 101), ("nextest", 96), ("go", 2)])
 def test_an_execution_error_exit_is_an_error_even_with_a_report(tmp_path, monkeypatch, runner, rc):
-    xml = '<testsuite><testcase classname="" name="test_c"><error message="collection"/></testcase></testsuite>'
+    xml = report('<testcase classname="" name="test_c"><error message="collection"/></testcase>')
     _, errors, _ = collect_exits(tmp_path, monkeypatch, runner, {"changed": rc}, xml=xml)
     assert errors == [f"changed: {runner} exited {rc}; it did not finish running the tests"]
 
 
 @pytest.mark.parametrize(("runner", "rc"), [("pytest", 1), ("nextest", 100), ("go", 1)])
 def test_the_runners_own_test_failure_exit_is_not_an_error(tmp_path, monkeypatch, runner, rc):
-    xml = '<testsuite><testcase classname="t" name="a"><failure/></testcase></testsuite>'
+    xml = report('<testcase classname="t" name="a"><failure/></testcase>')
     outcomes, errors, _ = collect_exits(tmp_path, monkeypatch, runner, {"changed": rc}, xml=xml)
     assert outcomes == [("t.a", False, False)]
     assert errors == []
 
 
 @pytest.mark.parametrize("runner", ["go", "nextest", "pytest"])
-@pytest.mark.parametrize("xml", ['<testsuite><testcase classname="t" name="a"/></testsuite>', "<testsuites/>"])
+@pytest.mark.parametrize("xml", [report('<testcase classname="t" name="a"/>'), report()])
 def test_a_failure_exit_with_no_failed_test_in_the_report_is_an_error(tmp_path, monkeypatch, runner, xml):
     rc = 100 if runner == "nextest" else 1
     _, errors, _ = collect_exits(tmp_path, monkeypatch, runner, {"changed": rc}, xml=xml)
@@ -424,13 +493,13 @@ def test_a_failure_exit_with_no_failed_test_in_the_report_is_an_error(tmp_path, 
 
 
 def test_pytest_exit_5_with_an_empty_report_is_not_an_error(tmp_path, monkeypatch):
-    _, errors, _ = collect_exits(tmp_path, monkeypatch, "pytest", {"changed": 5}, xml="<testsuites/>")
+    _, errors, _ = collect_exits(tmp_path, monkeypatch, "pytest", {"changed": 5}, xml=report())
     assert errors == []
 
 
 def test_quarantined_outcomes_carry_the_step_flag(tmp_path, monkeypatch):
     path = Path(tmp_path / "q.xml")
-    path.write_text('<testsuite><testcase classname="t" name="a"/></testsuite>')
+    path.write_text(report('<testcase classname="t" name="a"/>'))
     monkeypatch.setattr(flakehunt, "run_step", lambda step, cwd: 0)
     outcomes, _, _ = flakehunt.collect(inputs(), [flakehunt.Step("quarantine", [], str(path), quarantine=True)], str(tmp_path))
     assert outcomes == [("t.a", True, True)]
