@@ -25,7 +25,7 @@ REPO = Path(__file__).resolve().parent.parent
 WORKFLOWS = REPO / ".github" / "workflows"
 MODULES = REPO / "scripts" / "ciwf"
 
-BLOCKS = ("blocks-e", "build", "contracts", "homebrew", "presets", "publish", "sign")
+BLOCKS = ("blocks-e", "build", "contracts", "homebrew", "hygiene", "presets", "publish", "sign")
 # What a release-please PR changes: it must start every block.
 RELEASE_FILES = ("CHANGELOG.md", ".release-please-manifest.json")
 # blocks-e has no nightly run: its assert job (scripts/selftest_blocks_e.py) knows the plan outputs
@@ -305,6 +305,9 @@ def test_pr_touching_one_block_runs_that_block_only() -> None:
         ("presets/schemas/openrpc-meta-schema.json", {"contracts", "presets"}),
         ("presets/schemas/json-schema-tools-meta-schema.json", {"contracts", "presets"}),
         ("tests/test_hooks.py", {"presets"}),
+        ("scripts/ciwf/hygiene.py", {"hygiene"}),
+        ("fixtures/hygiene/bad/rust/Cargo.toml", {"hygiene"}),
+        ("scripts/selftest_hygiene.py", {"hygiene"}),
         ("hooks/ciwf_hooks/cli.py", {"presets"}),
         ("uv.lock", {"blocks-e", "build", "presets"}),
         ("pyproject.toml", {"blocks-e", "build", "presets"}),
@@ -318,7 +321,7 @@ def test_pr_touching_one_block_runs_that_block_only() -> None:
         ("fixtures/plan/ci-lanes.yml", {"blocks-e"}),
         (".pre-commit-hooks.yaml", {"presets"}),
         ("scripts/selftest_build.py", {"build"}),
-        ("scripts/ciwf/gha.py", {"blocks-e", "build", "contracts", "homebrew", "publish", "sign"}),
+        ("scripts/ciwf/gha.py", {"blocks-e", "build", "contracts", "homebrew", "hygiene", "publish", "sign"}),
         ("scripts/ciwf/families.py", {"homebrew", "publish", "sign"}),
         ("actions/setup-ci/action.yml", {"blocks-e", "build", "contracts"}),
         ("CHANGELOG.md", set(BLOCKS)),
