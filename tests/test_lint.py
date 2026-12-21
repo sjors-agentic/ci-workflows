@@ -156,8 +156,9 @@ def test_no_skip_hooks_leaves_the_environment_alone(tmp_path):
 
 def test_the_parts_step_refuses_a_bad_skip_hooks_before_any_setup(tmp_path, monkeypatch):
     # A JSON list (the format parts uses) is not a hook id; the parts step runs first, prek config or not.
+    monkeypatch.chdir(tmp_path)
     for k, v in {
-        "CIWF_ROOT": str(tmp_path),
+        "CIWF_ROOT": ".",
         "CIWF_PARTS": "",
         "CIWF_SKIP_HOOKS": '["lychee"]',
         "GITHUB_OUTPUT": str(tmp_path / "out"),
