@@ -53,7 +53,19 @@ jobs:
         id: files
         run: |
           set -euo pipefail
-          files=$(find "$RUNNER_TEMP/ciwf-coverage" -type f | sort | paste -sd, -)
+          # Codecov splits files on commas. Copy each report to <stage>/<n>/<name> with commas
+          # in the name replaced, so the list cannot change which files it reads.
+          stage() {
+            local n=0 f base list=""
+            rm -rf "$2"; mkdir -p "$2"
+            while IFS= read -r -d '' f; do
+              n=$((n + 1)); base=${f##*/}; base=${base//[$',\n']/_}
+              mkdir -p "$2/$n"; cp "$f" "$2/$n/$base"
+              list="${list:+$list,}$2/$n/$base"
+            done < <(find "$1" -type f -print0 | sort -z)
+            printf '%s' "$list"
+          }
+          files=$(stage "$RUNNER_TEMP/ciwf-coverage" "$RUNNER_TEMP/ciwf-coverage-stage")
           if [ -z "$files" ]; then echo "::error::no coverage artifacts match the pattern"; exit 1; fi
           echo "files=$files" >> "$GITHUB_OUTPUT"
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
@@ -63,25 +75,22 @@ jobs:
           flags: ${{ inputs.flags }}
           disable_search: true
           fail_ci_if_error: true
-      # Test Analytics is free on public repositories only. The visibility comes from the event
-      # payload; a payload without it (some event types) falls back to one repository API read.
+      # Test Analytics is free on public repositories only. The event payload can be stale on a
+      # re-run, so the job reads the current visibility and uploads only on exactly "public".
       - name: Check the repository is public
         id: visibility
         if: ${{ inputs.test-results }}
         env:
-          IS_PRIVATE: ${{ github.event.repository.private }}
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [ -z "$IS_PRIVATE" ]; then
-            IS_PRIVATE=$(gh api "repos/$REPOSITORY" --jq .private)
-          fi
-          if [ "$IS_PRIVATE" = "true" ]; then
-            echo "::error title=test-results skipped::Codecov Test Analytics is free on public repositories only. This repository is private, so nothing was uploaded. Use test-report instead."
-            echo "public=false" >> "$GITHUB_OUTPUT"
-          else
+          visibility=$(gh api "repos/$REPOSITORY" --jq .visibility)
+          if [ "$visibility" = "public" ]; then
             echo "public=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error title=test-results skipped::Codecov Test Analytics is free on public repositories only. This repository is $visibility, so nothing was uploaded. Use test-report instead."
+            echo "public=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Download the JUnit artifacts
         if: ${{ steps.visibility.outputs.public == 'true' }}
@@ -96,7 +105,22 @@ jobs:
         if: ${{ steps.visibility.outputs.public == 'true' }}
         run: |
           set -euo pipefail
-          files=$(find "$RUNNER_TEMP/ciwf-junit" -type f 2>/dev/null | sort | paste -sd, - || true)
+          # Codecov splits files on commas. Copy each report to <stage>/<n>/<name> with commas
+          # in the name replaced, so the list cannot change which files it reads.
+          stage() {
+            local n=0 f base list=""
+            rm -rf "$2"; mkdir -p "$2"
+            while IFS= read -r -d '' f; do
+              n=$((n + 1)); base=${f##*/}; base=${base//[$',\n']/_}
+              mkdir -p "$2/$n"; cp "$f" "$2/$n/$base"
+              list="${list:+$list,}$2/$n/$base"
+            done < <(find "$1" -type f -print0 | sort -z)
+            printf '%s' "$list"
+          }
+          files=""
+          if [ -d "$RUNNER_TEMP/ciwf-junit" ]; then
+            files=$(stage "$RUNNER_TEMP/ciwf-junit" "$RUNNER_TEMP/ciwf-junit-stage")
+          fi
           if [ -z "$files" ]; then echo "::notice::no junit-* artifacts to upload"; fi
           echo "files=$files" >> "$GITHUB_OUTPUT"
       - name: Upload the JUnit files

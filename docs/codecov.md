@@ -31,8 +31,9 @@ tests and failed tests on pull requests.
       test-results: true
 ```
 
-- Public repositories only. Test Analytics is free there. On a private repository the job
-  writes an error annotation and uploads nothing. The coverage upload is not affected. Private
+- Public repositories only. Test Analytics is free there. The job reads the repository's current
+  visibility and uploads only when it is `public`. On a private or internal repository it writes
+  an error annotation and uploads nothing. The coverage upload is not affected. Private
   repositories use `test-report` instead.
 - Codecov keeps Test Analytics data for 60 days.
 - `test.yml` uploads `junit-<id>` only when a leg failed, or on every leg with `junit: artifact`.
