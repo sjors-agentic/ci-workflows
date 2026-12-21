@@ -63,7 +63,8 @@ whose files changed ([Self-test selection](#self-test-selection)):
 - `self-test-cache.yml` (gate `self-test-cache`): the cache cases call lint and supply-chain twice
   on `fixtures/cache` ([caching.md](caching.md#self-test)). The `setup-ci` matrix runs
   actions/setup-ci once per language set in `fixtures/setup/`, and once for each Cargo
-  target-directory case it must refuse.
+  target-directory case it must refuse. The job `setup-ci-macos` holds its macOS leg. It runs on the
+  nightly schedule and on dispatch only, because a hosted macOS runner can queue for 10 minutes.
 
 This repository's CodeQL and Scorecard scans run every night in `nightly.yml`.
 

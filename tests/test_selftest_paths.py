@@ -525,9 +525,9 @@ def test_each_assertion_step_runs_with_its_cases(gate: str) -> None:
         for job in EXPECT[m[1]]:
             assert cases[job] == (lane, events), f"{gate}: {m[1]} asserts {job} on {lane} {events}, it runs on {cases[job]}"
             asserted.add(job)
-    unasserted = {n for n, step in cases.items() if n not in asserted}
-    # These cases assert in their own job: the setup-ci legs and the direct typecheck run.
-    assert unasserted <= {"setup-ci", "typecheck-direct", "config-direct"} or not unasserted, unasserted
+    # These cases assert in their own job: the setup-ci legs and the direct typecheck run. config-direct is
+    # asserted with the config group.
+    assert set(cases) - asserted <= {"setup-ci", "setup-ci-macos", "typecheck-direct"}, set(cases) - asserted
 
 
 @pytest.mark.parametrize(("gate", "lane"), SHARD_LANES)

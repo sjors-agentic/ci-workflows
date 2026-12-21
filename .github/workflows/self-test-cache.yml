@@ -201,10 +201,6 @@ jobs:
           - case: everything
             dirs: '["fixtures/setup/python", "fixtures/setup/npm", "fixtures/setup/go", "fixtures/setup/rust-nested", "fixtures/setup/rust-nested/tools"]'
             tools: uv@0.13.16 python@3.12.16 node@24.24.0 go@1.27.5 rust@1.100.1
-          - case: python-macos
-            os: macos-latest
-            dirs: '["fixtures/setup/python"]'
-            tools: uv@0.13.16 python@3.12.16
           - case: npm-windows
             os: windows-latest
             dirs: '["fixtures/setup/npm"]'
@@ -226,7 +222,7 @@ jobs:
             tools: uv@0.13.16
             cache-save: always
             expect: fail
-    steps:
+    steps: &setup-ci-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -285,11 +281,32 @@ jobs:
           py=python3; command -v python3 >/dev/null && python3 -c '' 2>/dev/null || py=python
           "$py" scripts/selftest_assert.py setup-ci
 
+  # The macOS leg of setup-ci, with the same steps. A hosted macOS runner can queue for 5 to 10
+  # minutes, and some never start, so it runs on the nightly schedule and on dispatch only.
+  setup-ci-macos:
+    needs: changes
+    if: ${{ needs.changes.outputs.setup-ci == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    name: setup-ci (${{ matrix.case }})
+    runs-on: macos-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: python-macos
+            dirs: '["fixtures/setup/python"]'
+            tools: uv@0.13.16 python@3.12.16
+            expect: pass
+            cache-save: auto
+    steps: *setup-ci-steps
+
   # The required check. It waits for every case, runs the assertions of the lanes that ran, audits the
   # pull request's caches, and judges the selection: a selected case must pass and any other must be
   # skipped (scripts/selftest_gate.py).
   self-test-cache:
-    needs: [changes, cache-off, cache-lint-cold, cache-lint-warm, cache-supply-cold, cache-supply-warm, setup-ci]
+    needs: [changes, cache-off, cache-lint-cold, cache-lint-warm, cache-supply-cold, cache-supply-warm, setup-ci, setup-ci-macos]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -323,5 +340,7 @@ jobs:
           LANES: ${{ toJSON(needs.changes.outputs) }}
           EVENT: ${{ github.event_name }}
           LANE_OF: >-
-            {"cache-off": "cache", "cache-lint-cold": "cache", "cache-lint-warm": "cache", "cache-supply-cold": "cache", "cache-supply-warm": "cache", "setup-ci": "setup-ci"}
+            {"cache-off": "cache", "cache-lint-cold": "cache", "cache-lint-warm": "cache", "cache-supply-cold": "cache", "cache-supply-warm": "cache", "setup-ci": "setup-ci", "setup-ci-macos": "setup-ci"}
+          ONLY_ON: >-
+            {"setup-ci-macos": ["schedule", "workflow_dispatch"]}
         run: python3 scripts/selftest_gate.py
