@@ -667,6 +667,7 @@ jobs:
       contracts-required: ${{ steps.plan.outputs.contracts-required }}
       contracts-skippable: ${{ steps.plan.outputs.contracts-skippable }}
       contracts-plan-digest: ${{ steps.plan.outputs.contracts-plan-digest }}
+      run: ${{ steps.plan.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
