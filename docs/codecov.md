@@ -21,8 +21,8 @@ permission. The job fails when no artifact matches `pattern`.
 
 ## Test analytics
 
-> **Optional and unused for now.** Codecov sign-in fails on Codecov's side, so no caller sets
-> `test-results`. The input stays for later; `test-report` covers failed and flaky tests today.
+> **Optional and unused.** Codecov sign-in fails on Codecov's side (2026-12-21), so no caller
+> sets `test-results`. The input stays in place. `test-report` covers failed and flaky tests.
 
 `test-results: true` adds a second upload of the `junit-*` artifacts with `report_type:
 test_results`, over the same OIDC grant and no token. Codecov Test Analytics then shows flaky
