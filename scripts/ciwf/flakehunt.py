@@ -47,6 +47,22 @@ PYTEST_REPEAT_VERSION = "0.9.4"
 NEXTEST_PROFILE = "ciwf-flake-hunt"
 NEXTEST_QUARANTINE = "test(/::quarantine::/)"
 PYTEST_NO_TESTS_RC = 5
+PYTEST_PLUGIN = "ciwf_flake_quarantine"
+# The quarantine is selected by deselecting items in pytest_collection_modifyitems, not with -m: a -m on
+# the command line replaces the repository's own addopts `-m "not integration"`.
+PYTEST_PLUGIN_SOURCE = """def pytest_addoption(parser):
+    parser.addoption("--ciwf-quarantine", choices=("only", "skip"))
+
+
+def pytest_collection_modifyitems(config, items):
+    mode = config.getoption("--ciwf-quarantine")
+    if not mode:
+        return
+    drop = [i for i in items if (i.get_closest_marker("quarantine") is not None) == (mode == "skip")]
+    if drop:
+        config.hook.pytest_deselected(items=drop)
+        items[:] = [i for i in items if i not in drop]
+"""
 JUNIT_COUNTS = ("tests", "failures", "errors")
 # Exit statuses that mean the runner ran the tests, whatever the outcome (pytest 5: nothing collected;
 # nextest 100: a test failed). Any other status is an execution error, with or without a JUnit report:
@@ -87,6 +103,7 @@ class Step:
     argv: list[str]
     junit: str
     quarantine: bool = False  # selects the quarantined tests
+    env: dict[str, str] = field(default_factory=dict)  # added to the environment of the step
 
 
 @dataclass
@@ -289,6 +306,13 @@ def plan_nextest(inp: Inputs, selectors: list[str], q: Quarantine, tmp: str) -> 
     return steps
 
 
+def write_pytest_plugin(tmp: str) -> str:
+    """Write the quarantine plugin; -> its directory, for PYTHONPATH."""
+    with open(os.path.join(tmp, f"{PYTEST_PLUGIN}.py"), "w", encoding="utf-8") as f:
+        f.write(PYTEST_PLUGIN_SOURCE)
+    return tmp
+
+
 def dot_slash(path: str) -> str:
     """A relative path as a selector that cannot be read as an option when it starts with a dash."""
     return "./" + path
@@ -298,15 +322,17 @@ def plan_pytest(inp: Inputs, selectors: list[str], tmp: str) -> list[Step]:
     # -p no:rerunfailures: a rerun or a `flaky` mark would retry an iteration to green. A `--reruns` in the
     # repository's addopts then fails the run with a usage error (exit 4), which is an error verdict.
     base = ["uv", "run", "--with", f"pytest-repeat=={PYTEST_REPEAT_VERSION}", "pytest", "-q", "-p", "no:rerunfailures"]
-    base += ["--count", str(inp.count)]
+    base += ["--count", str(inp.count), "-p", PYTEST_PLUGIN]
+    plugin_dir = write_pytest_plugin(tmp)
+    env = {"PYTHONPATH": os.pathsep.join(p for p in (plugin_dir, os.environ.get("PYTHONPATH", "")) if p)}
     steps = []
     for label, quarantined in (("changed", False), ("quarantine", True)):
         if inp.mode == "nightly" and not quarantined and not selectors:
             continue
         junit = os.path.join(tmp, f"pytest-{label}.xml")
-        marker = ["-m", "quarantine" if quarantined else "not quarantine"]
+        select = ["--ciwf-quarantine", "only" if quarantined else "skip"]
         paths = [] if quarantined or inp.mode == "weekly" else [dot_slash(s) for s in selectors]
-        steps.append(Step(label, [*base, f"--junitxml={junit}", *marker, *paths], junit, quarantine=quarantined))
+        steps.append(Step(label, [*base, f"--junitxml={junit}", *select, *paths], junit, quarantine=quarantined, env=env))
     return steps
 
 
@@ -455,7 +481,8 @@ def run_step(step: Step, cwd: str) -> int:
     if os.path.isfile(step.junit):
         os.remove(step.junit)  # a report left by an earlier run is no evidence for this one
     try:
-        return subprocess.run([shutil.which(step.argv[0]) or step.argv[0], *step.argv[1:]], cwd=cwd, check=False).returncode
+        argv = [shutil.which(step.argv[0]) or step.argv[0], *step.argv[1:]]
+        return subprocess.run(argv, cwd=cwd, env={**os.environ, **step.env}, check=False).returncode
     except FileNotFoundError:
         gha.annotate("error", f"flake-hunt: {step.argv[0]} not found on PATH; install it with setup")
         return 127
