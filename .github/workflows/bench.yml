@@ -1,0 +1,837 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# bench.yml: run a benchmark tool on the head, and on the base commit or a stored baseline, then
+# report the change in the job summary (docs/bench.md).
+#
+# Report-only by default: it writes the summary and the `regressions` output, and fails only when a
+# call misconfigures it. `gate: true` is allowed for gungraun and codspeed only, which count
+# instructions, and fails only on benchmarks marked `gating`. Wall-time runners (criterion,
+# pytest-benchmark, go, vitest, hyperfine) are refused a gate: a shared or pool runner is too noisy.
+#
+#   compare: base      checks the base commit out as a git worktree outside the workspace, runs the
+#                      command there, then runs it on the head, on the same runner in the same job.
+#   compare: artifact  restores the baseline that a trusted run saved (an Actions cache entry: this
+#                      workflow has no `actions: read`, which downloading another run's artifact
+#                      needs) and runs the head. Trusted runs save the new baseline.
+#
+# Routing is best-effort: `runs-on` decides where the job lands, and wall times differ per
+# machine. The pool image has mise, uv, node and pnpm, rustup, go and just; this workflow never
+# assumes root or a writable /usr/local. codspeed needs its own token, so it runs on a hosted
+# runner only, and the pool is refused.
+name: bench
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: "criterion, gungraun, pytest-benchmark, go, vitest, hyperfine or codspeed. Only gungraun and codspeed (simulation) may gate."
+        type: string
+        required: true
+      command:
+        description: 'Replaces the default command. Runs in root with $CIWF_BENCH_OUT set. Hyperfine and codspeed need one. Runners that write JSON write it to $CIWF_BENCH_OUT.'
+        type: string
+        default: ""
+      compare:
+        description: "base: benchmark the base commit, then the head, in this job. artifact: compare with the baseline a trusted run saved (needs cache: true)."
+        type: string
+        default: base
+      threshold-pct:
+        description: Percent change that counts as a regression. At least 5 when gate is true.
+        type: number
+        default: 10
+      gate:
+        description: Fail the job on a regression of a benchmark marked `gating`. gungraun and codspeed only.
+        type: boolean
+        default: false
+      root:
+        description: Directory the command runs in (the Cargo workspace, Go module, Python or JS project), relative to the repository root.
+        type: string
+        default: .
+      runs-on:
+        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). Best-effort routing. codspeed needs a GitHub-hosted label."
+        type: string
+        default: ubuntu-latest
+      timeout-minutes:
+        description: Job timeout. compare base builds the base commit as well.
+        type: number
+        default: 30
+      cache:
+        description: Restore and save the baseline cache (compare artifact). Only trusted runs save it (docs/caching.md). false disables every GitHub cache.
+        type: boolean
+        default: true
+    secrets:
+      codspeed-token:
+        description: CodSpeed upload token. Optional for a public repository. Used by the codspeed runner only.
+        required: false
+    outputs:
+      verdict:
+        description: pass, fail (a regression at or above threshold-pct; the job still passes unless the gate trips), error (no head results) or empty (nothing compared).
+        value: ${{ jobs.bench.outputs.verdict }}
+      regressions:
+        description: 'JSON array of {"name", "base", "head", "unit", "pct", "gating"} for each regression. The codspeed runner reports its own and leaves this empty.'
+        value: ${{ jobs.bench.outputs.regressions }}
+
+permissions: {}
+
+env:
+  # renovate: datasource=pypi depName=uv
+  UV_VERSION: 0.13.16
+  # renovate: datasource=pypi depName=pytest-benchmark
+  PYTEST_BENCHMARK_VERSION: 5.3.1
+  # renovate: datasource=crate depName=hyperfine
+  HYPERFINE_VERSION: 2.0.0
+  UV_NO_PROGRESS: "1"
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+
+jobs:
+  bench:
+    name: bench (${{ inputs.runner }})
+    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    outputs:
+      verdict: ${{ steps.compare.outputs.verdict || 'error' }}
+      regressions: ${{ steps.compare.outputs.regressions || '[]' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # compare: base needs the base commit, which can be far behind a push.
+          fetch-depth: ${{ inputs.compare == 'base' && inputs.runner != 'codspeed' && '0' || '1' }}
+
+      # >>> snippet cache-plan
+      # Trusted runs save: merge_group, and push or schedule on the default branch. Every other
+      # run restores only (docs/caching.md). On the pool, the image's host caches serve cargo,
+      # sccache, uv, pnpm and Go, so `hosted` is false there and those GitHub caches are skipped.
+      - name: Cache plan
+        id: cache
+        env:
+          CIWF_CACHE: ${{ inputs.cache }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_REF: ${{ github.ref }}
+          CIWF_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CIWF_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          CIWF_ROOT: ${{ inputs.root }}
+        run: |
+          set -euo pipefail
+          save=false pool=false hosted=false
+          if [ "$CIWF_CACHE" = true ]; then
+            case "$CIWF_EVENT" in
+              merge_group) save=true ;;
+              push | schedule) if [ "$CIWF_REF" = "refs/heads/$CIWF_DEFAULT_BRANCH" ]; then save=true; fi ;;
+            esac
+          fi
+          # The pool image mounts its host caches at /pool-cache; another self-hosted runner is not the pool.
+          if [ "$CIWF_RUNNER_ENVIRONMENT" = self-hosted ] && [ -d "${CIWF_POOL_CACHE:-/pool-cache}" ]; then
+            pool=true
+            echo "UV_LINK_MODE=copy" >> "$GITHUB_ENV"
+          fi
+          if [ "$CIWF_CACHE" = true ] && [ "$pool" = false ]; then hosted=true; fi
+          root=${CIWF_ROOT#./}; root=${root%/}
+          case "$root" in "" | .) glob="" ;; *) glob="$root/" ;; esac
+          {
+            echo "enabled=$CIWF_CACHE"
+            echo "save=$save"
+            echo "pool=$pool"
+            echo "hosted=$hosted"
+            echo "glob=$glob"
+            echo "day=$(date -u +%Y%m%d)"
+          } >> "$GITHUB_OUTPUT"
+      # <<< snippet
+
+      - name: Unpack ciwf scripts
+        run: |
+          set -euo pipefail
+          # >>> embed ciwf bench
+          CIWF_LIB="$RUNNER_TEMP/ciwf-lib"
+          mkdir -p "$CIWF_LIB/ciwf"
+          : > "$CIWF_LIB/ciwf/__init__.py"
+          cat > "$CIWF_LIB/ciwf/bench.py" <<'CIWF_PY'
+          from __future__ import annotations
+          import json
+          import math
+          import os
+          import re
+          import shutil
+          import statistics
+          import subprocess
+          import sys
+          from pathlib import Path
+          from ciwf import gha
+          from ciwf.gha import CiwfError
+          RUNNERS = ("criterion", "gungraun", "pytest-benchmark", "go", "vitest", "hyperfine", "codspeed")
+          GATE_RUNNERS = ("gungraun", "codspeed")  # instruction counts; the others measure wall time
+          NEEDS_COMMAND = ("hyperfine", "codspeed")
+          MIN_GATE_THRESHOLD_PCT = 5.0
+          GATING_PREFIX = "gating"
+          GUNGRAUN_SUMMARY_VERSION = "7"  # gungraun 0.20
+          ROWS_SHOWN = 40
+          ZERO_SHA = "0" * 40
+          DEFAULT_COMMANDS = {
+              "criterion": "cargo bench",
+              "gungraun": "cargo bench",
+              "pytest-benchmark": 'uv run --with "pytest-benchmark=={pytest_benchmark}" pytest --benchmark-only --benchmark-json "$CIWF_BENCH_OUT/pytest-benchmark.json"',
+              "go": "go test -run '^$' -bench . -count 5 ./...",
+              "vitest": 'npx --no-install vitest bench --run --reporter=json --outputFile "$CIWF_BENCH_OUT/vitest.json"',
+          }
+          def parse_threshold(text: str) -> float:
+           try:
+            value = float(text)
+           except ValueError:
+            raise CiwfError(f"threshold-pct must be a number, not '{text}'") from None
+           if not math.isfinite(value) or value <= 0:
+            raise CiwfError(f"threshold-pct must be above 0, not '{text}'")
+           return value
+          def base_sha(event: str, pr_base: str, merge_group_base: str, push_before: str) -> str:
+           """The commit `compare: base` benchmarks first: the PR or merge group base, or the push's previous tip."""
+           sha = {"pull_request": pr_base, "merge_group": merge_group_base, "push": push_before}.get(event, "")
+           return "" if sha == ZERO_SHA else sha
+          def gungraun_version(cargo_lock: str) -> str:
+           """The `gungraun` library version a Cargo.lock pins. gungraun-runner must be the same version."""
+           m = re.search(r'^name = "gungraun"\nversion = "([^"]+)"', cargo_lock, re.MULTILINE)
+           if not m:
+            raise CiwfError("gungraun is not in Cargo.lock: add it as a dev-dependency and commit the lockfile")
+           return m.group(1)
+          def plan(env: dict[str, str]) -> dict[str, str]:
+           """Validate the inputs and resolve what the workflow runs. A refusal is a CiwfError."""
+           runner, compare = env["runner"], env["compare"]
+           if runner not in RUNNERS:
+            raise CiwfError(f"runner must be one of {', '.join(RUNNERS)}, not '{runner}'")
+           if compare not in ("base", "artifact"):
+            raise CiwfError(f"compare must be base or artifact, not '{compare}'")
+           threshold = parse_threshold(env["threshold"])
+           gate = env["gate"] == "true"
+           if gate and runner not in GATE_RUNNERS:
+            raise CiwfError(
+                f"gate: true is not allowed for {runner}: it measures wall time, which is too noisy to gate on a shared "
+                f"or pool runner. Only gungraun and codspeed (simulation) count instructions. Run {runner} report-only."
+            )
+           if gate and threshold < MIN_GATE_THRESHOLD_PCT:
+            raise CiwfError(f"threshold-pct must be at least {MIN_GATE_THRESHOLD_PCT:g} when gate is true, not {threshold:g}")
+           if runner == "codspeed" and env["runner_environment"] != "github-hosted":
+            raise CiwfError("codspeed runs on a GitHub-hosted runner only: it needs its own token. Set runs-on to a hosted label.")
+           command = env["command"].strip() or DEFAULT_COMMANDS.get(runner, "")
+           if not command:
+            raise CiwfError(f"{runner} has no default command: set `command`")
+           command = command.replace("{pytest_benchmark}", env["pytest_benchmark_version"])
+           out = {"mode": "codspeed" if runner == "codspeed" else "run", "command": command, "slug": gha.slug(env["root"])}
+           if runner == "codspeed":
+            return out
+           if compare == "artifact" and env["cache"] != "true":
+            raise CiwfError("compare: artifact keeps the baseline in the Actions cache, so it needs cache: true")
+           if compare == "base":
+            sha = base_sha(env["event"], env["pr_base"], env["merge_group_base"], env["push_before"])
+            if not sha:
+             raise CiwfError("compare: base needs a pull_request, merge_group or push event; use compare: artifact")
+            out["base-sha"] = sha
+           if runner == "gungraun":
+            lock = Path(env["root"]) / "Cargo.lock"
+            out["gungraun-version"] = gungraun_version(lock.read_text(encoding="utf-8") if lock.is_file() else "")
+           return out
+          def metric(value: float, unit: str) -> dict:
+           return {"value": float(value), "unit": unit}
+          def read_json(path: Path):
+           try:
+            return json.loads(path.read_text(encoding="utf-8"))
+           except (OSError, ValueError) as exc:
+            gha.annotate("warning", f"cannot read {path.name}: {exc}")
+            return None
+          def target_dir(workdir: Path) -> Path:
+           return Path(os.environ.get("CARGO_TARGET_DIR") or workdir / "target")
+          def parse_criterion(directory: Path) -> dict[str, dict]:
+           """<target>/criterion/**/new/estimates.json: the median in ns, named by the sibling benchmark.json full_id."""
+           out: dict[str, dict] = {}
+           for est in sorted((directory / "criterion").glob("**/new/estimates.json")):
+            data = read_json(est)
+            info = read_json(est.with_name("benchmark.json"))
+            if not isinstance(data, dict):
+             continue
+            if not isinstance(info, dict):
+             info = {}
+            try:
+             value = data["median"]["point_estimate"]
+            except (KeyError, TypeError):
+             continue
+            name = info.get("full_id") or est.parent.parent.relative_to(directory / "criterion").as_posix()
+            out[name] = metric(value, "ns")
+           return out
+          def parse_gungraun(directory: Path) -> dict[str, dict]:
+           """<target>/gungraun/**/summary.json (schema v7, GUNGRAUN_SAVE_SUMMARY=json): total Ir of the first profile that has it."""
+           out: dict[str, dict] = {}
+           for path in sorted((directory / "gungraun").glob("**/summary.json")):
+            data = read_json(path)
+            if not isinstance(data, dict):
+             continue
+            if data.get("version") != GUNGRAUN_SUMMARY_VERSION:
+             gha.annotate(
+                 "warning", f"{path.name} is summary schema v{data.get('version')}; this block reads v{GUNGRAUN_SUMMARY_VERSION}"
+             )
+             continue
+            for profile in data.get("profiles") or []:
+             try:
+              ir = profile["data"]["total"]["metrics"]["Ir"]["values"]["new"]
+             except (KeyError, TypeError):
+              continue
+             name = data.get("module_path") or path.parent.as_posix()
+             if data.get("id"):
+              name = f"{name}.{data['id']}"
+             out[name] = metric(ir, "Ir")
+             break
+           return out
+          def parse_pytest_benchmark(data: dict) -> dict[str, dict]:
+           """--benchmark-json: stats.median is in seconds."""
+           return {
+               b["fullname"]: metric(b["stats"]["median"] * 1e9, "ns")
+               for b in data.get("benchmarks") or []
+               if "fullname" in b and "median" in (b.get("stats") or {})
+           }
+          def hyperfine_median(data: dict, result: dict) -> float | None:
+           """Seconds. hyperfine 2 (schema_version 2) keeps it in summary.<primary_metric>; hyperfine 1 had it on the result."""
+           if "median" in result:
+            return result["median"]
+           summary = result.get("summary") or {}
+           return (summary.get(data.get("primary_metric", "time_wall_clock")) or {}).get("median")
+          def parse_hyperfine(data: dict) -> dict[str, dict]:
+           """--export-json: median wall time in seconds, named by --command-name or the command."""
+           out: dict[str, dict] = {}
+           for r in data.get("results") or []:
+            seconds = hyperfine_median(data, r)
+            if "command" in r and seconds is not None:
+             out[r.get("name") or r["command"]] = metric(seconds * 1e9, "ns")
+           return out
+          def parse_vitest(data: dict) -> dict[str, dict]:
+           """--reporter=json: the benchmarks of each test, tinybench results in ms. untested against a real vitest 5 run."""
+           out: dict[str, dict] = {}
+           for file in data.get("testResults") or []:
+            for test in file.get("assertionResults") or []:
+             for b in test.get("benchmarks") or []:
+              latency = b.get("latency") or {}
+              ms = latency.get("p50", latency.get("mean", b.get("mean")))
+              if ms is not None and "name" in b:
+               out[f"{test.get('fullName', '')} > {b['name']}"] = metric(ms * 1e6, "ns")
+           return out
+          GO_LINE = re.compile(r"^(Benchmark\S*?)(?:-\d+)?\s+\d+\s+([0-9.]+(?:[eE][+-]?\d+)?) ns/op")
+          def parse_go(text: str) -> dict[str, dict]:
+           """`go test -bench` text, as benchstat reads it: ns/op per line, the median over repeated lines (-count)."""
+           samples: dict[str, list[float]] = {}
+           package = ""
+           for line in text.splitlines():
+            if line.startswith("pkg: "):
+             package = line[5:].strip()
+             continue
+            m = GO_LINE.match(line)
+            if m:
+             name = f"{package}.{m.group(1)}" if package else m.group(1)
+             samples.setdefault(name, []).append(float(m.group(2)))
+           return {name: metric(statistics.median(values), "ns") for name, values in samples.items()}
+          JSON_PARSERS = {"pytest-benchmark": parse_pytest_benchmark, "hyperfine": parse_hyperfine, "vitest": parse_vitest}
+          def collect(runner: str, workdir: Path, out_dir: Path) -> dict[str, dict]:
+           if runner == "criterion":
+            return parse_criterion(target_dir(workdir))
+           if runner == "gungraun":
+            return parse_gungraun(target_dir(workdir))
+           if runner == "go":
+            stdout = out_dir / "stdout.txt"
+            return parse_go(stdout.read_text(encoding="utf-8", errors="replace")) if stdout.is_file() else {}
+           merged: dict[str, dict] = {}
+           for path in sorted(out_dir.glob("*.json")):
+            data = read_json(path)
+            if isinstance(data, dict):
+             merged.update(JSON_PARSERS[runner](data))
+           return merged
+          def clean(runner: str, workdir: Path, out_dir: Path) -> None:
+           """Drop the previous run's output, so a base run never leaks into the head run's results."""
+           for directory in (target_dir(workdir) / "criterion", target_dir(workdir) / "gungraun", out_dir):
+            shutil.rmtree(directory, ignore_errors=True)
+           out_dir.mkdir(parents=True)
+          def is_gating(name: str) -> bool:
+           """A benchmark is marked gating when a segment of its name (split on `::`, `/`, `.`, `>` and spaces) starts with `gating`."""
+           return any(seg.startswith(GATING_PREFIX) for seg in re.split(r"[:/.>\s]+", name))
+          def compare_rows(base: dict[str, dict], head: dict[str, dict], threshold_pct: float) -> list[dict]:
+           """One row per benchmark in both runs: change in percent (positive is slower) and its flags."""
+           rows = []
+           for name in sorted(base.keys() & head.keys()):
+            old, new, unit = base[name]["value"], head[name]["value"], head[name]["unit"]
+            if old > 0:
+             pct = (new - old) / old * 100
+            else:
+             pct = 0.0 if new == 0 else math.inf
+            rows.append(
+                {
+                    "name": name,
+                    "base": old,
+                    "head": new,
+                    "unit": unit,
+                    "pct": pct,
+                    "regression": pct >= threshold_pct,
+                    "improvement": pct <= -threshold_pct,
+                    "gating": is_gating(name),
+                }
+            )
+           return rows
+          def evaluate(base: dict[str, dict] | None, head: dict[str, dict] | None, threshold_pct: float, gate: bool) -> dict:
+           """verdict: error (no head results), empty (nothing to compare), fail (a regression at or above the
+              threshold) or pass. `gate_failed` is true only for a gate that is on and a regression on a gating benchmark."""
+           if head is None:
+            return {"verdict": "error", "rows": [], "regressions": [], "gate_failed": False, "new": [], "removed": []}
+           base = base or {}
+           rows = compare_rows(base, head, threshold_pct)
+           regressions = [r for r in rows if r["regression"]]
+           verdict = "empty" if not rows else "fail" if regressions else "pass"
+           return {
+               "verdict": verdict,
+               "rows": rows,
+               "regressions": regressions,
+               "gate_failed": gate and any(r["gating"] for r in regressions),
+               "new": sorted(head.keys() - base.keys()),
+               "removed": sorted(base.keys() - head.keys()),
+           }
+          def fmt_value(value: float, unit: str) -> str:
+           if unit == "ns":
+            for limit, divisor, suffix in ((1e9, 1e9, "s"), (1e6, 1e6, "ms"), (1e3, 1e3, "µs")):
+             if value >= limit:
+              return f"{value / divisor:.3g} {suffix}"
+            return f"{value:.3g} ns"
+           return f"{value:,.0f} {unit}"
+          def fmt_pct(pct: float) -> str:
+           return "new cost" if math.isinf(pct) else f"{pct:+.1f}%"
+          def render_summary(result: dict, runner: str, threshold_pct: float, gate: bool, note: str = "") -> str:
+           lines = [f"### bench ({runner}): {result['verdict']}", ""]
+           if note:
+            lines += [note, ""]
+           rows = sorted(result["rows"], key=lambda r: (-r["regression"], -r["pct"]))
+           if rows:
+            regressions, improvements = len(result["regressions"]), sum(r["improvement"] for r in rows)
+            lines += [
+                f"{len(rows)} compared, {regressions} at or above +{threshold_pct:g}%, {improvements} at or below -{threshold_pct:g}%."
+                + (" The gate is on for benchmarks marked `gating`." if gate else " Report only: nothing fails."),
+                "",
+                "| Benchmark | Base | Head | Change | |",
+                "|---|---|---|---|---|",
+            ]
+            for r in rows[:ROWS_SHOWN]:
+             flag = ("regression" if r["regression"] else "improvement" if r["improvement"] else "") + (
+                 " (gating)" if r["gating"] and gate else ""
+             )
+             lines.append(
+                 f"| `{r['name']}` | {fmt_value(r['base'], r['unit'])} | {fmt_value(r['head'], r['unit'])} | {fmt_pct(r['pct'])} | {flag.strip()} |"
+             )
+            if len(rows) > ROWS_SHOWN:
+             lines.append(f"\n{len(rows) - ROWS_SHOWN} more rows are in the `bench-*` artifact.")
+           for label, names in (("new", result["new"]), ("removed", result["removed"])):
+            if names:
+             lines += [
+                 "",
+                 f"{len(names)} {label} (not compared): "
+                 + ", ".join(f"`{n}`" for n in names[:10])
+                 + (" ..." if len(names) > 10 else ""),
+             ]
+           return "\n".join(lines)
+          def _stream(proc: subprocess.Popen, sink) -> int:
+           for line in proc.stdout or []:
+            sys.stdout.write(line)
+            sink.write(line)
+           return proc.wait()
+          def run_command(command: str, workdir: Path, out_dir: Path, extra_env: dict[str, str]) -> int:
+           """Run the command in bash, stream its output and keep stdout in out_dir/stdout.txt (the go parser reads it)."""
+           env = {**os.environ, **extra_env, "CIWF_BENCH_OUT": str(out_dir)}
+           print(f"::group::{command} (in {workdir})", flush=True)
+           with (out_dir / "stdout.txt").open("w", encoding="utf-8") as sink:
+            proc = subprocess.Popen(
+                ["bash", "-c", command], cwd=workdir, env=env, stdout=subprocess.PIPE, text=True, errors="replace"
+            )
+            rc = _stream(proc, sink)
+           print("::endgroup::", flush=True)
+           print(f"exit {rc}", flush=True)
+           return rc
+          def cmd_plan() -> int:
+           keys = {
+               "runner": "CIWF_RUNNER",
+               "command": "CIWF_COMMAND",
+               "compare": "CIWF_COMPARE",
+               "threshold": "CIWF_THRESHOLD",
+               "gate": "CIWF_GATE",
+               "root": "CIWF_ROOT",
+               "cache": "CIWF_CACHE",
+               "runner_environment": "CIWF_RUNNER_ENVIRONMENT",
+               "event": "CIWF_EVENT",
+               "pr_base": "CIWF_PR_BASE_SHA",
+               "merge_group_base": "CIWF_MERGE_GROUP_BASE_SHA",
+               "push_before": "CIWF_PUSH_BEFORE_SHA",
+               "pytest_benchmark_version": "CIWF_PYTEST_BENCHMARK_VERSION",
+           }
+           env = {key: gha.env(name) for key, name in keys.items()}
+           env["root"] = gha.normalize_root(env["root"])
+           gha.write_outputs(plan(env))
+           return 0
+          def cmd_run() -> int:
+           """Run one side (CIWF_LABEL: base or head). The step stays green when the tool fails: compare reports it."""
+           runner, label = gha.env("CIWF_RUNNER"), gha.env("CIWF_LABEL")
+           workdir, results = Path(gha.env("CIWF_WORKDIR")), Path(gha.env("CIWF_RESULTS"))
+           if not workdir.is_dir():
+            gha.annotate("warning", f"bench {label}: {workdir} does not exist at this commit")
+            return 0
+           out_dir = results / f"{label}-raw"
+           clean(runner, workdir, out_dir)
+           extra = {"GUNGRAUN_SAVE_SUMMARY": "json"} if runner == "gungraun" else {}
+           rc = run_command(gha.env("CIWF_COMMAND"), workdir, out_dir, extra)
+           benchmarks = collect(runner, workdir, out_dir)
+           if rc != 0:
+            gha.annotate("warning", f"bench {label}: the command exited {rc}")
+           (results / f"{label}.json").write_text(json.dumps({"rc": rc, "benchmarks": benchmarks}, sort_keys=True), encoding="utf-8")
+           print(f"bench {label}: {len(benchmarks)} benchmark(s)")
+           return 0
+          def load_side(path: Path) -> dict[str, dict] | None:
+           """Normalised results, or None when the side did not run or its command failed."""
+           if not path.is_file():
+            return None
+           data = read_json(path)
+           if not isinstance(data, dict) or data.get("rc") != 0:
+            return None
+           return data.get("benchmarks") or {}
+          def codspeed_report(runner: str, threshold: float, gate: bool) -> int:
+           """CodSpeed compares the run itself (its PR comment and check); there is nothing to read here."""
+           note = "CodSpeed ran in simulation mode. It compares the run itself: read its PR comment and check. `threshold-pct` is set in CodSpeed, not here."
+           if gate:
+            gha.annotate("notice", "gate: true cannot fail this job for codspeed; require the CodSpeed status check instead")
+           result = evaluate({}, {}, threshold, False)
+           result["verdict"] = "pass"
+           gha.write_summary(render_summary(result, runner, threshold, gate, note))
+           gha.write_outputs({"verdict": "pass", "regressions": "[]"})
+           return 0
+          def side_note(runner: str, gate: bool, skipped: bool, base: dict | None, head: dict | None) -> str:
+           """The line the summary leads with when a side is missing, and the annotation that goes with it."""
+           if skipped:
+            return "The benchmark tool is not installed on this runner, so nothing ran. See the notice in the install step."
+           if head is None:
+            gha.annotate("error" if gate else "warning", f"bench: the {runner} command failed or produced no results on the head")
+            return "The benchmark command failed on the head commit; see the step log."
+           if base is None:
+            gha.annotate("notice", "bench: no baseline results, so nothing was compared")
+            return "No baseline results: the base run failed or no baseline is stored yet. Nothing was compared."
+           if not head:
+            gha.annotate("warning", f"bench: {runner} produced no benchmarks")
+            return f"The command ran, but {runner} left no results to read."
+           if gate and not any(is_gating(n) for n in head):
+            gha.annotate(
+                "notice",
+                f"bench: gate is on, but no benchmark name has a segment starting with '{GATING_PREFIX}', so nothing can fail it",
+            )
+           return ""
+          def regression_json(regressions: list[dict]) -> str:
+           """pct is null for a benchmark that cost nothing on the base (JSON has no infinity)."""
+           keys = ("name", "base", "head", "unit", "gating")
+           rows = [{**{k: r[k] for k in keys}, "pct": None if math.isinf(r["pct"]) else r["pct"]} for r in regressions]
+           return json.dumps(rows, separators=(",", ":"))
+          def cmd_compare() -> int:
+           runner, threshold, gate = gha.env("CIWF_RUNNER"), parse_threshold(gha.env("CIWF_THRESHOLD")), gha.env_bool("CIWF_GATE")
+           if gha.env("CIWF_MODE") == "codspeed":
+            return codspeed_report(runner, threshold, gate)
+           results = Path(gha.env("CIWF_RESULTS"))
+           head = load_side(results / "head.json")
+           base = load_side(Path(gha.env("CIWF_BASE_RESULTS") or results / "base.json"))
+           result = evaluate(base, head, threshold, gate)
+           skipped = gha.env("CIWF_SKIPPED") == "true"
+           if skipped:
+            result["verdict"] = "empty"
+           note = side_note(runner, gate, skipped, base, head)
+           for r in result["regressions"]:
+            gha.annotate(
+                "warning",
+                f"bench regression: {r['name']} {fmt_pct(r['pct'])} ({fmt_value(r['base'], r['unit'])} to {fmt_value(r['head'], r['unit'])})",
+            )
+           gha.write_summary(render_summary(result, runner, threshold, gate, note))
+           gha.write_outputs({"verdict": result["verdict"], "regressions": regression_json(result["regressions"])})
+           print(f"bench verdict: {result['verdict']}, {len(result['regressions'])} regression(s)")
+           if result["gate_failed"]:
+            names = ", ".join(r["name"] for r in result["regressions"] if r["gating"])
+            gha.annotate("error", f"bench gate: {names} regressed by at least {threshold:g}%")
+           return 1 if result["gate_failed"] or (result["verdict"] == "error" and gate) else 0
+          def main() -> int:
+           commands = {"plan": cmd_plan, "run": cmd_run, "compare": cmd_compare}
+           if len(sys.argv) != 2 or sys.argv[1] not in commands:
+            raise CiwfError(f"usage: python -m ciwf.bench {'|'.join(commands)}")
+           return commands[sys.argv[1]]()
+          if __name__ == "__main__":
+           gha.run_main(main)
+          CIWF_PY
+          cat > "$CIWF_LIB/ciwf/gha.py" <<'CIWF_PY'
+          from __future__ import annotations
+          import contextlib
+          import os
+          import re
+          import subprocess
+          import sys
+          class CiwfError(Exception):
+           """An input or environment problem the caller must fix; printed as ::error:: and exit 1."""
+          def escape(msg: str) -> str:
+           return msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          def annotate(level: str, msg: str, file: str | None = None, line: int | None = None) -> None:
+           props = ""
+           if file:
+            props = f" file={file}" + (f",line={line}" if line else "")
+           print(f"::{level}{props}::{escape(msg)}", flush=True)
+          def write_outputs(values: dict[str, str]) -> None:
+           """Append to $GITHUB_OUTPUT (multi-line values use a delimiter); print when unset (local runs)."""
+           path = os.environ.get("GITHUB_OUTPUT")
+           lines = []
+           for key, value in values.items():
+            if "\n" in value:
+             lines.append(f"{key}<<CIWF_EOF\n{value}\nCIWF_EOF")
+            else:
+             lines.append(f"{key}={value}")
+           if path:
+            with open(path, "a", encoding="utf-8") as f:
+             f.write("\n".join(lines) + "\n")
+           else:
+            print("\n".join(lines))
+          def write_summary(markdown: str) -> None:
+           path = os.environ.get("GITHUB_STEP_SUMMARY")
+           if path:
+            with open(path, "a", encoding="utf-8") as f:
+             f.write(markdown.rstrip("\n") + "\n")
+          def env(name: str, default: str = "") -> str:
+           return os.environ.get(name, default).strip()
+          def env_bool(name: str, default: bool = False) -> bool:
+           value = env(name, "true" if default else "false").lower()
+           if value not in ("true", "false"):
+            raise CiwfError(f"{name.lower().removeprefix('ciwf_').replace('_', '-')} must be true or false, not '{value}'")
+           return value == "true"
+          def git(*args: str, cwd: str | None = None) -> str:
+           return subprocess.run(["git", *args], check=True, capture_output=True, text=True, cwd=cwd).stdout
+          def normalize_root(root: str) -> str:
+           root = os.path.normpath(root or ".").replace(os.sep, "/")
+           if os.path.isabs(root) or root == ".." or root.startswith("../"):
+            raise CiwfError(f"root must be a directory inside the repository, not '{root}'")
+           return root
+          def to_root(path: str, root: str) -> str | None:
+           """Repository-relative path -> root-relative path, or None when it lies outside the root."""
+           if root == ".":
+            return path
+           prefix = root + "/"
+           return path[len(prefix) :] if path.startswith(prefix) else None
+          def from_root(path: str, root: str) -> str:
+           return path if root == "." else f"{root}/{path}"
+          def tracked_files(root: str, cwd: str | None = None) -> list[str]:
+           """Repository-relative paths git tracks under root, read NUL-delimited so no name is split."""
+           out = git("ls-files", "-z", "--", root, cwd=cwd)
+           return [p for p in out.split("\0") if p]
+          def run_main(main) -> None:
+           try:
+            code = main()
+           except CiwfError as exc:
+            annotate("error", str(exc))
+            sys.exit(1)
+           sys.exit(code or 0)
+          def slug(path: str) -> str:
+           return re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-") or "root"
+          def run(cmd: list[str], *, cwd: str | None = None, stdout: str | None = None, stderr: str | None = None, env=None) -> int:
+           print(f"::group::{' '.join(cmd)}" + (f" (in {cwd})" if cwd else ""), flush=True)
+           with contextlib.ExitStack() as stack:
+            out = stack.enter_context(open(stdout, "w", encoding="utf-8")) if stdout else None
+            err = stack.enter_context(open(stderr, "w", encoding="utf-8")) if stderr else None
+            try:
+             rc = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=err, env=env, check=False).returncode
+            except FileNotFoundError:
+             rc = 127
+           print("::endgroup::", flush=True)
+           print(f"exit {rc}", flush=True)
+           return rc
+          CIWF_PY
+          py=""
+          for c in python3 python; do
+            if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+          done
+          if [ -z "$py" ] && command -v uv >/dev/null; then
+            py=$(uv python find '>=3.11' 2>/dev/null || { uv python install 3.12 >/dev/null && uv python find '>=3.11'; })
+          fi
+          if [ -z "$py" ]; then echo "::error::ci-workflows needs Python 3.11+ or uv on the runner"; exit 1; fi
+          echo "CIWF_PYTHON=$py" >> "$GITHUB_ENV"
+          echo "CIWF_LIB=$CIWF_LIB" >> "$GITHUB_ENV"
+          # <<< embed
+
+      - name: Result paths
+        run: |
+          echo "CIWF_RESULTS=$RUNNER_TEMP/ciwf-bench" >> "$GITHUB_ENV"
+          echo "CIWF_BASELINE=$RUNNER_TEMP/ciwf-bench-baseline" >> "$GITHUB_ENV"
+
+      - name: Plan
+        id: plan
+        env:
+          CIWF_RUNNER: ${{ inputs.runner }}
+          CIWF_COMMAND: ${{ inputs.command }}
+          CIWF_COMPARE: ${{ inputs.compare }}
+          CIWF_THRESHOLD: ${{ inputs.threshold-pct }}
+          CIWF_GATE: ${{ inputs.gate }}
+          CIWF_ROOT: ${{ inputs.root }}
+          CIWF_CACHE: ${{ inputs.cache }}
+          CIWF_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CIWF_MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          CIWF_PUSH_BEFORE_SHA: ${{ github.event.before }}
+          CIWF_PYTEST_BENCHMARK_VERSION: ${{ env.PYTEST_BENCHMARK_VERSION }}
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.bench plan
+
+      # --- tools, only for the runner that needs them -------------------------------------------
+
+      - name: Install uv
+        if: ${{ inputs.runner == 'pytest-benchmark' }}
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+
+      # taiki-e/install-action checks each download against the sha256 in its manifest.
+      - name: Install hyperfine
+        if: ${{ inputs.runner == 'hyperfine' }}
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: hyperfine@${{ env.HYPERFINE_VERSION }}
+          fallback: none
+
+      # gungraun-runner must match the gungraun library the project locks, so its version is the
+      # one in Cargo.lock (Renovate bumps it with the project).
+      - name: Install gungraun-runner
+        if: ${{ inputs.runner == 'gungraun' }}
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: gungraun-runner@${{ steps.plan.outputs.gungraun-version }}
+          fallback: none
+
+      # Valgrind comes from the distribution's apt archive, which apt verifies with its own
+      # signatures. It needs root or passwordless sudo. The pool image may lack valgrind; then
+      # the run is skipped with a notice and the verdict is empty.
+      - name: Install valgrind
+        id: valgrind
+        if: ${{ inputs.runner == 'gungraun' }}
+        run: |
+          set -euo pipefail
+          if ! command -v valgrind >/dev/null; then
+            sudo=none
+            if [ "$(id -u)" = 0 ]; then sudo=""; elif sudo -n true 2>/dev/null; then sudo=sudo; fi
+            if [ "$sudo" != none ] && command -v apt-get >/dev/null; then
+              $sudo apt-get update -qq && $sudo apt-get install -y -qq --no-install-recommends valgrind || true
+            fi
+          fi
+          if command -v valgrind >/dev/null; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::valgrind is not installed and could not be (no root or passwordless sudo, or no apt). gungraun was skipped; use a hosted runner or bake valgrind into the image."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install JS dependencies
+        if: ${{ inputs.runner == 'vitest' }}
+        working-directory: ${{ inputs.root }}
+        run: |
+          set -euo pipefail
+          if [ -d node_modules ]; then exit 0; fi
+          if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile --ignore-scripts
+          elif [ -f package-lock.json ]; then npm ci --ignore-scripts
+          elif [ -f yarn.lock ]; then yarn install --frozen-lockfile --ignore-scripts
+          elif [ -f bun.lock ] || [ -f bun.lockb ]; then bun install --frozen-lockfile --ignore-scripts
+          else echo "::warning::no JS lockfile under the root; vitest must already be installed"; fi
+
+      # --- the baseline -------------------------------------------------------------------------
+
+      - name: Restore the baseline
+        if: ${{ steps.plan.outputs.mode == 'run' && inputs.compare == 'artifact' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CIWF_BASELINE }}
+          key: bench-${{ steps.plan.outputs.slug }}-${{ inputs.runner }}-${{ runner.os }}-${{ runner.arch }}-${{ runner.environment }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: bench-${{ steps.plan.outputs.slug }}-${{ inputs.runner }}-${{ runner.os }}-${{ runner.arch }}-${{ runner.environment }}-
+
+      - name: Check out the base commit
+        id: base
+        if: ${{ steps.plan.outputs.mode == 'run' && inputs.compare == 'base' }}
+        env:
+          BASE_SHA: ${{ steps.plan.outputs.base-sha }}
+        run: |
+          set -uo pipefail
+          # Outside the workspace, so cargo does not see a nested package of the head's workspace.
+          if git worktree add --detach "$RUNNER_TEMP/ciwf-bench-base" "$BASE_SHA"; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::the base commit $BASE_SHA is not in the checkout; nothing will be compared"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # --- the runs -----------------------------------------------------------------------------
+
+      - name: Benchmark the base
+        if: ${{ steps.base.outputs.ok == 'true' && steps.valgrind.outputs.ok != 'false' }}
+        env:
+          CIWF_RUNNER: ${{ inputs.runner }}
+          CIWF_LABEL: base
+          CIWF_COMMAND: ${{ steps.plan.outputs.command }}
+          CIWF_ROOT: ${{ inputs.root }}
+        run: |
+          set -euo pipefail
+          CIWF_WORKDIR="$RUNNER_TEMP/ciwf-bench-base/$CIWF_ROOT" PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.bench run
+
+      - name: Benchmark the head
+        if: ${{ steps.plan.outputs.mode == 'run' && steps.valgrind.outputs.ok != 'false' }}
+        env:
+          CIWF_RUNNER: ${{ inputs.runner }}
+          CIWF_LABEL: head
+          CIWF_COMMAND: ${{ steps.plan.outputs.command }}
+          CIWF_ROOT: ${{ inputs.root }}
+        run: |
+          set -euo pipefail
+          CIWF_WORKDIR="$GITHUB_WORKSPACE/$CIWF_ROOT" PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.bench run
+
+      # CodSpeed's own action installs its runner and uploads; the comparison happens at CodSpeed.
+      # The token is optional for a public repository. OIDC needs `id-token: write`, a grant this
+      # workflow does not take (untested: CodSpeed's OIDC authentication).
+      - name: CodSpeed
+        if: ${{ steps.plan.outputs.mode == 'codspeed' }}
+        uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
+        with:
+          mode: simulation
+          run: ${{ steps.plan.outputs.command }}
+          working-directory: ${{ inputs.root }}
+          token: ${{ secrets.codspeed-token }}
+
+      # --- the verdict --------------------------------------------------------------------------
+
+      - name: Compare
+        id: compare
+        if: ${{ steps.plan.outputs.mode != '' }}
+        env:
+          CIWF_RUNNER: ${{ inputs.runner }}
+          CIWF_MODE: ${{ steps.plan.outputs.mode }}
+          CIWF_THRESHOLD: ${{ inputs.threshold-pct }}
+          CIWF_GATE: ${{ inputs.gate }}
+          CIWF_SKIPPED: ${{ steps.valgrind.outputs.ok == 'false' }}
+          CIWF_BASE_RESULTS: ${{ inputs.compare == 'artifact' && format('{0}/baseline.json', env.CIWF_BASELINE) || '' }}
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.bench compare
+
+      - name: Upload the results
+        if: ${{ !cancelled() && steps.plan.outputs.mode == 'run' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-${{ inputs.runner }}-${{ steps.plan.outputs.slug }}
+          path: ${{ env.CIWF_RESULTS }}/*.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # The new baseline is the head's results. Pull requests restore it and never save.
+      - name: Stage the baseline
+        id: stage
+        if: ${{ steps.plan.outputs.mode == 'run' && inputs.compare == 'artifact' && steps.cache.outputs.save == 'true' && steps.compare.outputs.verdict != 'error' && steps.compare.outputs.verdict != '' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$CIWF_BASELINE"
+          cp "$CIWF_RESULTS/head.json" "$CIWF_BASELINE/baseline.json"
+      - name: Save the baseline
+        if: ${{ steps.cache.outputs.save == 'true' && steps.stage.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CIWF_BASELINE }}
+          key: bench-${{ steps.plan.outputs.slug }}-${{ inputs.runner }}-${{ runner.os }}-${{ runner.arch }}-${{ runner.environment }}-${{ github.run_id }}-${{ github.run_attempt }}
