@@ -38,7 +38,8 @@ jobs:
 | `nightly` | Tests in files changed in the last 24 hours, plus the quarantined tests | 20 |
 | `weekly` | Every test | 5 |
 
-`count` replaces the default. `duration` (nextest only) runs until the time is up instead.
+`count` replaces the default. `duration` (nextest only) runs until the time is up instead. The
+changed tests and the quarantine share it: with both, each gets half.
 
 | Runner | Repeat | Scope of a changed file |
 |---|---|---|
@@ -62,8 +63,13 @@ Both modes run the quarantined tests in a step of their own, so the summary can 
 
 - **nextest:** `quarantine-file` holds a filterset (`#` comments allowed), for example
   `test(/::quarantine::/) | test(parser_race)`. Without the file the default is `test(/::quarantine::/)`.
+  The quarantine run ignores the profile's `default-filter`.
 - **pytest:** the `quarantine` marker. Register it in `pyproject.toml`.
-- **playwright, vitest:** the `@quarantine` tag in the test title.
+- **playwright, vitest:** the `@quarantine` tag in the test title. The Playwright quarantine run
+  uses a generated config next to yours (`ciwf-flake-hunt.playwright.config.*`) that drops
+  `grepInvert`, because a command-line `--grep-invert` cannot remove the config's. The run writes it in
+  the job's checkout and never commits it. Test names include the project, so one test on two projects
+  is two tests.
 - **go:** `quarantine-file` lists top-level test names, one per line. Without it there is no quarantine.
 
 Put the bead ID in the marker reason or the file comment. The summary lists a quarantined test
@@ -85,10 +91,13 @@ Flaky: the test passes and fails in one run. Failing: the test fails every time.
 - It does not run on `pull_request`, `pull_request_target` or `merge_group`. It stops with
   `error` before it installs anything. Do not make it a required check.
 - It does not retry to pass. nextest and Playwright run with `--retries 0`, and vitest with
-  `--retry=0`. Go has no rerun. pytest has no such flag, so keep `--reruns` out of `addopts` and
-  use it on `merge_group` runs only.
+  `--retry=0`. Go has no rerun. pytest runs with `-p no:rerunfailures`, so a `flaky` mark does not
+  retry. A `--reruns` in `addopts` is then an unknown option: pytest exits 4 and the verdict is `error`.
+  Keep `--reruns` out of `addopts` and use it on `merge_group` runs only.
 - It does not fail the job for a flaky test. Only an error does: no JUnit report, or a runner
-  that did not start.
+  that did not finish (an exit status other than the runner's pass, test-failure or no-tests codes,
+  such as a pytest collection error or a missing binary), or a step before the hunt that failed.
+  The `verdict` output is then `error`.
 
 `setup` is the same JSON as in [test.yml](test.md). setup-ci saves the caches on trusted runs
 only ([caching.md](caching.md)).

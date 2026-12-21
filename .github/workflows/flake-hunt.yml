@@ -77,9 +77,10 @@ jobs:
     permissions:
       contents: read
     outputs:
-      flaky: ${{ steps.hunt.outputs.flaky || steps.guard.outputs.flaky }}
-      verdict: ${{ steps.hunt.outputs.verdict || steps.guard.outputs.verdict }}
-      results: ${{ steps.hunt.outputs.results || steps.guard.outputs.results }}
+      # A step before the hunt that fails (checkout, setup JSON, setup-ci) sets no output: the verdict is error.
+      flaky: ${{ steps.hunt.outputs.flaky || steps.guard.outputs.flaky || '[]' }}
+      verdict: ${{ steps.hunt.outputs.verdict || steps.guard.outputs.verdict || 'error' }}
+      results: ${{ steps.hunt.outputs.results || steps.guard.outputs.results || '{}' }}
     defaults:
       run:
         shell: bash

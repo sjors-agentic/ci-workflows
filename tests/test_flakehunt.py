@@ -113,6 +113,12 @@ def test_nextest_scope_is_the_package_owning_each_changed_rust_file():
     assert flakehunt.scope("nextest", files, packages) == ["a", "a-inner", "b"]
 
 
+def test_the_deepest_package_owns_a_file_even_when_the_root_name_is_not_shorter():
+    packages = {".": "app", "a": "a"}
+    assert flakehunt.scope("nextest", ["a/src/lib.rs"], packages) == ["a"]
+    assert flakehunt.scope("nextest", ["src/lib.rs"], packages) == ["app"]
+
+
 def test_a_root_package_owns_every_file_under_it():
     assert flakehunt.scope("nextest", ["src/main.rs"], {".": "app"}) == ["app"]
 
@@ -166,6 +172,13 @@ def test_marker_runners_ignore_the_file_with_a_notice(tmp_path):
     assert "ignored for pytest" in notes[0]
 
 
+@pytest.mark.parametrize("runner", ["pytest", "playwright", "vitest"])
+def test_marker_runners_do_not_read_the_file(tmp_path, runner):
+    q, notes = flakehunt.load_quarantine(inputs(runner=runner, quarantine_file="missing.txt"), str(tmp_path))
+    assert q.marker
+    assert "ignored for" in notes[0]
+
+
 def test_an_empty_quarantine_file_is_an_error(tmp_path):
     (tmp_path / "q.txt").write_text("# nothing yet\n")
     with pytest.raises(CiwfError, match="lists nothing"):
@@ -190,6 +203,8 @@ def test_nextest_nightly_stresses_the_changed_packages_apart_from_the_quarantine
         assert flag(step.argv, "--stress-count") == "4"
         assert flag(step.argv, "--retries") == "0"
         assert "--no-fail-fast" in step.argv
+    assert "--ignore-default-filter" in quarantined.argv
+    assert "--ignore-default-filter" not in changed.argv
     assert f'path = "{changed.junit}"' in (tmp_path / "nextest-changed.toml").read_text()
 
 
@@ -198,7 +213,22 @@ def test_nextest_duration_and_weekly_scope(tmp_path):
     steps = flakehunt.plan(inputs(mode="weekly", duration="2h"), str(tmp_path), [], q, str(tmp_path))
     assert flag(steps[0].argv, "-E") == "not (test(/q/))"
     assert "--stress-count" not in steps[0].argv
-    assert flag(steps[0].argv, "--stress-duration") == "2h"
+    assert [flag(s.argv, "--stress-duration") for s in steps] == ["3600s", "3600s"]
+
+
+@pytest.mark.parametrize(
+    ("duration", "parts", "want"), [("3h", 2, "5400s"), ("90m", 1, "5400s"), ("45s", 2, "22s"), ("1s", 2, "1s")]
+)
+def test_a_duration_is_shared_between_the_runs(duration, parts, want):
+    assert flakehunt.split_duration(duration, parts) == want
+
+
+def test_nextest_duration_is_one_budget_for_changed_and_quarantine(tmp_path):
+    q = flakehunt.Quarantine(nextest_filter="test(/q/)")
+    steps = flakehunt.plan(inputs(duration="3h"), str(tmp_path), ["a"], q, str(tmp_path))
+    assert [flag(s.argv, "--stress-duration") for s in steps] == ["5400s", "5400s"]
+    steps = flakehunt.plan(inputs(duration="3h"), str(tmp_path), [], q, str(tmp_path))
+    assert [flag(s.argv, "--stress-duration") for s in steps] == ["10800s"]
 
 
 def test_nightly_without_changed_tests_runs_only_the_quarantine(tmp_path):
@@ -215,7 +245,15 @@ def test_pytest_repeats_with_pytest_repeat(tmp_path):
     assert f"pytest-repeat=={flakehunt.PYTEST_REPEAT_VERSION}" in changed.argv
     assert flag(changed.argv, "--count") == "4"
     assert flag(changed.argv, "-m") == "not quarantine"
-    assert changed.argv[-1] == "tests/test_a.py"
+    assert changed.argv[-1] == "./tests/test_a.py"
+
+
+def test_pytest_disables_the_rerun_plugin_and_reads_a_dash_path_as_a_path(tmp_path):
+    steps = flakehunt.plan(
+        inputs(runner="pytest"), str(tmp_path), ["-x/test_a.py"], flakehunt.Quarantine(marker=True), str(tmp_path)
+    )
+    assert flag(steps[0].argv, "-p") == "no:rerunfailures"
+    assert steps[0].argv[-1] == "./-x/test_a.py"
 
 
 def test_playwright_repeats_each_test_and_escapes_the_paths(tmp_path):
@@ -228,6 +266,35 @@ def test_playwright_repeats_each_test_and_escapes_the_paths(tmp_path):
     assert changed.argv[-1] == r"web/a\.spec\.ts"
     assert flag(quarantined.argv, "--grep") == "@quarantine"
     assert changed.env["PLAYWRIGHT_JUNIT_OUTPUT_FILE"] == changed.junit
+    assert changed.env["PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME"] == "1"
+    assert "--config" not in changed.argv and "--config" not in quarantined.argv
+
+
+@pytest.mark.parametrize(
+    ("name", "import_line"),
+    [
+        ("playwright.config.ts", 'import base from "./playwright.config.ts";'),
+        ("playwright.config.mjs", 'import base from "./playwright.config.mjs";'),
+        ("playwright.config.cjs", 'const loaded = require("./playwright.config.cjs");'),
+    ],
+)
+def test_playwright_quarantine_runs_with_a_config_that_drops_the_grep_invert(tmp_path, name, import_line):
+    (tmp_path / name).write_text("export default {};\n")
+    q = flakehunt.Quarantine(marker=True)
+    changed, quarantined = flakehunt.plan(inputs(runner="playwright"), str(tmp_path), ["a.spec.ts"], q, str(tmp_path))
+    wrapper = flag(quarantined.argv, "--config")
+    assert wrapper.startswith(flakehunt.PLAYWRIGHT_WRAPPER)
+    assert "--config" not in changed.argv
+    text = (tmp_path / wrapper).read_text()
+    assert import_line in text
+    assert "grepInvert: undefined" in text
+
+
+def test_vitest_reads_a_dash_path_as_a_path(tmp_path):
+    steps = flakehunt.plan(
+        inputs(runner="vitest", count=1), str(tmp_path), ["-a.test.ts"], flakehunt.Quarantine(marker=True), str(tmp_path)
+    )
+    assert steps[0].argv[-1] == "./-a.test.ts"
 
 
 def test_vitest_runs_once_per_iteration_with_its_own_report(tmp_path):
@@ -304,6 +371,21 @@ def test_repeated_pytest_cases_aggregate_to_one_test(tmp_path):
     assert tallies == {"t.test_a": flakehunt.Tally(passed=1, failed=1)}
 
 
+def test_the_same_playwright_test_on_two_projects_is_two_tests(tmp_path):
+    path = tmp_path / "j.xml"
+    path.write_text(
+        '<testsuite><testcase classname="a.spec.ts" name="[chromium] loads"/>'
+        '<testcase classname="a.spec.ts" name="[firefox] loads"><failure/></testcase>'
+        '<testcase classname="a.spec.ts" name="[chromium] loads"/>'
+        '<testcase classname="a.spec.ts" name="[firefox] loads"><failure/></testcase></testsuite>'
+    )
+    classes = flakehunt.classify(
+        flakehunt.aggregate((i, ok, False) for i, ok in flakehunt.read_outcomes(str(path), "playwright", 2))
+    )
+    assert classes["flaky"] == []
+    assert [e["test"] for e in classes["failing"]] == ["a.spec.ts.[firefox] loads"]
+
+
 def test_flaky_failing_and_quarantined_are_told_apart():
     tallies = flakehunt.aggregate(
         [
@@ -343,6 +425,15 @@ def test_summary_lists_each_flaky_test_with_counts_and_a_bead_note():
     assert "`q`: 1 passed, 0 failed (quarantined). A candidate to leave quarantine." in text
 
 
+def test_summary_lists_every_flaky_test_past_the_cap():
+    count = flakehunt.MAX_LISTED + 1
+    outcomes = [(f"t{i:03}", ok, False) for i in range(count) for ok in (True, False)]
+    classes = flakehunt.classify(flakehunt.aggregate(outcomes))
+    text = flakehunt.summary(inputs(), classes, count, "abcdef0123456789", [], [])
+    assert f"- `t{count - 1:03}`: 1 passed, 1 failed. Needs a bead." in text
+    assert "more, in the `results`" not in text
+
+
 def test_summary_says_so_when_nothing_is_flaky():
     classes = flakehunt.classify(flakehunt.aggregate([("a", True, False)]))
     assert "No flaky tests." in flakehunt.summary(inputs(mode="weekly"), classes, 1, "", [], [])
@@ -351,22 +442,51 @@ def test_summary_says_so_when_nothing_is_flaky():
 # --- collecting results ---------------------------------------------------------------------------
 
 
+def collect_exits(tmp_path, monkeypatch, runner, exits, *, xml=None, quarantine=False):
+    """collect() over one step per label in exits; xml, when given, is written as every step's JUnit report."""
+    monkeypatch.setattr(flakehunt, "run_step", lambda step, cwd: exits[step.label])
+    steps = []
+    for label in exits:
+        path = tmp_path / f"{label}.xml"
+        if xml:
+            path.write_text(xml)
+        steps.append(flakehunt.Step(label, [], str(path), quarantine=quarantine))
+    return flakehunt.collect(inputs(runner=runner), steps, str(tmp_path))
+
+
 def test_a_missing_report_is_an_error_unless_no_tests_ran(tmp_path, monkeypatch):
-    results = {"required": 1, "empty": 0, "quarantine": 1}
-    monkeypatch.setattr(flakehunt, "run_step", lambda step, cwd: results[step.label])
-    steps = [flakehunt.Step(label, [], str(tmp_path / f"{label}.xml"), quarantine=label == "quarantine") for label in results]
-    outcomes, errors, notices = flakehunt.collect(inputs(runner="go"), steps, str(tmp_path))
+    outcomes, errors, notices = collect_exits(tmp_path, monkeypatch, "go", {"required": 1, "empty": 0})
     assert outcomes == []
     assert errors == ["required: no JUnit report was written (exit 1)"]
-    assert len(notices) == 2
+    assert notices == ["empty: no tests ran (exit 0)"]
 
 
 def test_pytest_exit_5_is_no_tests_not_an_error(tmp_path, monkeypatch):
-    monkeypatch.setattr(flakehunt, "run_step", lambda step, cwd: 5)
-    outcomes, errors, _ = flakehunt.collect(
-        inputs(runner="pytest"), [flakehunt.Step("changed", [], str(tmp_path / "x.xml"))], str(tmp_path)
-    )
+    outcomes, errors, _ = collect_exits(tmp_path, monkeypatch, "pytest", {"changed": 5})
     assert (outcomes, errors) == ([], [])
+
+
+def test_a_quarantine_step_whose_runner_is_missing_is_an_error(tmp_path, monkeypatch):
+    _, errors, notices = collect_exits(tmp_path, monkeypatch, "nextest", {"quarantine": 127}, quarantine=True)
+    assert errors == ["quarantine: nextest exited 127; it did not finish running the tests"]
+    assert notices == []
+
+
+@pytest.mark.parametrize(
+    ("runner", "rc"), [("pytest", 2), ("pytest", 4), ("nextest", 101), ("nextest", 96), ("playwright", 127), ("go", 2)]
+)
+def test_an_execution_error_exit_is_an_error_even_with_a_report(tmp_path, monkeypatch, runner, rc):
+    xml = '<testsuite><testcase classname="" name="test_c"><error message="collection"/></testcase></testsuite>'
+    _, errors, _ = collect_exits(tmp_path, monkeypatch, runner, {"changed": rc}, xml=xml)
+    assert errors == [f"changed: {runner} exited {rc}; it did not finish running the tests"]
+
+
+@pytest.mark.parametrize(("runner", "rc"), [("pytest", 1), ("nextest", 100), ("vitest", 1), ("playwright", 1), ("go", 1)])
+def test_the_runners_own_test_failure_exit_is_not_an_error(tmp_path, monkeypatch, runner, rc):
+    xml = '<testsuite><testcase classname="t" name="a"><failure/></testcase></testsuite>'
+    outcomes, errors, _ = collect_exits(tmp_path, monkeypatch, runner, {"changed": rc}, xml=xml)
+    assert outcomes == [("t.a", False, False)]
+    assert errors == []
 
 
 def test_quarantined_outcomes_carry_the_step_flag(tmp_path, monkeypatch):

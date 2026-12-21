@@ -48,6 +48,12 @@ PYTEST_REPEAT_VERSION = "0.9.4"
 NEXTEST_PROFILE = "ciwf-flake-hunt"
 NEXTEST_QUARANTINE = "test(/::quarantine::/)"
 PYTEST_NO_TESTS_RC = 5
+# Exit statuses that mean the runner ran the tests, whatever the outcome (pytest 5: nothing collected;
+# nextest 100: a test failed). Any other status is an execution error, with or without a JUnit report:
+# a pytest collection error is exit 2 and still writes a report that holds one failing "test".
+RUN_EXITS = {"nextest": (0, 100), "pytest": (0, 1, PYTEST_NO_TESTS_RC), "playwright": (0, 1), "vitest": (0, 1), "go": (0, 1)}
+PLAYWRIGHT_CONFIG = re.compile(r"^playwright\.config\.(ts|mts|cts|js|mjs|cjs)$")
+PLAYWRIGHT_WRAPPER = "ciwf-flake-hunt.playwright.config"
 DURATION = re.compile(r"^[1-9][0-9]*[smh]$")
 PY_TEST = re.compile(r"(^|/)(test_[^/]*|[^/]*_test)\.py$")
 JS_TEST = re.compile(r"(^|/)[^/]*\.(test|spec)\.[cm]?[jt]sx?$")
@@ -83,7 +89,7 @@ class Step:
     argv: list[str]
     junit: str
     env: dict[str, str] = field(default_factory=dict)
-    quarantine: bool = False  # selects the quarantined tests; a runner that finds none is not an error
+    quarantine: bool = False  # selects the quarantined tests
 
 
 @dataclass
@@ -175,12 +181,13 @@ def cargo_packages(cwd: str) -> dict[str, str]:
 
 
 def owning_package(path: str, packages: dict[str, str]) -> str | None:
-    """The package whose directory is the longest prefix of path."""
+    """The package whose directory is the deepest one containing path; the root package ('.') is depth 0."""
     best = None
     for directory, name in packages.items():
         inside = directory == "." or path.startswith(directory + "/")
-        if inside and (best is None or len(directory) > len(best[0])):
-            best = (directory, name)
+        depth = 0 if directory == "." else directory.count("/") + 1
+        if inside and (best is None or depth > best[0]):
+            best = (depth, name)
     return best[1] if best else None
 
 
@@ -219,21 +226,21 @@ def read_list(path: str) -> list[str]:
 def load_quarantine(inp: Inputs, cwd: str) -> tuple[Quarantine, list[str]]:
     """(quarantine, notices). nextest: a filterset from the file, else test(/::quarantine::/). go: test names from
     the file. pytest, Playwright and vitest: the marker or tag, fixed; a file there is ignored with a notice."""
+    if inp.runner not in ("nextest", "go"):
+        notes = []
+        if inp.quarantine_file:
+            marker = "the pytest marker `quarantine`" if inp.runner == "pytest" else "the `@quarantine` tag"
+            notes.append(f"quarantine-file is ignored for {inp.runner}: it selects quarantined tests by {marker}")
+        return Quarantine(marker=True), notes
     lines = read_list(os.path.join(cwd, inp.quarantine_file)) if inp.quarantine_file else []
     if inp.quarantine_file and not lines:
         raise CiwfError(f"quarantine-file {inp.quarantine_file} lists nothing; remove the input or add the quarantine")
     if inp.runner == "nextest":
         return Quarantine(nextest_filter=" ".join(lines) or NEXTEST_QUARANTINE), []
-    if inp.runner == "go":
-        bad = [n for n in lines if not GO_NAME.match(n)]
-        if bad:
-            raise CiwfError(f"quarantine-file for go lists top-level test names, one per line; not a test name: {bad[0]}")
-        return Quarantine(go_names=lines), []
-    notes = []
-    if inp.quarantine_file:
-        marker = "the pytest marker `quarantine`" if inp.runner == "pytest" else "the `@quarantine` tag"
-        notes.append(f"quarantine-file is ignored for {inp.runner}: it selects quarantined tests by {marker}")
-    return Quarantine(marker=True), notes
+    bad = [n for n in lines if not GO_NAME.match(n)]
+    if bad:
+        raise CiwfError(f"quarantine-file for go lists top-level test names, one per line; not a test name: {bad[0]}")
+    return Quarantine(go_names=lines), []
 
 
 def has_quarantine(q: Quarantine) -> bool:
@@ -257,12 +264,20 @@ def nextest_expression(packages: list[str], q: Quarantine, quarantined: bool) ->
     return " & ".join([*parts, f"not ({q.nextest_filter})"])
 
 
+def split_duration(duration: str, parts: int) -> str:
+    """A duration such as 3h shared by `parts` runs, in whole seconds (at least 1s each)."""
+    seconds = int(duration[:-1]) * {"s": 1, "m": 60, "h": 3600}[duration[-1]]
+    return f"{max(1, seconds // parts)}s"
+
+
 def plan_nextest(inp: Inputs, selectors: list[str], q: Quarantine, tmp: str) -> list[Step]:
-    repeat = ["--stress-duration", inp.duration] if inp.duration else ["--stress-count", str(inp.count)]
+    """One nextest run for the changed tests and one for the quarantine; a duration is shared between them."""
+    wanted = [("changed", inp.mode == "weekly" or bool(selectors)), ("quarantine", True)]
+    runs = [(label, label == "quarantine") for label, on in wanted if on]
+    duration = split_duration(inp.duration, len(runs)) if inp.duration and runs else inp.duration
+    repeat = ["--stress-duration", duration] if inp.duration else ["--stress-count", str(inp.count)]
     steps = []
-    for label, quarantined in (("changed", False), ("quarantine", True)):
-        if inp.mode == "nightly" and not quarantined and not selectors:
-            continue
+    for label, quarantined in runs:
         junit = os.path.join(tmp, f"nextest-{label}.xml")
         config = os.path.join(tmp, f"nextest-{label}.toml")
         nextest_tool_config(config, junit)
@@ -273,34 +288,73 @@ def plan_nextest(inp: Inputs, selectors: list[str], q: Quarantine, tmp: str) -> 
             *repeat,
             *["-E", expr],
         ]
+        if quarantined:
+            # The repository's profile.default.default-filter may exclude the quarantine; our profile inherits it.
+            argv.append("--ignore-default-filter")
         steps.append(Step(label, argv, junit, quarantine=quarantined))
     return steps
 
 
+def dot_slash(path: str) -> str:
+    """A relative path as a selector that cannot be read as an option when it starts with a dash."""
+    return "./" + path
+
+
 def plan_pytest(inp: Inputs, selectors: list[str], tmp: str) -> list[Step]:
-    base = ["uv", "run", "--with", f"pytest-repeat=={PYTEST_REPEAT_VERSION}", "pytest", "-q", "--count", str(inp.count)]
+    # -p no:rerunfailures: a rerun or a `flaky` mark would retry an iteration to green. A `--reruns` in the
+    # repository's addopts then fails the run with a usage error (exit 4), which is an error verdict.
+    base = ["uv", "run", "--with", f"pytest-repeat=={PYTEST_REPEAT_VERSION}", "pytest", "-q", "-p", "no:rerunfailures"]
+    base += ["--count", str(inp.count)]
     steps = []
     for label, quarantined in (("changed", False), ("quarantine", True)):
         if inp.mode == "nightly" and not quarantined and not selectors:
             continue
         junit = os.path.join(tmp, f"pytest-{label}.xml")
         marker = ["-m", "quarantine" if quarantined else "not quarantine"]
-        paths = [] if quarantined or inp.mode == "weekly" else selectors
+        paths = [] if quarantined or inp.mode == "weekly" else [dot_slash(s) for s in selectors]
         steps.append(Step(label, [*base, f"--junitxml={junit}", *marker, *paths], junit, quarantine=quarantined))
     return steps
 
 
+def playwright_open_config(cwd: str) -> str:
+    """Write a config next to the repository's Playwright config that drops its `grepInvert`, and return its
+    file name ('' without a config). A command-line --grep-invert adds to the config's, so the repository's
+    `grepInvert: /@quarantine/` would leave the quarantine step with no test; only a config can remove it."""
+    for name in sorted(os.listdir(cwd)):
+        m = PLAYWRIGHT_CONFIG.match(name)
+        if not m:
+            continue
+        ext = m.group(1)
+        wrapper = f"{PLAYWRIGHT_WRAPPER}.{ext}"
+        if ext in ("cjs", "cts"):
+            body = f'const loaded = require("./{name}");\nconst base = loaded.default ?? loaded;\n'
+            tail = "module.exports = "
+        else:
+            body = f'import base from "./{name}";\n'
+            tail = "export default "
+        body += "const open = (c) => ({ ...c, grepInvert: undefined });\n"
+        body += tail + "{ ...open(base), ...(base.projects ? { projects: base.projects.map(open) } : {}) };\n"
+        with open(os.path.join(cwd, wrapper), "w", encoding="utf-8") as f:
+            f.write(body)
+        return wrapper
+    return ""
+
+
 def plan_playwright(inp: Inputs, cwd: str, selectors: list[str], tmp: str) -> list[Step]:
     base = [*js_exec(cwd), "playwright", "test", "--repeat-each", str(inp.count), "--retries", "0", "--pass-with-no-tests"]
+    wrapper = playwright_open_config(cwd)
     steps = []
     for label, quarantined in (("changed", False), ("quarantine", True)):
         if inp.mode == "nightly" and not quarantined and not selectors:
             continue
         junit = os.path.join(tmp, f"playwright-{label}.xml")
         tag = ["--grep", "@quarantine"] if quarantined else ["--grep-invert", "@quarantine"]
+        if quarantined and wrapper:
+            tag += ["--config", wrapper]
         # Positional arguments are regular expressions over the test file path.
         paths = [] if quarantined or inp.mode == "weekly" else [re.escape(s) for s in selectors]
-        env = {"PLAYWRIGHT_JUNIT_OUTPUT_FILE": junit}
+        # Without the project in the test name, one test on two projects reads as one flaky test.
+        env = {"PLAYWRIGHT_JUNIT_OUTPUT_FILE": junit, "PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME": "1"}
         steps.append(Step(label, [*base, "--reporter=line,junit", *tag, *paths], junit, env, quarantine=quarantined))
     return steps
 
@@ -312,7 +366,7 @@ def plan_vitest(inp: Inputs, cwd: str, selectors: list[str], tmp: str) -> list[S
         if inp.mode == "nightly" and not quarantined and not selectors:
             continue
         pattern = "@quarantine" if quarantined else "^(?!.*@quarantine)"
-        files = [] if quarantined or inp.mode == "weekly" else selectors
+        files = [] if quarantined or inp.mode == "weekly" else [dot_slash(s) for s in selectors]
         for i in range(1, inp.count + 1):
             junit = os.path.join(tmp, f"vitest-{label}-{i}.xml")
             argv = [*base, f"--outputFile.junit={junit}", "--testNamePattern", pattern, *files]
@@ -416,19 +470,19 @@ def summary(inp: Inputs, classes: dict[str, list[dict]], tests: int, base: str, 
         where = f"{len(selectors)} changed selector(s) since {since}, and the quarantine"
     lines = [f"### flake-hunt: {inp.mode}, {inp.runner}, {repeat}", "", f"{tests} tests ran: {where}.", ""]
 
-    def listing(title: str, items: list[dict], note: str) -> None:
+    def listing(title: str, items: list[dict], note: str, cap: int | None = MAX_LISTED) -> None:
         if not items:
             return
         lines.extend([f"**{title}** ({len(items)})", ""])
         lines.extend(
             f"- `{e['test']}`: {e['passed']} passed, {e['failed']} failed{' (quarantined)' if e['quarantined'] else ''}. {note}".rstrip()
-            for e in items[:MAX_LISTED]
+            for e in items[:cap]
         )
-        if len(items) > MAX_LISTED:
-            lines.append(f"- and {len(items) - MAX_LISTED} more, in the `results` output")
+        if cap is not None and len(items) > cap:
+            lines.append(f"- and {len(items) - cap} more, in the `results` output")
         lines.append("")
 
-    listing("Flaky", classes["flaky"], "Needs a bead.")
+    listing("Flaky", classes["flaky"], "Needs a bead.", cap=None)
     listing("Failed every run", classes["failing"], "Broken, not flaky.")
     quiet = [e for e in classes["quarantined"] if not e["failed"]]
     listing("Quarantined, no failure in this run", quiet, "A candidate to leave quarantine.")
@@ -460,11 +514,13 @@ def collect(inp: Inputs, steps: list[Step], cwd: str) -> tuple[list[tuple[str, b
     notices: list[str] = []
     for step in steps:
         rc = run_step(step, cwd)
+        bad_exit = rc not in RUN_EXITS[inp.runner]
+        if bad_exit:
+            errors.append(f"{step.label}: {inp.runner} exited {rc}; it did not finish running the tests")
         if not os.path.isfile(step.junit):
-            no_tests = rc == 0 or (inp.runner == "pytest" and rc == PYTEST_NO_TESTS_RC)
-            if no_tests or step.quarantine:
+            if rc == 0 or (inp.runner == "pytest" and rc == PYTEST_NO_TESTS_RC):
                 notices.append(f"{step.label}: no tests ran (exit {rc})")
-            else:
+            elif not bad_exit:
                 errors.append(f"{step.label}: no JUnit report was written (exit {rc})")
             continue
         try:
