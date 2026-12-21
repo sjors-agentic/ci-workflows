@@ -8,11 +8,12 @@
 #
 #   junit      download-artifact into one directory per artifact; ciwf.testreport parses every XML file
 #              (size caps, no DTD, nothing evaluated). Fork pull requests write these files.
-#   baseline   `gh run list` then `gh run download` for the newest successful push or schedule run of
-#              the caller's workflow on the default branch (GITHUB_TOKEN, actions: read). Two
-#              candidates at most; none found is a notice and no delta.
+#   baseline   `gh run list` (once for push, once for schedule) then `gh run download` for the newest
+#              successful run of the caller's workflow on the default branch (GITHUB_TOKEN,
+#              actions: read). Two candidates at most; none found is a notice and no delta.
 #   diff cover `uvx diff-cover==<exact>` over lcov or Cobertura artifacts, against the base commit of
-#              the event. It runs once per format, because diff-cover refuses to mix them.
+#              the event. It runs once per format, because diff-cover refuses to mix them, and the
+#              results merge by file and line. A merge group reports and never gates.
 #
 # It needs contents: read and actions: read and holds no secret and no write grant, so it runs on the
 # pool; runs-on is best-effort routing. Codecov Test Analytics needs id-token: write, which would stop
@@ -258,6 +259,7 @@ jobs:
            classname: str
            name: str
            time: float
+           retry_time: float = 0.0  # time of the failed attempts that <flakyFailure> and <rerunFailure> record
            failed: bool = False
            skipped: bool = False
            flaky_marker: bool = False
@@ -293,8 +295,12 @@ jobs:
            parser.StartDoctypeDeclHandler = _reject_dtd
            parser.EntityDeclHandler = _reject_dtd
            return parser
-          def parse_junit(data: bytes, source: str) -> list[Case]:
-           """Every <testcase> with the markers on its direct children. Streams through expat: no tree, no DTD."""
+          def parse_junit(data: bytes, source: str, max_cases: int | None = None) -> list[Case]:
+           """Every <testcase> with the markers on its direct children. Streams through expat: no tree, no DTD.
+
+              More than `max_cases` test cases (MAX_CASES by default) is an error.
+              """
+           limit = MAX_CASES if max_cases is None else max_cases
            cases: list[Case] = []
            depth = 0
            open_case: list[tuple[Case, int]] = []  # the case being read and its depth; never more than one
@@ -304,7 +310,7 @@ jobs:
             if depth > MAX_DEPTH:
              raise ReportError(f"elements nest deeper than {MAX_DEPTH}")
             if tag == "testcase" and not open_case:
-             if len(cases) >= MAX_CASES:
+             if len(cases) >= limit:
               raise ReportError(f"more than {MAX_CASES} test cases")
              case = Case(
                  source, attrs.get("classname", "")[:MAX_NAME], attrs.get("name", "")[:MAX_NAME], _seconds(attrs.get("time"))
@@ -316,8 +322,10 @@ jobs:
               case.failed = True
              elif tag in FLAKY_TAGS:
               case.flaky_marker = True
+              case.retry_time += _seconds(attrs.get("time"))
              elif tag in RERUN_TAGS:
               case.rerun_marker = True
+              case.retry_time += _seconds(attrs.get("time"))
              elif "rerun" in (attrs.get("type", "") + attrs.get("message", "")).lower():
               case.rerun_marker = True  # pytest-rerunfailures records a retry as a skip
              else:
@@ -335,17 +343,33 @@ jobs:
            except expat.ExpatError as exc:
             raise ReportError(f"not well-formed XML ({exc})") from exc
            return cases
-          def check_xml(data: bytes) -> None:
-           """Refuse a coverage XML with a DTD before diff-cover's own parser sees it."""
+          COBERTURA_DTDS = {
+              "http://cobertura.sourceforge.net/xml/coverage-04.dtd",
+              "https://raw.githubusercontent.com/cobertura/web/master/htdocs/xml/coverage-04.dtd",
+          }
+          DOCTYPE = re.compile(rb"<!DOCTYPE[^\[>]*>")
+          def _allow_cobertura_dtd(name: str, system_id: str | None, public_id: str | None, has_internal_subset: bool) -> None:
+           if name != "coverage" or system_id not in COBERTURA_DTDS or public_id is not None or has_internal_subset:
+            raise ReportError("it declares a DTD or an entity")
+          def sanitize_coverage_xml(data: bytes) -> bytes:
+           """A coverage XML without its DOCTYPE. Istanbul and coverage.py declare the external Cobertura DTD, which
+              no parser here fetches; that one declaration is dropped and the result must parse with no DTD at all.
+              Any other DOCTYPE, and any entity declaration, is refused."""
+           parser = _parser()
+           parser.StartDoctypeDeclHandler = _allow_cobertura_dtd
            try:
-            _parser().Parse(data, True)
+            parser.Parse(data, True)
+            clean = DOCTYPE.sub(b"", data, count=1)
+            _parser().Parse(clean, True)
            except expat.ExpatError as exc:
             raise ReportError(f"not well-formed XML ({exc})") from exc
+           return clean
           def merge(cases: list[Case]) -> list[Test]:
            """Group attempts of one test (same artifact, class and name) and settle its outcome.
 
-              A flaky test passed after a failed attempt, or carries a flaky marker (nextest, surefire). A last
-              attempt that failed is a failure, whatever came before. A parent that has subtests (gotestsum
+              A flaky test passed after a failed attempt, or carries a flaky marker (nextest, surefire, Playwright). A
+              last attempt that failed is a failure, whatever came before. The time of a test adds the time of the
+              failed attempts its markers record: those reporters put only one attempt in the testcase time. A parent that has subtests (gotestsum
               reports `TestA` and `TestA/b`) keeps only the time its subtests did not use.
               """
            groups: dict[tuple[str, str, str], list[Case]] = {}
@@ -364,7 +388,7 @@ jobs:
              outcome, flaky = "skip", False
             else:
              outcome, flaky = "pass", False
-            total = sum(a.time for a in attempts)
+            total = sum(a.time + a.retry_time for a in attempts)
             tests.append(Test(source, classname, name, total, total, outcome, len(attempts), flaky, flaky or rerun or failed_before))
            own_time(tests)
            return tests
@@ -408,9 +432,12 @@ jobs:
              )
              continue
             try:
-             cases += parse_junit(path.read_bytes(), source)
+             cases += parse_junit(path.read_bytes(), source, MAX_CASES - len(cases))
             except ReportError as exc:
              errors.append(f"{rel}: {exc}")
+             if "test cases" in str(exc):
+              errors.append("the rest were ignored")
+              break
            return Loaded(merge(cases), files, errors)
           def is_quarantined(test: Test, pattern: re.Pattern[str]) -> bool:
            return bool(pattern.search(test.id))
@@ -436,7 +463,7 @@ jobs:
            base_seconds = sum(before.values())
            new = sorted(((k, c) for k, c in now.items() if k not in before), key=lambda kc: (-kc[1], kc[0]))
            out["baseline_seconds"] = base_seconds
-           out["baseline_tests"] = len(before)
+           out["baseline_tests"] = len(baseline)  # counted as `tests` is: once per artifact
            out["new_tests"] = [{"id": f"{k[0]}::{k[1]}" if k[0] else k[1], "seconds": c} for k, c in new]
            if base_seconds > 0:
             out["delta_pct"] = (sum(now.values()) - base_seconds) / base_seconds * 100
@@ -464,23 +491,28 @@ jobs:
            }
           def percent(lines: int, missing: int) -> float | None:
            return None if lines <= 0 else (lines - missing) / lines * 100
-          def decide(*, report: dict, errors: list[str], budget_minutes: float | None, diff: dict, fail_on: str, fail_under: float) -> dict:
+          def decide(
+              *, report: dict, junit_errors: list[str], budget_minutes: float | None, diff: dict, fail_on: str, fail_under: float
+          ) -> dict:
            """The verdict (error, fail, empty or pass) and whether the job fails.
 
               The verdict ignores `fail-on`: a budget over its limit, or a diff coverage below `fail-under` in gate
-              mode, is `fail`. The job fails only for a gate that `fail-on` names. An error fails it only when such
-              a gate is on, because then the check could not be made.
+              mode, is `fail`. The job fails only for a gate that `fail-on` names. A problem fails it only for the gate
+              it blocks: an unreadable JUnit file blocks the budget, an unreadable or missing coverage file blocks
+              the coverage gate. `failing_problems` lists the problems of the gates that are on.
               """
            budget_over = budget_minutes is not None and report["seconds"] > budget_minutes * 60
            measured = diff.get("status") == "measured" and diff.get("percent") is not None
            coverage_low = diff.get("mode") == "gate" and measured and diff["percent"] < fail_under
-           problems = list(errors)
+           coverage_problems = [f"coverage {r}" for r in diff.get("rejected", [])]
            if diff.get("status") == "error":
-            problems.append(f"diff coverage: {diff.get('reason', 'diff-cover failed')}")
+            coverage_problems.append(f"diff coverage: {diff.get('reason', 'diff-cover failed')}")
            if diff.get("mode") == "gate" and diff.get("status") == "no-coverage":
-            problems.append("diff coverage gate: no coverage artifacts to check")
+            coverage_problems.append("diff coverage gate: no coverage artifacts to check")
            budget_gate = budget_minutes is not None and fail_on in ("budget", "both")
            coverage_gate = diff.get("mode") == "gate" and fail_on in ("coverage", "both")
+           problems = [*junit_errors, *coverage_problems]
+           failing_problems = [*(junit_errors if budget_gate else []), *(coverage_problems if coverage_gate else [])]
            if problems:
             verdict = "error"
            elif budget_over or coverage_low:
@@ -489,10 +521,15 @@ jobs:
             verdict = "empty"
            else:
             verdict = "pass"
-           fails = (
-               (budget_over and budget_gate) or (coverage_low and coverage_gate) or (bool(problems) and (budget_gate or coverage_gate))
-           )
-           return {"verdict": verdict, "fail": fails, "budget_over": budget_over, "coverage_low": coverage_low, "problems": problems}
+           fails = (budget_over and budget_gate) or (coverage_low and coverage_gate) or bool(failing_problems)
+           return {
+               "verdict": verdict,
+               "fail": fails,
+               "budget_over": budget_over,
+               "coverage_low": coverage_low,
+               "problems": problems,
+               "failing_problems": failing_problems,
+           }
           def classify_coverage(name: str) -> str | None:
            """lcov and Cobertura go to diff-cover; a Go cover profile is named so the summary can say it is not converted."""
            low = name.lower()
@@ -504,62 +541,94 @@ jobs:
             return "go"
            return None
           def coverage_files(root: str) -> dict[str, list[str]]:
-           """Coverage files under root by kind: lcov, xml, ignored (Go profiles and other files) and rejected
-              (over the size cap, or XML with a DTD)."""
+           """Coverage files under root by kind: lcov, xml, ignored (Go profiles and other files) and rejected.
+
+              A candidate (lcov or XML) is rejected when it is over the size cap or an XML with a DTD other than the
+              Cobertura one. Caps are for the whole set: more than MAX_FILES candidates or MAX_TOTAL_BYTES in all are
+              listed as rejected, so the measurement is reported incomplete rather than made over a subset. An
+              accepted XML is rewritten without its DOCTYPE.
+              """
            out: dict[str, list[str]] = {"lcov": [], "xml": [], "ignored": [], "rejected": []}
            base = Path(root)
-           paths = sorted(p for p in base.rglob("*") if p.is_file() and not p.is_symlink()) if base.is_dir() else []
-           for path in paths[:MAX_FILES]:
-            kind = classify_coverage(path.name)
+           candidates: list[Path] = []
+           if base.is_dir():
+            for path in base.rglob("*"):
+             if not path.is_file() or path.is_symlink():
+              continue
+             if classify_coverage(path.name) in ("lcov", "xml"):
+              candidates.append(path)
+              if len(candidates) > MAX_FILES:
+               out["rejected"].append(f"more than {MAX_FILES} coverage files; the rest were ignored")
+               candidates.pop()
+               break
+             elif len(out["ignored"]) < LIST_CAP:
+              out["ignored"].append(str(path.relative_to(base)))
+           out["ignored"].sort()
+           total = 0
+           for path in sorted(candidates):
             rel = str(path.relative_to(base))
-            if kind in (None, "go"):
-             out["ignored"].append(rel)
-             continue
+            size = path.stat().st_size
+            total += size
             try:
-             if path.stat().st_size > MAX_FILE_BYTES:
+             if size > MAX_FILE_BYTES:
               raise ReportError("over the size cap")
-             if kind == "xml":
-              check_xml(path.read_bytes())
+             if total > MAX_TOTAL_BYTES:
+              raise ReportError("over the total size cap")
+             if classify_coverage(path.name) == "xml":
+              path.write_bytes(sanitize_coverage_xml(path.read_bytes()))
             except ReportError as exc:
              out["rejected"].append(f"{rel}: {exc}")
              continue
-            out[kind].append(str(path))
+            out[str(classify_coverage(path.name))].append(str(path))
            return out
-          def plan_coverage(*, mode: str, root: str, base: str) -> dict:
-           """What `diff-coverage` will do: off, skipped (no base), no-coverage (nothing to read) or ready."""
-           plan: dict = {"mode": mode, "base": base, "lcov": [], "xml": [], "ignored": [], "rejected": []}
+          def plan_coverage(*, mode: str, root: str, base: str, event: str = "") -> dict:
+           """What `diff-coverage` will do: off, skipped (no base), no-coverage (nothing to read) or ready.
+
+              The event decides first. A merge group reports and never gates, so a `gate` becomes `report` there. An
+              event with no base commit is skipped before the artifacts are looked at.
+              """
+           plan: dict = {"mode": mode, "base": base, "lcov": [], "xml": [], "ignored": [], "rejected": [], "note": ""}
            if mode == "off":
             return {**plan, "status": "off", "reason": ""}
+           if mode == "gate" and event == "merge_group":
+            plan.update(mode="report", note="A merge group reports diff coverage. Only a pull request gates on it.")
+           if not base:
+            return {**plan, "status": "skipped", "reason": "this event has no base commit; set compare-branch"}
            plan.update(coverage_files(root))
            if not plan["lcov"] and not plan["xml"]:
             return {**plan, "status": "no-coverage", "reason": "no lcov or Cobertura coverage artifacts"}
-           if not base:
-            return {**plan, "status": "skipped", "reason": "this event has no base commit; set compare-branch"}
            return {**plan, "status": "ready", "reason": ""}
           def diff_cover_command(version: str, files: list[str], base: str, out: str) -> list[str]:
            """diff-cover diffs `<base>...HEAD`, the merge-base of the base and the checkout. It reads one coverage
               format at a time (it refuses lcov mixed with XML)."""
            return ["uvx", f"diff-cover=={version}", *files, "--compare-branch", base, "--format", f"json:{out}"]
-          def read_diff_cover(path: str) -> dict:
+          def read_diff_cover(path: str) -> dict[str, dict[str, set[int]]]:
+           """The changed lines diff-cover measured, per file: `covered` and `missing` line numbers."""
            try:
             with open(path, encoding="utf-8") as f:
              data = json.load(f)
-            stats = data["src_stats"]
             return {
-                "lines": int(data["total_num_lines"]),
-                "missing": int(data["total_num_violations"]),
-                "files": {name: [int(n) for n in s["violation_lines"]] for name, s in stats.items() if s["violation_lines"]},
+                name: {
+                    "covered": {int(n) for n in stats["covered_lines"]},
+                    "missing": {int(n) for n in stats["violation_lines"]},
+                }
+                for name, stats in data["src_stats"].items()
             }
            except (OSError, ValueError, KeyError, TypeError) as exc:
             raise ReportError(f"unreadable diff-cover output ({type(exc).__name__})") from exc
-          def combine_diff(parts: list[dict]) -> dict:
-           lines = sum(p["lines"] for p in parts)
-           missing = sum(p["missing"] for p in parts)
-           files: dict[str, list[int]] = {}
-           for p in parts:
-            for name, nums in p["files"].items():
-             files[name] = sorted(set(files.get(name, [])) | set(nums))
-           return {"lines": lines, "missing": missing, "percent": percent(lines, missing), "files": files}
+          def combine_diff(parts: list[dict[str, dict[str, set[int]]]]) -> dict:
+           """Merge the per-format results by file and line: a line is covered when any format covers it, so a line
+              that both formats measure counts once."""
+           covered: dict[str, set[int]] = {}
+           missing: dict[str, set[int]] = {}
+           for part in parts:
+            for name, lines in part.items():
+             covered.setdefault(name, set()).update(lines["covered"])
+             missing.setdefault(name, set()).update(lines["missing"])
+           files = {name: sorted(nums - covered[name]) for name, nums in missing.items() if nums - covered[name]}
+           lines = sum(len(covered[name] | missing[name]) for name in covered)
+           missed = sum(len(nums) for nums in files.values())
+           return {"lines": lines, "missing": missed, "percent": percent(lines, missed), "files": files}
           def run_diff_cover(plan: dict, out_dir: str, run: Callable[[list[str]], int] | None = None) -> dict:
            """Run diff-cover once per coverage format over the plan's files and combine the results."""
            parts: list[dict] = []
@@ -578,19 +647,16 @@ jobs:
            return {**plan, "status": "measured", "reason": "", **combine_diff(parts)}
           Gh = Callable[[list[str]], tuple[int, str]]
           MAX_BASELINE_TRIES = 2
+          BASELINE_EVENTS = ("push", "schedule")
+          RUNS_PER_EVENT = 5
           def workflow_file(workflow_ref: str) -> str:
            """`owner/repo/.github/workflows/ci.yml@refs/heads/main` -> `ci.yml`."""
            return workflow_ref.partition("@")[0].rpartition("/")[2]
           def baseline_runs(runs: list[dict], current_run_id: int) -> list[dict]:
-           """Successful push or schedule runs, newest first as listed, never this run."""
-           keep = [r for r in runs if r.get("event") in ("push", "schedule") and r.get("databaseId") != current_run_id]
-           return keep[:MAX_BASELINE_TRIES]
-          def fetch_baseline(gh: Gh, *, workflow: str, branch: str, current_run_id: int, pattern: str, dest: str) -> dict | None:
-           """Download the junit artifacts of the last successful default-branch push or schedule run of this workflow.
-
-              One `gh run list`, then one `gh run download` per candidate (at most two candidates). None when there is no
-              usable run: a missing baseline is a notice, never a failure.
-              """
+           """Successful push or schedule runs, newest first by creation time, never this run."""
+           keep = [r for r in runs if r.get("event") in BASELINE_EVENTS and r.get("databaseId") != current_run_id]
+           return sorted(keep, key=lambda r: str(r.get("createdAt", "")), reverse=True)[:MAX_BASELINE_TRIES]
+          def list_runs(gh: Gh, *, workflow: str, branch: str, event: str) -> list[dict]:
            rc, out = gh(
                [
                    "run",
@@ -601,19 +667,30 @@ jobs:
                    branch,
                    "--status",
                    "success",
+                   "--event",
+                   event,
                    "--limit",
-                   "10",
+                   str(RUNS_PER_EVENT),
                    "--json",
-                   "databaseId,event,headSha",
+                   "databaseId,event,headSha,createdAt",
                ]
            )
            if rc != 0:
-            return None
+            return []
            try:
             runs = json.loads(out)
            except ValueError:
-            return None
-           for run in baseline_runs(runs if isinstance(runs, list) else [], current_run_id):
+            return []
+           return [r for r in runs if isinstance(r, dict)] if isinstance(runs, list) else []
+          def fetch_baseline(gh: Gh, *, workflow: str, branch: str, current_run_id: int, pattern: str, dest: str) -> dict | None:
+           """Download the junit artifacts of the last successful default-branch push or schedule run of this workflow.
+
+              One `gh run list` per event (push, schedule: a manual run cannot hide either), then one `gh run download`
+              per candidate, newest first, at most two candidates. None when there is no usable run: a missing baseline
+              is a notice, never a failure.
+              """
+           runs = [r for event in BASELINE_EVENTS for r in list_runs(gh, workflow=workflow, branch=branch, event=event)]
+           for run in baseline_runs(runs, current_run_id):
             rc, _ = gh(["run", "download", str(run["databaseId"]), "--pattern", pattern, "--dir", dest])
             if rc == 0 and any(Path(dest).rglob("*.xml")):
              return {"run": run["databaseId"], "sha": run.get("headSha", ""), "event": run["event"]}
@@ -710,6 +787,8 @@ jobs:
              lines += [f"- {code(f)}: lines {', '.join(map(str, nums[:20]))}" for f, nums in list(diff["files"].items())[:10]]
             else:
              lines.append(diff.get("reason") or diff["status"])
+            if diff.get("note"):
+             lines += ["", diff["note"]]
             if diff.get("ignored"):
              lines += [
                  "",
@@ -759,7 +838,7 @@ jobs:
           def cmd_plan_coverage() -> int:
            mode = choice("CIWF_DIFF_COVERAGE", DIFF_MODES, "report")
            base = gha.env("CIWF_COMPARE_BRANCH") or gha.env("CIWF_PR_BASE") or gha.env("CIWF_MQ_BASE")
-           plan = plan_coverage(mode=mode, root=gha.env("CIWF_COVERAGE_DIR"), base=base)
+           plan = plan_coverage(mode=mode, root=gha.env("CIWF_COVERAGE_DIR"), base=base, event=gha.env("CIWF_EVENT"))
            Path(gha.env("CIWF_DIFF_FILE")).write_text(json.dumps(plan), encoding="utf-8")
            if plan["status"] in ("no-coverage", "skipped"):
             gha.annotate("notice", f"diff coverage not run: {plan['reason']}")
@@ -798,12 +877,13 @@ jobs:
             gha.annotate("warning", f"baseline: {len(baseline.errors)} unreadable file(s); the delta may be off")
            report = build(current.tests, baseline.tests if baseline else None, quarantine, warn_total, warn_new)
            diff = read_json(gha.env("CIWF_DIFF_FILE")) or {"mode": "off", "status": "off"}
-           errors = list(current.errors) + [f"coverage {r}" for r in diff.get("rejected", [])]
-           decision = decide(report=report, errors=errors, budget_minutes=budget, diff=diff, fail_on=fail_on, fail_under=fail_under)
+           decision = decide(
+               report=report, junit_errors=current.errors, budget_minutes=budget, diff=diff, fail_on=fail_on, fail_under=fail_under
+           )
            if current.files == 0:
             gha.annotate("notice", "no JUnit files matched the pattern")
            for msg in decision["problems"]:
-            gha.annotate("error" if decision["fail"] else "warning", msg)
+            gha.annotate("error" if msg in decision["failing_problems"] else "warning", msg)
            if decision["budget_over"]:
             gha.annotate(
                 "error" if decision["fail"] else "warning",
@@ -911,6 +991,7 @@ jobs:
         env:
           CIWF_DIFF_COVERAGE: ${{ inputs.diff-coverage }}
           CIWF_COMPARE_BRANCH: ${{ inputs.compare-branch }}
+          CIWF_EVENT: ${{ github.event_name }}
           CIWF_PR_BASE: ${{ github.event.pull_request.base.sha }}
           CIWF_MQ_BASE: ${{ github.event.merge_group.base_sha }}
           CIWF_COVERAGE_DIR: ${{ runner.temp }}/ciwf-coverage

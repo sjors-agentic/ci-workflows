@@ -46,9 +46,21 @@ def test_a_failing_test_with_rerun_markers_is_retried_not_flaky():
     assert (broken.outcome, broken.retried, broken.flaky) == ("fail", True, False)
 
 
-def test_all_attempts_count_in_the_time_of_a_retried_test():
+def test_the_time_of_a_failed_attempt_a_marker_records_counts_in_the_test():
+    """Playwright with retries reports the passing attempt in the testcase and each failed one as <flakyFailure time>."""
     flaky = next(t for t in load("playwright.xml") if t.name == "login › signs in")
-    assert flaky.attempts == 2 and flaky.time == pytest.approx(4.0)
+    assert flaky.flaky and flaky.cost == pytest.approx(1.9 + 2.1)
+    report = testreport.build(load("playwright.xml"), None, NEVER, 10, 2)
+    assert report["seconds"] == pytest.approx(1.9 + 2.1 + 2.1)
+    assert report["slowest"][0] == {"id": "login.spec.ts::login › signs in", "seconds": pytest.approx(4.0)}
+
+
+def test_a_retry_cost_shows_in_the_delta():
+    current = load("playwright.xml")
+    before = testreport.merge([testreport.Case("leg", "login.spec.ts", "login › signs in", 1.9)])
+    baseline = [t for t in current if t.name == "login › signs out"] + before
+    out = testreport.compare(current, baseline, warn_total_pct=10, warn_new_seconds=2)
+    assert out["delta_pct"] == pytest.approx(2.1 / 4.0 * 100)
 
 
 def test_a_last_attempt_that_failed_is_a_failure():
@@ -96,6 +108,16 @@ def test_parse_caps_the_nesting_and_the_case_count(monkeypatch):
         testreport.parse_junit(b"<s>" + b'<testcase name="t"/>' * 3 + b"</s>", "leg")
 
 
+def test_the_case_cap_counts_all_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(testreport, "MAX_CASES", 5)
+    (tmp_path / "junit-x").mkdir()
+    for name in ("a", "b", "c"):
+        (tmp_path / "junit-x" / f"{name}.xml").write_bytes(b"<s>" + f'<testcase name="{name}"/>'.encode() * 2 + b"</s>")
+    loaded = testreport.load_dir(str(tmp_path))
+    assert any("test cases" in e for e in loaded.errors)  # the third file passes the cap of 5
+    assert sorted(t.name for t in loaded.tests) == ["a", "b"]
+
+
 def test_load_dir_skips_an_unreadable_file_and_reports_it(tmp_path, monkeypatch):
     (tmp_path / "junit-a").mkdir()
     shutil.copy(FIXTURES / "vitest.xml", tmp_path / "junit-a" / "v.xml")
@@ -137,15 +159,24 @@ def test_delta_new_tests_and_warnings():
         "demo::bin/demo::tests::quarantine::slow_io",
         "demo::bin/demo::tests::broken",
     ]
-    assert out["delta_pct"] == pytest.approx((2.43 - 0.91) / 0.91 * 100)
+    assert out["delta_pct"] == pytest.approx((2.89 - 1.36) / 1.36 * 100)
     assert len(out["warnings"]) == 2  # total time and the 1.5 s new test
+
+
+def test_an_unchanged_matrix_has_the_same_test_count_in_the_baseline_and_now():
+    def matrix():
+        return testreport.merge([testreport.Case(leg, "c", "t", 1.0) for leg in ("linux", "macos")])
+
+    out = testreport.compare(matrix(), matrix(), 10, 2)
+    assert out["baseline_tests"] == len(matrix()) == 2
+    assert out["delta_pct"] == 0 and out["new_tests"] == []
 
 
 def test_a_cheap_new_test_and_a_small_growth_do_not_warn():
     current = load("nextest.xml")
     baseline = [t for t in current if t.name != "tests::broken"]
     out = testreport.compare(current, baseline, warn_total_pct=10, warn_new_seconds=2)
-    assert out["new_tests"][0]["seconds"] == pytest.approx(0.02)
+    assert out["new_tests"][0]["seconds"] == pytest.approx(0.03)  # 0.02 s failed, 0.01 s rerun
     assert out["delta_pct"] < 10 and out["warnings"] == []
 
 
@@ -172,7 +203,7 @@ def decide(seconds=60.0, tests=3, errors=(), budget=None, diff=None, fail_on="bo
     report = {"seconds": seconds, "tests": tests}
     return testreport.decide(
         report=report,
-        errors=list(errors),
+        junit_errors=list(errors),
         budget_minutes=budget,
         diff=diff or {"mode": "off", "status": "off"},
         fail_on=fail_on,
@@ -203,6 +234,13 @@ def measured(percent, mode="gate"):
         ({"diff": {"mode": "gate", "status": "no-coverage"}}, "error", True),
         ({"diff": {"mode": "report", "status": "no-coverage"}}, "pass", False),
         ({"diff": {"mode": "gate", "status": "error", "reason": "x"}, "fail_on": "never"}, "error", False),
+        # an error blocks only its own gate
+        ({"errors": ["a.xml: bad"], "budget": 5, "fail_on": "coverage"}, "error", False),
+        ({"errors": ["a.xml: bad"], "diff": measured(95), "fail_on": "coverage"}, "error", False),
+        ({"errors": ["a.xml: bad"], "diff": measured(95), "fail_on": "budget"}, "error", False),
+        ({"diff": {**measured(95), "rejected": ["x.xml: bad"]}, "budget": 5, "fail_on": "budget"}, "error", False),
+        ({"diff": {**measured(95), "rejected": ["x.xml: bad"]}, "fail_on": "coverage"}, "error", True),
+        ({"diff": {**measured(95, "report"), "rejected": ["x.xml: bad"]}, "fail_on": "coverage"}, "error", False),
     ],
 )
 def test_verdict_and_exit(kwargs, verdict, fails):
@@ -242,11 +280,63 @@ def test_plan_reads_lcov_and_cobertura_apart_and_skips_go_and_a_dtd(tmp_path):
     assert len(plan["rejected"]) == 1 and "cobertura.xml" in plan["rejected"][0]
 
 
+def test_a_merge_group_reports_and_never_gates(tmp_path):
+    tree = coverage_tree(tmp_path)
+    plan = testreport.plan_coverage(mode="gate", root=str(tree), base="abc", event="merge_group")
+    assert (plan["status"], plan["mode"]) == ("ready", "report") and plan["note"]
+    assert testreport.plan_coverage(mode="gate", root=str(tree), base="abc", event="pull_request")["mode"] == "gate"
+    out = decide(diff={"mode": plan["mode"], "status": "measured", "percent": 10.0})
+    assert (out["verdict"], out["fail"]) == ("pass", False)
+
+
+def test_an_event_with_no_base_skips_before_the_artifacts_are_read(tmp_path):
+    for mode in ("report", "gate"):
+        plan = testreport.plan_coverage(mode=mode, root=str(tmp_path / "none"), base="", event="push")
+        assert plan["status"] == "skipped"
+        assert decide(diff=plan)["verdict"] == "pass"
+
+
 def test_plan_statuses(tmp_path):
     assert testreport.plan_coverage(mode="off", root=str(tmp_path), base="abc")["status"] == "off"
     assert testreport.plan_coverage(mode="report", root=str(tmp_path / "none"), base="abc")["status"] == "no-coverage"
     tree = coverage_tree(tmp_path)
     assert testreport.plan_coverage(mode="gate", root=str(tree), base="")["status"] == "skipped"
+
+
+def test_real_istanbul_cobertura_is_accepted_and_loses_its_doctype(tmp_path):
+    (tmp_path / "coverage-js").mkdir()
+    shutil.copy(FIXTURES / "istanbul-cobertura.xml", tmp_path / "coverage-js" / "cobertura-coverage.xml")
+    found = testreport.coverage_files(str(tmp_path))
+    assert not found["rejected"]
+    (path,) = found["xml"]
+    assert b"DOCTYPE" not in Path(path).read_bytes() and b"<coverage" in Path(path).read_bytes()
+
+
+@pytest.mark.parametrize(
+    "doctype",
+    [
+        b'<!DOCTYPE coverage [<!ENTITY x "y">]>',
+        b'<!DOCTYPE coverage SYSTEM "file:///secret.dtd">',
+        b'<!DOCTYPE coverage SYSTEM "http://cobertura.sourceforge.net/xml/coverage-04.dtd" [<!ENTITY x "y">]>',
+        b'<!DOCTYPE other SYSTEM "http://cobertura.sourceforge.net/xml/coverage-04.dtd">',
+    ],
+)
+def test_any_other_coverage_doctype_is_refused(doctype):
+    with pytest.raises(testreport.ReportError):
+        testreport.sanitize_coverage_xml(doctype + b"<coverage/>")
+
+
+def test_too_many_or_too_big_coverage_is_reported_not_dropped(tmp_path, monkeypatch):
+    (tmp_path / "coverage-a").mkdir()
+    for i in range(4):
+        (tmp_path / "coverage-a" / f"f{i}.info").write_text("SF:a.py\nend_of_record\n")
+    monkeypatch.setattr(testreport, "MAX_FILES", 3)
+    found = testreport.coverage_files(str(tmp_path))
+    assert len(found["lcov"]) == 3 and any("more than 3" in r for r in found["rejected"])
+    monkeypatch.setattr(testreport, "MAX_FILES", 500)
+    monkeypatch.setattr(testreport, "MAX_TOTAL_BYTES", 50)
+    found = testreport.coverage_files(str(tmp_path))
+    assert len(found["lcov"]) == 2 and len(found["rejected"]) == 2  # 22 bytes each
 
 
 def test_diff_cover_is_pinned_and_diffs_against_the_base():
@@ -266,28 +356,34 @@ def fake_diff_cover(results: dict[str, dict], rc: int = 0):
     return run
 
 
-def stats(lines, missing, **files):
-    return {
-        "total_num_lines": lines,
-        "total_num_violations": missing,
-        "src_stats": {f: {"violation_lines": v} for f, v in files.items()},
-    }
+def stats(files: dict[str, tuple[list[int], list[int]]]):
+    """diff-cover's JSON for {file: (covered lines, missing lines)}."""
+    return {"src_stats": {f: {"covered_lines": c, "violation_lines": m} for f, (c, m) in files.items()}}
 
 
 def test_the_two_formats_combine_into_one_percentage(tmp_path, monkeypatch):
     monkeypatch.setenv("CIWF_DIFF_COVER_VERSION", "12.0.0")
     plan = {"base": "b", "lcov": ["a.info"], "xml": ["b.xml"]}
-    run = fake_diff_cover({"lcov": stats(3, 2, **{"a.py": [5, 6]}), "xml": stats(2, 1, **{"b.py": [4]})})
+    run = fake_diff_cover({"lcov": stats({"a.py": ([4], [5, 6])}), "xml": stats({"b.py": ([3], [4])})})
     out = testreport.run_diff_cover(plan, str(tmp_path), run)
     assert out["status"] == "measured" and out["lines"] == 5 and out["missing"] == 3
     assert out["percent"] == pytest.approx(40.0)
     assert out["files"] == {"a.py": [5, 6], "b.py": [4]}
 
 
+def test_a_line_that_both_formats_measure_counts_once_and_a_hit_from_either_covers_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("CIWF_DIFF_COVER_VERSION", "12.0.0")
+    plan = {"base": "b", "lcov": ["a.info"], "xml": ["b.xml"]}
+    run = fake_diff_cover({"lcov": stats({"a.py": ([4], [5])}), "xml": stats({"a.py": ([5], [4])})})
+    out = testreport.run_diff_cover(plan, str(tmp_path), run)
+    assert (out["lines"], out["missing"], out["files"]) == (2, 0, {})
+    assert out["percent"] == pytest.approx(100.0)
+
+
 def test_no_measured_lines_is_no_percentage(tmp_path, monkeypatch):
     monkeypatch.setenv("CIWF_DIFF_COVER_VERSION", "12.0.0")
     out = testreport.run_diff_cover(
-        {"base": "b", "lcov": ["a.info"], "xml": []}, str(tmp_path), fake_diff_cover({"lcov": stats(0, 0)})
+        {"base": "b", "lcov": ["a.info"], "xml": []}, str(tmp_path), fake_diff_cover({"lcov": stats({})})
     )
     assert out["status"] == "measured" and out["percent"] is None
 
@@ -296,7 +392,7 @@ def test_no_measured_lines_is_no_percentage(tmp_path, monkeypatch):
 def test_a_diff_cover_failure_is_an_error(tmp_path, monkeypatch, rc):
     monkeypatch.setenv("CIWF_DIFF_COVER_VERSION", "12.0.0")
     out = testreport.run_diff_cover(
-        {"base": "b", "lcov": ["a.info"], "xml": []}, str(tmp_path), fake_diff_cover({"lcov": stats(1, 0)}, rc)
+        {"base": "b", "lcov": ["a.info"], "xml": []}, str(tmp_path), fake_diff_cover({"lcov": stats({"a.py": ([1], [])})}, rc)
     )
     assert out["status"] == "error" and str(rc) in out["reason"]
 
@@ -316,21 +412,22 @@ def test_workflow_file_comes_from_the_workflow_ref():
     assert testreport.workflow_file("o/r/.github/workflows/ci.yml@refs/pull/3/merge") == "ci.yml"
 
 
-def test_baseline_runs_are_default_branch_push_or_schedule_and_not_this_run():
+def test_baseline_runs_are_default_branch_push_or_schedule_newest_first_and_not_this_run():
     runs = [
-        {"databaseId": 9, "event": "push"},
-        {"databaseId": 8, "event": "workflow_dispatch"},
-        {"databaseId": 7, "event": "schedule"},
-        {"databaseId": 6, "event": "push"},
+        {"databaseId": 6, "event": "push", "createdAt": "2026-01-01T10:00:00Z"},
+        {"databaseId": 8, "event": "workflow_dispatch", "createdAt": "2026-01-03T10:00:00Z"},
+        {"databaseId": 7, "event": "schedule", "createdAt": "2026-01-02T10:00:00Z"},
+        {"databaseId": 9, "event": "push", "createdAt": "2026-01-04T10:00:00Z"},
+        {"databaseId": 5, "event": "push", "createdAt": "2025-12-31T10:00:00Z"},
     ]
     assert [r["databaseId"] for r in testreport.baseline_runs(runs, 9)] == [7, 6]
 
 
-def fake_gh(runs, artifacts: dict[int, bool], calls: list):
+def fake_gh(runs_by_event: dict[str, list[dict]], artifacts: dict[int, bool], calls: list):
     def gh(args: list[str]) -> tuple[int, str]:
         calls.append(args)
         if args[:2] == ["run", "list"]:
-            return 0, json.dumps(runs)
+            return 0, json.dumps(runs_by_event.get(args[args.index("--event") + 1], []))
         run = int(args[2])
         if not artifacts.get(run):
             return 1, ""
@@ -342,10 +439,10 @@ def fake_gh(runs, artifacts: dict[int, bool], calls: list):
     return gh
 
 
-def fetch(tmp_path, runs, artifacts):
+def fetch(tmp_path, runs_by_event, artifacts):
     calls: list = []
     got = testreport.fetch_baseline(
-        fake_gh(runs, artifacts, calls),
+        fake_gh(runs_by_event, artifacts, calls),
         workflow="ci.yml",
         branch="main",
         current_run_id=1,
@@ -355,18 +452,27 @@ def fetch(tmp_path, runs, artifacts):
     return got, calls
 
 
-def test_the_baseline_is_the_newest_run_with_artifacts(tmp_path):
-    runs = [{"databaseId": 5, "event": "push", "headSha": "abc"}, {"databaseId": 4, "event": "schedule", "headSha": "def"}]
-    got, calls = fetch(tmp_path, runs, {5: True})
-    assert got == {"run": 5, "sha": "abc", "event": "push"}
-    assert [c[:2] for c in calls] == [["run", "list"], ["run", "download"]]  # lean: one list, one download
-    assert calls[0][calls[0].index("--status") + 1] == "success" and calls[0][calls[0].index("--branch") + 1] == "main"
+def run(number, event, created):
+    return {"databaseId": number, "event": event, "headSha": f"sha{number}", "createdAt": created}
+
+
+def test_the_baseline_is_the_newest_push_or_schedule_run_with_artifacts(tmp_path):
+    runs = {
+        "push": [run(5, "push", "2026-01-02T00:00:00Z")],
+        "schedule": [run(4, "schedule", "2026-01-03T00:00:00Z")],
+    }
+    got, calls = fetch(tmp_path, runs, {4: True, 5: True})
+    assert got == {"run": 4, "sha": "sha4", "event": "schedule"}
+    assert [c[:2] for c in calls] == [["run", "list"], ["run", "list"], ["run", "download"]]
+    for c in calls[:2]:
+        assert c[c.index("--status") + 1] == "success" and c[c.index("--branch") + 1] == "main"
+    assert sorted(c[c.index("--event") + 1] for c in calls[:2]) == ["push", "schedule"]
 
 
 def test_an_expired_baseline_falls_back_once_then_gives_up(tmp_path):
-    runs = [{"databaseId": n, "event": "push", "headSha": "x"} for n in (5, 4, 3)]
+    runs = {"push": [run(n, "push", f"2026-01-0{n}T00:00:00Z") for n in (5, 4, 3)]}
     got, calls = fetch(tmp_path, runs, {3: True})
-    assert got is None and len(calls) == 1 + testreport.MAX_BASELINE_TRIES
+    assert got is None and len(calls) == 2 + testreport.MAX_BASELINE_TRIES
 
 
 def test_a_failing_run_list_is_no_baseline(tmp_path):

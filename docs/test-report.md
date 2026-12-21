@@ -43,9 +43,11 @@ that it also reports a failed run.
   not wall-clock time. A parallel runner reports more than the clock shows, and build time is not
   in it.
 - `diff-coverage: off | report | gate`. The default `report` runs only when coverage artifacts
-  exist. `gate` fails below `fail-under` (default 80).
+  exist. `gate` fails below `fail-under` (default 80). A merge group reports and never gates: there
+  `gate` becomes `report`, and the summary says so.
 - `compare-branch` sets the base for diff-cover. By default the base is the pull request base or
-  the merge group base. Other events have no base, so the job skips diff coverage.
+  the merge group base. Other events have no base, so the job skips diff coverage before it looks
+  for coverage artifacts.
 - `fail-on: never | budget | coverage | both` (default `both`) names the gates that fail the job.
   A gate exists only when you set `budget-minutes` or `diff-coverage: gate`, so the defaults fail
   nothing. Without a gate, `verdict` still shows a budget overrun or a low percentage.
@@ -57,8 +59,12 @@ that it also reports a failed run.
 
 The baseline is the `junit-*` artifacts of the newest successful `push` or `schedule` run of the
 caller's workflow on the default branch. The job reads them with `gh run list` and `gh run download`
-and its own `GITHUB_TOKEN`. It makes one list call and one download per candidate, with two
-candidates at most.
+and its own `GITHUB_TOKEN`. It makes one list call per event (two) and one download per candidate,
+with two candidates at most. The job counts baseline tests as it counts current ones, once per
+artifact, so an unchanged matrix shows the same count.
+
+A manual run cannot hide a push or schedule run. The job lists each event on its own. It takes the
+newer of the two by creation time.
 
 A test.yml leg uploads JUnit on failure only, unless it sets `junit: artifact`. Set that option on
 push and schedule runs, or the baseline stays empty. A missing or expired baseline is a notice with
@@ -74,15 +80,20 @@ A test is flaky when it passed after a failed attempt. The job sees that in two 
 
 `<rerunFailure>` and `<rerunError>` mark a retry that still failed.
 
+Nextest and Playwright (with `includeRetries`) put one attempt in the test case time and the time of
+each other attempt on its marker. The job adds the marker times, so the budget and the delta count
+the full retry cost.
+
 The fixtures in `fixtures/test-report/` show the runner shapes. A real nextest run produced the
 nextest shape. The pytest, Vitest, gotestsum and Playwright files are written by hand to match each
-runner's format. They are `untested` against a retrying run of the real tool. A gotestsum parent
+runner's format (Playwright's after its reporter source). They are `untested` against a retrying run of the real tool. A gotestsum parent
 test keeps only the time that its subtests did not use.
 
 ## Diff coverage
 
 diff-cover reads lcov and Cobertura (`uvx diff-cover==12.0.0`). It refuses to mix the two. The job
-runs it once per format and adds the results. Go cover profiles (`cover.out`) are not converted. The
+runs it once per format and merges the results by file and line. A line that both formats measure
+counts once, and a hit from either format covers it. Go cover profiles (`cover.out`) are not converted. The
 summary lists them as not read.
 
 The paths inside a coverage file must match the checkout. On a hosted runner, lcov from a test job
@@ -96,10 +107,16 @@ caller does not grant fails to start, so this job leaves it out. Use the `test-r
 
 ## Untrusted input
 
-A fork pull request writes the artifacts. The job caps them at 500 files, 20 MiB a file, 200 MiB in
-all and 200,000 test cases. A streaming parser reads them and refuses any DTD. The job never runs or
-evaluates anything in them. Test names reach the summary as escaped code spans. The job drops
-coverage XML with a DTD before diff-cover sees it.
+A fork pull request writes the artifacts. The job caps JUnit and coverage files at 500 files,
+20 MiB a file and 200 MiB in all. It also caps JUnit at 200,000 test cases over all files. A file or
+set over a cap is an error. The measurement is then incomplete, so no gate passes or fails on a
+subset. A streaming parser reads the JUnit files and refuses any DTD. The job never runs or
+evaluates anything in them. Test names reach the summary as escaped code spans.
+
+Coverage XML may carry one DTD declaration: the external Cobertura DTD that Istanbul and
+coverage.py write. Nothing fetches it. The job removes it, checks that the file parses with no DTD
+at all, and gives diff-cover the cleaned file. Any other DOCTYPE or an entity declaration is
+rejected.
 
 ## Outputs
 
@@ -110,7 +127,9 @@ coverage XML with a DTD before diff-cover sees it.
 - `error`: an unreadable artifact, a failed diff-cover, or a gate with no coverage to check;
 - `empty`: no tests.
 
-The job fails only for a gate that `fail-on` names. An error fails it only when such a gate is on.
+The job fails only for a gate that `fail-on` names. An error fails it only for the gate it blocks.
+An unreadable JUnit file blocks the budget gate. An unreadable coverage file, a failed diff-cover or
+missing coverage blocks the coverage gate.
 `results` is compact JSON, described in the interface below.
 
 ## Self-test
