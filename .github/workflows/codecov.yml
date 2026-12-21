@@ -7,6 +7,8 @@
 # (docs/test.md#codecov, design §5.1). Codecov uses OIDC, which is a write grant (id-token:
 # write), so it never runs on the pool and stays out of test.yml: a reusable workflow whose job
 # asks for id-token: write fails to start in every caller that does not grant it.
+# test-results: true adds a second upload (report_type: test_results) of the junit-* artifacts for
+# Codecov Test Analytics, free on public repositories only (docs/codecov.md).
 name: codecov
 
 on:
@@ -20,6 +22,10 @@ on:
         description: Codecov flags, comma separated.
         type: string
         default: ""
+      test-results:
+        description: "Also upload the JUnit (junit-*) artifacts to Codecov Test Analytics. Public repositories only: a private repository gets an error annotation and no upload."
+        type: boolean
+        default: false
       timeout-minutes:
         description: Job timeout.
         type: number
@@ -54,6 +60,52 @@ jobs:
         with:
           use_oidc: true
           files: ${{ steps.files.outputs.files }}
+          flags: ${{ inputs.flags }}
+          disable_search: true
+          fail_ci_if_error: true
+      # Test Analytics is free on public repositories only. The visibility comes from the event
+      # payload; a payload without it (some event types) falls back to one repository API read.
+      - name: Check the repository is public
+        id: visibility
+        if: ${{ inputs.test-results }}
+        env:
+          IS_PRIVATE: ${{ github.event.repository.private }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "$IS_PRIVATE" ]; then
+            IS_PRIVATE=$(gh api "repos/$REPOSITORY" --jq .private)
+          fi
+          if [ "$IS_PRIVATE" = "true" ]; then
+            echo "::error title=test-results skipped::Codecov Test Analytics is free on public repositories only. This repository is private, so nothing was uploaded. Use test-report instead."
+            echo "public=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "public=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Download the JUnit artifacts
+        if: ${{ steps.visibility.outputs.public == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: junit-*
+          path: ${{ runner.temp }}/ciwf-junit
+      # test.yml uploads junit-<id> only when a leg failed, or always with junit: artifact, so an
+      # empty match is normal and not an error.
+      - name: List the JUnit files
+        id: junit
+        if: ${{ steps.visibility.outputs.public == 'true' }}
+        run: |
+          set -euo pipefail
+          files=$(find "$RUNNER_TEMP/ciwf-junit" -type f 2>/dev/null | sort | paste -sd, - || true)
+          if [ -z "$files" ]; then echo "::notice::no junit-* artifacts to upload"; fi
+          echo "files=$files" >> "$GITHUB_OUTPUT"
+      - name: Upload the JUnit files
+        if: ${{ steps.junit.outputs.files != '' }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          use_oidc: true
+          report_type: test_results
+          files: ${{ steps.junit.outputs.files }}
           flags: ${{ inputs.flags }}
           disable_search: true
           fail_ci_if_error: true
