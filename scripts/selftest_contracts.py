@@ -254,9 +254,9 @@ def run_group(group: str) -> int:
         print(f"::group::contracts case {case}")
         try:
             errs = run_check(case)
-        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
-            # A broken case (missing file, bad JSON, a failing setup command, malformed outputs)
-            # fails only that case; the rest of the group still runs.
+        except Exception as exc:  # noqa: BLE001 - any error in one case, CiwfError included, fails only that case
+            # A broken case (missing file, bad JSON, invalid lanes YAML, a failing setup command,
+            # malformed outputs) fails only that case; the rest of the group still runs.
             errs = [f"{type(exc).__name__}: {exc}"]
         print("::endgroup::")
         for e in errs:

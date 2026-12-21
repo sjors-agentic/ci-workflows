@@ -5,6 +5,7 @@ import re
 
 import pytest
 import selftest_contracts as sc
+from ciwf.gha import CiwfError
 
 WORKFLOW = sc.REPO / ".github" / "workflows" / "self-test-contracts.yml"
 
@@ -44,7 +45,8 @@ def test_read_outputs_rejects_malformed_records(tmp_path, text):
         sc.read_outputs(path)
 
 
-def test_a_broken_case_does_not_stop_the_group(monkeypatch, capsys):
+@pytest.mark.parametrize("error", [ValueError("setup failed"), CiwfError("setup failed")], ids=["ValueError", "CiwfError"])
+def test_a_broken_case_does_not_stop_the_group(monkeypatch, capsys, error):
     monkeypatch.setattr(sc, "all_cases", lambda: ["jsonrpc-a", "jsonrpc-b", "jsonrpc-c", "cel-x"])
     monkeypatch.setattr(sc, "load", lambda case: {"description": case})
     ran = []
@@ -52,12 +54,12 @@ def test_a_broken_case_does_not_stop_the_group(monkeypatch, capsys):
     def fake_run_check(case):
         ran.append(case)
         if case == "jsonrpc-a":
-            raise ValueError("setup failed")
+            raise error
         return ["verdict fail, expected pass"] if case == "jsonrpc-b" else []
 
     monkeypatch.setattr(sc, "run_check", fake_run_check)
     assert sc.run_group("jsonrpc") == 1
     assert ran == ["jsonrpc-a", "jsonrpc-b", "jsonrpc-c"]
     out = capsys.readouterr().out
-    assert "jsonrpc-a: ValueError: setup failed" in out
+    assert f"jsonrpc-a: {type(error).__name__}: setup failed" in out
     assert "failed in group jsonrpc: jsonrpc-a, jsonrpc-b" in out
