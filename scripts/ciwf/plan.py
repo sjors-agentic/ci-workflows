@@ -187,10 +187,11 @@ class Forced:
 
 
 def parse_force(doc, lanes: dict[str, Lane]) -> dict[str, Forced]:
-    given = doc.get("force") if isinstance(doc, dict) else None
-    if given is not None and not isinstance(given, dict):
+    present = isinstance(doc, dict) and "force" in doc
+    given = doc.get("force") if present else None
+    if present and not isinstance(given, dict):
         raise CiwfError("force must map an event to 'all' or a list of lanes")
-    implicit = {**(DEFAULT_FORCE if given is None else {}), **DEFAULT_QUEUE_FORCE}
+    implicit = {**({} if present else DEFAULT_FORCE), **DEFAULT_QUEUE_FORCE}
     out: dict[str, Forced] = {}
     for explicit, raw in ((False, implicit), (True, given or {})):
         for event, value in raw.items():
@@ -582,9 +583,10 @@ def select(
         elif lane.events is not None and event not in lane.events:
             sel.lanes[name], sel.why[name] = False, f"not on {event}"
         elif lane.legacy:
+            # The queue default is not a force for a legacy heavy lane: it keeps its heavy-event rule.
             on, why = legacy_heavy(
                 lane,
-                forced,
+                forced if entry.explicit or event != "merge_group" else set(),
                 event=event,
                 event_heavy=event_heavy,
                 hits=hits,
@@ -933,7 +935,8 @@ def main() -> int:
         changes,
         fires_always=hits is None or ev.name == "merge_group" or is_release,
     )
-    if "contracts" in lanes:
+    contracts_forced = (entry := force.get(ev.name)) is not None and entry.explicit and "contracts" in entry.names
+    if "contracts" in lanes and not contracts_forced:
         lane = lanes["contracts"]
         legacy_on = lane.legacy and not nightly_skip
         if (lane.events is None or ev.name in lane.events) and (legacy_on or tiers.intersection(lane.tiers)):

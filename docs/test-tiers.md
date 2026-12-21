@@ -62,7 +62,8 @@ the nightly found no new commits. The skip also applies to a `heavy: true` lane.
 
 The merge queue runs the full suite of its tiers:
 
-- plan selects every `pr` and `queue` lane in the queue, whatever the diff touched;
+- plan selects every lane that the queue's tiers and the lane's `events` allow, whatever the diff
+  touched;
 - `actions/affected` with `mode: auto` selects every package there ([affected.md](affected.md#modes)).
 
 The nightly run and a release candidate run the full suite too.
