@@ -45,7 +45,7 @@ SETUP_CI_ROOT = {
     *(lock for _, locks in setup_ci.JS_LOCKS for lock in locks),
 }
 # Inputs a repository may add later: the stale-pattern check allows them.
-OPTIONAL_PATHS = SETUP_CI_ROOT | {".github/ci-lanes.yml", "contracts/breaking-allow.yml"}
+OPTIONAL_PATHS = SETUP_CI_ROOT | {".github/ci-lanes.yml", "contracts/breaking-allow.yml", "deny.toml"}
 SKIP_DIRS = {".git", ".venv", ".pytest_cache", "node_modules", "__pycache__", ".ruff_cache"}
 
 
@@ -554,6 +554,34 @@ def test_lane_filters_have_no_stale_pattern(gate: str) -> None:
         stale = [p for p in patterns if p not in OPTIONAL_PATHS and not any(glob_match(p, f) for f in files)]
         assert not stale, f"{gate}.yml filter {lane} matches no file: {stale}"
         assert "**" not in patterns
+
+
+# Files a lane's cases read at run time, which the walk cannot see: a path built in code, a root file
+# a tool falls back to, or the checkout's ignore rules.
+_TOOL_PRESETS = (
+    "presets/typos/typos.toml",
+    "presets/lychee/lychee.toml",
+    "presets/yamllint/yamllint.yml",
+    "presets/schemas/catalog.json",
+)
+RUNTIME_INPUTS = {
+    # release-please.yml reads the repository's config by default.
+    ("self-test", "smoke"): {"release-please-config.json"},
+    # checks.py and validate_config.py build these preset paths; Biome reads .gitignore.
+    ("self-test-lint", "lint"): {*_TOOL_PRESETS, ".gitignore"},
+    ("self-test-cache", "cache"): {*_TOOL_PRESETS, ".gitignore", "deny.toml"},
+    # setup-ci reads the workspace's mise config and mise.lock; typecheck-direct installs from the root.
+    ("self-test-lint", "typecheck-direct"): SETUP_CI_ROOT,
+    ("self-test-cache", "setup-ci"): {*setup_ci.MISE_CONFIGS, "mise.lock"},
+    # supply_run.py falls back to a root deny.toml for cargo-deny.
+    ("self-test-supply", "supply"): {"deny.toml"},
+}
+
+
+@pytest.mark.parametrize(("gate", "lane"), sorted(RUNTIME_INPUTS))
+def test_lane_filter_lists_its_runtime_inputs(gate: str, lane: str) -> None:
+    missing = sorted(f for f in RUNTIME_INPUTS[gate, lane] if not _starts_lane(gate, lane, f))
+    assert not missing, f"{gate}.yml filter {lane} misses files its cases read at run time: {missing}"
 
 
 @pytest.mark.parametrize("gate", SELECTING)

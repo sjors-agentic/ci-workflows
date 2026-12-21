@@ -90,6 +90,11 @@ jobs:
               - "fixtures/typecheck/**"
               - scripts/ciwf/setup_ci.py
               - "fixtures/setup/target-outside/**"
+              - ".gitignore"
+              - "presets/typos/**"
+              - "presets/lychee/**"
+              - "presets/yamllint/**"
+              - "presets/schemas/**"
             typecheck-direct:
               - *shared
               - "actions/setup-ci/**"
@@ -105,6 +110,22 @@ jobs:
               - "fixtures/typecheck/**"
               - "fixtures/config/**"
               - "fixtures/setup/target-outside/**"
+              - pyproject.toml
+              - uv.lock
+              - go.mod
+              - go.sum
+              - Cargo.toml
+              - Cargo.lock
+              - mise.lock
+              - mise.toml
+              - ".mise.toml"
+              - mise/config.toml
+              - ".config/mise.toml"
+              - ".config/mise/config.toml"
+              - package-lock.json
+              - pnpm-lock.yaml
+              - bun.lock
+              - bun.lockb
 
   lint-rust-bad:
     needs: changes
@@ -454,8 +475,6 @@ jobs:
             echo 'raise SystemExit("a caller module ran instead of the tool")' > "$m"
           done
           cp yamllint/__main__.py yamllint/__init__.py
-      # This repository's own config, with the default catalog and excludes; it must pass.
-      - uses: ./actions/validate-config # zizmor: ignore[self-repository]
       - id: ok
         uses: ./actions/validate-config # zizmor: ignore[self-repository]
         with:

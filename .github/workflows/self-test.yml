@@ -127,6 +127,7 @@ jobs:
               - *shared
               - ".github/workflows/release-please.yml"
               - ".github/workflows/pages-deploy.yml"
+              - release-please-config.json
 
   lint:
     runs-on: ubuntu-latest
@@ -174,6 +175,10 @@ jobs:
           python3 scripts/gen_paths.py --check
           uv run --frozen scripts/gen_docs.py --check
           python3 scripts/vendor_schemas.py --check
+      # This repository's own config, with the default catalog and excludes; it must pass. It reads every
+      # tracked YAML and catalog-matched file, so it runs here, on every event, and not in a lane.
+      - name: validate-config on this repository
+        uses: ./actions/validate-config # zizmor: ignore[self-repository]
       - name: Pin check on this repository
         env:
           CIWF_ROOT: .

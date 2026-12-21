@@ -167,7 +167,8 @@ action diffs with git and calls no API:
 | `self-test-blocks-e.yml` | `test` (test.yml and ci-gate.yml), `e2e`, `plan`, `since`, `test-report` |
 
 Each filter lists what its cases use: the workflows and actions they call, the `scripts/ciwf/`
-modules those import, and their fixtures. Every filter of a shard also holds the shared inputs:
+modules those import, and their fixtures. It also lists the files its cases read at run time, such
+as the tool presets, `.gitignore`, a root `deny.toml` and the root mise files. Every filter of a shard also holds the shared inputs:
 the shard's own workflow file, `scripts/selftest_assert.py`, `scripts/selftest_gate.py`,
 `scripts/selftest_pr_caches.sh`, `CHANGELOG.md` and `.release-please-manifest.json`. So an edit to a
 shard, and every release-please PR, runs the shard in full.
@@ -195,8 +196,9 @@ lanes to be skipped.
 - it checks that each assertion step runs with exactly the cases it asserts;
 - it runs the verdict on synthetic job results.
 
-A missed file still skips a case. The nightly run selects every lane, so it
-is the backstop.
+A missed file still skips a case. The nightly run selects every lane, so it is the backstop for
+every case that runs on a schedule. Two cases of `self-test-supply` run only on their own event,
+`supply-merge-group-live` and `supply-dep-review`, and blocks-e has no schedule.
 
 A required check must name the job, and a rule cannot wait on a job of another workflow, so each
 shard has its own gate. The ruleset `main` requires `self-test` (GitHub Actions, integration id

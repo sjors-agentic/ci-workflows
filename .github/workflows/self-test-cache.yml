@@ -91,6 +91,12 @@ jobs:
               - scripts/ciwf/typecheck.py
               - scripts/ciwf/validate_config.py
               - "fixtures/cache/**"
+              - ".gitignore"
+              - deny.toml
+              - "presets/typos/**"
+              - "presets/lychee/**"
+              - "presets/yamllint/**"
+              - "presets/schemas/**"
             setup-ci:
               - *shared
               - "actions/setup-ci/**"
@@ -106,6 +112,12 @@ jobs:
               - "fixtures/setup/**"
               - "fixtures/config/**"
               - "fixtures/typecheck/**"
+              - mise.lock
+              - mise.toml
+              - ".mise.toml"
+              - mise/config.toml
+              - ".config/mise.toml"
+              - ".config/mise/config.toml"
 
   # Caching (docs/caching.md): the same call twice, the second after the first. On merge_group and
   # schedule the first saves and the second must hit; on pull_request neither saves, which the

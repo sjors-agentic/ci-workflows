@@ -85,6 +85,7 @@ jobs:
               - scripts/ciwf/supply_verdict.py
               - scripts/selftest_merge_group.py
               - "fixtures/supply/**"
+              - deny.toml
 
   supply-rust-vulnerable:
     needs: changes
