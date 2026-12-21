@@ -360,8 +360,10 @@ def parse_cargo_mutants(outcomes: dict, only: set[str] | None = None) -> Result:
     res = Result()
     for outcome in _expect(_expect(outcomes, dict, "outcomes.json").get("outcomes"), list, "outcomes.json `outcomes`"):
         scenario = _expect(outcome, dict, "an outcome").get("scenario")
-        if not isinstance(scenario, dict) or "Mutant" not in scenario:
+        if scenario == "Baseline":
             continue
+        if not isinstance(scenario, dict) or "Mutant" not in scenario:
+            raise ResultError("an outcome is neither the Baseline nor a Mutant scenario")
         mutant = _expect(scenario["Mutant"], dict, "a mutant")
         path = _expect(mutant.get("file", ""), str, "the file of a mutant")
         if only is not None and path not in only:

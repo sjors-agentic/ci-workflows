@@ -304,6 +304,8 @@ def test_the_summary_lists_survivors_as_path_line_and_mutation_and_escapes_the_t
         (mutation.parse_cargo_mutants, {"outcomes": [{"scenario": {"Mutant": {"file": 1}}, "summary": "MissedMutant"}]}),
         (mutation.parse_cargo_mutants, {"outcomes": [{"scenario": {"Mutant": {"span": "x"}}, "summary": "MissedMutant"}]}),
         (mutation.parse_cargo_mutants, {"outcomes": [{"scenario": {"Mutant": {"name": 3}}, "summary": "MissedMutant"}]}),
+        (mutation.parse_cargo_mutants, {"outcomes": [{}]}),
+        (mutation.parse_cargo_mutants, {"outcomes": [{"scenario": "Mutant", "summary": "MissedMutant"}]}),
     ],
 )
 def test_a_report_of_the_wrong_shape_is_an_error_not_an_empty_result(parse, report):
