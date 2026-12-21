@@ -1,0 +1,15 @@
+# Optional prek baseline fragment: the repository's one generated-artifact check, run before a push
+# (docs/presets/hooks.md#baseline). Take it only where the check runs in about 60 s or less.
+# CI runs the same check as its own step, and prek in CI runs the pre-commit stage only, so this hook
+# never runs there. The hook id is the baseline. The repository sets `entry` to its check, for example
+# `just contracts-drift`, `just check-generated` or `task generate && git diff --exit-code`.
+repos:
+  - repo: local
+    hooks:
+      - id: generated-drift
+        name: generated artifacts are current
+        entry: just generated-check
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]

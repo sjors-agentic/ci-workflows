@@ -37,7 +37,7 @@ def repos():
 
 
 def test_the_language_fragments_exist():
-    assert {f.stem for f in FRAGMENTS} == {"base", "rust", "python", "ts", "go", "shell", "docker"}
+    assert {f.stem for f in FRAGMENTS} == {"base", "rust", "python", "ts", "go", "shell", "docker", "pre-push"}
 
 
 @pytest.mark.parametrize(("name", "repo"), list(repos()), ids=lambda v: v if isinstance(v, str) else v["repo"])
@@ -55,6 +55,16 @@ def test_a_hook_rev_is_the_version_lint_yml_runs(url, pair):
     pin, tag = pair
     revs = {r["rev"] for _, r in repos() if r["repo"] == url}
     assert revs == {tag.format(LINT[pin])}
+
+
+def test_the_pre_push_fragment_is_one_local_hook_that_never_runs_in_the_pre_commit_stage():
+    (repo,) = load("pre-push")["repos"]
+    assert repo["repo"] == "local"
+    (hook,) = repo["hooks"]
+    assert hook["id"] == "generated-drift"
+    assert hook["stages"] == ["pre-push"]
+    assert hook["pass_filenames"] is False
+    assert hook["always_run"] is True
 
 
 def test_the_go_formatter_runs_on_the_staged_files_only():

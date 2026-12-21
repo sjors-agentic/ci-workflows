@@ -33,6 +33,9 @@ on the template copies the fragments by hand.
 | `ts.yaml` | biome check | `BIOME_VERSION` |
 | `go.yaml` | golangci-lint fmt (gofmt), on the staged files | `GOLANGCI_LINT_VERSION` |
 | `rust.yaml` | cargo fmt --check | the repository's toolchain |
+| `pre-push.yaml` | `generated-drift`, optional | the repository's own `entry` |
+
+`pre-push.yaml` holds one local hook on the `pre-push` stage. It runs the repository's single generated-artifact check, for example `just contracts-drift`, `just check-generated` or `task generate && git diff --exit-code`. Take it only where that check runs in about 60 s or less. The repository sets `entry`. CI runs the same check as its own step, and prek in CI runs the pre-commit stage only, so the hook never runs there. Install it with `prek install --hook-type pre-push`.
 
 `markdownlint-cli2.jsonc` is the `.markdownlint-cli2.jsonc` for a repository without the shared
 markdownlint base: the same rules, inline.
@@ -75,7 +78,7 @@ CI lint runs prek on a release pull request too. The release pull requests of be
 - `default_install_hook_types` lists `commit-msg`. The top-level `exclude` is compared by what it matches: it skips every generated file above and none of the owned sources. An equivalent pattern passes.
 - A hook's own `args`, `exclude` and `files` belong to the repository. Extra hooks pass.
 
-Renovate's `pre-commit` manager bumps each `rev`, except for the hadolint and golangci-lint hooks. Their `lint.yml` pins carry checksums and no Renovate annotation. Bump hook, pin and checksums together by hand. `renovate.json` of this repository groups each hook with the lint.yml pin it pairs with. `tests/test_prek_presets.py` fails when a pair disagrees. So one pull request moves both.
+Renovate's `pre-commit` manager bumps each `rev`, except for hadolint and golangci-lint. Their `lint.yml` pins carry checksums and no Renovate annotation, so bump hook, pin and checksums by hand. `renovate.json` of this repository groups each other hook with the lint.yml pin it pairs with. `tests/test_prek_presets.py` fails when a pair disagrees. So one pull request moves both.
 
 ## Use them
 
