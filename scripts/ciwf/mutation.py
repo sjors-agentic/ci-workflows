@@ -233,6 +233,19 @@ def mutmut_source_paths(project: Path) -> list[str]:
     return [f"{name}.py"] if (project / f"{name}.py").is_file() else []
 
 
+def cargo_workspace_root(project: Path) -> bool:
+    """Whether project's Cargo.toml declares a `[workspace]`. From such a root cargo-mutants mutates only the
+    `default-members` of a virtual workspace, or only the root package of a non-virtual one, so a change in
+    another member would give `empty` and a release run would leave that member out."""
+    manifest = project / "Cargo.toml"
+    if not manifest.is_file():
+        return False
+    try:
+        return "workspace" in tomllib.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        raise RunError(f"{manifest} could not be read as TOML: {exc}") from exc
+
+
 def build_command(
     tool: str,
     mode: str,
@@ -241,12 +254,16 @@ def build_command(
     out_dir: str,
     diff_path: str,
     uv_lock: bool,
+    workspace: bool = False,
 ) -> list[str]:
-    """argv. pr scopes cargo-mutants to the diff; release runs the whole project. For mutmut
+    """argv. pr scopes cargo-mutants to the diff; release runs the whole project. workspace: the project is a
+    Cargo workspace root, so cargo-mutants gets `--workspace` and mutates every member. For mutmut
     this is the run without a scope: a pr run names the mutants after the first phase (mutmut_pr_command)."""
     pr = mode == "pr"
     if tool == "cargo-mutants":
         argv = ["cargo-mutants", "mutants", "--output", out_dir, "--timeout", "300", "--no-shuffle"]
+        if workspace:
+            argv.append("--workspace")
         return argv + ["--in-diff", diff_path] if pr else argv
     if tool == "mutmut":
         return [*mutmut_uv(version, uv_lock), "mutmut", "run"]
@@ -343,8 +360,10 @@ def parse_cargo_mutants(outcomes: dict, only: set[str] | None = None) -> Result:
     res = Result()
     for outcome in _expect(_expect(outcomes, dict, "outcomes.json").get("outcomes"), list, "outcomes.json `outcomes`"):
         scenario = _expect(outcome, dict, "an outcome").get("scenario")
-        if not isinstance(scenario, dict) or "Mutant" not in scenario:
+        if scenario == "Baseline":
             continue
+        if not isinstance(scenario, dict) or "Mutant" not in scenario:
+            raise ResultError("an outcome is neither the Baseline nor a Mutant scenario")
         mutant = _expect(scenario["Mutant"], dict, "a mutant")
         path = _expect(mutant.get("file", ""), str, "the file of a mutant")
         if only is not None and path not in only:
@@ -654,6 +673,7 @@ def prepare(tool: str, mode: str, root: str, gate: bool, work: Path) -> int:
         out_dir=str(work / "cargo-out"),
         diff_path=str(work / "changes.diff"),
         uv_lock=(Path(root) / "uv.lock").is_file(),
+        workspace=tool == "cargo-mutants" and cargo_workspace_root(Path(root)),
     )
     plan = {
         "tool": tool,
@@ -683,10 +703,28 @@ def prepare(tool: str, mode: str, root: str, gate: bool, work: Path) -> int:
     return 0
 
 
-def clear_stale(tool: str, root_dir: Path, out_dir: Path) -> None:
-    """A result left by an earlier run (a re-run on the same runner) must not pass for this one."""
+def clear_stale(tool: str, root_dir: Path, out_dir: Path, mutants_dir: str = "") -> None:
+    """A result left by an earlier run (a re-run on the same runner, a reused workspace) must not pass for this
+    one. mutmut also skips the mutants its metas already scored, so its mutants_dir starts empty. That
+    directory must lie inside the project and hold no tracked file: a mistaken setting never deletes sources."""
     for d in {"cargo-mutants": [out_dir / "mutants.out", root_dir / "mutants.out"]}.get(tool, []):
         shutil.rmtree(d, ignore_errors=True)
+    if tool != "mutmut" or not mutants_dir:
+        return
+    target = (root_dir / mutants_dir).resolve()
+    if target == root_dir or root_dir not in target.parents:
+        raise RunError(f"mutants_dir `{mutants_dir}` is not a directory inside the project")
+    tracked = subprocess.run(["git", "ls-files", "--", str(target)], cwd=root_dir, capture_output=True, text=True, check=False)
+    if tracked.returncode != 0:
+        why = " ".join(tracked.stderr.split())
+        raise RunError(f"git ls-files failed ({why}), so the run does not clear mutants_dir `{mutants_dir}`")
+    if tracked.stdout.strip():
+        raise RunError(f"mutants_dir `{mutants_dir}` holds tracked files, so the run does not clear it")
+    if target.exists():
+        try:
+            shutil.rmtree(target)
+        except OSError as exc:
+            raise RunError(f"the stale mutants_dir `{mutants_dir}` could not be removed: {exc}") from exc
 
 
 def no_mutants_is_empty(tool: str, override: str, rc: int) -> bool:
@@ -696,12 +734,17 @@ def no_mutants_is_empty(tool: str, override: str, rc: int) -> bool:
     return tool == "cargo-mutants" and not override and rc == 0
 
 
+class NoMutantRun(Exception):
+    """The time box ended a mutmut pull request run before any named mutant ran."""
+
+
 def run_mutmut_pr(plan: dict, root_dir: Path, env: dict[str, str], started: float | None) -> int:
     """mutmut in two phases, because only its meta files name the mutants of one file exactly. Phase one
     generates the mutants and collects the test statistics, then stops: no mutant has MUTMUT_NO_MUTANT as its
     name. Phase two runs the mutants named in the metas of the changed and covered files: all of a covered file's,
-    and those of the functions that overlap the changed lines of the others. The exit code is phase two's, or
-    the time box's when the first phase used it up. 0 with no phase two when those files have no mutants.
+    and those of the functions that overlap the changed lines of the others. The exit code is phase two's.
+    0 with no phase two when those files have no mutants. When the time box ends phase one, or leaves too little
+    for phase two, no mutant ran: NoMutantRun, never a partial score of stale metas.
     Phase one must end the way mutmut ends a run that selects nothing: exit 1 and its "nothing matches"
     message. Any other end is a failed generation or statistics run, and its exit code is the result (a 0 becomes 1)."""
     argv = plan["argv"]
@@ -711,7 +754,7 @@ def run_mutmut_pr(plan: dict, root_dir: Path, env: dict[str, str], started: floa
     shown = errors.read_text(encoding="utf-8", errors="replace") if errors.is_file() else ""
     print(shown, end="", file=sys.stderr)
     if rc in TIMED_OUT:
-        return rc
+        raise NoMutantRun("The time box ended mutmut's generation and statistics run, so no mutant ran.")
     if rc != 1 or MUTMUT_NOTHING_MATCHES not in shown:
         return rc or 1
     names = mutmut_mutant_names(
@@ -725,7 +768,10 @@ def run_mutmut_pr(plan: dict, root_dir: Path, env: dict[str, str], started: floa
         return 0
     seconds = tool_seconds(plan["minutes"], started, time.time())
     if seconds < MIN_TOOL_SECONDS:
-        return TIMED_OUT[0]
+        raise NoMutantRun(
+            f"mutmut's generation and statistics run left {max(seconds, 0)} s of the time box, under the "
+            f"{MIN_TOOL_SECONDS} s a mutant run needs, so no mutant ran."
+        )
     return gha.run(time_boxed([*argv, *names], seconds), cwd=str(root_dir), env=env)
 
 
@@ -757,7 +803,10 @@ def cmd_run() -> int:
         if not diff.strip():
             report(tool, mode, Result(), "empty", [*notes, "The diff holds no Rust change."], where=where, gate=gate)
             return 0
-    clear_stale(tool, root_dir, out_dir)
+    try:
+        clear_stale(tool, root_dir, out_dir, plan["mutants-dir"])
+    except RunError as exc:
+        return stop(str(exc))
     env = os.environ.copy()
     env |= {
         "CIWF_MUTATION_FILES": json.dumps(plan["files"]),
@@ -780,6 +829,8 @@ def cmd_run() -> int:
     elif tool == "mutmut" and mode == "pr":
         try:
             rc = run_mutmut_pr(plan, root_dir, env, started)
+        except NoMutantRun as exc:
+            return stop(str(exc))
         except (OSError, ValueError) as exc:
             return stop(f"The mutmut mutants could not be listed: {exc}")
     else:

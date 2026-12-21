@@ -74,7 +74,7 @@ The run keeps no state and no cache. Every release candidate gets a fresh score.
 
 | Tool | `pr` | `release` |
 |---|---|---|
-| cargo-mutants | `cargo-mutants mutants --in-diff <patch>` | the whole workspace |
+| cargo-mutants | `cargo-mutants mutants --in-diff <patch>` (plus `--workspace` at a workspace root) | the whole workspace |
 | mutmut | `mutmut run <names of the mutants of the files>` | `mutmut run` |
 
 ## What a pull request mutates
@@ -90,7 +90,8 @@ touches or deletes, the source it covers.
   its branch, or else the parent of `HEAD`), reduced to its merge base with `HEAD`. That base goes
   to [actions/changed-files](../actions/changed-files/README.md) as `base-sha` and to every `git
   diff` of the run. The file list and the patch therefore describe the same three-dot change,
-  also after a force push. What the target branch did since the fork is not in it.
+  also after a force push. What the target branch did since the fork is not in it. A force push of
+  unrelated history leaves no merge base, and the run stops with an `error` verdict.
 - **Tests** the change adds, edits, renames or deletes cover the sources they import. An edited
   test covers what its base and its head import, so dropping a test and its import keeps the module
   under mutation. A deleted test is read from the base. Only direct imports count.
@@ -110,11 +111,16 @@ touches or deletes, the source it covers.
   finds no mutant to run, such as a comment-only diff or, in `release`, a project without one.
   A custom `command` must leave a report instead.
 - **Cargo workspaces.** With `root` set to a workspace member, the patch names files relative to
-  the workspace root, as cargo-mutants does. The survivors' locations use the same base.
+  the workspace root, as cargo-mutants does. The survivors' locations use the same base. When
+  `root` holds the workspace's `Cargo.toml` (a `[workspace]` table), cargo-mutants gets
+  `--workspace`. Without it, cargo-mutants mutates only the `default-members` of a virtual
+  workspace, or only the root package. A change in another member would then be `empty`, and
+  `release` would leave that member out.
 - **mutmut** runs twice. The first run generates the mutants and the test statistics. Then it stops
   with an error on purpose, because its one name matches no mutant. Only that exit, with mutmut's
   "nothing matches" message, counts as generation done. Any other exit of the first run is an
-  `error` verdict. mutmut writes each file's mutant names to `<mutants_dir>/<file>.meta`. The
+  `error` verdict, and so is a time box that ends the first run or leaves under a minute for the
+  second: no mutant ran. mutmut writes each file's mutant names to `<mutants_dir>/<file>.meta`. The
   second run gets the exact names from the metas of the changed and covered files. A package's `__init__.py` therefore never selects its submodules' mutants,
   which a name glob would (`fnmatch`'s `*` spans dots). Many mutants make a long command line.
 
@@ -135,6 +141,9 @@ touches or deletes, the source it covers.
   `pyproject.toml` (or `[mutmut]` in `setup.cfg`) sets another path, relative to `root`. A release
   reads the `<file>.py.meta` of each Python file that exists under `source_paths`. Other files
   that mutmut copies, and the metas of sources that left the configuration, are ignored.
+  mutmut skips a mutant that a meta already scored, so the run deletes `mutants_dir` first. A
+  `mutants_dir` outside the project, the project itself, one that holds tracked files, or one
+  whose tracked files git cannot list is an `error` and is never deleted.
 - **`command`.** It replaces the tool's command and runs with `bash -c` in `root`. The changed
   files and the sources their tests cover arrive in `$CIWF_MUTATION_FILES` (JSON), the Rust patch in
   `$CIWF_MUTATION_DIFF`, and the cargo-mutants output directory in `$CIWF_MUTATION_OUT`. Leave the

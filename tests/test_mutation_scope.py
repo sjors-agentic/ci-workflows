@@ -102,6 +102,17 @@ def test_the_base_of_a_pull_request_is_its_merge_base_so_the_diff_is_three_dot(g
     assert git_repo.git("diff", "--name-only", base, "HEAD").split() == ["pr.txt"]  # not main.txt, which the target added
 
 
+def test_a_base_with_no_common_history_is_an_error_not_a_two_dot_diff(git_repo):
+    git_repo.write("a.txt", "1\n")
+    git_repo.commit("target")
+    target_tip = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.git("checkout", "-q", "--orphan", "unrelated")
+    git_repo.write("b.txt", "2\n")
+    git_repo.commit("unrelated root")
+    with pytest.raises(scope.RunError, match="share no history"):
+        scope.diff_base("pull_request", target_tip, "")
+
+
 def test_a_push_that_creates_its_branch_diffs_against_the_empty_tree(git_repo):
     """The pushed commits have no known parent: a change in the first of two must stay in the diff."""
     git_repo.write("src/lib.rs", "pub fn f() -> i32 { 1 }\n")

@@ -65,6 +65,16 @@ def test_a_retry_cost_shows_in_the_delta():
     assert out["delta_pct"] == pytest.approx(2.1 / 4.0 * 100)
 
 
+def test_a_skip_whose_reason_mentions_rerun_is_a_skip_and_a_real_retry_is_flaky():
+    xml = b'<testsuite><testcase name="t"><skipped message="Network unavailable; rerun locally"/></testcase></testsuite>'
+    (test,) = testreport.merge(testreport.parse_junit(xml, "leg"))
+    assert (test.outcome, test.flaky, test.retried) == ("skip", False, False)
+    # pytest-rerunfailures 16.7: the failed attempt and the pass are two testcases
+    xml = b'<testsuite><testcase name="t"><failure/></testcase><testcase name="t"/></testsuite>'
+    (test,) = testreport.merge(testreport.parse_junit(xml, "leg"))
+    assert (test.outcome, test.flaky) == ("pass", True)
+
+
 def test_a_last_attempt_that_failed_is_a_failure():
     xml = b'<testsuite><testcase name="t" time="1"/><testcase name="t" time="1"><failure/></testcase></testsuite>'
     (test,) = testreport.merge(testreport.parse_junit(xml, "leg"))
@@ -144,17 +154,19 @@ def test_parse_refuses_a_dtd_and_broken_xml(xml):
 
 def test_parse_caps_the_nesting_and_the_case_count(monkeypatch):
     with pytest.raises(testreport.ReportError, match="nest"):
-        testreport.parse_junit(b"<a>" * 100 + b"</a>" * 100, "leg")
+        testreport.parse_junit(b"<testsuite>" + b"<a>" * 100 + b"</a>" * 100 + b"</testsuite>", "leg")
     monkeypatch.setattr(testreport, "MAX_CASES", 2)
     with pytest.raises(testreport.ReportError, match="test cases"):
-        testreport.parse_junit(b"<s>" + b'<testcase name="t"/>' * 3 + b"</s>", "leg")
+        testreport.parse_junit(b"<testsuite>" + b'<testcase name="t"/>' * 3 + b"</testsuite>", "leg")
 
 
 def test_the_case_cap_counts_all_files(tmp_path, monkeypatch):
     monkeypatch.setattr(testreport, "MAX_CASES", 5)
     (tmp_path / "junit-x").mkdir()
     for name in ("a", "b", "c"):
-        (tmp_path / "junit-x" / f"{name}.xml").write_bytes(b"<s>" + f'<testcase name="{name}"/>'.encode() * 2 + b"</s>")
+        (tmp_path / "junit-x" / f"{name}.xml").write_bytes(
+            b"<testsuite>" + f'<testcase name="{name}"/>'.encode() * 2 + b"</testsuite>"
+        )
     loaded = testreport.load_dir(str(tmp_path))
     assert any("test cases" in e for e in loaded.errors)  # the third file passes the cap of 5
     assert sorted(t.name for t in loaded.tests) == ["a", "b"]
@@ -743,6 +755,39 @@ def test_a_real_junit_file_with_no_tests_is_still_compared_with_the_baseline(tmp
     out = run_report(tmp_path, monkeypatch, baseline=True, junit_xml="<testsuites></testsuites>", only_junit_xml=True)
     assert (out["tests"], out["delta-pct"], out["new-tests"]) == ("0", "-100.0", "0")
     assert out["verdict"] == "empty"
+
+
+def test_a_coverage_file_in_the_junit_download_is_not_a_run_of_zero_tests(tmp_path, monkeypatch):
+    cobertura = '<coverage line-rate="1"><packages/></coverage>'
+    out = run_report(tmp_path, monkeypatch, baseline=True, junit_xml=cobertura, only_junit_xml=True)
+    assert (out["tests"], out["delta-pct"], out["new-tests"], out["verdict"]) == ("0", "", "", "empty")
+    assert "not compared with the baseline" in (tmp_path / "summary.md").read_text()
+    (tmp_path / "gate").mkdir()
+    out = run_report(tmp_path / "gate", monkeypatch, junit_xml=cobertura, only_junit_xml=True, CIWF_BUDGET_MINUTES="1")
+    assert (out["verdict"], out["rc"]) == ("error", "1")
+    # beside real JUnit files it is left out, not an error, also with the Cobertura DTD Istanbul declares
+    istanbul = (FIXTURES / "istanbul-cobertura.xml").read_text(encoding="utf-8")
+    assert "<!DOCTYPE coverage" in istanbul
+    for case, xml in (("mixed", cobertura), ("mixed-dtd", istanbul)):
+        (tmp_path / case).mkdir()
+        out = run_report(tmp_path / case, monkeypatch, junit_xml=xml, CIWF_BUDGET_MINUTES="60")
+        assert (out["tests"], out["verdict"]) == ("5", "pass")  # the nextest fixture only
+
+
+def test_a_junit_file_with_a_dtd_is_still_refused():
+    with pytest.raises(testreport.ReportError, match="DTD") as exc:
+        testreport.parse_junit(b'<!DOCTYPE testsuite SYSTEM "x.dtd"><testsuite/>', "leg")
+    assert not isinstance(exc.value, testreport.NotJunitError)
+
+
+def test_ignored_xml_still_counts_against_the_read_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(testreport, "MAX_TOTAL_BYTES", 150)
+    (tmp_path / "junit-x").mkdir()
+    (tmp_path / "junit-x" / "a-coverage.xml").write_text("<coverage>" + " " * 100 + "</coverage>")
+    (tmp_path / "junit-x" / "b-junit.xml").write_text('<testsuite><testcase name="t"/></testsuite>' + " " * 60)
+    loaded = testreport.load_dir(str(tmp_path))
+    assert loaded.not_junit == ["junit-x/a-coverage.xml"]
+    assert any("size cap" in e for e in loaded.errors)
 
 
 def test_a_budget_gate_with_no_junit_files_is_an_error_that_fails(tmp_path, monkeypatch):

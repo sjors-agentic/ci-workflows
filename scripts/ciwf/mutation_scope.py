@@ -50,11 +50,6 @@ def is_test(rel: str, tool: str) -> bool:
     return rel.endswith(SOURCE_SUFFIXES[tool]) and TEST_FILE.search(rel) is not None
 
 
-def _git_out(*args: str) -> str | None:
-    done = subprocess.run(["git", *args], capture_output=True, text=True, check=False)
-    return done.stdout.strip() if done.returncode == 0 else None
-
-
 def empty_tree() -> str:
     """The id of the empty tree, which git diff accepts as a base without the object being stored."""
     return subprocess.run(
@@ -67,13 +62,20 @@ def diff_base(event: str, pr_base: str, push_before: str) -> str:
     actions/changed-files uses (ciwf.changed_base: the base commit of the event, the empty tree for a push that
     creates its branch, else the parent of HEAD), so the file list and the diff name the same changes. With a
     common ancestor the base is the merge base, which makes `git diff <base> HEAD` the three-dot diff
-    `base...HEAD`: what the pull request changed, not what its target did since."""
+    `base...HEAD`: what the pull request changed, not what its target did since. A base commit with no common
+    ancestor (a force push of unrelated history) is an error: the diff would be two-dot."""
     choice = changed_base.choose(event, input_base="", pr_base=pr_base, merge_group_base="", push_before=push_before)
     try:
         base = changed_base.resolve(choice, "HEAD")
     except CiwfError as exc:
         raise RunError(str(exc)) from exc
-    return _git_out("merge-base", base, "HEAD") or base
+    if base == changed_base.empty_tree_commit():
+        return base  # no history to share: every file is in the change
+    done = subprocess.run(["git", "merge-base", base, "HEAD"], capture_output=True, text=True, check=False)
+    if done.returncode != 0 or not done.stdout.strip():
+        why = " ".join(done.stderr.split()) or "no common ancestor"
+        raise RunError(f"HEAD and the base {base} share no history ({why}), so the change is unknown")
+    return done.stdout.strip()
 
 
 def deleted_files(base: str) -> list[str]:

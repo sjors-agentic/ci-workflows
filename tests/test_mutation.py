@@ -119,6 +119,31 @@ def test_cargo_mutants_scopes_a_pr_to_the_diff_and_a_release_to_the_project():
     assert "--in-diff" not in release
 
 
+def test_cargo_mutants_mutates_every_member_from_a_workspace_root(tmp_path):
+    """From a workspace root cargo-mutants mutates only default-members (virtual) or the root package, so
+    a change in another member would be `empty` without --workspace."""
+    virtual = tmp_path / "virtual"
+    virtual.mkdir()
+    (virtual / "Cargo.toml").write_text('[workspace]\nmembers = ["a", "b"]\ndefault-members = ["a"]\n')
+    rooted = tmp_path / "rooted"
+    rooted.mkdir()
+    (rooted / "Cargo.toml").write_text('[package]\nname = "r"\n[workspace]\nmembers = ["b"]\n')
+    member = tmp_path / "member"
+    member.mkdir()
+    (member / "Cargo.toml").write_text('[package]\nname = "b"\n')
+    assert mutation.cargo_workspace_root(virtual) and mutation.cargo_workspace_root(rooted)
+    assert not mutation.cargo_workspace_root(member) and not mutation.cargo_workspace_root(tmp_path)
+    for mode in ("pr", "release"):
+        argv = mutation.build_command(
+            "cargo-mutants", mode, version="9", out_dir="/out", diff_path="/d", uv_lock=False, workspace=True
+        )
+        assert "--workspace" in argv
+        assert "--workspace" not in command("cargo-mutants", mode)
+    (member / "Cargo.toml").write_text("[package\n")
+    with pytest.raises(mutation.RunError, match="could not be read as TOML"):
+        mutation.cargo_workspace_root(member)
+
+
 def test_mutmut_runs_the_pinned_version_and_names_no_file_itself():
     run = command("mutmut", "release", uv_lock=True)
     assert run[:4] == ["uv", "run", "--frozen", "--with"] and "mutmut==9.9.9" in run
@@ -279,6 +304,8 @@ def test_the_summary_lists_survivors_as_path_line_and_mutation_and_escapes_the_t
         (mutation.parse_cargo_mutants, {"outcomes": [{"scenario": {"Mutant": {"file": 1}}, "summary": "MissedMutant"}]}),
         (mutation.parse_cargo_mutants, {"outcomes": [{"scenario": {"Mutant": {"span": "x"}}, "summary": "MissedMutant"}]}),
         (mutation.parse_cargo_mutants, {"outcomes": [{"scenario": {"Mutant": {"name": 3}}, "summary": "MissedMutant"}]}),
+        (mutation.parse_cargo_mutants, {"outcomes": [{}]}),
+        (mutation.parse_cargo_mutants, {"outcomes": [{"scenario": "Mutant", "summary": "MissedMutant"}]}),
     ],
 )
 def test_a_report_of_the_wrong_shape_is_an_error_not_an_empty_result(parse, report):
@@ -794,6 +821,22 @@ def test_mutmut_pr_reports_a_failed_generation_as_error_and_runs_no_second_phase
     assert step_env()["verdict"] == "error"
 
 
+@pytest.mark.parametrize("where", ["phase one", "before phase two"])
+def test_mutmut_pr_that_the_time_box_ends_before_any_mutant_ran_is_an_error(git_repo, step_env, monkeypatch, tmp_path, where):
+    seen = mutmut_pr(git_repo, monkeypatch, tmp_path, changed=["src/pkg/__init__.py"])
+    assert mutation.cmd_prepare() == 0
+    if where == "phase one":
+        monkeypatch.setattr(mutation.gha, "run", lambda *_a, **_k: mutation.TIMED_OUT[0])
+    else:
+        left = iter([600, 600, mutation.MIN_TOOL_SECONDS - 1])  # cmd_run, phase one, phase two
+        monkeypatch.setattr(mutation, "tool_seconds", lambda *_a: next(left))
+    assert mutation.cmd_run() == 0
+    if where == "before phase two":
+        assert seen.read_text(encoding="utf-8").splitlines() == [json.dumps([mutation.MUTMUT_NO_MUTANT])]
+    out = step_env()
+    assert out["verdict"] == "error" and "no mutant ran" in (tmp_path / "summary").read_text(encoding="utf-8")
+
+
 def test_mutmut_pr_without_mutants_in_the_changed_files_runs_no_second_phase(git_repo, step_env, monkeypatch, tmp_path):
     seen = mutmut_pr(git_repo, monkeypatch, tmp_path, changed=["src/pkg/new_without_mutants.py"])
     assert mutation.cmd_prepare() == 0
@@ -839,10 +882,14 @@ def test_a_release_with_no_rust_mutants_is_empty_and_a_custom_command_without_a_
 
 def test_a_mutmut_release_scores_only_the_mutated_python_sources_of_this_project(git_repo, step_env, monkeypatch):
     git_repo.write("src/pkg/mod.py", "")
-    write_meta(git_repo.path / "mutants", "src/pkg/mod.py")  # 2 killed, 1 timed out, 2 survived
-    (git_repo.path / "mutants/src/data.meta").write_text("not a mutmut meta", encoding="utf-8")  # a copied asset
-    write_meta(git_repo.path / "mutants", "src/pkg/removed.py", json.dumps({"exit_code_by_key": {"k": 0}}))  # stale
-    run_env(monkeypatch, "mutmut", command="exit 0")
+    write_meta(git_repo.path / "seed", "src/pkg/mod.py")  # 2 killed, 1 timed out, 2 survived
+    (git_repo.path / "seed/src/data.meta").write_text("not a mutmut meta", encoding="utf-8")  # a copied asset
+    write_meta(git_repo.path / "seed", "src/pkg/removed.py", json.dumps({"exit_code_by_key": {"k": 0}}))  # stale
+    # the command leaves the metas; the run clears what an earlier run left first
+    (git_repo.path / "mutants" / "src").mkdir(parents=True)
+    write_meta(git_repo.path / "mutants", "src/pkg/stale.py", json.dumps({"exit_code_by_key": {"s": 0}}))
+    git_repo.write("src/pkg/stale.py", "")
+    run_env(monkeypatch, "mutmut", command="cp -R seed mutants")
     assert mutation.cmd_prepare() == 0
     assert mutation.cmd_run() == 0
     out = step_env()
@@ -850,10 +897,40 @@ def test_a_mutmut_release_scores_only_the_mutated_python_sources_of_this_project
     # narrowing the source set leaves mod.py's metas out of the run
     git_repo.write("pyproject.toml", '[tool.mutmut]\nsource_paths = ["lib"]\n')
     git_repo.write("lib/other.py", "")
-    write_meta(git_repo.path / "mutants", "lib/other.py", json.dumps({"exit_code_by_key": {"k": 1}}))
+    write_meta(git_repo.path / "seed", "lib/other.py", json.dumps({"exit_code_by_key": {"k": 1}}))
     assert mutation.cmd_prepare() == 0
     assert mutation.cmd_run() == 0
     assert (step_env()["verdict"], step_env()["survived"]) == ("pass", "0")
+
+
+def test_a_cargo_toml_that_is_not_toml_is_an_error_verdict_not_a_red_prepare(git_repo, step_env, monkeypatch):
+    git_repo.write("Cargo.toml", "[workspace\n")
+    run_env(monkeypatch, "cargo-mutants")
+    assert mutation.cmd_prepare() == 0
+    out = step_env()
+    assert (out["skip"], out["verdict"]) == ("true", "error")
+
+
+def test_mutants_dir_is_not_cleared_when_git_cannot_list_the_tracked_files(tmp_path, monkeypatch):
+    """Outside a repository git ls-files fails: that is no proof the directory holds no source."""
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    (tmp_path / "mutants").mkdir()
+    (tmp_path / "mutants" / "keep.py").write_text("", encoding="utf-8")
+    with pytest.raises(mutation.RunError, match="git ls-files failed"):
+        mutation.clear_stale("mutmut", tmp_path.resolve(), tmp_path / "out", "mutants")
+    assert (tmp_path / "mutants" / "keep.py").is_file()
+
+
+@pytest.mark.parametrize("mutants_dir", ["src", "..", "."])
+def test_a_mutants_dir_with_tracked_files_or_outside_the_project_is_never_cleared(git_repo, step_env, monkeypatch, mutants_dir):
+    git_repo.write("src/pkg/mod.py", "def f():\n    return 1\n")
+    git_repo.write("pyproject.toml", f'[tool.mutmut]\nmutants_dir = "{mutants_dir}"\n')
+    git_repo.commit("tracked")
+    run_env(monkeypatch, "mutmut", command="exit 0")
+    assert mutation.cmd_prepare() == 0
+    assert mutation.cmd_run() == 0
+    assert step_env()["verdict"] == "error"
+    assert (git_repo.path / "src/pkg/mod.py").is_file()
 
 
 def test_the_base_step_is_the_merge_base_even_when_both_branches_made_the_same_edit(git_repo, step_env, monkeypatch):
