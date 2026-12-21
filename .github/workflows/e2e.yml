@@ -7,8 +7,8 @@
 # design §5.3). `type` picks actions/e2e-web, e2e-cli or e2e-desktop; `config` carries that
 # composite's inputs as JSON. `build-artifact` downloads the build to $RUNNER_TEMP/ciwf-artifact
 # first, so the tests run against the built artifact. e2e-service is specified in the design but
-# not built until a repository needs it. Routing is best-effort: web and desktop need hosted
-# runners (apt, xvfb); cli may take the plan's runs-on.
+# not built until a repository needs it. web and desktop need hosted runners (apt, xvfb); cli
+# takes the caller's runs-on.
 name: e2e
 
 on:
@@ -39,7 +39,7 @@ on:
         type: number
         default: 1
       runs-on:
-        description: JSON runs-on for the ubuntu-latest legs of type cli. web and desktop always run on the hosted image.
+        description: JSON runs-on, a JSON string or label list. A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Used for the ubuntu-latest legs of type cli. web and desktop always run on the hosted image.
         type: string
         default: '"ubuntu-latest"'
       timeout-minutes:

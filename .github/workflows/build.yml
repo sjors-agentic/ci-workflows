@@ -59,7 +59,7 @@ on:
         type: boolean
         default: false
       runs-on:
-        description: JSON runs-on value for legs whose os is ubuntu-latest, and for the checksums job. Other os values use their hosted image.
+        description: JSON runs-on, a JSON string or label list. A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Used for legs whose os is ubuntu-latest, and for the checksums job. Other os values use their hosted image.
         type: string
         default: '"ubuntu-latest"'
       timeout-minutes:

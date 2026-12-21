@@ -14,6 +14,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 PASS = [
+    "gate-action-pass",
+    "gate-action-fail",
     "t-rust",
     "t-python",
     "t-vitest",
@@ -53,7 +55,7 @@ DISPATCH_ONLY = {
     "g-fail-fast": ("failure",),
     "assert-fail-fast": ("success",),
 }
-GATES = {"gate-rust": "pass", "gate-skipped": "fail"}
+GATES = {"gate-rust": "pass", "gate-skipped": "fail", "gate-action-pass": "pass", "gate-action-fail": "fail"}
 DISPATCH_GATES = {"gate-rust-fail": "fail", "gate-timeout": "fail"}
 # Stages (docs/test-tiers.md#stages): job -> result on every event, and the gate verdicts.
 STAGE_RESULTS = {"st-fast": "success", "st-slow": "success", "st-fast-red": "skipped", "st-slow-red": "skipped"}
@@ -144,23 +146,21 @@ def main() -> int:
         got = json.loads(out.get("lanes") or "{}")
         if got != want_lanes:
             problems.append(f"plan-live: lanes {got}, expected {want_lanes} on {event}")
-    # A run on a merge queue branch (merge_group, or a dispatch there) routes hosted: plan reads no
-    # merge queue, so it cannot rule out a fork PR.
-    ref = os.environ.get("REF", "")
-    queue = event == "merge_group" or ref.removeprefix("refs/heads/").startswith("gh-readonly-queue/")
-    # A dispatch off the default branch is untrusted: the branch can hold changes staged from a fork.
-    off_default = event == "workflow_dispatch" and ref != f"refs/heads/{os.environ.get('DEFAULT_BRANCH', '')}"
-    route = "hosted" if queue or off_default else "pool"
-    expect = {
-        "trusted": "false" if off_default else "true",
-        "route-heavy": route,
-        "route-light": route,
-        "n-heavy": "1",
-        "n-light": "1" if event != "workflow_dispatch" else "2",
-    }
-    for key, want in expect.items():
-        if out.get(key) != want:
-            problems.append(f"plan-live: {key} is {out.get(key)!r}, expected {want!r}")
+    # v2 removed routing: plan-live must not write any of the old routing outputs.
+    removed = (
+        "route-light",
+        "route-heavy",
+        "route-reason",
+        "runs-on-light",
+        "runs-on-heavy",
+        "trusted",
+        "n-light",
+        "n-heavy",
+        "blacksmith",
+    )
+    for key in removed:
+        if key in out:
+            problems.append(f"plan-live: wrote the removed output {key}")
     # A PR with the ci:heavy label runs the heavy tier; the assert job passes HEAVY_LABEL.
     labelled = os.environ.get("HEAVY_LABEL") == "true"
     want_heavy = {"pull_request": str(labelled).lower(), "merge_group": "false", "workflow_dispatch": "true"}.get(event)
@@ -169,12 +169,6 @@ def main() -> int:
             f"plan-live: heavy is {out.get('heavy')!r}, expected {want_heavy!r} on {event} ({out.get('heavy-reason')})"
         )
     problems += check_since(needs, event)
-    # No RUNNER_SELECT_APP_KEY is passed, so both selectors error and their classes fall back;
-    # a hosted class gets the same fallback without a selector.
-    for key in ("runs-on-light", "runs-on-heavy"):
-        if out.get(key) != '"ubuntu-latest"':
-            problems.append(f"plan-live: {key} is {out.get(key)!r}, expected the fallback '\"ubuntu-latest\"'")
-
     problems += check_shards(Path(os.environ.get("ARTIFACTS", ".")))
     for p in problems:
         print(f"::error::{p}")

@@ -125,9 +125,11 @@ pnpm and Go at persistent per-org, per-class host caches. On the pool:
 `cache: false` disables the GitHub caches. It cannot disable the image's host caches.
 
 The restore-only rule reaches the host caches only through sccache's read-only mode. The uv,
-pnpm and Go caches have no read-only mode, so a pull request job on the pool writes to them. Only
-same-repository pull requests reach the pool. select-runner leaves `untrusted` at its default,
-which sends fork pull requests and Dependabot runs to the fallback runner.
+pnpm and Go caches have no read-only mode, so a pull request job on the pool writes to them. Public
+repositories run on hosted runners. In a private repository with pool runners, a fork pull request
+can reach the pool, and its caches, unless the repository keeps fork workflows off and its runner
+group admits only the intended repositories; a check in the caller workflow cannot stop it, because
+the pull request can edit that workflow ([plan.md](plan.md#runners)).
 
 ## The `cache` output
 

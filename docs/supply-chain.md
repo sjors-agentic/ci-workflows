@@ -122,7 +122,7 @@ on trusted runs only ([caching.md](caching.md)).
 | `goos` | string | `["linux"]` | JSON array of GOOS values; govulncheck runs once per value, for example ["linux","windows"]. |
 | `zizmor-online` | boolean | `false` | Run zizmor's online audits with the GITHUB_TOKEN. Costs REST calls; use it weekly. |
 | `sarif` | boolean | `true` | Off pull_request, write SARIF per tool and workspace into the `sarif-supply-chain` artifact. Upload it with sarif-upload.yml. |
-| `runs-on` | string | `ubuntu-latest` | Runner label, or JSON (a select-runner output). Ruby needs a runner with Ruby (hosted has it). |
+| `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Ruby needs a runner with Ruby (hosted has it). |
 | `timeout-minutes` | number | `20` | Job timeout. |
 | `cache` | boolean | `true` | Restore the auditors' caches. Only trusted runs save them (docs/caching.md). false disables every GitHub cache. |
 

@@ -1,7 +1,6 @@
 import pytest
-from ciwf import pins, pr_title, runner
+from ciwf import pins, pr_title
 from ciwf.cargo import cargo_workspaces
-from ciwf.gha import CiwfError
 
 SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1"
 DIGEST = "sha256:" + "a" * 64
@@ -133,68 +132,6 @@ def test_dockerfile_pins(dockerfile, statuses):
 
 
 @pytest.mark.parametrize(
-    ("cls", "blacksmith", "owner_type", "run_number", "expected"),
-    [
-        ("light", False, "Organization", 5, "ubuntu-latest"),
-        ("light", True, "Organization", 4, "ubuntu-latest"),
-        ("light", True, "Organization", 5, "blacksmith-2vcpu-ubuntu-2404"),
-        ("heavy", True, "Organization", 5, "blacksmith-4vcpu-ubuntu-2404"),
-        ("heavy", True, "User", 5, "ubuntu-latest"),
-        ("heavy", True, "", 5, "ubuntu-latest"),
-    ],
-)
-def test_runner_fallback(cls, blacksmith, owner_type, run_number, expected):
-    label, _ = runner.fallback_label(cls=cls, override="", blacksmith=blacksmith, owner_type=owner_type, run_number=run_number)
-    assert label == expected
-
-
-@pytest.mark.parametrize("label", ["pool-x86", "pool-x86-large", "Pool-X86", "self-hosted", " pool-x86 "])
-def test_pool_off_ignores_pool_label_fallback(label):
-    got = runner.fallback_label(
-        cls="heavy", override=label, blacksmith=True, owner_type="Organization", run_number=5, pool_off=True
-    )
-    assert got[0] == "blacksmith-4vcpu-ubuntu-2404"
-    assert "names a pool runner" in got[1]
-
-
-def test_pool_off_pool_label_fallback_without_blacksmith_is_hosted():
-    label, _ = runner.fallback_label(
-        cls="light", override="pool-x86", blacksmith=False, owner_type="", run_number=5, pool_off=True
-    )
-    assert label == "ubuntu-latest"
-
-
-@pytest.mark.parametrize("label", ["ubuntu-24.04", "blacksmith-2vcpu-ubuntu-2404", "macos-latest"])
-def test_pool_off_keeps_hosted_fallback(label):
-    got = runner.fallback_label(
-        cls="light", override=label, blacksmith=True, owner_type="Organization", run_number=5, pool_off=True
-    )
-    assert got == (label, "fallback input")
-
-
-def test_pool_label_fallback_kept_without_pool_off():
-    got = runner.fallback_label(cls="light", override="pool-x86", blacksmith=True, owner_type="Organization", run_number=5)
-    assert got == ("pool-x86", "fallback input")
-
-
-def test_runner_fallback_input_overrides_blacksmith():
-    label, why = runner.fallback_label(
-        cls="heavy", override="ubuntu-24.04", blacksmith=True, owner_type="Organization", run_number=5
-    )
-    assert (label, why) == ("ubuntu-24.04", "fallback input")
-
-
-@pytest.mark.parametrize(("cls", "labels"), [("light", "pool-x86"), ("heavy", "pool-x86-large")])
-def test_runner_class_labels(cls, labels):
-    assert runner.pool_labels(cls) == f"self-hosted, linux, x64, {labels}"
-
-
-def test_runner_rejects_unknown_class():
-    with pytest.raises(CiwfError, match="class must be one of"):
-        runner.pool_labels("gpu")
-
-
-@pytest.mark.parametrize(
     "title",
     [
         "feat: add x",
@@ -271,3 +208,17 @@ def test_pr_title_main_events(tmp_path, monkeypatch, event, override, title, ver
         monkeypatch.setenv(k, v)
     assert pr_title.main() == 0
     assert f"verdict={verdict}" in out.read_text()
+
+
+def test_label_or_json_runs_on_inputs_share_one_expression():
+    # ci-gate, pr-title, codeql and docs-publish took a bare label before v2; they now decode JSON
+    # with the expression lint, security, secrets-scan and supply-chain already used.
+    from pathlib import Path
+
+    x = "inputs.runs-on"
+    expr = f"${{{{ (startsWith({x}, '[') || startsWith({x}, '{{') || startsWith({x}, '\"')) && fromJSON({x}) || {x} }}}}"
+    wf = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+    for name in ("lint", "security", "secrets-scan", "supply-chain", "ci-gate", "pr-title", "codeql", "docs-publish"):
+        text = (wf / f"{name}.yml").read_text()
+        assert f"runs-on: {expr}" in text, name
+        assert text.count(x) == text.count(expr) * 5, name

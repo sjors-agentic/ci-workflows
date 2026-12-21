@@ -78,7 +78,7 @@ on:
         type: string
         default: 41898282+github-actions[bot]@users.noreply.github.com
       runs-on:
-        description: Runner label of the build job.
+        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Used by the build job."
         type: string
         default: ubuntu-latest
       timeout-minutes:
@@ -111,7 +111,7 @@ env:
 jobs:
   build:
     if: ${{ inputs.build-recipe != '' }}
-    runs-on: ${{ inputs.runs-on }}
+    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read

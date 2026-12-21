@@ -29,6 +29,24 @@ BASE_FILES = {
     "schemas/event.json": '{"type": "object"}\n',
     "CHANGELOG.md": "# Changelog\n",
 }
+# Routing outputs plan.yml wrote before v2 (docs/plan.md#runners); no scenario may see one.
+REMOVED_OUTPUTS = (
+    "route-light",
+    "route-heavy",
+    "route-reason",
+    "n-light",
+    "n-heavy",
+    "min-idle-light",
+    "min-idle-heavy",
+    "fallback-light",
+    "fallback-heavy",
+    "selector-light",
+    "selector-heavy",
+    "runs-on-light",
+    "runs-on-heavy",
+    "trusted",
+    "blacksmith",
+)
 ORG_PUBLIC = {"private": False, "owner": {"type": "Organization", "login": "ciwf"}, "default_branch": "main"}
 
 
@@ -41,11 +59,7 @@ class Scenario:
     payload: dict = field(default_factory=dict)
     env: dict[str, str] = field(default_factory=dict)
     repository: dict = field(default_factory=lambda: dict(ORG_PUBLIC))
-    run_number: int = 2
     fails_with: str = ""  # a substring of the ::error:: line when plan must fail
-
-
-SIX_AND_SIX = json.dumps({"lanes": {"small": {"class": "light", "jobs": 6}, "big": {"class": "heavy", "jobs": 6}}})
 
 
 def pr(ref: str = "feature", author: str = "someone", head_repo: str = "ciwf/fixture", labels: tuple[str, ...] = ()) -> dict:
@@ -98,11 +112,6 @@ SCENARIOS = [
         {
             "lanes": lanes(lint=True, rust=False, docs=True, fuzz=False, image=False, contracts=False),
             "heavy": "false",
-            "n-light": "2",
-            "n-heavy": "0",
-            "route-light": "pool",
-            "route-heavy": "hosted",
-            "trusted": "true",
             "contracts-present": '["jsonschema"]',
             "contracts-required": "[]",
             "contracts-skippable": "true",
@@ -156,20 +165,6 @@ SCENARIOS = [
         env={"CIWF_BOT_LOGIN": "ciwf-release[bot]"},
     ),
     Scenario(
-        "pull_request-fork",
-        "pull_request",
-        {"src/lib.rs": "pub fn g() {}\n"},
-        {"trusted": "false", "n-heavy": "3", "route-light": "hosted", "route-heavy": "hosted"},
-        payload=pr(head_repo="someone/fixture"),
-    ),
-    Scenario(
-        "pull_request-dependabot",
-        "pull_request",
-        {"src/lib.rs": "pub fn g() {}\n"},
-        {"trusted": "false", "route-heavy": "hosted"},
-        payload=pr(author="dependabot[bot]"),
-    ),
-    Scenario(
         "pull_request-no-merge-queue",
         "pull_request",
         {"docs/a.md": "# b\n"},
@@ -194,7 +189,6 @@ SCENARIOS = [
             "heavy-reason": "label ci:heavy",
             "tiers": '["pr", "heavy"]',
             "lanes": lanes(lint=True, rust=False, docs=True, fuzz=True, image=False, contracts=False),
-            "n-heavy": "1",
         },
         payload=pr(labels=("bug", "ci:heavy")),
     ),
@@ -217,12 +211,6 @@ SCENARIOS = [
             "lanes": lanes(lint=True, rust=True, docs=False, fuzz=False, image=False, contracts=True),
             "heavy": "false",
             "tiers": '["queue"]',
-            "n-light": "2",
-            "n-heavy": "3",
-            # A merge group can hold a fork PR, and plan reads no queue: hosted.
-            "route-heavy": "hosted",
-            "route-light": "hosted",
-            "min-idle-heavy": "1",
             "contracts-required": '["jsonschema"]',
         },
         payload={
@@ -236,40 +224,8 @@ SCENARIOS = [
         {
             "lanes": lanes(lint=True, rust=True, docs=True, fuzz=False, image=False, contracts=False),
             "heavy": "false",
-            "n-heavy": "3",
         },
         payload={"before": "@base", "ref": "refs/heads/main"},
-    ),
-    Scenario(
-        "dispatch-default-branch",
-        "workflow_dispatch",
-        {},
-        {"trusted": "true", "route-heavy": "pool"},
-        env={"GITHUB_REF": "refs/heads/main"},
-    ),
-    Scenario(
-        # A dispatch on another branch can carry changes staged from a fork.
-        "dispatch-other-branch",
-        "workflow_dispatch",
-        {},
-        {"trusted": "false", "route-heavy": "hosted", "route-light": "hosted"},
-        env={"GITHUB_REF": "refs/heads/staging"},
-    ),
-    Scenario(
-        # Git allows trailing Unicode whitespace in a branch name; it must not read as the default branch.
-        "dispatch-padded-ref",
-        "workflow_dispatch",
-        {},
-        {"trusted": "false", "route-heavy": "hosted", "route-light": "hosted"},
-        env={"GITHUB_REF": "refs/heads/main\u00a0"},
-    ),
-    Scenario(
-        # A push to a merge queue branch carries the queue's commit, which can hold a fork PR.
-        "push-queue-branch",
-        "push",
-        {"docs/a.md": "# pushed\n"},
-        {"n-heavy": "3", "n-light": "2", "route-heavy": "hosted", "route-light": "hosted"},
-        payload={"before": "@base", "ref": f"refs/heads/gh-readonly-queue/main/pr-3-{'a' * 40}"},
     ),
     Scenario(
         "schedule",
@@ -278,8 +234,6 @@ SCENARIOS = [
         {
             "lanes": lanes(lint=True, rust=True, docs=True, fuzz=True, image=True, contracts=True),
             "heavy": "true",
-            "n-light": "3",
-            "n-heavy": "4",
             "base-sha": "",
             "contracts-required": '["jsonschema"]',
         },
@@ -292,7 +246,6 @@ SCENARIOS = [
             "lanes": lanes(lint=True, rust=True, docs=True, fuzz=False, image=True, contracts=True),
             "heavy": "false",
             "heavy-reason": "schedule: no commit since the last successful nightly",
-            "n-heavy": "3",
         },
         env={"CIWF_NIGHTLY_CHANGED": "false"},
     ),
@@ -300,7 +253,7 @@ SCENARIOS = [
         "schedule-changed",
         "schedule",
         {},
-        {"heavy": "true", "heavy-reason": "schedule: new commits since the last successful nightly", "n-heavy": "4"},
+        {"heavy": "true", "heavy-reason": "schedule: new commits since the last successful nightly"},
         env={"CIWF_NIGHTLY_CHANGED": "true"},
     ),
     Scenario(
@@ -343,7 +296,7 @@ SCENARIOS = [
         "merge_group-heavy-listed",
         "merge_group",
         {"src/lib.rs": "pub fn g() {}\n"},
-        {"heavy": "true", "tiers": '["queue", "heavy"]', "n-heavy": "4"},
+        {"heavy": "true", "tiers": '["queue", "heavy"]'},
         payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
         env={"CIWF_HEAVY_EVENTS": '["merge_group","schedule","workflow_dispatch"]'},
     ),
@@ -388,7 +341,6 @@ SCENARIOS = [
             "stages": json.dumps({"lint": "fast", "unit": "fast", "integration": "slow", "fuzz": "slow"}, separators=(",", ":")),
             "staged": "true",
             "lanes": json.dumps({"lint": False, "unit": True, "integration": True, "fuzz": False}, separators=(",", ":")),
-            "n-heavy": "2",
         },
         payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
         env={"CIWF_LANES": STAGE_LANES},
@@ -536,44 +488,11 @@ SCENARIOS = [
         fails_with="heavy: true conflicts with tier pr",
     ),
     Scenario(
-        "blacksmith-odd-private-org",
+        "profile-private-org",
         "schedule",
         {},
-        {
-            "fallback-light": '"blacksmith-2vcpu-ubuntu-2404"',
-            "fallback-heavy": '"blacksmith-4vcpu-ubuntu-2404"',
-            "blacksmith": "true",
-            "profile": "private-free",
-        },
-        env={"CIWF_BLACKSMITH_ENABLED": "true"},
+        {"profile": "private-free"},
         repository={"private": True, "owner": {"type": "Organization", "login": "ciwf"}, "default_branch": "main"},
-        run_number=7,
-    ),
-    Scenario(
-        "blacksmith-even-private-org",
-        "schedule",
-        {},
-        {"fallback-light": '"ubuntu-latest"', "fallback-heavy": '"ubuntu-latest"', "blacksmith": "true"},
-        env={"CIWF_BLACKSMITH_ENABLED": "true"},
-        repository={"private": True, "owner": {"type": "Organization", "login": "ciwf"}, "default_branch": "main"},
-        run_number=8,
-    ),
-    Scenario(
-        "blacksmith-user-owner",
-        "schedule",
-        {},
-        {"fallback-light": '"ubuntu-latest"', "blacksmith": "false"},
-        env={"CIWF_BLACKSMITH_ENABLED": "true"},
-        repository={"private": True, "owner": {"type": "User", "login": "someone"}, "default_branch": "main"},
-        run_number=7,
-    ),
-    Scenario(
-        "blacksmith-label-refused",
-        "schedule",
-        {},
-        {},
-        env={"CIWF_FALLBACK": "blacksmith-4vcpu-ubuntu-2404", "CIWF_BLACKSMITH_ENABLED": "false"},
-        fails_with="blacksmith label blacksmith-4vcpu-ubuntu-2404 not allowed",
     ),
     Scenario(
         "pull_request-release-no-bot-login",
@@ -600,177 +519,11 @@ SCENARIOS = [
         fails_with="plan.yml does not plan pull_request_target runs",
     ),
     Scenario(
-        "fallback-self-hosted-refused",
+        "hosted-only-lane-with-a-class",
         "schedule",
         {},
-        {},
-        env={"CIWF_FALLBACK": "self-hosted"},
-        fails_with="the fallback must never reach the pool",
-    ),
-    Scenario(
-        "fallback-x64-refused",
-        "pull_request",
-        {"src/lib.rs": "pub fn g() {}\n"},
-        {},
-        payload=pr(head_repo="someone/fixture"),
-        env={"CIWF_FALLBACK": "x64"},
-        fails_with="fallback x64 is not one hosted runner label",
-    ),
-    Scenario(
-        "fallback-ubuntu-private-refused",
-        "pull_request",
-        {"src/lib.rs": "pub fn g() {}\n"},
-        {},
-        payload=pr(head_repo="someone/fixture"),
-        env={"CIWF_FALLBACK": "ubuntu-private"},
-        fails_with="fallback ubuntu-private is not one hosted runner label",
-    ),
-    Scenario(
-        "min-idle-override",
-        "schedule",
-        {},
-        {"min-idle-heavy": "2", "min-idle-light": "1", "route-heavy": "pool"},
-        env={"CIWF_MIN_IDLE_HEAVY": "2"},
-    ),
-    Scenario(
-        "min-idle-over-cap",
-        "merge_group",
-        {"src/lib.rs": "pub fn g() {}\n"},
-        {},
-        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
-        env={"CIWF_MIN_IDLE_HEAVY": "8"},
-        fails_with="min-idle 8 exceeds the 6 registered heavy runners per org",
-    ),
-    Scenario(
-        "fallback-blacksmith-even-run",
-        "schedule",
-        {},
-        {"fallback-light": '"ubuntu-latest"', "fallback-heavy": '"ubuntu-latest"'},
-        env={"CIWF_FALLBACK": "blacksmith-4vcpu-ubuntu-2404", "CIWF_BLACKSMITH_ENABLED": "true"},
-        repository={"private": True, "owner": {"type": "Organization", "login": "ciwf"}, "default_branch": "main"},
-        run_number=8,
-    ),
-    Scenario(
-        "fallback-blacksmith-odd-run",
-        "schedule",
-        {},
-        {"fallback-heavy": '"blacksmith-4vcpu-ubuntu-2404"'},
-        env={"CIWF_FALLBACK": "blacksmith-4vcpu-ubuntu-2404", "CIWF_BLACKSMITH_ENABLED": "true"},
-        repository={"private": True, "owner": {"type": "Organization", "login": "ciwf"}, "default_branch": "main"},
-        run_number=9,
-    ),
-    Scenario(
-        "pool-cap",
-        "schedule",
-        {},
-        {"n-heavy": "7", "route-heavy": "hosted"},
-        env={"CIWF_LANES": json.dumps({"lanes": {"big": {"class": "heavy", "jobs": 7}}})},
-    ),
-    # A private org: inline routing sends light to pool-x86-large too, so 6 + 6 overflows its 6 runners;
-    # the selectors keep two pools and two caps.
-    Scenario(
-        "pool-cap-private-org-selectors",
-        "schedule",
-        {},
-        {"route-light": "pool", "route-heavy": "pool", "selector-light": "pool", "selector-heavy": "pool"},
-        env={"CIWF_LANES": SIX_AND_SIX},
-        repository={"private": True, "owner": {"type": "Organization", "login": "ciwf"}, "default_branch": "main"},
-    ),
-    Scenario(
-        "pool-cap-private-org-inline",
-        "schedule",
-        {},
-        {"route-light": "hosted", "route-heavy": "pool", "runs-on-heavy": '["self-hosted","linux","x64","pool-x86-large"]'},
-        env={"CIWF_LANES": SIX_AND_SIX, "CIWF_ROUTING": "inline"},
-        repository={"private": True, "owner": {"type": "Organization", "login": "ciwf"}, "default_branch": "main"},
-    ),
-    Scenario(
-        "hosted-only-override",
-        "schedule",
-        {},
-        {},
+        {"lane-class": '{"image":"hosted"}', "lanes": '{"image":true}'},
         env={"CIWF_LANES": json.dumps({"lanes": {"image": {"requires": ["docker"], "class": "light"}}})},
-        fails_with="lane image needs a hosted runner (docker); remove the pool override",
-    ),
-    # Inline routing (docs/plan.md#routing-inline): plan answers runs-on itself and no selector job runs.
-    Scenario(
-        "inline-pr-pool",
-        "pull_request",
-        {"docs/a.md": "# a, changed\n"},
-        {
-            "route-light": "pool",
-            "selector-light": "inline",
-            "selector-heavy": "inline",
-            "runs-on-light": '["self-hosted","linux","x64","pool-x86"]',
-            "runs-on-heavy": '"ubuntu-latest"',
-        },
-        payload=pr(),
-        env={"CIWF_ROUTING": "inline"},
-    ),
-    Scenario(
-        "inline-pr-share-zero",
-        "pull_request",
-        {"docs/a.md": "# a, changed\n"},
-        {"route-light": "hosted", "selector-light": "inline", "runs-on-light": '"ubuntu-latest"'},
-        payload=pr(),
-        env={"CIWF_ROUTING": "inline", "CIWF_POOL_SHARE_LIGHT_VAR": "0"},
-    ),
-    Scenario(
-        "inline-pool-off",
-        "pull_request",
-        {"docs/a.md": "# a, changed\n"},
-        {"route-light": "hosted", "selector-light": "inline", "runs-on-light": '"ubuntu-latest"'},
-        payload=pr(),
-        env={"CIWF_ROUTING": "inline", "CIWF_POOL_OFF": "true"},
-    ),
-    # POOL_OFF beats POOL_FORCE: the effective route is hosted, in both modes.
-    Scenario(
-        "inline-pool-off-beats-force",
-        "pull_request",
-        {"docs/a.md": "# a, changed\n"},
-        {"route-light": "hosted", "selector-light": "inline", "runs-on-light": '"ubuntu-latest"'},
-        payload=pr(),
-        env={"CIWF_ROUTING": "inline", "CIWF_POOL_OFF": "true", "CIWF_POOL_FORCE": "true"},
-    ),
-    Scenario(
-        "inline-force-takes-the-pool",
-        "pull_request",
-        {"docs/a.md": "# a, changed\n"},
-        {"route-light": "pool", "selector-light": "inline", "runs-on-light": '["self-hosted","linux","x64","pool-x86"]'},
-        payload=pr(),
-        env={"CIWF_ROUTING": "inline", "CIWF_POOL_FORCE": "true", "CIWF_POOL_SHARE_LIGHT_VAR": "0"},
-    ),
-    Scenario(
-        "selectors-pool-off-keeps-the-selector-route",
-        "pull_request",
-        {"docs/a.md": "# a, changed\n"},
-        {"route-light": "pool", "selector-light": "pool", "runs-on-light": '"ubuntu-latest"'},
-        payload=pr(),
-        env={"CIWF_POOL_OFF": "true", "CIWF_POOL_FORCE": "true"},
-    ),
-    Scenario(
-        "inline-fork-pr-hosted",
-        "pull_request",
-        {"docs/a.md": "# a, changed\n"},
-        {"route-light": "hosted", "selector-light": "inline", "runs-on-light": '"ubuntu-latest"', "trusted": "false"},
-        payload=pr(head_repo="fork/fixture"),
-        env={"CIWF_ROUTING": "inline"},
-    ),
-    Scenario(
-        "selectors-keep-the-selector-job",
-        "pull_request",
-        {"docs/a.md": "# a, changed\n"},
-        {"route-light": "pool", "selector-light": "pool", "runs-on-light": '"ubuntu-latest"'},
-        payload=pr(),
-    ),
-    Scenario(
-        "routing-must-be-known",
-        "pull_request",
-        {"docs/a.md": "# a, changed\n"},
-        {},
-        payload=pr(),
-        env={"CIWF_ROUTING": "both"},
-        fails_with="routing must be selectors or inline",
     ),
 ]
 
@@ -848,11 +601,6 @@ def run(sc: Scenario) -> list[str]:
             "GITHUB_EVENT_NAME": sc.event,
             "GITHUB_EVENT_PATH": str(event_path),
             "GITHUB_OUTPUT": str(out_path),
-            "GITHUB_REPOSITORY": "ciwf/fixture",
-            "GITHUB_RUN_NUMBER": str(sc.run_number),
-            "GITHUB_ACTOR": "someone",
-            "CIWF_CAPACITY_FILE": str(REPO / "presets" / "pool" / "capacity.yml"),
-            "CIWF_BLACKSMITH_ENABLED": "false",
             **sc.env,
         }
         proc = subprocess.run(
@@ -870,7 +618,9 @@ def run(sc: Scenario) -> list[str]:
             want["base-sha"] = base
         if "head-sha" not in want:
             want["head-sha"] = head
-        return [f"{sc.name}: {k} is {got.get(k)!r}, expected {v!r}" for k, v in want.items() if got.get(k) != v]
+        found = [f"{sc.name}: {k} is {got.get(k)!r}, expected {v!r}" for k, v in want.items() if got.get(k) != v]
+        # v2 removed routing: plan must not write any of its old routing outputs.
+        return found + [f"{sc.name}: plan wrote the removed output {k}" for k in REMOVED_OUTPUTS if k in got]
 
 
 def main(argv: list[str]) -> int:

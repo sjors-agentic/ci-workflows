@@ -43,7 +43,7 @@ The build job's mise cache is saved on trusted runs only ([caching.md](caching.m
 | `app-client-id` | string | `""` | Client ID of the App installed on target-repo (auth app). |
 | `commit-user-name` | string | `github-actions[bot]` | Commit author name. |
 | `commit-user-email` | string | `41898282+github-actions[bot]@users.noreply.github.com` | Commit author email. |
-| `runs-on` | string | `ubuntu-latest` | Runner label of the build job. |
+| `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Used by the build job. |
 | `timeout-minutes` | number | `15` | Build job timeout. The publish job has 10 minutes. |
 | `cache` | boolean | `true` | Restore the build job's mise cache. Only trusted runs save it (docs/caching.md). false disables it. |
 

@@ -9,8 +9,6 @@ jobs:
   plan:
     uses: sjors-agentic/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
-    secrets:
-      RUNNER_SELECT_APP_KEY: ${{ secrets.RUNNER_SELECT_APP_KEY }}
 
   contracts:
     needs: [plan]
@@ -22,7 +20,6 @@ jobs:
       base-sha: ${{ needs.plan.outputs.base-sha }}
       head-sha: ${{ needs.plan.outputs.head-sha }}
       plan-digest: ${{ needs.plan.outputs.contracts-plan-digest }}
-      runs-on: ${{ needs.plan.outputs.runs-on-light }}
       openapi-docs: docs/api/{stem}.html
       conformance-command: just contracts-conformance
 
@@ -323,7 +320,7 @@ Not exercised:
 | `setup` | string | `{}` | JSON object of setup-ci inputs (tools, install, install-dirs, ...), or "none" to skip setup-ci. |
 | `enforce` | boolean | `true` | false reports the verdict but never fails the job. |
 | `dry-run` | boolean | `false` | Same as enforce false. |
-| `runs-on` | string | `"ubuntu-latest"` | JSON runs-on, normally plan.yml's runs-on-light. |
+| `runs-on` | string | `"ubuntu-latest"` | JSON runs-on, a JSON string or label list. A private repository passes vars.CI_RUNNER (docs/plan.md#runners). |
 | `timeout-minutes` | number | `20` | Job timeout on hosted runners. |
 | `pool-timeout-minutes` | number | `35` | Job timeout when runs-on is a pool runner; it includes the wait for a slot (design §20.7). |
 

@@ -131,7 +131,7 @@ jobs:
 | `stage-gate` | string | `""` | The required gate's fast gate job id in `needs`. It must succeed. |
 | `retries` | string | `""` | JSON object, plan key to {"job", "plan", "retry"}: the job counts as passed when the plan job says retry and the retry job passed. The three jobs fold into the plan key (docs/ci-gate.md#retries). |
 | `dry-run` | boolean | `false` | Self-test only. Report the verdict in the `verdict` output and always exit 0. |
-| `runs-on` | string | `ubuntu-latest` | Runner label. Keep it hosted; the gate must never wait on a pool. |
+| `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). |
 | `timeout-minutes` | number | `5` | Job timeout. |
 
 #### Outputs

@@ -3,7 +3,7 @@
 # yamllint disable rule:line-length
 #
 # self-test.yml: the core shard of the self-test (docs/README.md#self-test). It calls the repository's own
-# lint job and the security, secrets, select-runner, pr-title, docs-publish, release-please and
+# lint job and the security, secrets, pr-title, docs-publish, release-please and
 # pages-deploy workflows against the fixtures and asserts the outputs exactly. `self-test` is the required check.
 #
 # The self-test is sharded into one workflow per area, because GitHub fails a run at startup once the
@@ -184,67 +184,15 @@ jobs:
   # live in tests/test_ci_gate.py, which the lint job runs: four calls here pushed self-test past
   # GitHub's expanded-workflow size limit. self-test-blocks-e.yml calls the gate on real results.
 
-  # No app-private-key and no idle check: the route follows the owner, the visibility, the class and
-  # the share, so the outputs are deterministic (scripts/selftest_assert.py runner).
-  runner-light:
-    uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
-    permissions: {}
-    with:
-      class: light
-      pool-share-light: "100" # pinned, so a POOL_SHARE_LIGHT variable does not change the expected route
-      min-idle: 1 # deprecated and ignored; kept to prove existing callers still work
-      blacksmith: ${{ 'false' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
-
-  # pool-share '100' sends a public organization repository's heavy job to the pool.
-  runner-heavy-blacksmith:
-    uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
-    permissions: {}
-    with:
-      class: heavy
-      pool-share: "100"
-      job-key: self-test-share-all
-      min-idle: 1
-      blacksmith: ${{ 'true' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
-
-  # pool-share '0' sends it to the fallback.
-  runner-override:
-    uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
-    permissions: {}
-    with:
-      class: heavy
-      pool-share: "0"
-      job-key: self-test-share-none
-      fallback: ubuntu-24.04
-      blacksmith: ${{ 'true' }} # zizmor: ignore[obfuscation] actionlint types a quoted 'true' as a boolean
-
-  # The grant select-runner documents: a merge group that would use the pool reads the live queue.
-  runner-trust:
-    uses: ./.github/workflows/select-runner.yml # zizmor: ignore[self-repository]
-    permissions:
-      contents: read
-      pull-requests: read
-    with:
-      class: heavy
-
-  # The fixed split, POOL_SHARE, POOL_FORCE, POOL_OFF, fork pull requests, Dependabot and merge-group trust, against a stand-in queue API.
-  runner-modes:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts
-      - run: python3 scripts/selftest_runner.py
-
   pr-title-accepted:
     uses: ./.github/workflows/pr-title.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
       title: "feat(ci): add the shared workflows"
       enforce: false
+      # A JSON label list, the form a private caller passes from vars.CI_RUNNER; pr-title-rejected
+      # keeps the bare-label default.
+      runs-on: '["ubuntu-latest"]'
 
   pr-title-rejected:
     uses: ./.github/workflows/pr-title.yml # zizmor: ignore[self-repository]
@@ -333,33 +281,6 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 scripts/selftest_assert.py secrets
 
-  assert-runner:
-    needs: [runner-light, runner-heavy-blacksmith, runner-override, runner-trust]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts
-      - env:
-          NEEDS: ${{ toJSON(needs) }}
-          OWNER_TYPE: ${{ github.event.repository.owner.type }}
-          PRIVATE: ${{ github.event.repository.private }}
-          RUN_NUMBER: ${{ github.run_number }}
-          EVENT: ${{ github.event_name }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          REPO: ${{ github.repository }}
-          ACTOR: ${{ github.actor }}
-          POOL_FORCE: ${{ vars.POOL_FORCE }}
-          POOL_OFF: ${{ vars.POOL_OFF }}
-          REF: ${{ github.ref }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: python3 scripts/selftest_assert.py runner
-
   assert-pr-title:
     needs: [pr-title-accepted, pr-title-rejected]
     if: ${{ !cancelled() }}
@@ -411,7 +332,7 @@ jobs:
   # The pull_request cache audit (docs/caching.md#self-test), after every job of this shard: a cache
   # written by any workflow it calls fails the shard. scripts/selftest_pr_caches.sh is shared by all shards.
   assert-pr-caches:
-    needs: [lint, assert-scorecard, assert-security, assert-secrets, assert-runner, runner-modes, assert-pr-title, assert-docs, assert-smoke]
+    needs: [lint, assert-scorecard, assert-security, assert-secrets, assert-pr-title, assert-docs, assert-smoke]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -434,7 +355,7 @@ jobs:
         run: bash scripts/selftest_pr_caches.sh
 
   self-test:
-    needs: [lint, assert-scorecard, assert-security, assert-secrets, assert-runner, runner-modes, assert-pr-title, assert-docs, assert-smoke, assert-pr-caches]
+    needs: [lint, assert-scorecard, assert-security, assert-secrets, assert-pr-title, assert-docs, assert-smoke, assert-pr-caches]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

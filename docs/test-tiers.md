@@ -107,18 +107,14 @@ jobs:
     permissions: {contents: read}
     with:
       bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}
-    secrets:
-      RUNNER_SELECT_APP_KEY: ${{ secrets.RUNNER_SELECT_APP_KEY }}
 
   lint:
     needs: plan
     if: ${{ !cancelled() && fromJSON(needs.plan.outputs.lanes).lint }}
     uses: sjors-agentic/ci-workflows/.github/workflows/lint.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
-    with:
-      runs-on: ${{ needs.plan.outputs.runs-on-light }}
 
-  unit: # routing is best-effort: the pool when idle, else the fallback
+  unit:
     needs: plan
     if: ${{ !cancelled() && fromJSON(needs.plan.outputs.lanes).unit }}
     uses: sjors-agentic/ci-workflows/.github/workflows/test.yml@<40-hex> # vX.Y.Z
@@ -126,7 +122,6 @@ jobs:
     with:
       runner: nextest
       args: --lib
-      runs-on: ${{ needs.plan.outputs.runs-on-light }}
 
   fast-gate:
     if: ${{ always() }}
@@ -140,7 +135,7 @@ jobs:
       stage: fast
       stages: ${{ needs.plan.outputs.stages }}
 
-  integration: # slow; routing is best-effort, the pool when idle, else the fallback
+  integration: # slow
     needs: [plan, fast-gate]
     if: ${{ !cancelled() && needs.fast-gate.outputs.verdict == 'pass' && fromJSON(needs.plan.outputs.lanes).integration }}
     uses: sjors-agentic/ci-workflows/.github/workflows/test.yml@<40-hex> # vX.Y.Z
@@ -149,15 +144,12 @@ jobs:
       runner: nextest
       shards: 3
       fail-fast-events: '["merge_group"]'
-      runs-on: ${{ needs.plan.outputs.runs-on-heavy }}
 
   heavy: # slow; the repository's heavy.yml (below)
     needs: [plan, fast-gate]
     if: ${{ !cancelled() && needs.fast-gate.outputs.verdict == 'pass' && fromJSON(needs.plan.outputs.lanes).heavy }}
     uses: ./.github/workflows/heavy.yml
     permissions: {contents: read}
-    with:
-      runs-on: ${{ needs.plan.outputs.runs-on-heavy }}
 
   ci-gate:
     if: ${{ always() }}
@@ -178,13 +170,8 @@ jobs:
 - A slow job tests `needs.fast-gate.outputs.verdict == 'pass'` behind `!cancelled() &&`, next to
   its lane.
 - The required gate needs every job, names the fast gate in `stage-gate` and passes `stages`. It
-  never needs a selector. After a failed fast stage it lists each skipped slow job as
+  needs no other control job. After a failed fast stage it lists each skipped slow job as
   `skipped because the fast stage failed`, and fails.
-- **Pool routing.** plan.yml's selectors run when the plan does, so a slow job uses an idle check
-  that is one fast stage old. A routed job that finds no free slot waits for one. A repository
-  that calls select-runner.yml once per slow job gives that selector `needs: fast-gate` and the
-  same verdict condition. The selector then checks the pool just before the job, and is skipped
-  when the fast stage fails.
 - A caller without `stage` in its lane file, `stage-gate` and a fast gate keeps the behavior from
   before stages.
 
@@ -204,7 +191,7 @@ on:
 permissions: {}
 jobs:
   cad-kernel:
-    # Routing is best-effort: the pool when idle, else the fallback.
+    # A private repository's callers pass runs-on: ${{ vars.CI_RUNNER || '"ubuntu-latest"' }}.
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 60
     permissions: {contents: read}
@@ -242,7 +229,7 @@ jobs:
 | `release.yml` | on a release-candidate tag. The publish job `needs: heavy`, so a failed heavy job publishes nothing |
 
 In `ci.yml`, the lane file holds a lane `heavy: {tier: heavy, class: heavy, jobs: <n>}`. With it,
-plan counts the heavy pool jobs, and `ci-gate` accepts the skipped `heavy` job on other runs.
+plan selects it on the heavy tier only, and `ci-gate` accepts the skipped `heavy` job on other runs.
 
 `ci.yml` needs `labeled` among its `pull_request` types for the label to start a run:
 
@@ -323,7 +310,7 @@ only a weekly `nightly.yml` with the secrets scan.
 | plan inputs | defaults | `heavy-events: '["workflow_dispatch"]'`, `heavy-label: ""`, `merge-queue: false` |
 | `nightly.yml` | a nightly cron, with the heavy tier | a weekly cron, with no `since`, `plan` or `heavy` job |
 | CodeQL | nightly, on public repositories | none: private repositories on Free have no code scanning (X3) |
-| Runners | the selector, in org repositories | GitHub-hosted only, in personal repositories |
+| Runners | GitHub-hosted | `vars.CI_RUNNER` (self-hosted) in a private org repository, else GitHub-hosted |
 
 - **Test lanes:** with `merge-queue: false`, a pull request runs T1 and T2 (`active_tiers` in
   `scripts/ciwf/plan.py`). A `tier: queue` lane then runs on every matching pull request.

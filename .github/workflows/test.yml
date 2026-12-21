@@ -9,8 +9,8 @@
 # .ci-workflows/ (hidden through .git/info/exclude), runs setup-ci with the `setup` JSON, optionally
 # downloads a build artifact (a nextest archive: build once, run many), and runs one shard.
 # setup-ci owns every cache: rust-cache on hosted runners, the host's sccache on the pool, saves only
-# under table T4. Routing is best-effort: `runs-on` is the plan's JSON for the Linux legs; other OS
-# legs run on that OS's hosted image. Codecov needs id-token: write, so it is the separate
+# under table T4. `runs-on` is the caller's JSON runner for the Linux legs (ubuntu-latest, or a
+# private repository's vars.CI_RUNNER); other OS legs run on that OS's hosted image. Codecov needs id-token: write, so it is the separate
 # codecov.yml, fed by the coverage artifacts the legs upload.
 name: test
 
@@ -86,7 +86,7 @@ on:
         type: string
         default: ""
       runs-on:
-        description: JSON runs-on for the Linux legs, normally plan.yml's runs-on-heavy or runs-on-light.
+        description: JSON runs-on, a JSON string or label list. A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Used for the Linux legs.
         type: string
         default: '"ubuntu-latest"'
       timeout-minutes:

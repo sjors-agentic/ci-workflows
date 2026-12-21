@@ -89,7 +89,7 @@ on:
         type: boolean
         default: true
       runs-on:
-        description: Runner label, or JSON (a select-runner output). Ruby needs a runner with Ruby (hosted has it).
+        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Ruby needs a runner with Ruby (hosted has it)."
         type: string
         default: ubuntu-latest
       timeout-minutes:

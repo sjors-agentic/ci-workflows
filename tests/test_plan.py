@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 from ciwf import plan
 from ciwf.gha import CiwfError
 
@@ -49,7 +50,6 @@ def test_negated_glob():
         ({"lanes": {"a": {"jobs": 65}}}, "jobs must be"),
         ({"lanes": {"a": {"color": "red"}}}, "unknown keys color"),
         ({"lanes": {"a": {"requires": ["gpu"]}}}, "requires: gpu unknown"),
-        ({"lanes": {"a": {"requires": ["secrets"], "class": "heavy"}}}, "needs a hosted runner (secrets)"),
         ({"lanes": {"a": {"stage": "medium"}}}, "stage must be fast or slow, not 'medium'"),
     ],
 )
@@ -73,96 +73,12 @@ def test_force_unknown_lane():
         plan.parse_force({"force": {"push": ["b"]}}, lanes)
 
 
-@pytest.mark.parametrize(
-    ("n", "trusted", "want", "note"),
-    [
-        ({"light": 0, "heavy": 6}, True, {"light": "hosted", "heavy": "pool"}, False),
-        ({"light": 1, "heavy": 7}, True, {"light": "pool", "heavy": "hosted"}, True),
-        ({"light": 1, "heavy": 1}, False, {"light": "hosted", "heavy": "hosted"}, False),
-    ],
-)
-def test_routes_follow_t7(n, trusted, want, note):
-    route, notes = plan.routes(n, dict(plan.DEFAULT_CAPS), trusted)
-    assert route == want
-    assert bool(notes) is note
-
-
-@pytest.mark.parametrize(
-    ("n", "want"),
-    [
-        ({"light": 6, "heavy": 6}, {"light": "hosted", "heavy": "pool"}),
-        ({"light": 3, "heavy": 3}, {"light": "pool", "heavy": "pool"}),
-        ({"light": 4, "heavy": 0}, {"light": "pool", "heavy": "hosted"}),
-    ],
-)
-def test_inline_private_org_counts_both_classes_against_the_heavy_runners(n, want):
-    route, notes = plan.routes(n, dict(plan.DEFAULT_CAPS), True, shared_heavy=True)
-    assert route == want
-    assert any("share the 6 pool-x86-large runners" in x for x in notes) is (want["light"] == "hosted")
-
-
-def test_light_alone_counts_against_the_heavy_cap_when_shared():
-    caps = {"light": 6, "heavy": 3}
-    route, notes = plan.routes({"light": 4, "heavy": 0}, caps, True, shared_heavy=True)
-    assert route == {"light": "hosted", "heavy": "hosted"}
-    assert notes == ["pool-cap: light needs 4, 3 pool-x86-large registered per org"]
-    route, _ = plan.routes({"light": 4, "heavy": 0}, caps, True)
-    assert route["light"] == "pool"
-
-
-def test_a_public_org_keeps_separate_caps():
-    route, _ = plan.routes({"light": 6, "heavy": 6}, dict(plan.DEFAULT_CAPS), True)
-    assert route == {"light": "pool", "heavy": "pool"}
-
-
-@pytest.mark.parametrize(
-    "label",
-    [
-        "x64",
-        "self-hosted",
-        "linux",
-        "pool-x86-large",
-        '["ubuntu-latest"]',
-        "ubuntu-latest,x64",
-        "ubuntu-private",
-        "macos-big",
-        "windows-2099",
-        "macos-99",
-        "ubuntu-24.04 ubuntu-22.04",
-        "blacksmith-4vcpu-ubuntu-9999",
-    ],
-)
-def test_fallback_refuses_non_hosted_labels(label):
-    with pytest.raises(CiwfError, match="not one hosted runner label"):
-        plan.fallbacks(blacksmith=False, run_number=1, override=label)
-
-
-@pytest.mark.parametrize("label", ["ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025", "macos-15", "macos-latest"])
-def test_fallback_accepts_hosted_labels(label):
-    assert plan.fallbacks(blacksmith=False, run_number=1, override=label)["heavy"] == label
-
-
 def test_capabilities_private_free_and_personal():
     priv = plan.capabilities(private=True, org=True, github_plan="free", merge_queue="auto")
     assert not priv["merge_queue"] and not priv["rulesets"] and not priv["attestations"] and priv["npm_trusted_publishing"]
     personal = plan.capabilities(private=False, org=False, github_plan="free", merge_queue="auto")
     assert not personal["merge_queue"] and personal["rulesets"]
     assert plan.capabilities(private=False, org=True, github_plan="free", merge_queue="false")["merge_queue"] is False
-
-
-@pytest.mark.parametrize(
-    ("owner", "enabled", "private", "public_ok", "want"),
-    [
-        ("User", "true", True, False, False),
-        ("Organization", "true", True, False, True),
-        ("Organization", "false", True, False, False),
-        ("Organization", "", True, False, False),
-        ("Organization", "true", False, False, False),
-        ("Organization", "true", False, True, True),
-    ],
-)
-def test_blacksmith_rule(owner, enabled, private, public_ok, want):
-    assert plan.blacksmith_rule(owner_type=owner, enabled=enabled, private=private, public_ok=public_ok) is want
 
 
 def test_contracts_plan_typespec_always_required():
@@ -193,3 +109,21 @@ def test_contracts_plan_digest_tracks_pairs():
 def test_stage_defaults_to_fast_and_a_slow_lane_keeps_its_stage():
     lanes = plan.parse_lanes({"lanes": {"lint": {}, "unit": {"stage": "fast"}, "integration": {"stage": "slow"}}})
     assert {name: lane.stage for name, lane in lanes.items()} == {"lint": "fast", "unit": "fast", "integration": "slow"}
+
+
+def test_a_hosted_only_lane_with_another_class_still_plans():
+    # v2: the class is informational, so a legacy light or heavy class no longer refuses the lane.
+    lanes = plan.parse_lanes({"lanes": {"a": {"requires": ["secrets"], "class": "heavy"}}})
+    assert lanes["a"].cls == "hosted"
+
+
+def test_plan_yml_declares_no_routing_interface():
+    # v2 removed routing: a caller that still passes or reads one of these must fail loudly.
+    doc = yaml.safe_load((Path(__file__).resolve().parent.parent / ".github/workflows/plan.yml").read_text())
+    call = doc.get("on", doc.get(True))["workflow_call"]
+    removed_inputs = {"routing", "blacksmith-enabled", "blacksmith-public", "fallback", "min-idle-light", "min-idle-heavy"}
+    assert not removed_inputs & set(call.get("inputs", {}))
+    assert not set(selftest_plan.REMOVED_OUTPUTS) & set(call.get("outputs", {}))
+    assert "secrets" not in call
+    assert set(doc["jobs"]) == {"plan"}
+    assert not set(selftest_plan.REMOVED_OUTPUTS) & set(doc["jobs"]["plan"]["outputs"])
