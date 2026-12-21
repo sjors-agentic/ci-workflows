@@ -120,13 +120,13 @@ env:
   TASK_VERSION: 3.55.0
   TASK_REMOTE_TRUSTED_HOSTS: github.com
   # renovate: datasource=pypi depName=ruff
-  RUFF_VERSION: 0.17.7
+  RUFF_VERSION: 0.17.8
   # renovate: datasource=pypi depName=pyright
   PYRIGHT_VERSION: 1.1.414
   # renovate: datasource=pypi depName=mypy
   MYPY_VERSION: 2.5.0
   # renovate: datasource=npm depName=@biomejs/biome
-  BIOME_VERSION: 2.6.10
+  BIOME_VERSION: 2.6.11
   # renovate: datasource=github-releases depName=mozilla/sccache
   SCCACHE_VERSION: v0.21.0
   # shellcheck, shfmt and typos install through taiki-e, which checks each release against its manifest.

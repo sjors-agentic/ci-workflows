@@ -13,6 +13,7 @@
 "aqua:lycheeverse/lychee" = "0.24.2"
 "aqua:ast-grep/ast-grep" = "0.51.4"
 "aqua:j178/prek" = "0.6.1"
+"aqua:zizmorcore/zizmor" = "1.33.1"
 go = "1.27.4"
 node = "24"
 uv = "0.13.16"

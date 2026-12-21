@@ -41,6 +41,7 @@ copies these files into a repository and writes `.config/ciwf/MANIFEST.json`.
 | `hadolint/hadolint.yaml` | `.hadolint.yaml` | copy | [hadolint.md](hadolint.md) |
 | `templates/importlinter.jinja` | `.importlinter` | template (variable `package_name`) | [Templates](#templates) |
 | `templates/markdownlint-cli2.jsonc` | `.markdownlint-cli2.jsonc` | template | [Templates](#templates) |
+| `zizmor/zizmor.yml` | `.github/zizmor.yml` | verified | [zizmor.md](zizmor.md) |
 
 The remote prek hooks that check these files are in [hooks.md](hooks.md).
 

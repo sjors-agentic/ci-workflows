@@ -41,7 +41,7 @@ env:
   ACTIONLINT_VERSION: 1.7.12
   ACTIONLINT_SHA256_X64: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
   # renovate: datasource=npm depName=renovate
-  RENOVATE_VERSION: 45.35.2
+  RENOVATE_VERSION: 45.41.3
   # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
   TASK_VERSION: 3.55.0
   # The cache rule for this file's own steps (docs/caching.md): self-test has no push trigger,
