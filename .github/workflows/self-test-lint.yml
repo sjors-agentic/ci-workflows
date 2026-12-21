@@ -95,6 +95,7 @@ jobs:
               - "presets/lychee/**"
               - "presets/yamllint/**"
               - "presets/schemas/**"
+              - ".cargo/config.toml"
             typecheck-direct:
               - *shared
               - "actions/setup-ci/**"
@@ -126,6 +127,7 @@ jobs:
               - pnpm-lock.yaml
               - bun.lock
               - bun.lockb
+              - ".cargo/config.toml"
 
   lint-rust-bad:
     needs: changes

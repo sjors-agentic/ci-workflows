@@ -86,6 +86,8 @@ jobs:
               - scripts/selftest_merge_group.py
               - "fixtures/supply/**"
               - deny.toml
+              - ".cargo/config.toml"
+              - ".github/zizmor.yml"
 
   supply-rust-vulnerable:
     needs: changes

@@ -45,7 +45,7 @@ SETUP_CI_ROOT = {
     *(lock for _, locks in setup_ci.JS_LOCKS for lock in locks),
 }
 # Inputs a repository may add later: the stale-pattern check allows them.
-OPTIONAL_PATHS = SETUP_CI_ROOT | {".github/ci-lanes.yml", "contracts/breaking-allow.yml", "deny.toml"}
+OPTIONAL_PATHS = SETUP_CI_ROOT | {".github/ci-lanes.yml", "contracts/breaking-allow.yml", "deny.toml", ".cargo/config.toml"}
 SKIP_DIRS = {".git", ".venv", ".pytest_cache", "node_modules", "__pycache__", ".ruff_cache"}
 
 
@@ -564,17 +564,21 @@ _TOOL_PRESETS = (
     "presets/yamllint/yamllint.yml",
     "presets/schemas/catalog.json",
 )
+# Cargo merges a root .cargo/config.toml into every fixture under it, such as a shared target-dir.
+_CARGO = ".cargo/config.toml"
 RUNTIME_INPUTS = {
     # release-please.yml reads the repository's config by default.
     ("self-test", "smoke"): {"release-please-config.json"},
+    # actionlint reads the repository's config for the security fixtures.
+    ("self-test", "security"): {".github/actionlint.yaml"},
     # checks.py and validate_config.py build these preset paths; Biome reads .gitignore.
-    ("self-test-lint", "lint"): {*_TOOL_PRESETS, ".gitignore"},
-    ("self-test-cache", "cache"): {*_TOOL_PRESETS, ".gitignore", "deny.toml"},
+    ("self-test-lint", "lint"): {*_TOOL_PRESETS, ".gitignore", _CARGO},
+    ("self-test-cache", "cache"): {".gitignore", "deny.toml", _CARGO},
     # setup-ci reads the workspace's mise config and mise.lock; typecheck-direct installs from the root.
-    ("self-test-lint", "typecheck-direct"): SETUP_CI_ROOT,
-    ("self-test-cache", "setup-ci"): {*setup_ci.MISE_CONFIGS, "mise.lock"},
-    # supply_run.py falls back to a root deny.toml for cargo-deny.
-    ("self-test-supply", "supply"): {"deny.toml"},
+    ("self-test-lint", "typecheck-direct"): {*SETUP_CI_ROOT, _CARGO},
+    ("self-test-cache", "setup-ci"): {*setup_ci.MISE_CONFIGS, "mise.lock", _CARGO},
+    # supply_run.py falls back to a root deny.toml for cargo-deny; zizmor reads the repository's config.
+    ("self-test-supply", "supply"): {"deny.toml", _CARGO, ".github/zizmor.yml"},
 }
 
 

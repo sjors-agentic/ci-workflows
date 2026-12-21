@@ -109,6 +109,7 @@ jobs:
               - scripts/ciwf/results.py
               - scripts/ciwf/security.py
               - "fixtures/security/**"
+              - ".github/actionlint.yaml"
             secrets:
               - *shared
               - ".github/workflows/secrets-scan.yml"

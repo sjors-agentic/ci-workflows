@@ -93,10 +93,7 @@ jobs:
               - "fixtures/cache/**"
               - ".gitignore"
               - deny.toml
-              - "presets/typos/**"
-              - "presets/lychee/**"
-              - "presets/yamllint/**"
-              - "presets/schemas/**"
+              - ".cargo/config.toml"
             setup-ci:
               - *shared
               - "actions/setup-ci/**"
@@ -118,6 +115,7 @@ jobs:
               - mise/config.toml
               - ".config/mise.toml"
               - ".config/mise/config.toml"
+              - ".cargo/config.toml"
 
   # Caching (docs/caching.md): the same call twice, the second after the first. On merge_group and
   # schedule the first saves and the second must hit; on pull_request neither saves, which the

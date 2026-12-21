@@ -167,8 +167,12 @@ action diffs with git and calls no API:
 | `self-test-blocks-e.yml` | `test` (test.yml and ci-gate.yml), `e2e`, `plan`, `since`, `test-report` |
 
 Each filter lists what its cases use: the workflows and actions they call, the `scripts/ciwf/`
-modules those import, and their fixtures. It also lists the files its cases read at run time, such
-as the tool presets, `.gitignore`, a root `deny.toml` and the root mise files. Every filter of a shard also holds the shared inputs:
+modules those import, and their fixtures. It also lists the files its cases read at run time:
+
+- the tool presets and `.gitignore`;
+- the actionlint and zizmor configs;
+- a root `deny.toml` or `.cargo/config.toml`;
+- the root mise files. Every filter of a shard also holds the shared inputs:
 the shard's own workflow file, `scripts/selftest_assert.py`, `scripts/selftest_gate.py`,
 `scripts/selftest_pr_caches.sh`, `CHANGELOG.md` and `.release-please-manifest.json`. So an edit to a
 shard, and every release-please PR, runs the shard in full.
@@ -179,9 +183,9 @@ The verdict, `scripts/selftest_gate.py`, judges each job by the lane outputs of 
 - any other case must be skipped;
 - `changes` must succeed and report every lane as `true` or `false`.
 
-A selected case that skipped fails the gate, and so does an unselected case that ran. A case whose
-`if` also names events, such as Scorecard on schedule and dispatch, lists them in the verdict's
-`ONLY_ON`.
+A selected case that skipped fails the gate, and so does an unselected case that ran. Some cases
+also name events in their `if`, such as Scorecard on schedule and dispatch. The verdict lists those
+events in `ONLY_ON`.
 
 `self-test-blocks-e.yml` is a block self-test, and its workflow path filter decides
 whether it starts. Inside the run, its `changes` job selects the lanes in the same way.
