@@ -95,10 +95,11 @@ repos:
       - id: check-compose-spec
 ```
 
-Both tools read SchemaStore schemas. The catalog vendors them under
+Both tools read SchemaStore schemas, except for Compose. The catalog vendors the SchemaStore ones under
 [presets/schemas](../../presets/schemas) at a pinned commit, and check-jsonschema bundles its own
 copy. A pinned snapshot can differ from a newer bundle, so a file that passes the hook can still
-fail here. Fix it to the CI verdict. check-jsonschema has no hook for the catalog's other files,
+fail here. For Compose, the catalog vendors the `compose-spec/compose-go` schema and
+`check-compose-spec` bundles the one from `compose-spec/compose-spec`. Fix it to the CI verdict. check-jsonschema has no hook for the catalog's other files,
 such as `.pre-commit-config.yaml` and `mise.toml`. For a repository's own schema, run
 `check-jsonschema --schemafile <path> <files>` from a `local` hook.
 

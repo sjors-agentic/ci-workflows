@@ -62,9 +62,11 @@ repos:
       - id: check-compose-spec
 ```
 
-Both tools read SchemaStore schemas. validate-config vendors them under
-[presets/schemas](../../presets/schemas) at a pinned commit, and check-jsonschema bundles its
-own copy. If the two differ, fix the file to the CI verdict.
+Both tools read SchemaStore schemas, except for Compose. validate-config vendors the SchemaStore
+ones under [presets/schemas](../../presets/schemas) at a pinned commit, and check-jsonschema
+bundles its own copy. For Compose, validate-config vendors the `compose-spec/compose-go` schema
+and `check-compose-spec` bundles the one from `compose-spec/compose-spec`. If the two differ, fix
+the file to the CI verdict.
 
 ## Errors
 
