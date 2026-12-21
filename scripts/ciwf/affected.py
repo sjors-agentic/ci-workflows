@@ -372,7 +372,8 @@ def resolve_mode(event: str, requested: str) -> str:
     if requested not in ("", "auto"):
         raise CiwfError(f"mode must be auto, pr, merge_group or full, not '{requested}'")
     # pull_request_target stays in full mode: its default checkout is the base branch, so a diff to HEAD is empty.
-    return {"pull_request": "pr", "merge_group": "merge_group"}.get(event, "full")
+    # The merge queue runs the full suite (docs/affected.md#modes); mode: merge_group keeps the dependents walk.
+    return {"pull_request": "pr"}.get(event, "full")
 
 
 def choose_base(event: str, *, input_base: str, pr_base: str, merge_group_base: str) -> str:

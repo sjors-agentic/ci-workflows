@@ -3,9 +3,13 @@
 Checks the PR title against Conventional Commits: `type(scope)!: subject`. It needs no checkout
 and no token. The scope may not contain whitespace or nested parentheses.
 
-Trigger it on `pull_request` with `types: [opened, edited, synchronize, reopened]`, so a
-retitled PR is checked again. On `merge_group` it passes at once, unless the caller sets the
-self-test `title` input. A title that was never checked on the PR is not validated in the queue.
+Call it from a caller workflow of its own, `pr-title.yml`, not from code CI. Trigger that workflow
+on `pull_request` with `types: [opened, edited, synchronize, reopened, ready_for_review]`, so a
+retitled PR is checked again, and on `merge_group`. The ruleset requires `pr-title / check`.
+[test-tiers.md](test-tiers.md#triggers-and-concurrency) has the caller and its concurrency group.
+
+On `merge_group` it passes at once, unless the caller sets the self-test `title` input. The queue
+relies on the PR check: a PR whose title failed the required check cannot enter the queue.
 
 ## Interface
 

@@ -23,7 +23,7 @@ against intentionally broken fixtures first (`self-test.yml` and its area shards
 | `plan.yml` | lanes, test tiers, stages and the heavy-tier switch per event, capabilities, the contracts plan | any | `contents: read` | none | [doc](docs/plan.md) |
 | `nightly-since.yml` | skip the nightly heavy tier when the default branch has no commit since the last successful nightly | schedule | `contents: read, actions: read` | none | [doc](docs/nightly-since.md) |
 | `test.yml` | one test runner (nextest, pytest, vitest, bun, go, playwright, custom) over an `os` by shard matrix | any | `contents: read` | none | [doc](docs/test.md) |
-| `affected.yml` | the packages a pull request or merge group changes, plus their dependents in the queue, per language (Rust, Python, TypeScript, Go) | any | `contents: read` | none | [doc](docs/affected.md) |
+| `affected.yml` | the packages a pull request changes, per language (Rust, Python, TypeScript, Go); every package in the merge queue and on other events | any | `contents: read` | none | [doc](docs/affected.md) |
 | `mutation.yml` | mutation testing (cargo-mutants, mutmut): the PR's changes and the code its tests cover, or the whole project in `mode: release` for the release-candidate gate; report-only unless `gate` is set | pull_request, schedule, dispatch | `contents: read` | none | [doc](docs/mutation.md) |
 | `test-report.yml` | one summary of a run's JUnit and coverage artifacts: failed, flaky and quarantined tests, test cost against the default branch, a budget, diff coverage | any | `contents: read, actions: read` | none | [doc](docs/test-report.md) |
 | `flake-hunt.yml` | nightly or weekly repeat runs of tests (nextest, pytest, go) that report flaky tests and never gate a change | schedule, dispatch | `contents: read` | none | [doc](docs/flake-hunt.md) |
@@ -138,13 +138,17 @@ hosted runners.
 ```yaml
 # Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 name: ci
+# Code CI starts on a new head or a draft marked ready; the title check is its own workflow
+# (docs/test-tiers.md#triggers-and-concurrency).
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
+    types: [checks_requested]
 permissions: {}
 # A new push cancels the PR's older run. Merge-queue runs are never cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-{0}-{1}-{2}', github.event_name, github.sha, github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   changes:
