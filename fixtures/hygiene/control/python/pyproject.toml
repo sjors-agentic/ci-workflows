@@ -1,0 +1,11 @@
+[project]
+name = "hygiene-python-control"
+version = "0.0.0"
+requires-python = ">=3.11"
+dependencies = ["packaging"]
+
+[tool.uv]
+package = false
+
+[tool.deptry.per_rule_ignores]
+DEP002 = ["packaging"]
