@@ -1,9 +1,19 @@
 # codeql.yml
 
-CodeQL advanced setup, one matrix leg per language. It runs on `schedule` and
-`workflow_dispatch` only: any other event fails with a message that names the fix. The caller
-keeps the cron, staggered per repository, and grants
-`contents: read, security-events: write, actions: read`. Turn GitHub's default setup off first.
+CodeQL advanced setup, one matrix leg per language. It runs on `schedule`,
+`workflow_dispatch` and a published `release`: any other event (never `pull_request` or
+`merge_group`) fails with a message that names the fix. The caller keeps the cron, staggered per
+repository, and grants `contents: read, security-events: write, actions: read`. Turn GitHub's
+default setup off first.
+
+The release call is gated by the caller, `if: github.event_name != 'release' ||
+!github.event.release.prerelease`, so release candidates never start it. The guard job also skips
+a prerelease. It skips with a notice in a private repository too (GitHub Free has no code
+scanning there) and when no language is found.
+
+`languages` is optional. Empty detects them from the tracked file extensions: actions (a workflow
+file), c-cpp, csharp, go, java-kotlin, javascript-typescript, python, ruby, rust and swift. Pass
+the list to leave out fixtures or vendored code.
 
 No ruleset requires CodeQL. A nightly run can't gate a pull request, so its results land in
 code scanning and its failures show on the nightly run. Don't add a code-scanning merge
@@ -14,7 +24,7 @@ because it needs build steps between `init` and `analyze`. Keep such a language 
 workflow.
 
 `cache` sets codeql-action's `dependency-caching`: `full` on the default branch's schedule,
-`restore` on a dispatch, `none` when `cache` is false ([caching.md](caching.md)).
+`restore` on a dispatch or release, `none` when `cache` is false ([caching.md](caching.md)).
 
 ## Interface
 
@@ -25,7 +35,7 @@ workflow.
 
 | Input | Type | Default | Description |
 |---|---|---|---|
-| `languages` | string | required | JSON array of CodeQL languages: actions, c-cpp, csharp, go, java-kotlin, javascript-typescript, python, ruby, rust, swift. |
+| `languages` | string | `""` | JSON array of CodeQL languages: actions, c-cpp, csharp, go, java-kotlin, javascript-typescript, python, ruby, rust, swift. Empty detects them from the tracked file extensions. |
 | `build-mode` | string | `{"go": "autobuild"}` | JSON object language -> build mode (none or autobuild). Missing languages use none; go defaults to autobuild. manual is refused: keep such a language in a local workflow. |
 | `queries` | string | `""` | Query suite (default, security-extended or security-and-quality). Empty means default. |
 | `config-file` | string | `""` | CodeQL config file in the caller's repository, for example to set paths-ignore. Empty means none. |
