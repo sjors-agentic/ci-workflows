@@ -441,9 +441,9 @@ def load_result(
     return parse_mutmut(metas, only)
 
 
-def verdict(res: Result | None, tool_ok: bool, gate: bool, min_score: float) -> str:
-    """error: no usable run. empty: nothing to score. fail: only under gate and below min-score."""
-    if res is None or not tool_ok:
+def verdict(res: Result | None, tool_ok: bool, gate: bool, min_score: float, truncated: bool = False) -> str:
+    """error: no usable run, or a truncated release run. empty: nothing to score. fail: only under gate and below min-score."""
+    if res is None or not tool_ok or truncated:
         return "error"
     score = res.score()
     if score is None:
@@ -786,7 +786,13 @@ def cmd_run() -> int:
         rc = gha.run(time_boxed(plan["argv"], seconds), cwd=root, env=env)
     truncated = rc in TIMED_OUT
     tool_ok = truncated or rc in OK_EXIT[tool]
-    if truncated:
+    # A partial release run scores only the mutants that finished, so it cannot stand for the whole project.
+    incomplete_release = truncated and mode == "release"
+    if incomplete_release:
+        notes.append(
+            "The time box ended the release run before every mutant finished. The counts cover the mutants that finished."
+        )
+    elif truncated:
         notes.append("The time box ended the run. The score covers the mutants that finished.")
     elif not tool_ok:
         notes.append(f"{tool} exited {rc}.")
@@ -807,7 +813,7 @@ def cmd_run() -> int:
         tool,
         mode,
         res,
-        verdict(res, tool_ok, gate, min_score),
+        verdict(res, tool_ok, gate, min_score, incomplete_release),
         notes,
         where=where,
         gate=gate,

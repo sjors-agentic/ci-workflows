@@ -494,6 +494,30 @@ def test_run_reports_error_when_the_tool_fails_and_the_gate_then_fails_the_job(g
         mutation.cmd_gate()
 
 
+def test_a_truncated_release_run_is_an_error_that_keeps_the_partial_counts(git_repo, step_env, monkeypatch):
+    caught = {
+        "outcomes": [
+            {"scenario": "Baseline", "summary": "Success"},
+            {
+                "scenario": {"Mutant": {"name": "src/lib.rs:3:5: replace sub -> i32 with 0", "file": "src/lib.rs"}},
+                "summary": "CaughtMutant",
+            },
+        ]
+    }
+    git_repo.write("outcomes.json", json.dumps(caught))
+    write = (
+        'mkdir -p "$CIWF_MUTATION_OUT/mutants.out" && cp outcomes.json "$CIWF_MUTATION_OUT/mutants.out/outcomes.json"; exit 124'
+    )
+    run_env(monkeypatch, "cargo-mutants", mode="release", command=write)
+    assert mutation.cmd_prepare() == 0
+    assert mutation.cmd_run() == 0
+    out = step_env()
+    results = json.loads(out["results"])
+    assert out["verdict"] == "error"
+    assert results["truncated"] is True and results["killed"] == 1
+    assert "before every mutant finished" in Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text(encoding="utf-8")
+
+
 def test_run_does_not_start_the_tool_when_setup_used_up_the_job_timeout(git_repo, step_env, monkeypatch):
     run_env(monkeypatch, "mutmut", command="touch ran", minutes="15", CIWF_STARTED=str(time.time() - 15 * 60))
     assert mutation.cmd_prepare() == 0
