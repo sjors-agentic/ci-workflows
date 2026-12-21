@@ -33,8 +33,9 @@ from ciwf.ghapi import Api, ApiError
 
 MAX_LISTED = 50
 DEFAULT_MAX_AGE_HOURS = 20
-# Successful scheduled runs read per check. A head unchanged for longer counts from the oldest run on the page.
+# Successful scheduled runs per page, and the pages read per check. More successes at one head run the suite.
 RUN_PAGE = 100
+MAX_PAGES = 10
 
 
 @dataclass
@@ -62,14 +63,23 @@ def workflow_file(workflow_ref: str, override: str) -> str:
     return name
 
 
-def scheduled_successes(api: Api, workflow: str, branch: str) -> list[dict[str, Any]]:
-    """The newest successful scheduled runs, newest first (one page of RUN_PAGE)."""
-    return list(
-        api.get(
-            f"/repos/{{repo}}/actions/workflows/{workflow}/runs",
-            {"branch": branch, "event": "schedule", "status": "success", "per_page": RUN_PAGE},
-        )["workflow_runs"]
-    )
+def scheduled_successes(api: Api, workflow: str, branch: str) -> tuple[list[dict[str, Any]], bool]:
+    """The newest successful scheduled runs, newest first, and whether they reach past the newest run's head.
+
+    Pages until a run has another head than the newest one, or the runs end. False when MAX_PAGES pages all hold
+    the newest head: the first run at that head, the one that tested it, is out of reach."""
+    runs: list[dict[str, Any]] = []
+    for page in range(1, MAX_PAGES + 1):
+        batch = list(
+            api.get(
+                f"/repos/{{repo}}/actions/workflows/{workflow}/runs",
+                {"branch": branch, "event": "schedule", "status": "success", "per_page": RUN_PAGE, "page": page},
+            )["workflow_runs"]
+        )
+        runs += batch
+        if len(batch) < RUN_PAGE or any(r.get("head_sha") != runs[0].get("head_sha") for r in batch):
+            return runs, True
+    return runs, False
 
 
 def started_at(run: dict[str, Any]) -> datetime | None:
@@ -107,7 +117,7 @@ def evaluate(
     """The pure part: every API failure becomes changed=true with the error as the reason. max_age_hours 0 turns
     the age rule off."""
     try:
-        runs = scheduled_successes(api, workflow, branch)
+        runs, complete = scheduled_successes(api, workflow, branch)
     except ApiError as exc:
         return Since(True, "", head, f"could not read the last successful nightly of {workflow} ({exc}); the heavy tier runs", [])
     if not runs:
@@ -119,6 +129,15 @@ def evaluate(
         if not max_age_hours:
             return Since(False, since, head, f"{unchanged}, and max-age-hours is 0; the heavy tier is skipped", [])
         streak = list(reversed(list(takewhile(lambda r: r.get("head_sha") == head, runs))))
+        if not complete:
+            return Since(
+                True,
+                since,
+                head,
+                f"{unchanged}, but its {len(streak)} successful runs do not reach the first one, which tested it;"
+                " the heavy tier runs",
+                [],
+            )
         full = last_full_run(streak, max_age_hours)
         if full is None:
             return Since(

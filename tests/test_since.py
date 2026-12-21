@@ -36,7 +36,8 @@ class Runs(Api):
                 for r in self.runs
                 if r["event"] == p.get("event") and r["head_branch"] == p.get("branch") and r["conclusion"] == p.get("status")
             ]
-            return {"workflow_runs": sorted(hits, key=lambda r: -r["id"])[: p.get("per_page", 30)]}
+            size, page = p.get("per_page", 30), p.get("page", 1)
+            return {"workflow_runs": sorted(hits, key=lambda r: -r["id"])[(page - 1) * size : page * size]}
         if "/compare/" in path:
             commits = [{"sha": f"{i:040d}", "commit": {"message": f"change {i}\n\nbody"}} for i in range(self.commits)]
             return {"total_commits": self.commits, "commits": commits}
@@ -89,6 +90,20 @@ def test_an_hourly_schedule_replays_which_runs_tested_the_head():
     runs = [run(100 - h, HEAD, hours_ago=h) for h in range(24, 0, -1)]
     s = evaluate(Runs(runs))
     assert not s.changed and "run that tested it, 96, started 4.0 h ago" in s.reason
+
+
+def test_a_long_half_hourly_streak_reads_back_to_the_first_run():
+    # 150 half-hourly successes at HEAD (two pages): the first, 75 h ago, tested it, then every 20 h after.
+    runs = [run(1000 - i, HEAD, hours_ago=i / 2) for i in range(1, 151)]
+    s = evaluate(Runs([run(1, OLD, hours_ago=80), *runs]))
+    assert not s.changed and "started 15.0 h ago" in s.reason
+
+
+def test_a_streak_past_the_last_page_runs(monkeypatch):
+    monkeypatch.setattr(since, "MAX_PAGES", 2)
+    runs = [run(1000 - i, HEAD, hours_ago=i / 2) for i in range(1, 201)]
+    s = evaluate(Runs(runs))
+    assert s.changed and "do not reach the first one" in s.reason
 
 
 def test_an_unchanged_head_without_a_start_time_runs():

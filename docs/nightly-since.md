@@ -42,7 +42,8 @@ the default branch: `GET /repos/{owner}/{repo}/actions/workflows/<file>/runs` wi
 - A skipped heavy tier still leaves the nightly successful, and the newest success may be a
   skip. The job replays the rule over the successful runs at the head, oldest first.
   The first one tested it, because its head was new. A later one tested it when it started
-  `max-age-hours` or more after the previous one that did. The job reads one page of 100 runs.
+  `max-age-hours` or more after the previous one that did. The job reads up to 10 pages of
+  100 runs. When all of them sit at the head, the first is out of reach, and the heavy tier runs.
 - The job fails closed to run: every unknown is `true`. When the job itself fails or is
   skipped, `changed` is empty, and plan.yml reads empty as "run".
 - A manual run never counts, because it can skip the heavy tier.
