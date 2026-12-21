@@ -1,7 +1,12 @@
 # zizmor configuration for sjors-agentic/ci-workflows. Prefer inline
 # `# zizmor: ignore[...]` comments; this file holds only suppressions a
-# comment cannot reach.
+# comment cannot reach, and the shared pin policy (docs/presets/zizmor.md).
 rules:
+  # Every action pinned to a full SHA. The preset presets/zizmor/zizmor.yml holds this key.
+  unpinned-uses:
+    config:
+      policies:
+        "*": hash-pin
   # Tool installs inside `run: |` blocks, where a YAML comment cannot go.
   # Each installs one tool at an exact version; there is no lockfile to
   # install it from. One entry per tagged line.
