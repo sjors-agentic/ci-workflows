@@ -132,9 +132,56 @@ def test_mutmut_names_the_mutants_of_each_file_exactly_so_a_packages_init_leaves
     write_meta(tmp_path, "src/pkg/__init__.py", json.dumps({"exit_code_by_key": {"pkg.x_top__mutmut_1": None}}))
     write_meta(tmp_path, "src/pkg/x_utils.py", json.dumps({"exit_code_by_key": {"pkg.x_utils.x_f__mutmut_1": None}}))
     write_meta(tmp_path, "src/pkg/mod.py", json.dumps({"exit_code_by_key": {"pkg.mod.xǁCǁm__mutmut_1": None}}))
-    assert mutation.mutmut_mutant_names(tmp_path, ["src/pkg/__init__.py"]) == ["pkg.x_top__mutmut_1"]
-    assert mutation.mutmut_mutant_names(tmp_path, ["src/pkg/mod.py", "src/pkg/gone.py"]) == ["pkg.mod.xǁCǁm__mutmut_1"]
+    whole = {"src/pkg/__init__.py", "src/pkg/mod.py"}
+    assert mutation.mutmut_mutant_names(tmp_path, ["src/pkg/__init__.py"], whole=whole, ranges={}, project=tmp_path) == [
+        "pkg.x_top__mutmut_1"
+    ]
+    assert mutation.mutmut_mutant_names(
+        tmp_path, ["src/pkg/mod.py", "src/pkg/gone.py"], whole=whole, ranges={}, project=tmp_path
+    ) == ["pkg.mod.xǁCǁm__mutmut_1"]
     assert fnmatch.fnmatchcase("pkg.x_utils.x_f__mutmut_1", "pkg.x_*")  # the collision a glob would have
+
+
+TWO_FUNCTIONS = """\
+def changed():
+    return 1
+
+
+def untouched():
+    return 2
+
+
+class K:
+    def method(self):
+        return 3
+"""
+
+
+def test_a_changed_file_gives_the_mutants_of_the_functions_that_overlap_its_changed_lines_only(tmp_path):
+    (tmp_path / "src/pkg").mkdir(parents=True)
+    (tmp_path / "src/pkg/mod.py").write_text(TWO_FUNCTIONS, encoding="utf-8")
+    keys = {f"pkg.mod.{n}__mutmut_1": None for n in ("x_changed", "x_untouched", "xǁKǁmethod")}
+    write_meta(tmp_path, "src/pkg/mod.py", json.dumps({"exit_code_by_key": keys}))
+
+    def names(*ranges, whole=()):
+        return mutation.mutmut_mutant_names(
+            tmp_path, ["src/pkg/mod.py"], whole=set(whole), ranges={"src/pkg/mod.py": list(ranges)}, project=tmp_path
+        )
+
+    assert names((2, 2)) == ["pkg.mod.x_changed__mutmut_1"]
+    assert names((10, 10)) == ["pkg.mod.xǁKǁmethod__mutmut_1"]
+    assert names((3, 4)) == []  # blank lines between functions
+    assert names((1, 1), (5, 5)) == ["pkg.mod.x_changed__mutmut_1", "pkg.mod.x_untouched__mutmut_1"]
+    assert names(whole=["src/pkg/mod.py"]) == list(keys)  # covered by a changed test: every mutant
+
+
+def test_a_mutant_whose_function_is_not_found_stays_in_and_a_decorator_belongs_to_its_function():
+    spans = mutation.python_function_spans("@dec\ndef f():\n    pass\n")
+    assert spans == {(None, "f"): [(1, 3)]}
+    assert mutation.mutant_in_ranges("pkg.x_f__mutmut_1", spans, [(1, 1)])
+    assert mutation.mutant_in_ranges("pkg.x_other__mutmut_1", spans, [(9, 9)])
+    assert mutation.mutant_in_ranges("pkg.x_f__mutmut_1", None, [(9, 9)])  # a source that does not parse
+    assert not mutation.mutant_in_ranges("pkg.x_f__mutmut_1", spans, [(9, 9)])
 
 
 def test_cargo_mutants_counts_caught_timeout_and_missed_and_lists_the_missed():
@@ -162,12 +209,23 @@ def write_meta(mutants: Path, rel: str, text: str | None = None) -> None:
     path.write_text(json.dumps(MUTMUT_META["src/pkg/mod.py"]) if text is None else text, encoding="utf-8")
 
 
-def test_mutmut_metas_are_read_for_the_named_files_or_for_all_of_them(tmp_path):
+def test_mutmut_metas_are_read_for_the_named_files_that_have_one(tmp_path):
     for rel in ("src/pkg/mod.py", "src/pkg/other.py"):
         write_meta(tmp_path, rel)
-    assert list(mutation.read_mutmut_metas(tmp_path)) == ["src/pkg/mod.py", "src/pkg/other.py"]
-    # a file without a meta has no mutants yet
     assert list(mutation.read_mutmut_metas(tmp_path, ["src/pkg/mod.py", "src/new/fresh.py"])) == ["src/pkg/mod.py"]
+
+
+def test_a_release_reads_the_metas_of_python_sources_under_the_configured_paths_only(tmp_path):
+    """mutmut copies a non-Python file of a source path (`data.meta`), and a retained directory keeps old metas."""
+    project, mutants = tmp_path / "project", tmp_path / "project" / "mutants"
+    for rel in ("src/pkg/mod.py", "lib/old.py"):
+        (project / rel).parent.mkdir(parents=True, exist_ok=True)
+        (project / rel).write_text("", encoding="utf-8")
+    for rel in ("src/pkg/mod.py", "src/data", "src/pkg/removed.py", "lib/old.py"):
+        write_meta(mutants, rel)
+    (mutants / "src/data.meta").write_text("not a mutmut meta", encoding="utf-8")
+    assert mutation.mutmut_meta_sources(mutants, project, ["src"]) == ["src/pkg/mod.py"]
+    assert mutation.mutmut_meta_sources(mutants, project, ["lib", "src/pkg"]) == ["lib/old.py", "src/pkg/mod.py"]
 
 
 def test_a_torn_mutmut_meta_is_an_error(tmp_path):
@@ -308,6 +366,13 @@ def set_env(monkeypatch, **values: str) -> None:
         monkeypatch.setenv(name, value)
 
 
+def resolved_base(monkeypatch, step_env, **event_env: str) -> str:
+    """What the workflow's base step writes for this event, run in the current repository."""
+    set_env(monkeypatch, **event_env)
+    assert mutation.cmd_base() == 0
+    return step_env()["sha"]
+
+
 def test_plan_resolves_the_mode_and_refuses_a_merge_group(step_env, monkeypatch):
     monkeypatch.setenv("CIWF_TOOL", "mutmut")
     monkeypatch.setenv("CIWF_MODE", "release")
@@ -327,19 +392,35 @@ def test_min_score_is_validated_only_when_the_gate_uses_it(step_env, monkeypatch
         mutation.cmd_plan()
 
 
-def test_prepare_skips_a_pr_with_nothing_for_the_tool_and_reports_the_results_object(step_env, monkeypatch):
+def test_prepare_skips_a_pr_with_nothing_for_the_tool_and_reports_the_results_object(git_repo, step_env, monkeypatch):
+    git_repo.write("README.md", "a\n")
+    git_repo.write("tests/test_a.py", "x = 1\n")
+    git_repo.commit("base")
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.write("README.md", "b\n")
+    git_repo.write("tests/test_a.py", "x = 2\n")
+    git_repo.commit("change")
     set_env(
         monkeypatch,
         CIWF_MODE="pr",
         CIWF_TOOL="mutmut",
         CIWF_ROOT=".",
         CIWF_TOOL_VERSION="3.10.0",
+        CIWF_BASE=base,
         CIWF_CHANGED=json.dumps(["README.md", "tests/test_a.py"]),
     )
     assert mutation.cmd_prepare() == 0
     out = step_env()
     assert (out["skip"], out["verdict"], out["survived"], out["score"]) == ("true", "empty", "0", "")
     assert json.loads(out["results"]) == mutation.results_json("mutmut", "pr", "empty", None, False)
+
+
+def test_prepare_without_a_comparison_base_is_an_error_result_not_a_guess(git_repo, step_env, monkeypatch):
+    git_repo.write("a.py", "")
+    git_repo.commit("c")
+    set_env(monkeypatch, CIWF_MODE="pr", CIWF_TOOL="mutmut", CIWF_ROOT=".", CIWF_CHANGED=json.dumps(["a.py"]))
+    assert mutation.cmd_prepare() == 0
+    assert (step_env()["skip"], step_env()["verdict"]) == ("true", "error")
 
 
 def test_prepare_turns_a_failed_changed_files_step_into_an_error_result(step_env, monkeypatch):
@@ -454,8 +535,7 @@ def pr_cargo_repo(git_repo, monkeypatch, tmp_path, *, comment_only: bool, tool_s
         "cargo-mutants",
         mode="pr",
         root="crates/a",
-        CIWF_EVENT="pull_request",
-        CIWF_PR_BASE=base,
+        CIWF_BASE=base,
         CIWF_CHANGED=json.dumps(["crates/a/src/lib.rs"]),
     )
 
@@ -534,8 +614,7 @@ def test_a_push_that_creates_its_branch_keeps_a_change_from_its_first_commit(git
         git_repo,
         monkeypatch,
         tmp_path,
-        CIWF_EVENT="push",
-        CIWF_PUSH_BEFORE="0" * 40,
+        CIWF_BASE=resolved_base(monkeypatch, step_env, CIWF_EVENT="push", CIWF_PUSH_BEFORE="0" * 40),
         CIWF_CHANGED=json.dumps(["src/lib.rs", "src/other.rs"]),
     )
     assert mutation.cmd_prepare() == 0
@@ -561,8 +640,7 @@ def test_a_rust_change_to_a_test_mutates_the_crate_it_tests_whole_and_the_change
         git_repo,
         monkeypatch,
         tmp_path,
-        CIWF_EVENT="pull_request",
-        CIWF_PR_BASE=base,
+        CIWF_BASE=base,
         CIWF_CHANGED=json.dumps(["crates/a/tests/it.rs", "crates/b/src/lib.rs"]),
     )
     assert mutation.cmd_prepare() == 0
@@ -588,8 +666,7 @@ def test_a_deleted_python_test_still_puts_the_modules_it_imported_under_mutation
         "mutmut",
         mode="pr",
         command="exit 0",
-        CIWF_EVENT="pull_request",
-        CIWF_PR_BASE=base,
+        CIWF_BASE=base,
         CIWF_CHANGED="[]",
     )
     assert mutation.cmd_prepare() == 0
@@ -607,8 +684,7 @@ def test_a_pr_that_changes_no_source_and_no_test_is_empty(git_repo, step_env, mo
         monkeypatch,
         "mutmut",
         mode="pr",
-        CIWF_EVENT="pull_request",
-        CIWF_PR_BASE=base,
+        CIWF_BASE=base,
         CIWF_CHANGED=json.dumps(["README.md"]),
     )
     assert mutation.cmd_prepare() == 0
@@ -621,10 +697,15 @@ args = sys.argv[sys.argv.index("mutmut") + 2:]
 with open(%(seen)r, "a") as f:
     f.write(json.dumps(args) + "\\n")
 mutants = %(mutants)r
-if args == [%(none)r]:  # phase one: generate every mutant, run none, stop with an error
+if args == [%(none)r]:  # phase one: generate every mutant, run none, stop the way mutmut does
+    if %(phase_one_fails)r:
+        os.makedirs(mutants, exist_ok=True)  # the directory exists, the metas do not
+        print("Traceback: the test statistics could not be collected", file=sys.stderr)
+        sys.exit(1)
     for rel, keys in %(metas)r.items():
         os.makedirs(os.path.dirname(os.path.join(mutants, rel)), exist_ok=True)
         json.dump({"exit_code_by_key": {k: None for k in keys}}, open(os.path.join(mutants, rel + ".meta"), "w"))
+    print("AssertionError: Filtered for specific mutants, but nothing matches", file=sys.stderr)
     sys.exit(1)
 for rel, keys in %(metas)r.items():
     path = os.path.join(mutants, rel + ".meta")
@@ -636,19 +717,22 @@ for rel, keys in %(metas)r.items():
 """
 
 
-def mutmut_pr(git_repo, monkeypatch, tmp_path, *, changed: list[str], mutants_dir: str = "mutants") -> Path:
-    git_repo.write("src/pkg/__init__.py", "")
-    git_repo.write("src/pkg/x_utils.py", "")
-    git_repo.write("src/pkg/mod.py", "")
+def mutmut_pr(
+    git_repo, monkeypatch, tmp_path, *, changed: list[str], mutants_dir: str = "mutants", phase_one_fails: bool = False
+) -> Path:
+    """src/pkg: __init__.py has two functions, and the change edits only the body of `top`."""
+    git_repo.write("src/pkg/__init__.py", "def top():\n    return 1\n\n\ndef other():\n    return 2\n")
+    git_repo.write("src/pkg/x_utils.py", "def f():\n    return 1\n")
+    git_repo.write("src/pkg/mod.py", "def h():\n    return 1\n")
     if mutants_dir != "mutants":
         git_repo.write("pyproject.toml", f'[tool.mutmut]\nmutants_dir = "{mutants_dir}"\n')
     git_repo.commit("base")
     base = git_repo.git("rev-parse", "HEAD").strip()
-    git_repo.write("src/pkg/mod.py", "x = 1\n")
+    git_repo.write("src/pkg/__init__.py", "def top():\n    return 11\n\n\ndef other():\n    return 2\n")
     git_repo.commit("change")
     seen = tmp_path / "seen.jsonl"
     metas = {
-        "src/pkg/__init__.py": ["pkg.x_top__mutmut_1"],
+        "src/pkg/__init__.py": ["pkg.x_top__mutmut_1", "pkg.x_other__mutmut_1"],
         "src/pkg/x_utils.py": ["pkg.x_utils.x_f__mutmut_1"],
         "src/pkg/mod.py": ["pkg.mod.x_h__mutmut_1"],
     }
@@ -657,31 +741,33 @@ def mutmut_pr(git_repo, monkeypatch, tmp_path, *, changed: list[str], mutants_di
         "mutants": str(git_repo.path / mutants_dir),
         "none": mutation.MUTMUT_NO_MUTANT,
         "metas": metas,
+        "phase_one_fails": phase_one_fails,
     }
     fake_bin(tmp_path, monkeypatch, uv=fake)
-    run_env(
-        monkeypatch,
-        "mutmut",
-        mode="pr",
-        CIWF_EVENT="pull_request",
-        CIWF_PR_BASE=base,
-        CIWF_CHANGED=json.dumps(changed),
-    )
+    run_env(monkeypatch, "mutmut", mode="pr", CIWF_BASE=base, CIWF_CHANGED=json.dumps(changed))
     return seen
 
 
 @pytest.mark.parametrize("mutants_dir", ["mutants", "build/mutants"])
-def test_mutmut_pr_runs_exactly_the_mutants_of_the_changed_files_from_the_configured_directory(
+def test_mutmut_pr_runs_exactly_the_mutants_of_the_changed_functions_from_the_configured_directory(
     git_repo, step_env, monkeypatch, tmp_path, mutants_dir
 ):
     seen = mutmut_pr(git_repo, monkeypatch, tmp_path, changed=["src/pkg/__init__.py"], mutants_dir=mutants_dir)
     assert mutation.cmd_prepare() == 0
     assert mutation.cmd_run() == 0
     calls = [json.loads(line) for line in seen.read_text(encoding="utf-8").splitlines()]
-    assert calls == [[mutation.MUTMUT_NO_MUTANT], ["pkg.x_top__mutmut_1"]]  # not pkg.x_utils.*
+    assert calls == [[mutation.MUTMUT_NO_MUTANT], ["pkg.x_top__mutmut_1"]]  # not pkg.x_other or pkg.x_utils.*
     out = step_env()
     assert out["verdict"] == "pass" and out["survived"] == "1"
     assert json.loads(out["results"])["survivors"][0]["path"] == "src/pkg/__init__.py"
+
+
+def test_mutmut_pr_reports_a_failed_generation_as_error_and_runs_no_second_phase(git_repo, step_env, monkeypatch, tmp_path):
+    seen = mutmut_pr(git_repo, monkeypatch, tmp_path, changed=["src/pkg/__init__.py"], phase_one_fails=True)
+    assert mutation.cmd_prepare() == 0
+    assert mutation.cmd_run() == 0
+    assert len(seen.read_text(encoding="utf-8").splitlines()) == 1
+    assert step_env()["verdict"] == "error"
 
 
 def test_mutmut_pr_without_mutants_in_the_changed_files_runs_no_second_phase(git_repo, step_env, monkeypatch, tmp_path):
@@ -701,9 +787,78 @@ def test_mutmut_pr_without_mutants_in_the_changed_files_runs_no_second_phase(git
 )
 @pytest.mark.parametrize("gate", ["false", "true"])
 def test_a_malformed_result_is_an_error_verdict_under_both_gate_settings(git_repo, step_env, monkeypatch, tool, path, text, gate):
+    git_repo.write("src/pkg/mod.py", "")
     git_repo.write(path, text)
     run_env(monkeypatch, tool, command="exit 0", CIWF_GATE=gate)
     assert mutation.cmd_prepare() == 0
     assert mutation.cmd_run() == 0
     assert step_env()["verdict"] == "error"
     assert mutation.cmd_run() == 0  # the step never fails the job; only the gate step does
+
+
+def test_a_release_with_no_rust_mutants_is_empty_and_a_custom_command_without_a_report_is_an_error(
+    git_repo, step_env, monkeypatch, tmp_path
+):
+    """cargo-mutants 27.1.0 exits 0 without an outcomes file when it finds no mutant, in release too."""
+    git_repo.write("src/lib.rs", "// nothing to mutate\n")
+    git_repo.commit("c")
+    fake_bin(tmp_path, monkeypatch, **{"cargo-mutants": ""})
+    run_env(monkeypatch, "cargo-mutants", mode="release")
+    assert mutation.cmd_prepare() == 0
+    assert mutation.cmd_run() == 0
+    assert step_env()["verdict"] == "empty"
+    run_env(monkeypatch, "cargo-mutants", mode="release", command="exit 0")
+    assert mutation.cmd_prepare() == 0
+    assert mutation.cmd_run() == 0
+    assert step_env()["verdict"] == "error"
+
+
+def test_a_mutmut_release_scores_only_the_mutated_python_sources_of_this_project(git_repo, step_env, monkeypatch):
+    git_repo.write("src/pkg/mod.py", "")
+    write_meta(git_repo.path / "mutants", "src/pkg/mod.py")  # 2 killed, 1 timed out, 2 survived
+    (git_repo.path / "mutants/src/data.meta").write_text("not a mutmut meta", encoding="utf-8")  # a copied asset
+    write_meta(git_repo.path / "mutants", "src/pkg/removed.py", json.dumps({"exit_code_by_key": {"k": 0}}))  # stale
+    run_env(monkeypatch, "mutmut", command="exit 0")
+    assert mutation.cmd_prepare() == 0
+    assert mutation.cmd_run() == 0
+    out = step_env()
+    assert (out["verdict"], out["survived"]) == ("pass", "2")
+    # narrowing the source set leaves mod.py's metas out of the run
+    git_repo.write("pyproject.toml", '[tool.mutmut]\nsource_paths = ["lib"]\n')
+    git_repo.write("lib/other.py", "")
+    write_meta(git_repo.path / "mutants", "lib/other.py", json.dumps({"exit_code_by_key": {"k": 1}}))
+    assert mutation.cmd_prepare() == 0
+    assert mutation.cmd_run() == 0
+    assert (step_env()["verdict"], step_env()["survived"]) == ("pass", "0")
+
+
+def test_the_base_step_is_the_merge_base_even_when_both_branches_made_the_same_edit(git_repo, step_env, monkeypatch):
+    git_repo.write("a.txt", "1\n")
+    git_repo.commit("fork point")
+    fork = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.git("checkout", "-q", "-b", "pr")
+    git_repo.write("same.txt", "same\n")
+    git_repo.write("pr.txt", "pr\n")
+    git_repo.commit("pr change")
+    git_repo.git("checkout", "-q", "main")
+    git_repo.write("same.txt", "same\n")
+    git_repo.commit("the target made the same edit")
+    target_tip = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.git("checkout", "-q", "pr")  # pull_request.head.sha is checked out, not the merge with the target
+    base = resolved_base(monkeypatch, step_env, CIWF_EVENT="pull_request", CIWF_PR_BASE=target_tip)
+    assert base == fork
+    assert sorted(git_repo.git("diff", "--name-only", base, "HEAD").split()) == ["pr.txt", "same.txt"]
+
+
+def test_an_edit_inside_an_inline_rust_test_module_mutates_the_module_whole(git_repo, step_env, monkeypatch, tmp_path):
+    lib = "pub fn f() -> i32 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert!(super::f() == 1);\n    }\n}\n"
+    git_repo.write("src/lib.rs", lib)
+    git_repo.commit("base")
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.write("src/lib.rs", lib.replace("== 1", "!= 0"))
+    git_repo.commit("change the assertion")
+    seen = cargo_pr(git_repo, monkeypatch, tmp_path, CIWF_BASE=base, CIWF_CHANGED=json.dumps(["src/lib.rs"]))
+    assert mutation.cmd_prepare() == 0
+    assert mutation.cmd_run() == 0
+    diff = seen.read_text(encoding="utf-8")
+    assert "+pub fn f() -> i32 {" in diff and "+    1" in diff  # the production code, as new lines

@@ -29,7 +29,7 @@ def project(tmp_path):
 
 
 def covered(tool: str, project, tests: dict[str, str]) -> list[str]:
-    return scope.covered_sources(tool, tests, project.root)
+    return scope.covered_sources(tool, {rel: [text] for rel, text in tests.items()}, project.root)
 
 
 def test_a_python_test_covers_the_modules_it_imports(project):
@@ -137,4 +137,97 @@ def test_deleted_and_renamed_away_files_are_listed_and_a_deleted_test_is_read_fr
     git_repo.commit("delete one, rename one")
     assert sorted(scope.deleted_files(base)) == ["tests/test_a.py", "tests/test_b.py"]
     texts = scope.read_tests(["tests/test_a.py", "tests/test_c.py", "tests/test_gone.py"], ".", base)
-    assert texts == {"tests/test_a.py": "import pkg\n", "tests/test_c.py": "import pkg.b\n", "tests/test_gone.py": ""}
+    assert texts == {"tests/test_a.py": ["import pkg\n"], "tests/test_c.py": ["import pkg.b\n"], "tests/test_gone.py": []}
+
+
+def test_an_edited_test_covers_the_imports_of_its_base_and_its_head(git_repo):
+    """Removing a test and its import of module a leaves a covered, but only the base text names it."""
+    for rel in ("a.py", "b.py"):
+        git_repo.write(rel, "")
+    git_repo.write("tests/test_x.py", "import a\nimport b\n\n\ndef test_a():\n    a\n\n\ndef test_b():\n    b\n")
+    git_repo.commit("base")
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.write("tests/test_x.py", "import b\n\n\ndef test_b():\n    b\n")
+    git_repo.commit("drop the test of a")
+    tests = scope.read_tests(["tests/test_x.py"], ".", base)
+    assert len(tests["tests/test_x.py"]) == 2
+    assert scope.covered_sources("mutmut", tests, git_repo.path) == ["a.py", "b.py"]
+    head_only = {"tests/test_x.py": tests["tests/test_x.py"][:1]}
+    assert scope.covered_sources("mutmut", head_only, git_repo.path) == ["b.py"]
+
+
+def test_a_module_the_edited_test_no_longer_imports_is_not_covered_once_the_module_is_gone(git_repo):
+    git_repo.write("a.py", "")
+    git_repo.write("tests/test_x.py", "import a\n")
+    git_repo.commit("base")
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.git("rm", "-q", "a.py")
+    git_repo.write("tests/test_x.py", "x = 1\n")
+    git_repo.commit("remove the module and the import")
+    tests = scope.read_tests(["tests/test_x.py"], ".", base)
+    assert scope.covered_sources("mutmut", tests, git_repo.path) == []
+
+
+RUST_WITH_TESTS = """\
+pub fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // } a brace in a comment
+    const S: &str = "} {";
+
+    #[test]
+    fn adds() {
+        assert_eq!(add(1, 2), 3);
+    }
+}
+
+pub fn sub(a: i32, b: i32) -> i32 {
+    a - b
+}
+"""
+
+
+def test_the_inline_test_module_of_a_rust_source_is_found_past_braces_in_comments_and_strings():
+    assert scope.inline_test_regions(RUST_WITH_TESTS) == [(5, 15)]
+    assert scope.inline_test_regions("fn f<'a>(x: &'a str) { let c = '}'; }\n#[cfg(test)]\nmod t { fn g() {} }\n") == [(2, 3)]
+    assert scope.inline_test_regions("#[cfg(test)]\n#[allow(dead_code)]\npub(crate) mod t {\n}\n") == [(1, 4)]
+    assert scope.inline_test_regions("// #[cfg(test)]\n// mod t {}\nfn f() {}\n") == []
+
+
+@pytest.mark.parametrize(
+    ("edit", "expected"),
+    [
+        (("assert_eq!(add(1, 2), 3);", "assert_eq!(add(1, 2), 4);"), True),  # an assertion only
+        (("    #[test]\n    fn adds() {\n        assert_eq!(add(1, 2), 3);\n    }\n", ""), True),  # a test removed
+        (("    a + b\n", "    a + b + 0\n"), False),  # production code
+        (("#[cfg(test)]\nmod tests {", "#[cfg(test)]\nmod tests {\n    // note"), True),
+    ],
+)
+def test_an_edit_inside_an_inline_rust_test_module_is_a_test_edit_and_one_outside_is_not(git_repo, edit, expected):
+    git_repo.write("src/lib.rs", RUST_WITH_TESTS)
+    git_repo.commit("base")
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    old, new = edit
+    assert old in RUST_WITH_TESTS
+    git_repo.write("src/lib.rs", RUST_WITH_TESTS.replace(old, new))
+    git_repo.commit("edit")
+    assert scope.inline_tested_sources(["src/lib.rs"], ".", base) == (["src/lib.rs"] if expected else [])
+
+
+def test_removing_the_whole_inline_test_module_is_a_test_edit(git_repo):
+    git_repo.write("src/lib.rs", RUST_WITH_TESTS)
+    git_repo.commit("base")
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.write("src/lib.rs", RUST_WITH_TESTS[: RUST_WITH_TESTS.index("#[cfg(test)]")])
+    git_repo.commit("remove the tests")
+    assert scope.inline_tested_sources(["src/lib.rs"], ".", base) == ["src/lib.rs"]
+
+
+def test_hunks_give_the_head_lines_they_touch_and_a_deletion_touches_the_lines_around_the_gap():
+    diff = "@@ -3,2 +3,3 @@\n@@ -10 +11,0 @@\n@@ -0,0 +1 @@\n"
+    hunks = scope.parse_hunks(diff)
+    assert [h.new_touched() for h in hunks] == [(3, 5), (11, 12), (1, 1)]

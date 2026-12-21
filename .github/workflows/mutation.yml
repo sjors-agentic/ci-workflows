@@ -5,8 +5,9 @@
 # mutation.yml: mutation testing, report-only by default (docs/mutation.md).
 #
 #   pr       the pull request's own changes (base...head): the changed lines, and the sources that a
-#            test the change touches or deletes imports. cargo-mutants --in-diff, mutmut over the
-#            named mutants. Time-boxed, never a required check.
+#            test the change touches or deletes covers. cargo-mutants --in-diff, mutmut over the
+#            mutants of the changed functions. Time-boxed, never a required check. A pull request
+#            is checked out at pull_request.head.sha, not at GitHub's merge with the target.
 #   release  the whole project, for the release-candidate gate: a caller's rc workflow calls this
 #            with mode: release. No state is kept between runs.
 #
@@ -107,6 +108,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The head of the pull request, so that HEAD is the commit whose changes are mutated. The default is
+          # GitHub's synthetic merge with the target, whose merge base with the target is the target's tip.
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           # pr mode diffs against the base commit; a release run needs only the head.
           fetch-depth: ${{ inputs.mode == 'release' && 1 || 0 }}
       - name: Check out ci-workflows
@@ -134,12 +138,25 @@ jobs:
           CIWF_ROOT: ${{ inputs.root }}
         run: bash .ci-workflows/scripts/ciwf-run mutation plan
 
-      # A failure here, in setup-ci or in the tool is a verdict of error, not a red job: the gate decides.
+      # The one base of the file list and the patch: the merge base of the event's base commit and HEAD.
+      # A failure here, in changed-files, in setup-ci or in the tool is a verdict of error, not a red job: the gate decides.
+      - name: Resolve the base
+        id: base
+        if: ${{ steps.plan.outputs.mode == 'pr' }}
+        continue-on-error: true
+        env:
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          CIWF_PUSH_BEFORE: ${{ github.event.before }}
+        run: bash .ci-workflows/scripts/ciwf-run mutation base
+
       - name: Changed files
         id: changed
         if: ${{ steps.plan.outputs.mode == 'pr' }}
         continue-on-error: true
         uses: ./.ci-workflows/actions/changed-files # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          base-sha: ${{ steps.base.outputs.sha }}
 
       - name: Prepare the command
         id: prepare
@@ -153,9 +170,7 @@ jobs:
           CIWF_ROOT: ${{ inputs.root }}
           CIWF_COMMAND: ${{ inputs.command }}
           CIWF_CHANGED: ${{ steps.changed.outputs.files }}
-          CIWF_EVENT: ${{ github.event_name }}
-          CIWF_PR_BASE: ${{ github.event.pull_request.base.sha }}
-          CIWF_PUSH_BEFORE: ${{ github.event.before }}
+          CIWF_BASE: ${{ steps.base.outputs.sha }}
           CIWF_SETUP_CARGO_TOOLS: ${{ fromJSON(inputs.setup)['cargo-tools'] || '' }}
           CIWF_SETUP_INSTALL_DIRS: ${{ fromJSON(inputs.setup)['install-dirs'] && toJSON(fromJSON(inputs.setup)['install-dirs']) || '' }}
         run: bash .ci-workflows/scripts/ciwf-run mutation prepare

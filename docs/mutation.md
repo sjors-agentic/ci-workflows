@@ -34,7 +34,8 @@ branch-protection check. It is slow, and a report-only job has nothing to enforc
 ## Release mode
 
 `mode: release` runs the whole project once, with a 180 minute job timeout. Call it from the
-workflow that builds the release candidate, beside the other rc checks, and read its `verdict`:
+workflow that builds the release candidate, beside the other rc checks. A release gate sets
+`gate: true` and `min-score`, and the gate job allows only the verdicts it accepts:
 
 ```yaml
 # .github/workflows/rc.yml in the caller (a push of the release branch, or workflow_dispatch)
@@ -46,20 +47,28 @@ jobs:
     with:
       tool: mutmut
       mode: release
+      gate: true
+      min-score: 80
       setup: '{"tools": "uv@0.13.16"}'
   rc-gate:
     needs: [mutation]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      - run: test "$VERDICT" != fail && test "$VERDICT" != error
+      # A skipped or failed mutation job leaves VERDICT empty, so the allowlist rejects it.
+      - run: test "$RESULT" = success && test "$VERDICT" = pass
         env:
+          RESULT: ${{ needs.mutation.result }}
           VERDICT: ${{ needs.mutation.outputs.verdict }}
 ```
 
-Without `gate` the mutation job stays green. The `rc-gate` job above reads the `verdict` output
-instead. Set `gate: true` and `min-score` to make the mutation job itself fail. The run keeps no
-state between runs and no cache: every release candidate is scored from scratch.
+Without `gate`, a `pass` verdict means only that the run scored. Then 100 survivors and no kills
+still give `pass`, because no gate applied. A report-only `pass` is not a release gate.
+
+A check such as `test "$VERDICT" != fail` also passes when the job did not run, because the
+verdict is then empty. Allow `empty` only if a project with nothing to mutate may release.
+
+The run keeps no state and no cache. Every release candidate gets a fresh score.
 
 ## What each tool runs
 
@@ -73,31 +82,40 @@ state between runs and no cache: every release candidate is scored from scratch.
 The pull request's own changes, `base...head`: the changed lines and, for a test the change
 touches or deletes, the source it covers.
 
-- **Changed files** come from [actions/changed-files](../actions/changed-files/README.md). The
-  diff starts from the base that action picks (`ciwf.changed_base`). That is the pull request's
-  base commit, the empty tree for a `push` that creates its branch, or else the parent of `HEAD`
-  (the empty tree for a root commit). With a common ancestor it starts from the merge base, which
-  makes it the three-dot diff. What the target branch did since is not in it.
-- **Tests** the change adds, edits, renames or deletes cover the sources they import. A deleted
-  test is read from the base. Only direct imports count.
+- **Checkout.** A pull request is checked out at `pull_request.head.sha`, not at GitHub's merge
+  with the target. That merge has the target's tip as its merge base with the target. An edit that both
+  branches made after the fork would vanish from the diff.
+- **One base.** A step resolves the base once: the event's base commit
+  (`ciwf.changed_base`: the pull request's base commit, the empty tree for a `push` that creates
+  its branch, or else the parent of `HEAD`), reduced to its merge base with `HEAD`. That base goes
+  to [actions/changed-files](../actions/changed-files/README.md) as `base-sha` and to every `git
+  diff` of the run. The file list and the patch therefore describe the same three-dot change,
+  also after a force push. What the target branch did since the fork is not in it.
+- **Tests** the change adds, edits, renames or deletes cover the sources they import. An edited
+  test covers what its base and its head import, so dropping a test and its import keeps the module
+  under mutation. A deleted test is read from the base. Only direct imports count.
 
   | Tool | A test covers |
   |---|---|
   | mutmut | the modules its imports name, absolute (under the project or `src/`) and relative |
-  | cargo-mutants | an integration test under `<crate>/tests/`: every file of the crate's `src`. A test module in `src` (`db/tests.rs`, `net_tests.rs`): the module that owns it |
+  | cargo-mutants | an integration test under `<crate>/tests/`: every file of the crate's `src`. A test module in `src` (`db/tests.rs`): its owner. An edit inside a `#[cfg(test)] mod`: its source |
 
-- **How much is mutated.** A changed file is mutated by line with cargo-mutants, which reads the
-  patch, and whole with mutmut, which selects by file. A source covered by a test is
-  mutated whole by both tools. The summary lists those files.
+- **How much is mutated.** cargo-mutants reads the patch and mutates the changed lines. mutmut
+  runs the mutants of each function that overlaps a changed line. Decorators count. Mutant
+  names map to functions, and the source's syntax tree gives the line spans. An edit outside any
+  function selects no mutant. Both tools mutate a source that a test covers whole. The summary
+  lists those files.
 - A pull request with no changed source, and none covered by a changed or deleted test, skips the
-  toolchain setup and the run. Its verdict is `empty`. One more case is `empty`: a diff that
-  matches no cargo-mutants mutant, such as a comment-only change.
+  toolchain setup and the run. Its verdict is `empty`. One more case is `empty`: cargo-mutants
+  finds no mutant to run, such as a comment-only diff or, in `release`, a project without one.
+  A custom `command` must leave a report instead.
 - **Cargo workspaces.** With `root` set to a workspace member, the patch names files relative to
   the workspace root, as cargo-mutants does. The survivors' locations use the same base.
 - **mutmut** runs twice. The first run generates the mutants and the test statistics. Then it stops
-  with an error on purpose, because its one name matches no mutant. mutmut writes each file's mutant names to
-  `<mutants_dir>/<file>.meta`. The second run gets the exact names from the metas of the changed
-  and covered files. A package's `__init__.py` therefore never selects its submodules' mutants,
+  with an error on purpose, because its one name matches no mutant. Only that exit, with mutmut's
+  "nothing matches" message, counts as generation done. Any other exit of the first run is an
+  `error` verdict. mutmut writes each file's mutant names to `<mutants_dir>/<file>.meta`. The
+  second run gets the exact names from the metas of the changed and covered files. A package's `__init__.py` therefore never selects its submodules' mutants,
   which a name glob would (`fnmatch`'s `*` spans dots). Many mutants make a long command line.
 
 ## The tool setup
@@ -114,7 +132,9 @@ touches or deletes, the source it covers.
   start and the verdict is `error`. A tool that leaves no result file also gives `error`. Each
   tool has its own per-mutant time limit.
 - **mutmut results.** They are read from `mutants_dir`, `mutants` unless `[tool.mutmut]` in
-  `pyproject.toml` (or `[mutmut]` in `setup.cfg`) sets another path, relative to `root`.
+  `pyproject.toml` (or `[mutmut]` in `setup.cfg`) sets another path, relative to `root`. A release
+  reads the `<file>.py.meta` of each Python file that exists under `source_paths`. Other files
+  that mutmut copies, and the metas of sources that left the configuration, are ignored.
 - **`command`.** It replaces the tool's command and runs with `bash -c` in `root`. The changed
   files and the sources their tests cover arrive in `$CIWF_MUTATION_FILES` (JSON), the Rust patch in
   `$CIWF_MUTATION_DIFF`, and the cargo-mutants output directory in `$CIWF_MUTATION_OUT`. Leave the

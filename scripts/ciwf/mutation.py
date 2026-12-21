@@ -1,6 +1,7 @@
 """mutation.yml: the pull request and release mutation runs (docs/mutation.md).
 
     python -m ciwf.mutation plan      # resolve the mode and the time box; refuse a merge group
+    python -m ciwf.mutation base      # the one comparison base of the file list and the patch
     python -m ciwf.mutation prepare   # changed files and tests -> the tool's command, or a skip
     python -m ciwf.mutation run       # run the command inside the time box, parse, summarise
     python -m ciwf.mutation gate      # fail the job only when `gate` is set
@@ -13,9 +14,11 @@ left out.
 
 from __future__ import annotations
 
+import ast
 import configparser
 import json
 import os
+import posixpath
 import shlex
 import shutil
 import subprocess
@@ -34,7 +37,10 @@ from ciwf.mutation_scope import (
     deleted_files,
     diff_base,
     empty_tree,
+    file_hunks,
+    inline_tested_sources,
     is_test,
+    overlaps,
     read_tests,
 )
 
@@ -168,12 +174,14 @@ def mutmut_uv(version: str, uv_lock: bool) -> list[str]:
 # A mutant name no mutant has (they are Python identifiers). `mutmut run` with it generates the mutants, which
 # writes their names to the meta files, then stops with "nothing matches" before it runs any.
 MUTMUT_NO_MUTANT = "ciwf-generate-only"
+# What mutmut 3.10.0 raises, after it generated the mutants and ran the statistics, when no mutant has a given name
+# (collect_source_file_mutation_data).
+MUTMUT_NOTHING_MATCHES = "Filtered for specific mutants, but nothing matches"
 
 
-def mutmut_mutants_dir(project: Path) -> str:
-    """The `mutants_dir` setting, read like mutmut: `[tool.mutmut]` of pyproject.toml when that table exists,
-    else `[mutmut]` of setup.cfg, else `mutants`."""
-    raw: object = "mutants"
+def mutmut_setting(project: Path, key: str, default):
+    """A mutmut setting, read like mutmut: `[tool.mutmut]` of pyproject.toml when that table exists, else
+    `[mutmut]` of setup.cfg. A setup.cfg value is one string; a list setting reads it a line per entry."""
     try:
         pyproject = project / "pyproject.toml"
         table = None
@@ -181,16 +189,48 @@ def mutmut_mutants_dir(project: Path) -> str:
             tool = tomllib.loads(pyproject.read_text(encoding="utf-8")).get("tool")
             table = tool.get("mutmut") if isinstance(tool, dict) else None
         if table is not None:
-            raw = table.get("mutants_dir", raw) if isinstance(table, dict) else raw
-        else:
-            parser = configparser.ConfigParser()
-            parser.read(project / "setup.cfg", encoding="utf-8")
-            raw = parser.get("mutmut", "mutants_dir", fallback="mutants")
+            return table.get(key, default) if isinstance(table, dict) else default
+        parser = configparser.ConfigParser()
+        parser.read(project / "setup.cfg", encoding="utf-8")
+        raw = parser.get("mutmut", key, fallback=None)
     except (OSError, ValueError, configparser.Error) as exc:
         raise RunError(f"the mutmut configuration could not be read: {exc}") from exc
+    if raw is None:
+        return default
+    if isinstance(default, list):
+        return [x for x in raw.split("\n") if x] or [raw]
+    return raw
+
+
+def mutmut_mutants_dir(project: Path) -> str:
+    raw = mutmut_setting(project, "mutants_dir", "mutants")
     if not isinstance(raw, str) or not raw.strip():
         raise RunError("mutants_dir in the mutmut configuration is not a non-empty path")
     return raw
+
+
+def mutmut_source_paths(project: Path) -> list[str]:
+    """The paths mutmut mutates, relative to the project: `source_paths`, else the deprecated `paths_to_mutate`,
+    else the first of the directories mutmut guesses that exists (configuration.py `_guess_source_paths`)."""
+    for key in ("source_paths", "paths_to_mutate"):
+        paths = mutmut_setting(project, key, [])
+        if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+            raise RunError(f"{key} in the mutmut configuration is not a list of paths")
+        if paths:
+            return [posixpath.normpath(p) for p in paths]
+    name = project.resolve().name
+    for guess in (
+        "lib",
+        "src",
+        name,
+        name.replace("-", "_"),
+        name.replace(" ", "_"),
+        name.replace("-", ""),
+        name.replace(" ", ""),
+    ):
+        if (project / guess).is_dir():
+            return [guess]
+    return [f"{name}.py"] if (project / f"{name}.py").is_file() else []
 
 
 def build_command(
@@ -213,13 +253,65 @@ def build_command(
     raise CiwfError(f"tool must be cargo-mutants or mutmut, not '{tool}'")
 
 
-def mutmut_mutant_names(mutants_dir: Path, files: list[str]) -> list[str]:
-    """The exact names of the mutants of `files` (project-relative sources), from their meta files. A meta lists
-    only its own file's mutants, so a package's `__init__.py` never selects its submodules' mutants, which a name
-    glob would (fnmatch's `*` spans dots: `pkg.x_*` matches `pkg.x_utils.x_f__mutmut_1`)."""
+def python_function_spans(source: str) -> dict[tuple[str | None, str], list[tuple[int, int]]] | None:
+    """(class or None, function) -> the line spans of its definitions, decorators included; None when the
+    source does not parse. A function of a class is keyed by its immediate class, like mutmut names it."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return None
+    spans: dict[tuple[str | None, str], list[tuple[int, int]]] = {}
+
+    def visit(node: ast.AST, owner: str | None) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+                first = min([child.lineno, *(d.lineno for d in child.decorator_list)])
+                spans.setdefault((owner, child.name), []).append((first, child.end_lineno or child.lineno))
+                visit(child, None)
+            elif isinstance(child, ast.ClassDef):
+                visit(child, child.name)
+            else:
+                visit(child, owner)
+
+    visit(tree, None)
+    return spans
+
+
+def mutant_function(key: str) -> tuple[str | None, str] | None:
+    """(class or None, function) a mutmut mutant key names: `pkg.mod.x_f__mutmut_1` is f, and
+    `pkg.mod.xǁCǁm__mutmut_1` is method m of C. None for a key in another form."""
+    last = key.partition("__mutmut_")[0].rpartition(".")[2]
+    if last.startswith("x_"):
+        return None, last[2:]
+    parts = last.split("ǁ")
+    return (parts[1], parts[2]) if len(parts) == 3 and parts[0] == "x" else None
+
+
+def mutant_in_ranges(key: str, spans: dict | None, ranges: list[tuple[int, int]]) -> bool:
+    """Whether the function a mutant belongs to has a definition that overlaps one of the changed `ranges`. A
+    mutant whose function cannot be found stays in: it is not known to be unchanged."""
+    function = mutant_function(key)
+    if spans is None or function is None or function not in spans:
+        return True
+    return any(overlaps(span, r) for span in spans[function] for r in ranges)
+
+
+def mutmut_mutant_names(
+    mutants_dir: Path, files: list[str], *, whole: set[str], ranges: dict[str, list[tuple[int, int]]], project: Path
+) -> list[str]:
+    """The exact names of the mutants to run, from the meta files of `files` (project-relative sources). A file in
+    `whole` gives all its mutants; any other gives those of the functions that overlap its changed line `ranges`.
+    A meta lists only its own file's mutants, so a package's `__init__.py` never selects its submodules' mutants,
+    which a name glob would (fnmatch's `*` spans dots: `pkg.x_*` matches `pkg.x_utils.x_f__mutmut_1`)."""
     names: list[str] = []
     for rel, meta in read_mutmut_metas(mutants_dir, files).items():
-        names += list(_expect(meta.get("exit_code_by_key"), dict, f"`exit_code_by_key` of {rel}"))
+        keys = list(_expect(meta.get("exit_code_by_key"), dict, f"`exit_code_by_key` of {rel}"))
+        if rel in whole:
+            names += keys
+            continue
+        source = project / rel
+        spans = python_function_spans(source.read_text(encoding="utf-8", errors="replace")) if source.is_file() else None
+        names += [k for k in keys if mutant_in_ranges(k, spans, ranges.get(rel, []))]
     return names
 
 
@@ -301,16 +393,24 @@ def parse_mutmut(metas: dict[str, dict], only: set[str] | None = None) -> Result
     return res
 
 
-def read_mutmut_metas(mutants_dir: Path, only: list[str] | None = None) -> dict[str, dict]:
-    """Source path (relative to the project) -> the meta of every file under `mutants_dir` that has one, or of the
-    files in `only`. A file without a meta has no mutants. A meta that is not a JSON object is an error."""
-    rels = (
-        sorted(set(only))
-        if only is not None
-        else sorted(p.relative_to(mutants_dir).as_posix().removesuffix(".meta") for p in mutants_dir.rglob("*.meta"))
-    )
+def mutmut_meta_sources(mutants_dir: Path, project: Path, source_paths: list[str]) -> list[str]:
+    """Project-relative sources of the metas under `mutants_dir` that belong to this run: a `.py.meta` of a
+    Python file that exists under one of the configured source paths. mutmut copies every other file of a source
+    path (a `data.meta` asset), and a retained directory keeps the metas of sources no longer configured."""
+    found = []
+    for meta in mutants_dir.rglob("*.py.meta"):
+        rel = meta.relative_to(mutants_dir).as_posix().removesuffix(".meta")
+        in_paths = any(rel == p or rel.startswith(p.rstrip("/") + "/") for p in source_paths)
+        if in_paths and (project / rel).is_file():
+            found.append(rel)
+    return sorted(found)
+
+
+def read_mutmut_metas(mutants_dir: Path, only: list[str]) -> dict[str, dict]:
+    """Source path (relative to the project) -> the meta of each file in `only` that has one. A file without a
+    meta has no mutants. A meta that is not a JSON object is an error."""
     metas = {}
-    for rel in rels:
+    for rel in sorted(set(only)):
         meta = mutants_dir / f"{rel}.meta"
         if not meta.is_file():
             continue
@@ -322,9 +422,12 @@ def read_mutmut_metas(mutants_dir: Path, only: list[str] | None = None) -> dict[
     return metas
 
 
-def load_result(tool: str, root_dir: Path, out_dir: Path, only: set[str] | None, mutants_dir: str) -> Result | None:
+def load_result(
+    tool: str, root_dir: Path, out_dir: Path, only: set[str] | None, mutants_dir: str, source_paths: list[str]
+) -> Result | None:
     """The parsed result, or None when the tool left no result file. Raises OSError or ValueError for a file
-    that cannot be read as the tool's report. `mutants_dir` is mutmut's, relative to the project."""
+    that cannot be read as the tool's report. `mutants_dir` and `source_paths` are mutmut's, relative to the
+    project; a release run reads the metas of the Python sources under `source_paths` (mutmut_meta_sources)."""
     if tool == "cargo-mutants":
         for candidate in (out_dir / "mutants.out" / "outcomes.json", root_dir / "mutants.out" / "outcomes.json"):
             if candidate.is_file():
@@ -333,7 +436,8 @@ def load_result(tool: str, root_dir: Path, out_dir: Path, only: set[str] | None,
     mutants = root_dir / mutants_dir
     if not mutants.is_dir():
         return None
-    metas = read_mutmut_metas(mutants, None if only is None else sorted(only))
+    rels = mutmut_meta_sources(mutants, root_dir, source_paths) if only is None else sorted(only)
+    metas = read_mutmut_metas(mutants, rels)
     return parse_mutmut(metas, only)
 
 
@@ -473,11 +577,26 @@ def cmd_prepare() -> int:
         return 0
 
 
-def pr_scope(tool: str, root: str) -> tuple[str, list[str], list[str]]:
-    """(base, sources, covered) of a pull request. base: what `git diff <base> HEAD` starts from, the three-dot diff
-    and the comparison base of actions/changed-files. sources: the changed sources, and the sources covered by
-    a test the change touches or deletes. covered: the sources that only a test brings in, or any source a
-    touched test covers. Paths are relative to root."""
+def cmd_base() -> int:
+    """The one comparison base of a pull request: the merge base of the event's base commit and HEAD. The workflow
+    gives it to actions/changed-files as `base-sha`, and prepare takes it from CIWF_BASE, so the file list and
+    the patch describe the same change. An unresolvable base leaves the output empty; prepare reports it."""
+    try:
+        base = diff_base(gha.env("CIWF_EVENT"), gha.env("CIWF_PR_BASE"), gha.env("CIWF_PUSH_BEFORE"))
+    except RunError as exc:
+        gha.annotate("warning", f"mutation: the comparison base could not be resolved. {exc}")
+        return 0
+    gha.write_outputs({"sha": base})
+    print(f"comparison base: {base}")
+    return 0
+
+
+def pr_scope(tool: str, root: str) -> tuple[str, list[str], list[str], dict[str, list[tuple[int, int]]]]:
+    """(base, sources, covered, ranges) of a pull request. base: the comparison base from cmd_base, which
+    `git diff <base> HEAD` starts from. sources: the changed sources, and the sources covered by a test the change
+    touches or deletes. covered: the sources mutated whole: those that only a test brings in, any source a touched
+    test covers, and a Rust source whose inline `#[cfg(test)] mod` the change edits. ranges: for mutmut, the
+    changed head lines of each other source. Paths are relative to root."""
     if gha.env("CIWF_CHANGED_OUTCOME") == "failure":
         raise RunError("actions/changed-files failed, so the changed files are unknown. See its log.")
     try:
@@ -486,26 +605,37 @@ def pr_scope(tool: str, root: str) -> tuple[str, list[str], list[str]]:
         raise RunError(f"the changed-files list is not JSON: {exc}") from exc
     if not isinstance(changed, list) or not all(isinstance(p, str) for p in changed):
         raise RunError("the changed-files list is not a JSON array of paths")
-    base = diff_base(gha.env("CIWF_EVENT"), gha.env("CIWF_PR_BASE"), gha.env("CIWF_PUSH_BEFORE"))
+    base = gha.env("CIWF_BASE")
+    if not base:
+        raise RunError("the comparison base is unknown, so the change is unknown. See the log of the base step.")
     try:
         gone = deleted_files(base)
     except OSError as exc:
         raise RunError(f"could not list the deleted files: {exc}") from exc
     touched = {rel for path in [*changed, *gone] if (rel := gha.to_root(path, root)) is not None}
     tests = read_tests(sorted(t for t in touched if is_test(t, tool)), root, base)
-    covered = covered_sources(tool, tests, Path(root))
-    return base, sorted(set(changed_sources(changed, tool, root)) | set(covered)), covered
+    covered = set(covered_sources(tool, tests, Path(root)))
+    sources = changed_sources(changed, tool, root)
+    if tool == "cargo-mutants":
+        covered |= set(inline_tested_sources(sources, root, base))
+    ranges = {}
+    if tool == "mutmut":
+        for rel in sources:
+            if rel not in covered:
+                ranges[rel] = [h.new_touched() for h in file_hunks(base, gha.from_root(rel, root))]
+    return base, sorted(set(sources) | covered), sorted(covered), ranges
 
 
 def prepare(tool: str, mode: str, root: str, gate: bool, work: Path) -> int:
     version = gha.env("CIWF_TOOL_VERSION")
     override = gha.env("CIWF_COMMAND")
     mutants_dir = mutmut_mutants_dir(Path(root)) if tool == "mutmut" else ""
+    source_paths = mutmut_source_paths(Path(root)) if tool == "mutmut" else []
     outputs = {"skip": "false"}
     notes: list[str] = []
-    base, files, covered = "", [], []
+    base, files, covered, ranges = "", [], [], {}
     if mode == "pr":
-        base, files, covered = pr_scope(tool, root)
+        base, files, covered, ranges = pr_scope(tool, root)
         if covered:
             shown = ", ".join(f"`{cell(s)}`" for s in covered[:MAX_COVERED_LISTED])
             more = f" and {len(covered) - MAX_COVERED_LISTED} more" if len(covered) > MAX_COVERED_LISTED else ""
@@ -536,6 +666,8 @@ def prepare(tool: str, mode: str, root: str, gate: bool, work: Path) -> int:
         "notes": notes,
         "base": base,
         "mutants-dir": mutants_dir,
+        "source-paths": source_paths,
+        "ranges": ranges,
         "diff": str(work / "changes.diff"),
         "out-dir": str(work / "cargo-out"),
         "minutes": int(gha.env("CIWF_MINUTES", str(DEFAULT_MINUTES[mode]))),
@@ -557,24 +689,38 @@ def clear_stale(tool: str, root_dir: Path, out_dir: Path) -> None:
         shutil.rmtree(d, ignore_errors=True)
 
 
-def no_mutants_is_empty(tool: str, mode: str, override: str, rc: int) -> bool:
-    """cargo-mutants exits 0 without a result directory when --in-diff matches no mutant (a comment-only
-    change). That is an empty run, but only for the default command: a custom one must leave its report."""
-    return tool == "cargo-mutants" and mode == "pr" and not override and rc == 0
+def no_mutants_is_empty(tool: str, override: str, rc: int) -> bool:
+    """cargo-mutants 27.1.0 exits 0 without a result directory when it finds no mutant (src/lab.rs), whether
+    --in-diff matched none (a comment-only change) or the project has none. That is an empty run, but only for
+    the default command: a custom one must leave its report."""
+    return tool == "cargo-mutants" and not override and rc == 0
 
 
 def run_mutmut_pr(plan: dict, root_dir: Path, env: dict[str, str], started: float | None) -> int:
     """mutmut in two phases, because only its meta files name the mutants of one file exactly. Phase one
     generates the mutants and collects the test statistics, then stops: no mutant has MUTMUT_NO_MUTANT as its
-    name. Phase two runs the mutants named in the metas of the changed and covered files. The exit code is
-    phase two's, or the time box's when the first phase used it up. 0 with no phase two when those files
-    have no mutants."""
+    name. Phase two runs the mutants named in the metas of the changed and covered files: all of a covered file's,
+    and those of the functions that overlap the changed lines of the others. The exit code is phase two's, or
+    the time box's when the first phase used it up. 0 with no phase two when those files have no mutants.
+    Phase one must end the way mutmut ends a run that selects nothing: exit 1 and its "nothing matches"
+    message. Any other end is a failed generation or statistics run, and its exit code is the result (a 0 becomes 1)."""
     argv = plan["argv"]
     seconds = tool_seconds(plan["minutes"], started, time.time())
-    rc = gha.run(time_boxed([*argv, MUTMUT_NO_MUTANT], seconds), cwd=str(root_dir), env=env)
+    errors = work_dir() / "mutmut-generate.stderr"
+    rc = gha.run(time_boxed([*argv, MUTMUT_NO_MUTANT], seconds), cwd=str(root_dir), env=env, stderr=str(errors))
+    shown = errors.read_text(encoding="utf-8", errors="replace") if errors.is_file() else ""
+    print(shown, end="", file=sys.stderr)
     if rc in TIMED_OUT:
         return rc
-    names = mutmut_mutant_names(root_dir / plan["mutants-dir"], plan["files"])
+    if rc != 1 or MUTMUT_NOTHING_MATCHES not in shown:
+        return rc or 1
+    names = mutmut_mutant_names(
+        root_dir / plan["mutants-dir"],
+        plan["files"],
+        whole=set(plan["covered"]),
+        ranges={rel: [tuple(r) for r in found] for rel, found in plan["ranges"].items()},
+        project=root_dir,
+    )
     if not names:
         return 0
     seconds = tool_seconds(plan["minutes"], started, time.time())
@@ -647,14 +793,14 @@ def cmd_run() -> int:
     # cargo-mutants' diff already scopes its run, and it names files from the workspace root.
     only = set(plan["files"]) if mode == "pr" and tool != "cargo-mutants" else None
     try:
-        res = load_result(tool, root_dir, out_dir, only, plan["mutants-dir"]) if tool_ok else None
+        res = load_result(tool, root_dir, out_dir, only, plan["mutants-dir"], plan["source-paths"]) if tool_ok else None
     except (OSError, ValueError) as exc:
         res, tool_ok = None, False
         notes.append(f"The {tool} result could not be read: {exc}")
     if tool_ok and res is None:
-        if no_mutants_is_empty(tool, mode, override, rc):
+        if no_mutants_is_empty(tool, override, rc):
             res = Result()
-            notes.append("cargo-mutants found no mutant in the diff.")
+            notes.append("cargo-mutants found no mutant to run.")
         else:
             notes.append(f"{tool} left no result file.")
     report(
@@ -677,7 +823,7 @@ def cmd_gate() -> int:
     return 0
 
 
-COMMANDS = {"plan": cmd_plan, "prepare": cmd_prepare, "run": cmd_run, "gate": cmd_gate}
+COMMANDS = {"plan": cmd_plan, "base": cmd_base, "prepare": cmd_prepare, "run": cmd_run, "gate": cmd_gate}
 
 
 def main() -> int:

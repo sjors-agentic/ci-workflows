@@ -2,7 +2,9 @@
 
 A pull request mutates the sources it changed and the sources covered by a test it changed or deleted.
 A test covers the sources it imports directly: its imports in Python, the crate or the
-module that owns it in Rust. Imports of imports are not followed.
+module that owns it in Rust. Imports of imports are not followed. An edited test covers what its
+base and its head both import. An edit inside a `#[cfg(test)] mod` of a Rust source is a test edit,
+and the file that holds it is the module it covers.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ import ast
 import posixpath
 import re
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 from ciwf import changed_base, gha
@@ -86,17 +89,156 @@ def deleted_files(base: str) -> list[str]:
     return [p for p in done.stdout.split("\0") if p]
 
 
-def read_tests(tests: list[str], root: str, base: str) -> dict[str, str]:
-    """Root-relative test path -> its text: from the checkout, or from `base` for a test the change deleted."""
-    texts = {}
+def base_text(base: str, path: str) -> str | None:
+    """The text of the repository-relative `path` at `base`, or None when it does not exist there."""
+    shown = subprocess.run(["git", "show", f"{base}:{path}"], capture_output=True, check=False)
+    return shown.stdout.decode("utf-8", errors="replace") if shown.returncode == 0 else None
+
+
+def read_tests(tests: list[str], root: str, base: str) -> dict[str, list[str]]:
+    """Root-relative test path -> the texts whose imports it covers: its text in the checkout and its text at
+    `base`, each when it exists. A test the change deleted has only the base text; an added one only the head
+    text. Both sides count, because an edit that drops an import leaves the module it imported under test."""
+    texts: dict[str, list[str]] = {}
     for rel in tests:
         path = Path(gha.from_root(rel, root))
-        if path.is_file():
-            texts[rel] = path.read_text(encoding="utf-8", errors="replace")
-            continue
-        shown = subprocess.run(["git", "show", f"{base}:{gha.from_root(rel, root)}"], capture_output=True, check=False)
-        texts[rel] = shown.stdout.decode("utf-8", errors="replace") if shown.returncode == 0 else ""
+        versions = [path.read_text(encoding="utf-8", errors="replace")] if path.is_file() else []
+        old = base_text(base, gha.from_root(rel, root))
+        if old is not None:
+            versions.append(old)
+        texts[rel] = versions
     return texts
+
+
+@dataclass(frozen=True)
+class Hunk:
+    """One hunk of `git diff -U0`: the base lines it replaces and the head lines that replace them, each as
+    (first, last), inclusive. An empty side has last < first and `first` is the line before the gap."""
+
+    old: tuple[int, int]
+    new: tuple[int, int]
+
+    def new_touched(self) -> tuple[int, int]:
+        """The head lines the hunk touches. A pure deletion touches the two lines around the gap."""
+        first, last = self.new
+        return (max(first, 1), first + 1) if last < first else (first, last)
+
+
+HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
+
+
+def parse_hunks(diff: str) -> list[Hunk]:
+    hunks = []
+    for m in HUNK_HEADER.finditer(diff):
+        old_start, old_len, new_start, new_len = int(m[1]), int(m[2] or 1), int(m[3]), int(m[4] or 1)
+        hunks.append(Hunk((old_start, old_start + old_len - 1), (new_start, new_start + new_len - 1)))
+    return hunks
+
+
+def file_hunks(base: str, path: str) -> list[Hunk]:
+    """The hunks of the repository-relative `path` between `base` and HEAD."""
+    done = subprocess.run(
+        ["git", "diff", "--no-color", "-U0", "--no-renames", base, "HEAD", "--", f":(literal){path}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if done.returncode != 0:
+        raise RunError(f"git diff of {path} against {base} failed: {' '.join(done.stderr.split())}")
+    return parse_hunks(done.stdout)
+
+
+def mask_rust(text: str) -> str:
+    """`text` with comments and the insides of string and character literals blanked, newlines kept, so braces
+    and attributes can be found without being fooled by them."""
+    out = list(text)
+    n, i = len(text), 0
+
+    def blank(a: int, b: int) -> None:
+        for k in range(a, min(b, n)):
+            if out[k] != "\n":
+                out[k] = " "
+
+    while i < n:
+        two = text[i : i + 2]
+        if two == "//":
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            blank(i, end)
+            i = end
+        elif two == "/*":
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if text[j : j + 2] == "/*":
+                    depth, j = depth + 1, j + 2
+                elif text[j : j + 2] == "*/":
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            blank(i, j)
+            i = j
+        elif text[i] == "r" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")) and re.match(r'r#*"', text[i:]):
+            hashes = len(re.match(r"r(#*)", text[i:])[1])  # type: ignore[index]
+            close = text.find('"' + "#" * hashes, i + 2 + hashes)
+            end = n if close < 0 else close + 1 + hashes
+            blank(i + 1, end)
+            i = end
+        elif text[i] == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            blank(i + 1, j)
+            i = j + 1
+        elif text[i] == "'":
+            if text[i + 1 : i + 2] == "\\":
+                close = text.find("'", i + 3)
+                end = n if close < 0 else close
+            elif text[i + 2 : i + 3] == "'":
+                end = i + 2
+            else:
+                i += 1  # a lifetime
+                continue
+            blank(i + 1, end)
+            i = end + 1
+        else:
+            i += 1
+    return "".join(out)
+
+
+CFG_TEST_MOD = re.compile(r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{")
+
+
+def inline_test_regions(text: str) -> list[tuple[int, int]]:
+    """(first, last) line of each `#[cfg(test)] mod name { ... }` in a Rust source, attribute line to closing brace."""
+    masked = mask_rust(text)
+    regions = []
+    for m in CFG_TEST_MOD.finditer(masked):
+        depth, j = 0, m.end() - 1
+        while j < len(masked):
+            depth += masked[j] == "{"
+            depth -= masked[j] == "}"
+            if depth == 0:
+                break
+            j += 1
+        regions.append((masked.count("\n", 0, m.start()) + 1, masked.count("\n", 0, j) + 1))
+    return regions
+
+
+def overlaps(span: tuple[int, int], other: tuple[int, int]) -> bool:
+    return span[0] <= other[1] and other[0] <= span[1]
+
+
+def edits_inline_rust_tests(old: str | None, new: str, hunks: list[Hunk]) -> bool:
+    """True when a hunk adds, changes or removes lines of a `#[cfg(test)] mod`: its new side lies in one of the
+    head's, or its old side in one of the base's. `old` is None for a file the change adds."""
+    head = inline_test_regions(new)
+    base = inline_test_regions(old) if old is not None else []
+    for h in hunks:
+        if h.new[1] >= h.new[0] and any(overlaps(h.new, r) for r in head):
+            return True
+        if h.old[1] >= h.old[0] and any(overlaps(h.old, r) for r in base):
+            return True
+    return False
 
 
 def _exists(project: Path, rel: str) -> bool:
@@ -172,12 +314,26 @@ def rust_sources(rel: str, project: Path) -> set[str]:
     return {c for c in candidates if _exists(project, c)}
 
 
-def covered_sources(tool: str, tests: dict[str, str], project: Path) -> list[str]:
-    """Sources the given tests (root-relative path -> text) cover, relative to the project."""
+def covered_sources(tool: str, tests: dict[str, list[str]], project: Path) -> list[str]:
+    """Sources the given tests (root-relative path -> its texts, base and head) cover, relative to the project."""
     found: set[str] = set()
-    for rel, text in tests.items():
+    for rel, texts in tests.items():
         if tool == "mutmut":
-            found |= python_sources(rel, text, project)
+            for text in texts:
+                found |= python_sources(rel, text, project)
         else:
             found |= rust_sources(rel, project)
     return sorted(s for s in found if is_source(s, tool))
+
+
+def inline_tested_sources(sources: list[str], root: str, base: str) -> list[str]:
+    """The Rust sources (root-relative) whose `#[cfg(test)] mod` the change edits or removes lines of. cargo-mutants
+    skips a test body, so such an edit mutates nothing by line: the source is the module the test covers."""
+    found = []
+    for rel in sources:
+        path = gha.from_root(rel, root)
+        head = Path(path)
+        text = head.read_text(encoding="utf-8", errors="replace") if head.is_file() else ""
+        if edits_inline_rust_tests(base_text(base, path), text, file_hunks(base, path)):
+            found.append(rel)
+    return found
