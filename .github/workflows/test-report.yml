@@ -264,6 +264,7 @@ jobs:
            skipped: bool = False
            flaky_marker: bool = False
            rerun_marker: bool = False
+           go: bool = False  # its <testsuite> carries gotestsum's go.version property: a slash in the name marks a subtest
           @dataclass
           class Test:
            """A test over all its attempts. `time` is the recorded time; `cost` drops the time its subtests already counted."""
@@ -276,6 +277,7 @@ jobs:
            attempts: int
            flaky: bool  # passed after at least one failed attempt
            retried: bool
+           go: bool = False
            @property
            def key(self) -> tuple[str, str]:
             return (self.classname, self.name)
@@ -304,15 +306,21 @@ jobs:
            cases: list[Case] = []
            depth = 0
            open_case: list[tuple[Case, int]] = []  # the case being read and its depth; never more than one
+           go_suite = False  # the current <testsuite> has a go.version property
            def start(tag: str, attrs: dict[str, str]) -> None:
-            nonlocal depth
+            nonlocal depth, go_suite
             depth += 1
             if depth > MAX_DEPTH:
              raise ReportError(f"elements nest deeper than {MAX_DEPTH}")
+            if tag == "testsuite":
+             go_suite = False
+            elif tag == "property" and attrs.get("name") == "go.version":
+             go_suite = True
             if tag == "testcase" and not open_case:
              if len(cases) >= limit:
               raise ReportError(f"more than {MAX_CASES} test cases")
              case = Case(source, attrs.get("classname", ""), attrs.get("name", ""), _seconds(attrs.get("time")))
+             case.go = go_suite
              open_case.append((case, depth))
             elif open_case and depth == open_case[0][1] + 1 and tag in CASE_TAGS:
              case = open_case[0][0]
@@ -368,7 +376,7 @@ jobs:
               A flaky test passed after a failed attempt, or carries a flaky marker (nextest, surefire, Playwright). A
               last attempt that failed is a failure, whatever came before; so is a failed attempt followed by a skip,
               since no attempt passed. Names are the identity, whole: only the display and the outputs cut them. The time of a test adds the time of the
-              failed attempts its markers record: those reporters put only one attempt in the testcase time. A parent that has subtests (gotestsum
+              failed attempts its markers record: those reporters put only one attempt in the testcase time. A parent that has subtests (gotestsum, recognised by its go.version property,
               reports `TestA` and `TestA/b`) keeps only the time its subtests did not use.
               """
            groups: dict[tuple[str, str, str], list[Case]] = {}
@@ -388,14 +396,29 @@ jobs:
             else:
              outcome, flaky = "pass", False
             total = sum(a.time + a.retry_time for a in attempts)
-            tests.append(Test(source, classname, name, total, total, outcome, len(attempts), flaky, flaky or rerun or failed_before))
+            tests.append(
+                Test(
+                    source,
+                    classname,
+                    name,
+                    total,
+                    total,
+                    outcome,
+                    len(attempts),
+                    flaky,
+                    flaky or rerun or failed_before,
+                    any(a.go for a in attempts),
+                )
+            )
            own_time(tests)
            return tests
           def own_time(tests: list[Test]) -> None:
+           """Take the time of Go subtests out of their parent. Only gotestsum output counts: a slash is part of a name in
+              other runners (Vitest `api > GET /users` and `GET /users/me`)."""
            children: dict[tuple[str, str, str], float] = {}
            present = {(t.source, t.classname, t.name) for t in tests}
            for t in tests:
-            parent = t.name.rpartition("/")[0]
+            parent = t.name.rpartition("/")[0] if t.go else ""
             if parent and (t.source, t.classname, parent) in present:
              key = (t.source, t.classname, parent)
              children[key] = children.get(key, 0.0) + t.time

@@ -101,6 +101,30 @@ def test_a_parent_test_keeps_only_the_time_of_its_own_code():
     assert sum(t.cost for t in tests) == pytest.approx(0.1 + 0.4 + 0.5 + 0.05)
 
 
+def test_slashes_in_vitest_names_are_not_subtests():
+    xml = (
+        b'<testsuites><testsuite name="api.test.ts">'
+        b'<testcase classname="api.test.ts" name="api &gt; GET /users" time="1.0"/>'
+        b'<testcase classname="api.test.ts" name="api &gt; GET /users/me" time="2.0"/>'
+        b"</testsuite></testsuites>"
+    )
+    tests = testreport.merge(testreport.parse_junit(xml, "leg"))
+    assert [t.cost for t in tests] == [1.0, 2.0]
+    assert sum(testreport.costs(tests).values()) == pytest.approx(3.0)
+
+
+def test_go_subtests_are_subtracted_only_in_the_suite_that_has_go_version():
+    xml = (
+        b'<testsuites><testsuite name="pkg"><properties><property name="go.version" value="go1.26"/></properties>'
+        b'<testcase classname="pkg" name="TestA" time="1.0"/><testcase classname="pkg" name="TestA/b" time="0.6"/></testsuite>'
+        b'<testsuite name="web"><testcase classname="web" name="TestA" time="1.0"/>'
+        b'<testcase classname="web" name="TestA/b" time="0.6"/></testsuite></testsuites>'
+    )
+    by_class = {(t.classname, t.name): t.cost for t in testreport.merge(testreport.parse_junit(xml, "leg"))}
+    assert by_class[("pkg", "TestA")] == pytest.approx(0.4)
+    assert by_class[("web", "TestA")] == pytest.approx(1.0)
+
+
 # --- untrusted input --------------------------------------------------------------------------------
 
 
