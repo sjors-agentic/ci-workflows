@@ -17,7 +17,7 @@ file), c-cpp, csharp, go, java-kotlin, javascript-typescript, python, ruby, rust
 the list to scan fewer languages. A language is scanned whole. For languages with
 `build-mode: none` (the default), set `config-file` to a CodeQL config with `paths-ignore` to
 leave out fixtures or vendored directories. For a compiled language that CodeQL builds
-(`autobuild`), `paths-ignore` filters results but not the build: limit the build itself, or keep
+(`autobuild`), `paths-ignore` does not limit what the build compiles: control the files the build touches, or keep
 that language in a local workflow with custom build steps.
 
 No ruleset requires CodeQL. A nightly run can't gate a pull request, so its results land in

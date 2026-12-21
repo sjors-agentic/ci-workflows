@@ -116,16 +116,16 @@ jobs:
             LANGUAGES=$(git ls-files -z | python3 -c '
           import json, re, sys
           rules = [
-              ("actions", r"^\.github/workflows/[^/]*\.ya?ml$"),
-              ("c-cpp", r"\.(c|cc|cpp|cxx|h|hh|hpp)$"),
-              ("csharp", r"\.cs$"),
-              ("go", r"\.go$"),
-              ("java-kotlin", r"\.(java|kt)$"),
-              ("javascript-typescript", r"\.(js|jsx|mjs|cjs|ts|tsx|mts|cts)$"),
-              ("python", r"\.py$"),
-              ("ruby", r"\.rb$"),
-              ("rust", r"\.rs$"),
-              ("swift", r"\.swift$"),
+              ("actions", r"^\.github/workflows/[^/]*\.ya?ml\Z"),
+              ("c-cpp", r"\.(c|cc|cpp|cxx|h|hh|hpp)\Z"),
+              ("csharp", r"\.cs\Z"),
+              ("go", r"\.go\Z"),
+              ("java-kotlin", r"\.(java|kt)\Z"),
+              ("javascript-typescript", r"\.(js|jsx|mjs|cjs|ts|tsx|mts|cts)\Z"),
+              ("python", r"\.py\Z"),
+              ("ruby", r"\.rb\Z"),
+              ("rust", r"\.rs\Z"),
+              ("swift", r"\.swift\Z"),
           ]
           paths = [p for p in sys.stdin.buffer.read().decode("utf-8", "replace").split("\0") if p]
           found = sorted({name for name, rx in rules for p in paths if re.search(rx, p, re.S)})

@@ -95,6 +95,12 @@ def test_newline_in_a_file_name_is_no_match(tmp_path):
     assert out["skip"] == "true"
 
 
+def test_trailing_newline_in_a_file_name_is_no_match(tmp_path):
+    proc, out = run_langs(tmp_path, "", ["notes.py\n"])
+    assert proc.returncode == 0, proc.stderr
+    assert out["skip"] == "true"
+
+
 @pytest.mark.parametrize("bad", ["{}", "null", '"rust"', "[1]", '["go"] ["rust"]'])
 def test_bad_languages_fail(tmp_path, bad):
     proc, _ = run_langs(tmp_path, bad, ["a.py"])
