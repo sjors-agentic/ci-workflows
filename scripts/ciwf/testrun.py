@@ -265,16 +265,17 @@ def read_inputs() -> Inputs:
         raise CiwfError(
             f"quarantine only needs a runner with a quarantine filter ({', '.join(QUARANTINE_RUNNERS)}), not {runner}"
         )
-    if inp.affected == "auto" and (own := own_changed_flag(runner, inp.args)):
-        raise CiwfError(
-            f"affected: auto adds {own} itself; a second one in args would select tests the full-run fallback must run. "
-            "Drop it from args, or set affected: off to choose the selection yourself"
-        )
+    for field_name, text in (("args", inp.args), ("command", inp.command)):
+        if inp.affected == "auto" and (own := own_changed_flag(runner, text)):
+            raise CiwfError(
+                f"affected: auto adds {own} itself; a second one in {field_name} would select tests the full-run fallback "
+                f"must run. Drop it from {field_name}, or set affected: off to choose the selection yourself"
+            )
     return inp
 
 
 def own_changed_flag(runner: str, args: str) -> str:
-    """The changed-only flag `args` already holds for a runner affected: auto selects with; empty when none."""
+    """The changed-only flag that `args` or `command` already holds for a runner affected: auto selects with."""
     flag = {"vitest": "--changed", "bun": "--changed", "playwright": "--only-changed"}.get(runner)
     if flag is None:
         return ""

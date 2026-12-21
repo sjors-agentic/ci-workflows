@@ -928,6 +928,13 @@ def test_affected_auto_rejects_a_changed_flag_in_args(monkeypatch, runner, args,
         testrun.read_inputs()
 
 
+def test_affected_auto_rejects_a_changed_flag_in_the_command(monkeypatch):
+    for k, v in {"CIWF_RUNNER": "bun", "CIWF_AFFECTED": "auto", "CIWF_COMMAND": "bun test --changed=origin/main"}.items():
+        monkeypatch.setenv(k, v)
+    with pytest.raises(CiwfError, match="a second one in command"):
+        testrun.read_inputs()
+
+
 @pytest.mark.parametrize(
     ("runner", "affected", "args"),
     [
