@@ -80,19 +80,110 @@ Trust is the repository's job now. Before v2, select-runner sent fork pull reque
 
 | Job | Runner and grants | What it does |
 |---|---|---|
-| `plan` | `ubuntu-latest`, `contents: read`, 5 minutes | reads the lane file at the head and the base commit, diffs them, and writes every output below |
+| `plan` | `ubuntu-latest`, `contents: read`, 5 minutes | checks out the head and ci-workflows, then runs [actions/plan](#as-a-step). paths-filter ([dorny/paths-filter](https://github.com/dorny/paths-filter)) matches the lane globs. The action writes every output below |
+
+## As a step
+
+`actions/plan` holds the steps of the plan job. A caller's `changes` job runs it after its checkout.
+The planner and the caller's other change detection then share one job and one runner start.
+The plan.yml workflow wraps the action, so both take the same inputs and give the same outputs.
+
+```yaml
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      lanes: ${{ steps.plan.outputs.lanes }}
+      stages: ${{ steps.plan.outputs.stages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - id: plan
+        uses: sjors-agentic/ci-workflows/actions/plan@<40-hex> # vX.Y.Z
+        with:
+          bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+
+  rust:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && fromJSON(needs.changes.outputs.lanes).rust }}
+    uses: sjors-agentic/ci-workflows/.github/workflows/test.yml@<40-hex> # vX.Y.Z
+    permissions:
+      contents: read
+    with:
+      runner: nextest
+
+  check:
+    if: ${{ always() }}
+    needs: [changes, rust]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: sjors-agentic/ci-workflows/actions/ci-gate@<40-hex> # vX.Y.Z
+        with:
+          needs: ${{ toJSON(needs) }}
+          plan: ${{ needs.changes.outputs.lanes }}
+          planner: changes
+```
+
+The caller checks out the repository with `persist-credentials: false`. It uses a `fetch-depth` of 2
+on a pull request, where the base is the merge commit's first parent, and 1 on every other event.
+A pull request must keep the default merge ref checked out: if `HEAD` is not a merge commit (for example `ref:` is the PR head),
+the step fails instead of comparing only the last commit.
+A merge group and a push with a known `before` commit have a base commit. The action checks it out
+into a directory it creates in the workspace (`.ciwf-plan-base.XXXXXX`), excludes it through
+`.git/info/exclude` and removes it at the end. A directory of the caller's own stays as it is.
+The action finds its scripts beside itself, as actions/ci-gate does, and needs no second checkout
+of ci-workflows. The job needs `contents: read` only.
 
 ## Base and head
 
 | Event | Base | Head |
 |---|---|---|
 | `pull_request` | the merge commit's first parent (checked out at depth 2) | the merge commit |
-| `merge_group` | `merge_group.base_sha`, checked out beside the head into `.ciwf-base/` | the queue's commit |
+| `merge_group` | `merge_group.base_sha`, checked out beside the head | the queue's commit |
 | `push` | `before`, the same way; none for a new branch (`before` all zeros) or a forced push | the pushed commit |
 | `schedule`, `workflow_dispatch`, others | none | the checked-out commit |
 
 Without a base there is no diff, and every eligible lane runs. A `pull_request_target` run fails
 the plan: its checkout is the base branch, so a diff would describe the wrong commit.
+
+plan matches no path itself. Three steps of the plan job do it:
+
+1. `ciwf.plan render` resolves the two commits above. It writes the paths-filter `filters`: one per
+   lane glob, and the filters that find a changed file outside `release-pr-files`.
+2. `dorny/paths-filter`, pinned by SHA, compares the base and the head with `git diff`. The step
+   passes `base` and `ref` explicitly, `token: ""` and `predicate-quantifier: every`. An event
+   without a base skips the step.
+3. `ciwf.plan` reads the outputs of paths-filter.
+
+The empty token matters. With a token, paths-filter lists a pull request's files through the REST
+API and ignores `base`. Without one it uses git only, so the step spends no API budget.
+
+| Event | `base` | `ref` | What paths-filter runs |
+|---|---|---|---|
+| `pull_request` | the merge commit's first parent | none: the checked-out merge commit | `git diff base..HEAD`, the pull request's own changes |
+| `merge_group` | `merge_group.base_sha` | the queue's commit | `git diff base..ref` |
+| `push` | `before` | the pushed commit | `git diff base..ref` |
+
+The base is a commit hash, never a branch name. So paths-filter searches for no merge base and
+fetches no history. The job checks out at depth 2 for a pull request and depth 1 otherwise, and
+plan fetches the base from that directory.
+
+A pull request uses the merge commit's first parent, not the payload's `base.sha`. A run that starts
+after the base branch moved would otherwise list the base branch's own commits.
+
+A new branch (`before` all zeros) and a forced push have no base. paths-filter would list every file
+as added, or diff against the default branch. So plan skips it and runs every eligible lane, as it
+always did.
+
+paths-filter reports a rename as a delete and an add, so both paths count. A lane with `paths` runs
+when any of them matches.
 
 ## The lane file
 
@@ -126,6 +217,28 @@ contracts:
 
 - Globs follow GitHub's `paths` filters: `**/` spans directories, `*` stays inside one, `{a,b}`
   alternates, and a later `!glob` excludes. A glob without a slash matches at the root only.
+  paths-filter matches them with picomatch (`dot: true`).
+- A `!glob` excludes what an earlier glob matched. A later glob includes it again. A path
+  matches when the last glob that matches it is not a `!glob`. plan keeps this under
+  `predicate-quantifier: every` with one filter per glob. The filter holds the glob and the
+  negation of each `!glob` after it, and the lane runs when any of its filters holds.
+- `dir/**` means the contents of `dir`. picomatch also matches a file named `dir`, so plan writes
+  the glob as `dir/**/*`.
+- picomatch reads some globs differently from a lane glob. plan rewrites them first, so the lanes
+  match as they did with the earlier matcher:
+  - `**` inside a segment (`**.md`, `docs**`, `a**/b`) spans directories. plan writes two
+    alternatives, one with and one without a directory break.
+  - Punctuation is literal in a lane glob, and a leading `./` is too. plan escapes `[`, `(`, `+`, `@`,
+    `!`, `$`, `^`, `|`, quotes and a backslash. So `app/[id]/**` is the directory `[id]`.
+  - The pieces of `{a,b}` are literal. picomatch reads `|` and `..` in a brace as alternation and a
+    range. So plan writes one pattern per combination of pieces, without braces.
+  - `?` is one character. picomatch counts UTF-16 code units, so plan also matches an emoji as a pair.
+  - A run of stars reads from the left, as before: `***` is `**` then `*`. So `docs/***/index.md`
+    matches `docs/api/index.md`. An unclosed `{` fails the plan.
+- `heavy-tags` globs are not paths. `ciwf.plan` matches them against the tag name. They keep the lane
+  glob forms and the ordered `!glob` rule.
+- `release-pr-files` reads globs the same way. The contracts section does too, but
+  `ciwf.contracts_plan` matches it (see Contracts).
 - A lane that `requires` a hosted-only capability reads `hosted` in `lane-class`, whatever its
   `class`. Since v2 the class only reaches that output; the caller picks the runner.
 - Lane names are the caller's job ids, so `lanes` is the `plan` input of ci-gate.yml.
@@ -190,8 +303,8 @@ For each lane, in this order:
    `release-pr-head-ref` (`release-please--*`), and its author is `bot-login`. With `bot-login` empty, no PR counts as a
    release PR. An unknown lane in `release-pr-lanes` fails the plan.
 5. A lane in this event's `force` entry runs. `force` overrides paths, never tiers.
-6. A lane without `paths` runs. A lane with `paths` runs when a changed path at the base or the
-   head matches, or when there is no diff.
+6. A lane without `paths` runs. A lane with `paths` runs when a changed path (before or after a
+   rename) matches, or when there is no diff.
 
 ## Contracts
 
@@ -209,6 +322,11 @@ and `proto`. `contracts: none` turns detection off.
 - `contracts-plan-digest`: the SHA-256 of the sorted `{kind, status, base_path, head_path}`
   pairs from `git diff --name-status --find-renames`, for actions/contracts to recompute.
 
+The contracts plan does not use paths-filter, for two reasons. It lists both whole trees to find
+a kind that is present but unchanged. And the digest records a rename as `R`, which paths-filter
+splits into a delete and an add. `ciwf.plan` uses the matcher, the diff and the tree listing of
+actions/contracts (`ciwf.contracts_plan`). The two digests then agree.
+
 ## Profile and capabilities
 
 - `profile` is `private-free` for a private repository with `github-plan: free`, else `public`.
@@ -220,13 +338,18 @@ and `proto`. `contracts: none` turns detection off.
 
 `self-test-blocks-e.yml` calls plan.yml on its own event with
 [fixtures/plan/ci-lanes-live.yml](../fixtures/plan/ci-lanes-live.yml) and checks that it writes
-no routing output. A consumer job then runs on its lanes.
+no routing output. A consumer job then runs on its lanes. The `plan-action` job runs actions/plan
+on the same fixture, and the assert job checks that its outputs equal those of `plan-live`.
 
-`scripts/selftest_plan.py` builds a git history per scenario and runs the planner on it. The
-`plan-events` job and `tests/test_plan.py` run it. The scenarios cover `pull_request`,
+`scripts/selftest_plan.py` builds a git history per scenario and runs the plan steps on it:
+`ciwf.plan render`, the real dorny/paths-filter and `ciwf.plan`. It fetches paths-filter at the
+commit actions/plan pins (into `~/.cache/ciwf`), so it needs node and network access, or a checkout
+named by `CIWF_PATHS_FILTER_DIR`. The `plan-events` job and `tests/test_plan.py` run it; the test
+skips when paths-filter is unavailable. The scenarios cover `pull_request`,
 `merge_group`, `push` and `schedule`, and these cases:
 
-- path selection and a deleted schema;
+- path selection, a deleted schema, `!glob` excludes and re-includes, `**/`, `{a,b}`, root-only globs and the rewritten globs (`**.md`, `[id]`, `./`);
+- a forced push, which has no diff;
 - the heavy tier per event:
   - a dispatch, and a schedule with and without new commits;
   - the label, and release PRs with `release-pr-heavy` on and off;

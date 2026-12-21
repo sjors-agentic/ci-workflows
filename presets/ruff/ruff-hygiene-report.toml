@@ -1,0 +1,9 @@
+# ci-workflows Ruff report-only rules. Ruff has no warning level, so report with --exit-zero.
+# Prefer `ruff check --no-fix --no-fix-only --extend-select ERA,ARG --exit-zero .`, which keeps the repository settings. This file
+# serves `--config`, which replaces them:
+#   ruff check --no-fix --no-fix-only --config .config/ciwf/ruff-hygiene-report.toml --exit-zero .
+# It adds the hygiene rules with the noisy ones: ERA (commented-out code) and ARG (unused arguments).
+extend = "ruff-hygiene.toml"
+
+[lint]
+extend-select = ["ERA", "ARG"]

@@ -1,7 +1,10 @@
 """plan.yml: lanes, tiers and the contracts plan for one run (docs/plan.md, design §2.2, §15.3).
 
-`python -m ciwf.plan` reads the lane file (`.github/ci-lanes.yml`, converted to JSON by yq) at the
-head and, when the event has one, at the base commit, diffs the two, and writes:
+`python -m ciwf.plan render` reads the lane file, resolves the base and head commits, and writes the
+dorny/paths-filter `filters` for the lane and release-file globs. dorny/paths-filter matches them
+against the changed files. `python -m ciwf.plan` then reads the lane file (`.github/ci-lanes.yml`,
+converted to JSON by yq) at the head and, when the event has one, at the base commit, takes the match
+results from paths-filter's outputs (`CIWF_FILTER_OUTPUTS`), and writes:
 
 - `lanes`: one boolean per lane (the `plan` input of ci-gate.yml);
 - `lane-class`: the class of each lane (light, heavy or hosted; informational since v2);
@@ -16,15 +19,16 @@ Every function below `main` is pure, so tests/test_plan.py drives it with event 
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import json
 import os
 import re
 import subprocess
+import sys
 from dataclasses import dataclass, field
 
 from ciwf import gha
+from ciwf.contracts_plan import Change, diff_changes, matches, tree_files
 from ciwf.gha import CiwfError
 from ciwf.globs import glob_match
 
@@ -56,54 +60,6 @@ CONTRACT_DEFAULTS = {
     "proto": {"paths": ["**/*.proto", "**/buf.yaml", "**/buf.gen.yaml"]},
 }
 CONTRACT_KINDS = ("typespec", "jsonschema", "openapi", "proto", "jsonrpc", "cel")
-
-
-# --- globs ----------------------------------------------------------------------------------------
-
-
-@functools.lru_cache(maxsize=4096)
-def glob_regex(glob: str) -> re.Pattern[str]:
-    """Git-style glob: `**/` spans directories, `*` and `?` stay inside one, `{a,b}` alternates.
-    A glob without a slash matches at the repository root only, as in GitHub's `paths` filters."""
-    i, out = 0, ["^"]
-    while i < len(glob):
-        c = glob[i]
-        if glob.startswith("**/", i):
-            out.append("(?:.*/)?")
-            i += 3
-            continue
-        if glob.startswith("**", i):
-            out.append(".*")
-            i += 2
-            continue
-        if c == "*":
-            out.append("[^/]*")
-        elif c == "?":
-            out.append("[^/]")
-        elif c == "{":
-            end = glob.find("}", i)
-            if end == -1:
-                raise CiwfError(f"glob '{glob}' has an unclosed {{")
-            out.append("(?:" + "|".join(re.escape(p) for p in glob[i + 1 : end].split(",")) + ")")
-            i = end + 1
-            continue
-        else:
-            out.append(re.escape(c))
-        i += 1
-    out.append("$")
-    return re.compile("".join(out))
-
-
-def matches(path: str, globs: list[str]) -> bool:
-    """True when path matches a glob and no later `!glob` excludes it."""
-    hit = False
-    for g in globs:
-        if g.startswith("!"):
-            if hit and glob_regex(g[1:]).match(path):
-                hit = False
-        elif not hit and glob_regex(g).match(path):
-            hit = True
-    return hit
 
 
 # --- the lane file --------------------------------------------------------------------------------
@@ -229,6 +185,206 @@ def parse_force(doc, lanes: dict[str, Lane]) -> dict[str, list[str]]:
     return out
 
 
+# --- path filters (dorny/paths-filter) --------------------------------------------------------------
+
+
+Token = tuple[str, object]  # (kind, value): kind is "dsl" (`**/`), "ds" (`**`), "s", "q", "alt" or "lit"
+
+
+def glob_tokens(glob: str) -> list[Token]:
+    """The glob as the lane file defines it (docs/plan.md#the-lane-file): `**/` spans directories, `**` any
+    characters, `*` and `?` stay inside one directory, `{a,b}` alternates its literal pieces. A run of
+    stars reads from the left: `***` is `**` then `*`."""
+    i, out = 0, []
+    while i < len(glob):
+        c = glob[i]
+        if glob.startswith("**/", i):
+            out.append(("dsl", None))
+            i += 3
+            continue
+        if glob.startswith("**", i):
+            out.append(("ds", None))
+            i += 2
+            continue
+        if c == "{":
+            end = glob.find("}", i)
+            if end == -1:
+                raise CiwfError(f"glob '{glob}' has an unclosed {{")
+            out.append(("alt", glob[i + 1 : end].split(",")))
+            i = end + 1
+            continue
+        out.append({"*": ("s", None), "?": ("q", None)}.get(c, ("lit", c)))
+        i += 1
+    return out
+
+
+PICOMATCH_LITERAL = frozenset("-_./")
+
+
+def escape(text: str) -> str:
+    """The text as literal picomatch: a backslash before each ASCII punctuation mark and space, except `-`, `_`, `.`
+    and `/`. Picomatch reads `"`, `$`, `^`, `|`, `[`, `(`, `!` and more as syntax. A backslash is `[\\\\]`: picomatch
+    misreads an escaped backslash before another escape."""
+    out = []
+    for c in text:
+        if c == "\\":
+            out.append("[\\\\]")
+        elif c.isascii() and not c.isalnum() and c not in PICOMATCH_LITERAL:
+            out.append("\\" + c)
+        else:
+            out.append(c)
+    return "".join(out)
+
+
+def picomatch_alternatives(glob: str) -> list[str]:
+    """picomatch patterns (the matcher of dorny/paths-filter) of which a path matches one exactly when
+    it matches the lane glob. Where picomatch reads a glob differently, this rewrites it:
+    - `dir/**` ends in `/**/*`: picomatch also matches a file named `dir`, a lane glob means the contents;
+    - `**` inside a path segment (`**.md`, `a**/b`) is a `*` in picomatch; it becomes the alternatives
+      without and with a directory break;
+    - punctuation (`[`, `(`, `{`, `+`, `@`, `!`, `$`, `^`, `|`, quotes, a space) and a backslash are literal in a lane
+      glob and may be special in picomatch, so it is escaped, and so is a leading `./` (picomatch drops it;
+      no changed path starts with it);
+    - the pieces of `{a,b}` are literal, and picomatch reads `|` and `..` in a brace as alternation and a range,
+      so each combination of pieces is a pattern of its own, without braces;
+    - `?` is one character, where picomatch counts UTF-16 code units, so a character outside the BMP
+      (a surrogate pair) is matched as a pair."""
+    patterns: list[str] = []
+    for tokens in expand_alternations(glob_tokens(glob)):
+        for pattern in render_tokens(tokens):
+            pattern = pattern.replace("./", "\\./", 1) if pattern.startswith("./") else pattern
+            if pattern and pattern not in patterns:  # an empty pattern matches no path, and picomatch refuses it
+                patterns.append(pattern)
+    return patterns
+
+
+def expand_alternations(tokens: list[Token]) -> list[list[Token]]:
+    """The token lists of every combination of the pieces of each `{a,b}`, a piece being literal text."""
+    out: list[list[Token]] = [[]]
+    for kind, value in tokens:
+        if kind == "alt":
+            pieces = [[("lit", c) for c in piece] for piece in value]  # type: ignore[attr-defined]
+            out = [[*done, *piece] for done in out for piece in pieces]
+        else:
+            out = [[*done, (kind, value)] for done in out]
+    return out
+
+
+# One character, as picomatch's `?` is one UTF-16 code unit: a surrogate pair, or a unit that is none.
+ONE_CHARACTER = "@([\ud800-\udbff][\udc00-\udfff]|[^/\ud800-\udfff])"
+
+
+def render_tokens(tokens: list[Token]) -> list[str]:
+    tokens = [t for i, t in enumerate(tokens) if not (t == ("s", None) and i and tokens[i - 1] == ("s", None))]
+    slash: Token = ("lit", "/")
+    for i, (kind, _) in enumerate(tokens):
+        before, after = tokens[:i], tokens[i + 1 :]
+        at_segment_start = i == 0 or tokens[i - 1] == slash
+        if kind == "dsl" and not at_segment_start:
+            return render_tokens([*before, *after]) + render_tokens([*before, ("s", None), slash, ("dsl", None), *after])
+        if kind == "ds" and not (at_segment_start and not after):
+            return render_tokens([*before, ("s", None), *after]) + render_tokens(
+                [*before, ("s", None), slash, ("dsl", None), ("s", None), *after]
+            )
+    out = []
+    for i, (kind, value) in enumerate(tokens):
+        if kind == "dsl":
+            out.append("**/")
+        elif kind == "ds":
+            out.append("**" if i == 0 else "**/*")  # a trailing `/**` reads as `/**/*`
+        elif kind == "s":
+            out.append("*")
+        elif kind == "q":
+            out.append(ONE_CHARACTER)
+        else:
+            out.append(escape(value))  # type: ignore[arg-type]
+    return ["".join(out)]
+
+
+def hit_patterns(glob: str) -> list[str]:
+    """The patterns of which one holds when a path matches `glob`. A `!glob` matches the paths it excludes."""
+    return picomatch_alternatives(glob.removeprefix("!"))
+
+
+def miss_patterns(glob: str) -> list[str]:
+    """The patterns that all hold when a path does not match `glob`. picomatch reads a leading `!` as a negation."""
+    return ["!" + p for p in hit_patterns(glob)]
+
+
+def match_filters(globs: list[str]) -> list[list[str]]:
+    """paths-filter filters (predicate-quantifier every: all patterns of a filter must hold) of which one
+    holds exactly when a path matches a glob and no later `!glob` excludes it. A filter per glob
+    alternative: the alternative, and a miss for every `!glob` after it."""
+    return [
+        [alt, *(m for n in globs[i + 1 :] if n.startswith("!") for m in miss_patterns(n))]
+        for i, g in enumerate(globs)
+        if not g.startswith("!")
+        for alt in hit_patterns(g)
+    ]
+
+
+def outside_filters(globs: list[str]) -> list[list[str]]:
+    """Filters of which one holds exactly when a path is not matched by the globs as match_filters reads
+    them: no glob matches it, or the last glob that matches it is a `!glob`."""
+    out = [["**", *(m for g in globs for m in miss_patterns(g))]]
+    for j, g in enumerate(globs):
+        if g.startswith("!"):
+            out += [[hit, *(m for n in globs[j + 1 :] for m in miss_patterns(n))] for hit in hit_patterns(g)]
+    return out
+
+
+def lane_key(name: str, index: int) -> str:
+    return f"lane.{name}.{index}"
+
+
+def release_key(index: int) -> str:
+    return f"release-outside.{index}"
+
+
+def render_filters(lanes: dict[str, Lane], release_files: list[str]) -> dict[str, list[str]]:
+    """The `filters` of dorny/paths-filter: a filter per lane glob, and the filters that hold for a
+    changed file outside the release files."""
+    filters: dict[str, list[str]] = {}
+    for name, lane in lanes.items():
+        for i, patterns in enumerate(match_filters(lane.paths or [])):
+            filters[lane_key(name, i)] = patterns
+    for i, patterns in enumerate(outside_filters(release_files)):
+        filters[release_key(i)] = patterns
+    return filters
+
+
+def filter_results() -> dict[str, str]:
+    """The outputs of the paths-filter step: JSON object of filter name to "true" or "false"."""
+    raw = gha.env("CIWF_FILTER_OUTPUTS")
+    try:
+        value = json.loads(raw or "{}")
+    except json.JSONDecodeError as exc:
+        raise CiwfError("CIWF_FILTER_OUTPUTS must be the JSON of the paths-filter step's outputs") from exc
+    if not isinstance(value, dict):
+        raise CiwfError("CIWF_FILTER_OUTPUTS must be the JSON of the paths-filter step's outputs")
+    return {str(k): str(v) for k, v in value.items()}
+
+
+def filter_holds(results: dict[str, str], key: str) -> bool:
+    if key not in results:
+        raise CiwfError(f"paths-filter did not report {key}; its step must run between plan's render and plan steps")
+    return results[key] == "true"
+
+
+def lane_hits(lanes: dict[str, Lane], results: dict[str, str]) -> dict[str, bool]:
+    """lane -> a changed path matches one of its globs (a lane without `paths` is not listed)."""
+    return {
+        name: any(filter_holds(results, lane_key(name, i)) for i in range(len(match_filters(lane.paths))))
+        for name, lane in lanes.items()
+        if lane.paths is not None
+    }
+
+
+def only_release_files(results: dict[str, str], release_files: list[str]) -> bool:
+    """No changed path lies outside the release files."""
+    return not any(filter_holds(results, release_key(i)) for i in range(len(outside_filters(release_files))))
+
+
 # --- events ----------------------------------------------------------------------------------------
 
 
@@ -333,16 +489,6 @@ def union_manifests(base: dict[str, dict], head: dict[str, dict]) -> dict[str, d
     return out
 
 
-@dataclass
-class Change:
-    status: str  # A, M, D or R (C and T are read as M)
-    old: str
-    new: str
-
-    def paths(self) -> list[str]:
-        return [p for p in {self.old, self.new} if p]
-
-
 def contracts_plan(
     manifest: dict[str, dict],
     exclude: list[str],
@@ -396,12 +542,13 @@ def select(
     *,
     event: str,
     tiers: set[str],
-    changed: list[str] | None,
+    hits: dict[str, bool] | None,
     release_lanes: list[str] | None,
     event_heavy: bool = False,
     nightly_skip: bool = False,
 ) -> Selection:
-    """changed None means no diff (schedule, dispatch, a new branch): every eligible lane runs.
+    """hits None means no diff (schedule, dispatch, a new branch): every eligible lane runs. Otherwise
+    hits maps each lane with `paths` to whether a changed path matches them (lane_hits).
     tiers is the set of active tiers (active_tiers). release_lanes is set on a release-please PR
     that changed only release files; a heavy-tier lane still joins it when the heavy tier is on.
     `force` overrides paths, never tiers. A legacy `heavy: true` lane keeps the rules from before
@@ -417,7 +564,7 @@ def select(
                 forced,
                 event=event,
                 event_heavy=event_heavy,
-                changed=changed,
+                hits=hits,
                 release_lanes=release_lanes,
                 nightly_skip=nightly_skip,
             )
@@ -433,11 +580,10 @@ def select(
             sel.lanes[name], sel.why[name] = True, f"forced on {event}"
         elif lane.paths is None:
             sel.lanes[name], sel.why[name] = True, "no path filter"
-        elif changed is None:
+        elif hits is None:
             sel.lanes[name], sel.why[name] = True, "no diff on this event"
         else:
-            hit = next((p for p in changed if matches(p, lane.paths)), None)
-            sel.lanes[name], sel.why[name] = bool(hit), f"changed {hit}" if hit else "no matching change"
+            sel.lanes[name], sel.why[name] = hits[name], "a changed path matches" if hits[name] else "no matching change"
     return sel
 
 
@@ -447,7 +593,7 @@ def legacy_heavy(
     *,
     event: str,
     event_heavy: bool,
-    changed: list[str] | None,
+    hits: dict[str, bool] | None,
     release_lanes: list[str] | None,
     nightly_skip: bool = False,
 ) -> tuple[bool, str]:
@@ -464,10 +610,9 @@ def legacy_heavy(
         return False, f"heavy lane; {event} is not a heavy event"
     if lane.paths is None:
         return True, "no path filter"
-    if changed is None:
+    if hits is None:
         return True, "no diff on this event"
-    hit = next((p for p in changed if matches(p, lane.paths)), None)
-    return bool(hit), f"changed {hit}" if hit else "no matching change"
+    return hits[lane.name], "a changed path matches" if hits[lane.name] else "no matching change"
 
 
 def active_tiers(event: str, *, heavy: bool, merge_queue: bool) -> set[str]:
@@ -529,7 +674,15 @@ def resolve_base(ev: Event, cwd: str, base_dir: str) -> tuple[str, str]:
     """(base_sha, head_sha); base is "" when the event has no diff."""
     head = git_out("rev-parse", "HEAD", cwd=cwd).strip()
     if ev.name in ("pull_request", "pull_request_target"):
-        # The merge ref, fetched at depth 2: HEAD^1 is the base the PR merges into.
+        # The merge ref, fetched at depth 2: HEAD^1 is the base the PR merges into. The PR head, which
+        # has one parent, would compare only its last commit, so a head that is not a merge commit fails.
+        parents = git_out("rev-list", "--parents", "-n", "1", "HEAD", cwd=cwd).split()[1:]
+        if len(parents) != 2:
+            raise CiwfError(
+                "plan on a pull request needs the merge commit of the PR into its base, but HEAD is not one. "
+                "Check out the default merge ref (do not set ref: to the PR head) with fetch-depth 2, "
+                "as docs/plan.md shows under 'As a step'"
+            )
         try:
             return git_out("rev-parse", "HEAD^1", cwd=cwd).strip(), head
         except subprocess.CalledProcessError as exc:
@@ -550,32 +703,8 @@ def resolve_base(ev: Event, cwd: str, base_dir: str) -> tuple[str, str]:
     try:
         got = git_out("rev-parse", "--verify", f"{want}^{{commit}}", cwd=cwd).strip()
     except subprocess.CalledProcessError as exc:
-        raise CiwfError(f"base commit {want} is not available; plan.yml checks it out into .ciwf-base") from exc
+        raise CiwfError(f"base commit {want} is not available; the plan action checks it out beside the head") from exc
     return got, head
-
-
-def tree_files(sha: str, cwd: str) -> list[str]:
-    out = git_out("ls-tree", "-r", "-z", "--name-only", sha, cwd=cwd)
-    return [p for p in out.split("\0") if p]
-
-
-def diff_changes(base: str, head: str, cwd: str) -> list[Change]:
-    out = git_out("diff", "--name-status", "-z", "--find-renames", base, head, cwd=cwd)
-    parts = [p for p in out.split("\0")]
-    changes, i = [], 0
-    while i < len(parts) and parts[i]:
-        status = parts[i][0]
-        if status in "RC":
-            old, new = parts[i + 1], parts[i + 2]
-            changes.append(Change("R" if status == "R" else "A", old if status == "R" else "", new))
-            i += 3
-        else:
-            path = parts[i + 1]
-            changes.append(
-                Change(status if status in "AD" else "M", "" if status == "A" else path, "" if status == "D" else path)
-            )
-            i += 2
-    return changes
 
 
 def show_file(sha: str, path: str, cwd: str) -> str | None:
@@ -622,25 +751,29 @@ def read_event() -> Event:
     return Event(name=gha.env("GITHUB_EVENT_NAME"), payload=payload)
 
 
-def main() -> int:
+@dataclass
+class Setup:
+    """What the render and plan steps both read: the event, the commits and the lane file."""
+
+    ev: Event
+    cwd: str
+    base: str
+    head: str
+    head_doc: dict
+    base_doc: dict
+    lanes: dict[str, Lane]
+    force: dict[str, list[str]]
+
+
+def load_setup() -> Setup:
     cwd = os.environ.get("GITHUB_WORKSPACE") or os.getcwd()
     ev = read_event()
     lanes_file = gha.env("CIWF_LANES_FILE", ".github/ci-lanes.yml")
     inline = gha.env("CIWF_LANES")
-    merge_queue = gha.env("CIWF_MERGE_QUEUE", "auto")
-    if merge_queue not in ("auto", "true", "false"):
-        raise CiwfError(f"merge-queue must be auto, true or false, not '{merge_queue}'")
-    github_plan = gha.env("CIWF_GITHUB_PLAN", "free")
-    if github_plan not in ("free", "team", "enterprise"):
-        raise CiwfError(f"github-plan must be free, team or enterprise, not '{github_plan}'")
-    contracts_mode = gha.env("CIWF_CONTRACTS", "auto")
-    if contracts_mode not in ("auto", "none"):
-        raise CiwfError(f"contracts must be auto or none, not '{contracts_mode}'")
-
     if ev.name == "pull_request_target":
         # Its checkout is the base branch, not the PR, so a diff would plan the wrong commit.
         raise CiwfError("plan.yml does not plan pull_request_target runs; call it from a pull_request workflow")
-    base, head = resolve_base(ev, cwd, os.path.join(cwd, ".ciwf-base"))
+    base, head = resolve_base(ev, cwd, os.path.join(cwd, gha.env("CIWF_BASE_DIR", ".ciwf-base")))
     if inline:
         head_doc = to_json(inline, "the lanes input")
         base_doc = head_doc
@@ -652,7 +785,44 @@ def main() -> int:
         base_text = show_file(base, lanes_file, cwd) if base else None
         base_doc = to_json(base_text, f"{lanes_file} at the base") if base_text else {}
     lanes = parse_lanes(head_doc)
-    force = parse_force(head_doc, lanes)
+    return Setup(ev, cwd, base, head, head_doc, base_doc, lanes, parse_force(head_doc, lanes))
+
+
+def release_files_input() -> list[str]:
+    return json_list(gha.env("CIWF_RELEASE_PR_FILES"), "release-pr-files", DEFAULT_RELEASE_FILES)
+
+
+def render() -> int:
+    """`plan render`: the inputs of the dorny/paths-filter step that runs between render and plan.
+
+    diff is false on an event without a base commit, and the step is skipped. A pull request passes no
+    ref: paths-filter then compares the base with the checked-out merge commit."""
+    s = load_setup()
+    filters = render_filters(s.lanes, release_files_input())
+    is_pr = s.ev.name == "pull_request"
+    gha.write_outputs(
+        {
+            "diff": str(bool(s.base)).lower(),
+            "filters": json.dumps(filters, separators=(",", ":")),
+            "base": s.base,
+            "ref": "" if is_pr else s.head,
+        }
+    )
+    return 0
+
+
+def main() -> int:
+    s = load_setup()
+    ev, cwd, base, head, head_doc, base_doc, lanes, force = s.ev, s.cwd, s.base, s.head, s.head_doc, s.base_doc, s.lanes, s.force
+    merge_queue = gha.env("CIWF_MERGE_QUEUE", "auto")
+    if merge_queue not in ("auto", "true", "false"):
+        raise CiwfError(f"merge-queue must be auto, true or false, not '{merge_queue}'")
+    github_plan = gha.env("CIWF_GITHUB_PLAN", "free")
+    if github_plan not in ("free", "team", "enterprise"):
+        raise CiwfError(f"github-plan must be free, team or enterprise, not '{github_plan}'")
+    contracts_mode = gha.env("CIWF_CONTRACTS", "auto")
+    if contracts_mode not in ("auto", "none"):
+        raise CiwfError(f"contracts must be auto or none, not '{contracts_mode}'")
 
     repo = ev.repo
     private = bool(repo.get("private")) if repo else gha.env("CIWF_REPO_PRIVATE") == "true"
@@ -681,10 +851,15 @@ def main() -> int:
     )
     tiers = active_tiers(ev.name, heavy=heavy, merge_queue=caps_out["merge_queue"])
 
+    # The contracts plan keeps its own rename-aware diff and whole-tree listing (ciwf.contracts_plan);
+    # the lanes and the release files take paths-filter's results.
     changes = diff_changes(base, head, cwd) if base else []
-    changed = [p for c in changes for p in c.paths()] if base else None
-    release_files = json_list(gha.env("CIWF_RELEASE_PR_FILES"), "release-pr-files", DEFAULT_RELEASE_FILES)
-    release_only = is_release and changed is not None and all(matches(p, release_files) for p in changed)
+    hits = None
+    release_only = False
+    if base:
+        results = filter_results()
+        hits = lane_hits(lanes, results)
+        release_only = is_release and only_release_files(results, release_files_input())
     release_lanes = json_list(gha.env("CIWF_RELEASE_PR_LANES"), "release-pr-lanes", ["lint"]) if release_only else None
     unknown = [n for n in release_lanes or [] if n not in lanes]
     if unknown:
@@ -697,7 +872,7 @@ def main() -> int:
         force,
         event=ev.name,
         tiers=tiers,
-        changed=changed,
+        hits=hits,
         release_lanes=release_lanes,
         event_heavy=event_heavy,
         nightly_skip=nightly_skip,
@@ -711,7 +886,7 @@ def main() -> int:
         tree_files(base, cwd) if base else [],
         tree_files(head, cwd),
         changes,
-        fires_always=changed is None or ev.name == "merge_group" or is_release,
+        fires_always=hits is None or ev.name == "merge_group" or is_release,
     )
     if "contracts" in lanes:
         lane = lanes["contracts"]
@@ -764,5 +939,14 @@ def main() -> int:
     return 0
 
 
+def run() -> int:
+    argv = sys.argv[1:]
+    if argv == ["render"]:
+        return render()
+    if argv:
+        raise CiwfError("usage: python -m ciwf.plan [render]")
+    return main()
+
+
 if __name__ == "__main__":
-    gha.run_main(main)
+    gha.run_main(run)

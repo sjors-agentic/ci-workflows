@@ -22,6 +22,9 @@ paths:
   .github/workflows/affected.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/mutation.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
   .github/workflows/test.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'
