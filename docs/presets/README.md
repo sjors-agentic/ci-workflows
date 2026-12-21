@@ -31,6 +31,7 @@ copies these files into a repository and writes `.config/ciwf/MANIFEST.json`.
 | `editorconfig/.editorconfig` | `.editorconfig` | synced | [editorconfig.md](editorconfig.md) |
 | `golangci/golangci.yml` | `.golangci.yml` | synced | [golangci.md](golangci.md) |
 | `mypy/mypy.ini` | `mypy.ini` | synced | [mypy.md](mypy.md) |
+| `zizmor/zizmor.yml` | `.github/zizmor.yml` | verified | [zizmor.md](zizmor.md) |
 
 The remote prek hooks that check these files are in [hooks.md](hooks.md).
 
