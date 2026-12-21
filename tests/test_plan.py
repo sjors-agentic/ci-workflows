@@ -24,16 +24,38 @@ def test_scenario(scenario):
 @pytest.mark.parametrize(
     ("glob", "want"),
     [
-        ("src/**", "src/**/*"),
-        ("a/**/b/**", "a/**/b/**/*"),
-        ("**/CHANGELOG.md", "**/CHANGELOG.md"),
-        ("Cargo.*", "Cargo.*"),
-        ("**", "**"),
-        ("**/*.{rs,toml}", "**/*.{rs,toml}"),
+        ("src/**", ["src/**/*"]),
+        ("a/**/b/**", ["a/**/b/**/*"]),
+        ("**/CHANGELOG.md", ["**/CHANGELOG.md"]),
+        ("Cargo.*", ["Cargo.*"]),
+        ("**", ["**"]),
+        ("**/*.{rs,toml}", ["**/*.{rs,toml}"]),
+        # `**` inside a segment: picomatch reads it as `*`, a lane glob as any characters.
+        ("**.md", ["*.md", "*/**/*.md"]),
+        ("docs/**.md", ["docs/*.md", "docs/*/**/*.md"]),
+        ("a**/b", ["ab", "a*/**/b"]),
+        # Characters that are literal in a lane glob and special in picomatch.
+        ("app/[id]/**", ["app/\\[id\\]/**/*"]),
+        ("a+b/(c)/x", ["a\\+b/\\(c\\)/x"]),
+        ("./README.md", ["\\./README.md"]),
+        ("{docs}/**", ["docs/**/*"]),
+        ("{a,b+}/x", ["{a,b\\+}/x"]),
+        ("{*.md,x}", ["{\\*.md,x}"]),
     ],
 )
-def test_picomatch_glob_reads_a_trailing_globstar_as_the_contents(glob, want):
-    assert plan.picomatch_glob(glob) == want
+def test_picomatch_alternatives_read_a_lane_glob_as_the_lane_file_defines_it(glob, want):
+    assert plan.picomatch_alternatives(glob) == want
+
+
+@pytest.mark.parametrize("glob", ["***", "a/***/b", "docs/****.md"])
+def test_a_run_of_three_stars_is_refused(glob):
+    with pytest.raises(CiwfError, match="three or more"):
+        plan.picomatch_alternatives(glob)
+
+
+def test_an_unclosed_brace_is_refused():
+    with pytest.raises(CiwfError, match="unclosed"):
+        plan.picomatch_alternatives("a/{b,c")
 
 
 def test_match_filters_one_per_glob_with_the_later_excludes():
@@ -43,6 +65,13 @@ def test_match_filters_one_per_glob_with_the_later_excludes():
     assert plan.match_filters(["docs/**", "!docs/a.md", "docs/a.md"]) == [["docs/**/*", "!docs/a.md"], ["docs/a.md"]]
     assert plan.match_filters(["!docs/**"]) == []
     assert plan.match_filters([]) == []
+
+
+def test_match_filters_make_a_filter_per_alternative_and_exclude_every_alternative():
+    assert plan.match_filters(["**.md", "!docs**"]) == [
+        ["*.md", "!docs*", "!docs*/**/*"],
+        ["*/**/*.md", "!docs*", "!docs*/**/*"],
+    ]
 
 
 def test_outside_filters_hold_for_a_path_no_glob_matches_or_a_last_exclude_takes():

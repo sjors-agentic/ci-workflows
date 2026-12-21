@@ -188,38 +188,116 @@ def parse_force(doc, lanes: dict[str, Lane]) -> dict[str, list[str]]:
 # --- path filters (dorny/paths-filter) --------------------------------------------------------------
 
 
-def picomatch_glob(glob: str) -> str:
-    """The glob as picomatch, the matcher of dorny/paths-filter, reads it. `dir/**` there also matches a
-    file named `dir`; a lane glob means the contents, so it ends in `/**/*`."""
-    return glob + "/*" if glob.endswith("/**") else glob
+Token = tuple[str, object]  # (kind, value): kind is "dsl" (`**/`), "ds" (`**`), "s", "q", "alt" or "lit"
 
 
-def hit_pattern(glob: str) -> str:
-    """The pattern that holds when a path matches `glob`. A `!glob` matches the paths it excludes."""
-    return picomatch_glob(glob.removeprefix("!"))
+def glob_tokens(glob: str) -> list[Token]:
+    """The glob as the lane file defines it (docs/plan.md#the-lane-file): `**/` spans directories, `**` any
+    characters, `*` and `?` stay inside one directory, `{a,b}` alternates its literal pieces."""
+    i, out = 0, []
+    while i < len(glob):
+        c = glob[i]
+        if glob.startswith("***", i):
+            raise CiwfError(f"glob '{glob}': a run of three or more * is not a glob; write ** or *")
+        if glob.startswith("**/", i):
+            out.append(("dsl", None))
+            i += 3
+            continue
+        if glob.startswith("**", i):
+            out.append(("ds", None))
+            i += 2
+            continue
+        if c == "{":
+            end = glob.find("}", i)
+            if end == -1:
+                raise CiwfError(f"glob '{glob}' has an unclosed {{")
+            out.append(("alt", glob[i + 1 : end].split(",")))
+            i = end + 1
+            continue
+        out.append({"*": ("s", None), "?": ("q", None)}.get(c, ("lit", c)))
+        i += 1
+    return out
 
 
-def miss_pattern(glob: str) -> str:
-    """The pattern that holds when a path does not match `glob`. picomatch reads a leading `!` as a negation."""
-    return "!" + hit_pattern(glob)
+PICOMATCH_SPECIAL = "\\[](){}!*?+@"
+
+
+def escape(text: str) -> str:
+    return "".join("\\" + c if c in PICOMATCH_SPECIAL else c for c in text)
+
+
+def picomatch_alternatives(glob: str) -> list[str]:
+    """picomatch patterns (the matcher of dorny/paths-filter) of which a path matches one exactly when
+    it matches the lane glob. Where picomatch reads a glob differently, this rewrites it:
+    - `dir/**` ends in `/**/*`: picomatch also matches a file named `dir`, a lane glob means the contents;
+    - `**` inside a path segment (`**.md`, `a**/b`) is a `*` in picomatch; it becomes the alternatives
+      without and with a directory break;
+    - `[`, `]`, `(`, `)`, `{`, `}`, `+`, `@`, `!` and `\\` are literal in a lane glob and special in picomatch, so
+      they are escaped, and so is a leading `./` (picomatch drops it; no changed path starts with it);
+    - a `{a}` with one piece is its piece, and the pieces of `{a,b}` are literal."""
+    return [
+        pattern.replace("./", "\\./", 1) if pattern.startswith("./") else pattern for pattern in render_tokens(glob_tokens(glob))
+    ]
+
+
+def render_tokens(tokens: list[Token]) -> list[str]:
+    slash: Token = ("lit", "/")
+    for i, (kind, _) in enumerate(tokens):
+        before, after = tokens[:i], tokens[i + 1 :]
+        at_segment_start = i == 0 or tokens[i - 1] == slash
+        if kind == "dsl" and not at_segment_start:
+            return render_tokens([*before, *after]) + render_tokens([*before, ("s", None), slash, ("dsl", None), *after])
+        if kind == "ds" and not (at_segment_start and not after):
+            return render_tokens([*before, ("s", None), *after]) + render_tokens(
+                [*before, ("s", None), slash, ("dsl", None), ("s", None), *after]
+            )
+    out = []
+    for i, (kind, value) in enumerate(tokens):
+        if kind == "dsl":
+            out.append("**/")
+        elif kind == "ds":
+            out.append("**" if i == 0 else "**/*")  # a trailing `/**` reads as `/**/*`
+        elif kind == "s":
+            out.append("*")
+        elif kind == "q":
+            out.append("?")
+        elif kind == "alt":
+            pieces = [escape(piece) for piece in value]  # type: ignore[attr-defined]
+            out.append(pieces[0] if len(pieces) == 1 else "{" + ",".join(pieces) + "}")
+        else:
+            out.append(escape(value))  # type: ignore[arg-type]
+    return ["".join(out)]
+
+
+def hit_patterns(glob: str) -> list[str]:
+    """The patterns of which one holds when a path matches `glob`. A `!glob` matches the paths it excludes."""
+    return picomatch_alternatives(glob.removeprefix("!"))
+
+
+def miss_patterns(glob: str) -> list[str]:
+    """The patterns that all hold when a path does not match `glob`. picomatch reads a leading `!` as a negation."""
+    return ["!" + p for p in hit_patterns(glob)]
 
 
 def match_filters(globs: list[str]) -> list[list[str]]:
     """paths-filter filters (predicate-quantifier every: all patterns of a filter must hold) of which one
-    holds exactly when a path matches a glob and no later `!glob` excludes it. One filter per glob:
-    the glob, and a miss for every `!glob` after it."""
+    holds exactly when a path matches a glob and no later `!glob` excludes it. A filter per glob
+    alternative: the alternative, and a miss for every `!glob` after it."""
     return [
-        [picomatch_glob(g), *(miss_pattern(n) for n in globs[i + 1 :] if n.startswith("!"))]
+        [alt, *(m for n in globs[i + 1 :] if n.startswith("!") for m in miss_patterns(n))]
         for i, g in enumerate(globs)
         if not g.startswith("!")
+        for alt in hit_patterns(g)
     ]
 
 
 def outside_filters(globs: list[str]) -> list[list[str]]:
     """Filters of which one holds exactly when a path is not matched by the globs as match_filters reads
     them: no glob matches it, or the last glob that matches it is a `!glob`."""
-    out = [["**", *(miss_pattern(g) for g in globs)]]
-    out += [[hit_pattern(g), *(miss_pattern(n) for n in globs[j + 1 :])] for j, g in enumerate(globs) if g.startswith("!")]
+    out = [["**", *(m for g in globs for m in miss_patterns(g))]]
+    for j, g in enumerate(globs):
+        if g.startswith("!"):
+            out += [[hit, *(m for n in globs[j + 1 :] for m in miss_patterns(n))] for hit in hit_patterns(g)]
     return out
 
 

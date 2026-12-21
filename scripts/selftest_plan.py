@@ -128,6 +128,22 @@ def lanes(**values: bool) -> str:
     return json.dumps(values, separators=(",", ":"))
 
 
+# Inline lanes for the glob translations (docs/plan.md#the-lane-file): picomatch, the matcher of
+# dorny/paths-filter, reads these differently from the lane file, so ciwf.plan rewrites them.
+TRANSLATED_GLOB_LANES = json.dumps(
+    {
+        "lanes": {
+            "inside-segment": {"paths": ["**.md"]},
+            "bracket": {"paths": ["app/[id]/**"]},
+            "literal-specials": {"paths": ["a+b/(c)/**"]},
+            "dot-slash": {"paths": ["./README.md"]},
+            "one-piece-braces": {"paths": ["{docs}/**"]},
+            "name-prefix": {"paths": ["docs**"]},
+        }
+    }
+)
+
+
 SCENARIOS = [
     Scenario(
         "pull_request-docs",
@@ -211,6 +227,56 @@ SCENARIOS = [
         },
         payload=pr(),
         env={"CIWF_LANES": GLOB_LANES},
+    ),
+    Scenario(
+        "paths-translated-globs-hit",
+        "pull_request",
+        {"docs/x/a.md": "# x\n", "app/[id]/page.tsx": "x\n", "a+b/(c)/f.txt": "x\n"},
+        {
+            "lanes": json.dumps(
+                {
+                    "inside-segment": True,
+                    "bracket": True,
+                    "literal-specials": True,
+                    "dot-slash": False,
+                    "one-piece-braces": True,
+                    "name-prefix": True,
+                },
+                separators=(",", ":"),
+            )
+        },
+        payload=pr(),
+        env={"CIWF_LANES": TRANSLATED_GLOB_LANES},
+    ),
+    Scenario(
+        "paths-translated-globs-miss",
+        "pull_request",
+        {"app/i/page.tsx": "x\n", "a+b/c/f.txt": "x\n", "README.md": "# r\n"},
+        {
+            "lanes": json.dumps(
+                {
+                    "inside-segment": True,
+                    "bracket": False,
+                    "literal-specials": False,
+                    "dot-slash": False,
+                    "one-piece-braces": False,
+                    "name-prefix": False,
+                },
+                separators=(",", ":"),
+            )
+        },
+        payload=pr(),
+        env={"CIWF_LANES": TRANSLATED_GLOB_LANES},
+    ),
+    Scenario(
+        "push-forced-has-no-diff",
+        "push",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {
+            "lanes": lanes(lint=True, rust=True, docs=True, fuzz=False, image=True, contracts=True),
+            "base-sha": "",
+        },
+        payload={"before": "@base", "ref": "refs/heads/main", "forced": True},
     ),
     Scenario(
         "pull_request-schema-deleted",

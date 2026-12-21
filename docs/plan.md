@@ -221,9 +221,14 @@ contracts:
   negation of each `!glob` after it, and the lane runs when any of its filters holds.
 - `dir/**` means the contents of `dir`. picomatch also matches a file named `dir`, so plan writes
   the glob as `dir/**/*`.
-- picomatch reads three things that the old matcher took literally. `[ab]` is a character class.
-  `(a|b)`, `+(a)` and `@(a)` are groups. `a**b` is `a*b`. A path with such a character needs a
-  backslash in its glob, as in GitHub's own filters.
+- picomatch reads some globs differently from a lane glob. plan rewrites them first, so the lanes
+  match as they did with the earlier matcher:
+  - `**` inside a segment (`**.md`, `docs**`, `a**/b`) spans directories. plan writes two
+    alternatives, one with and one without a directory break.
+  - These are literal in a lane glob: `[`, `]`, `(`, `)`, `{` and `}` outside a `{a,b}`, `+`, `@`,
+    `!`, a backslash, and a leading `./`. plan escapes them, so `app/[id]/**` is the directory `[id]`.
+  - `{a}` with one piece is `a`. The pieces of `{a,b}` are literal.
+  - A run of three or more `*` fails the plan, and so does an unclosed `{`.
 - `heavy-tags` globs are not paths. `**` crosses `/` and `*` does not, as in a ruleset. They take no
   `{a,b}`.
 - `release-pr-files` reads globs the same way. The contracts section does too, but
@@ -337,7 +342,8 @@ named by `CIWF_PATHS_FILTER_DIR`. The `plan-events` job and `tests/test_plan.py`
 skips when paths-filter is unavailable. The scenarios cover `pull_request`,
 `merge_group`, `push` and `schedule`, and these cases:
 
-- path selection, a deleted schema, `!glob` excludes and re-includes, `**/`, `{a,b}` and root-only globs;
+- path selection, a deleted schema, `!glob` excludes and re-includes, `**/`, `{a,b}`, root-only globs and the rewritten globs (`**.md`, `[id]`, `./`);
+- a forced push, which has no diff;
 - the heavy tier per event:
   - a dispatch, and a schedule with and without new commits;
   - the label, and release PRs with `release-pr-heavy` on and off;
