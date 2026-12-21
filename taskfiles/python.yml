@@ -1,0 +1,21 @@
+# Python tasks: sjors-agentic/ci-workflows taskfiles/python.yml. Include it flattened; see ci.yml.
+version: '3.55'
+
+tasks:
+  python-install:
+    desc: Install exactly uv.lock (--frozen).
+    cmds:
+      - uv sync --frozen
+
+  check-python:
+    desc: Fail when uv.lock is stale, then type-check.
+    cmds:
+      - task: python-install
+      - uv lock --check
+      - uv run --frozen pyright
+
+  test-python:
+    desc: Python tests.
+    cmds:
+      - task: python-install
+      - uv run --frozen pytest -q

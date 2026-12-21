@@ -16,7 +16,7 @@ jobs:
       type: cli
       build-artifact: wheels
       setup: '{"tools": "uv@0.13.16 python@3.12.16", "install": "none"}'
-      config: '{"install": "wheel", "artifact": "*.whl", "update-command": "just golden-update"}'
+      config: '{"install": "wheel", "artifact": "*.whl", "update-command": "task golden-update"}'
 ```
 
 | `type` | Composite | Runner | Notes |

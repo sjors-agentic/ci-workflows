@@ -41,7 +41,9 @@ env:
   ACTIONLINT_VERSION: 1.7.12
   ACTIONLINT_SHA256_X64: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
   # renovate: datasource=npm depName=renovate
-  RENOVATE_VERSION: 45.35.2
+  RENOVATE_VERSION: 45.41.3
+  # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
+  TASK_VERSION: 3.55.0
   # The cache rule for this file's own steps (docs/caching.md): self-test has no push trigger,
   # so merge_group and the weekly schedule save, and pull_request restores only.
   CIWF_SELFTEST_SAVE: ${{ github.event_name == 'merge_group' || github.event_name == 'schedule' }}
@@ -74,12 +76,18 @@ jobs:
           curl --proto '=https' --tlsv1.2 -fsSLo "$f" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$f"
           echo "$ACTIONLINT_SHA256_X64  $f" | sha256sum -c -
           tar -xzf "$f" actionlint && echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Install Task
+        uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: ${{ env.TASK_VERSION }}
       - name: actionlint
         run: actionlint .github/workflows/*.yml
       - name: zizmor
         run: zizmor --offline --min-severity low .github/workflows/
       - name: pytest
         run: uv run --frozen pytest
+      - name: Shared Taskfiles load and run in order
+        run: task taskfiles
       - name: Generated files are current
         run: |
           set -euo pipefail
@@ -205,7 +213,7 @@ jobs:
     uses: ./.github/workflows/docs-publish.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
-      build-recipe: build
+      build-task: build
       root: fixtures/docs
       output-dir: out
       target-repo: sjors-agentic/ci-workflows

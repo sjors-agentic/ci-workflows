@@ -29,6 +29,7 @@ copies these files into a repository and writes `.config/ciwf/MANIFEST.json`.
 | `editorconfig/.editorconfig` | `.editorconfig` | synced | [editorconfig.md](editorconfig.md) |
 | `golangci/golangci.yml` | `.golangci.yml` | synced | [golangci.md](golangci.md) |
 | `mypy/mypy.ini` | `mypy.ini` | synced | [mypy.md](mypy.md) |
+| `zizmor/zizmor.yml` | `.github/zizmor.yml` | verified | [zizmor.md](zizmor.md) |
 
 The remote prek hooks that check these files are in [hooks.md](hooks.md).
 
@@ -102,8 +103,8 @@ Run it locally:
 mise install -C fixtures/presets
 eval "$(mise -C fixtures/presets env -s bash)"
 git commit   # the hook cases install the hooks from HEAD
-just presets            # every case
-just presets ruff deny  # some cases
+task presets               # every case
+task presets -- ruff deny  # some cases
 ```
 
 `fixtures/presets/mise.toml` pins the tools. The script pins the tools that run through `npx`

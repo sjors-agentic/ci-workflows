@@ -36,7 +36,7 @@ on:
       - "scripts/ciwf/setup_ci.py"
       - "scripts/selftest_contracts.py"
       - "fixtures/contracts/**"
-      - "justfile"
+      - "Taskfile.yml"
       - "presets/contracts/**"
       - "presets/schemas/openrpc-meta-schema.json"
       - "presets/schemas/json-schema-tools-meta-schema.json"

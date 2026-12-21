@@ -1,0 +1,7 @@
+# The shared key, plus a repository policy the preset does not set.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "*": hash-pin
+        my-org/*: ref-pin

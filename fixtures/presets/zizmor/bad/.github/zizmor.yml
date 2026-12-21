@@ -1,0 +1,6 @@
+# Lacks the shared "*": hash-pin policy. zizmor accepts this file: only the drift check fails.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        actions/*: ref-pin
