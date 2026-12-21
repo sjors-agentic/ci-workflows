@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.1.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.0.0...v3.1.0) (2026-12-21)
+
+
+### Features
+
+* **codspeed:** keep benchmarks inside the pull-request budget ([#167](https://github.com/sjors-agentic/ci-workflows/issues/167)) ([50bfa24](https://github.com/sjors-agentic/ci-workflows/commit/50bfa24c2845b995404bb20aa1c6f0fc356e7a86))
+* **plan:** run the full suite in the merge queue ([#165](https://github.com/sjors-agentic/ci-workflows/issues/165)) ([dac24d2](https://github.com/sjors-agentic/ci-workflows/commit/dac24d2a2b853118f8d6fd250daa6f2b02dcb79f))
+* **plan:** single-lane fast path, a lane job that is its own gate ([#161](https://github.com/sjors-agentic/ci-workflows/issues/161)) ([9d5f324](https://github.com/sjors-agentic/ci-workflows/commit/9d5f324a53a7b65b78b91559f93b423c2fcd9c1b))
+
 ## [3.0.0](https://github.com/sjors-agentic/ci-workflows/compare/v2.1.0...v3.0.0) (2026-12-21)
 
 
