@@ -215,8 +215,13 @@ def run_check(case: str) -> list[str]:
     with tempfile.TemporaryDirectory() as tmp:
         output = Path(tmp) / "output"
         output.touch()
+        # Tools the check installs leave shims in mise's shims directory; a later case that finds a
+        # shim with `command -v` would run it without a version set. A job that runs one case never
+        # sees them, so drop the directory from PATH.
+        path = os.pathsep.join(p for p in os.environ.get("PATH", "").split(os.pathsep) if Path(p).parts[-2:] != ("mise", "shims"))
         proc_env = {
             **os.environ,
+            "PATH": path,
             "GITHUB_OUTPUT": str(output),
             "GITHUB_WORKSPACE": os.environ.get("GITHUB_WORKSPACE", str(REPO)),
             "RUNNER_TEMP": os.environ.get("RUNNER_TEMP", tmp),
