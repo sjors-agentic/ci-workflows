@@ -16,14 +16,15 @@ rules:
 zizmor cannot extend a config. A global `--config` also stops it reading the repository's own,
 so a synced copy would hide the repository's settings. So `.github/zizmor.yml` stays the repository's file,
 and the manifest records it as `verified`. `ciwf-hook manifest` rewrites the whole manifest from
-its arguments. Add the pair to the repository's existing command and keep the other arguments
-(see the [manifest example](README.md#manifest)):
+its arguments. Append this pair to the `--verified` list in the repository's existing command and
+keep the other arguments (see the [manifest example](README.md#manifest)):
 
-```bash
-ciwf-hook manifest --version v2.1.0 \
-  --synced .editorconfig \
-  --verified Cargo.toml=rust/lints.toml .github/zizmor.yml=zizmor/zizmor.yml
+```text
+.github/zizmor.yml=zizmor/zizmor.yml
 ```
+
+Use a release that ships `zizmor/zizmor.yml`. The hook rejects a preset its own release
+lacks. Keep the manifest's `ciwf` version and the hook `rev` on that release.
 
 `ciwf-presets-drift` fails when the file lacks `rules.unpinned-uses.config.policies."*"`, or
 sets it to a weaker value. Other keys and other policies, such as `my-org/*: ref-pin`, pass.
