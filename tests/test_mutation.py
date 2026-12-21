@@ -140,7 +140,7 @@ def test_cargo_mutants_mutates_every_member_from_a_workspace_root(tmp_path):
         assert "--workspace" in argv
         assert "--workspace" not in command("cargo-mutants", mode)
     (member / "Cargo.toml").write_text("[package\n")
-    with pytest.raises(CiwfError, match="not valid TOML"):
+    with pytest.raises(mutation.RunError, match="could not be read as TOML"):
         mutation.cargo_workspace_root(member)
 
 
@@ -901,6 +901,24 @@ def test_a_mutmut_release_scores_only_the_mutated_python_sources_of_this_project
     assert mutation.cmd_prepare() == 0
     assert mutation.cmd_run() == 0
     assert (step_env()["verdict"], step_env()["survived"]) == ("pass", "0")
+
+
+def test_a_cargo_toml_that_is_not_toml_is_an_error_verdict_not_a_red_prepare(git_repo, step_env, monkeypatch):
+    git_repo.write("Cargo.toml", "[workspace\n")
+    run_env(monkeypatch, "cargo-mutants")
+    assert mutation.cmd_prepare() == 0
+    out = step_env()
+    assert (out["skip"], out["verdict"]) == ("true", "error")
+
+
+def test_mutants_dir_is_not_cleared_when_git_cannot_list_the_tracked_files(tmp_path, monkeypatch):
+    """Outside a repository git ls-files fails: that is no proof the directory holds no source."""
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    (tmp_path / "mutants").mkdir()
+    (tmp_path / "mutants" / "keep.py").write_text("", encoding="utf-8")
+    with pytest.raises(mutation.RunError, match="git ls-files failed"):
+        mutation.clear_stale("mutmut", tmp_path.resolve(), tmp_path / "out", "mutants")
+    assert (tmp_path / "mutants" / "keep.py").is_file()
 
 
 @pytest.mark.parametrize("mutants_dir", ["src", "..", "."])

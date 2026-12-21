@@ -242,8 +242,8 @@ def cargo_workspace_root(project: Path) -> bool:
         return False
     try:
         return "workspace" in tomllib.loads(manifest.read_text(encoding="utf-8"))
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
-        raise CiwfError(f"{manifest} is not valid TOML: {exc}") from exc
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        raise RunError(f"{manifest} could not be read as TOML: {exc}") from exc
 
 
 def build_command(
@@ -715,7 +715,10 @@ def clear_stale(tool: str, root_dir: Path, out_dir: Path, mutants_dir: str = "")
     if target == root_dir or root_dir not in target.parents:
         raise RunError(f"mutants_dir `{mutants_dir}` is not a directory inside the project")
     tracked = subprocess.run(["git", "ls-files", "--", str(target)], cwd=root_dir, capture_output=True, text=True, check=False)
-    if tracked.returncode == 0 and tracked.stdout.strip():
+    if tracked.returncode != 0:
+        why = " ".join(tracked.stderr.split())
+        raise RunError(f"git ls-files failed ({why}), so the run does not clear mutants_dir `{mutants_dir}`")
+    if tracked.stdout.strip():
         raise RunError(f"mutants_dir `{mutants_dir}` holds tracked files, so the run does not clear it")
     if target.exists():
         try:

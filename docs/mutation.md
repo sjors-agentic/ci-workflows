@@ -142,8 +142,8 @@ touches or deletes, the source it covers.
   reads the `<file>.py.meta` of each Python file that exists under `source_paths`. Other files
   that mutmut copies, and the metas of sources that left the configuration, are ignored.
   mutmut skips a mutant that a meta already scored, so the run deletes `mutants_dir` first. A
-  `mutants_dir` outside the project, the project itself or one that holds tracked files is an
-  `error` and is never deleted.
+  `mutants_dir` outside the project, the project itself, one that holds tracked files, or one
+  whose tracked files git cannot list is an `error` and is never deleted.
 - **`command`.** It replaces the tool's command and runs with `bash -c` in `root`. The changed
   files and the sources their tests cover arrive in `$CIWF_MUTATION_FILES` (JSON), the Rust patch in
   `$CIWF_MUTATION_DIFF`, and the cargo-mutants output directory in `$CIWF_MUTATION_OUT`. Leave the
