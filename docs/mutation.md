@@ -119,7 +119,8 @@ touches or deletes, the source it covers.
 - **mutmut** runs twice. The first run generates the mutants and the test statistics. Then it stops
   with an error on purpose, because its one name matches no mutant. Only that exit, with mutmut's
   "nothing matches" message, counts as generation done. Any other exit of the first run is an
-  `error` verdict. mutmut writes each file's mutant names to `<mutants_dir>/<file>.meta`. The
+  `error` verdict, and so is a time box that ends the first run or leaves under a minute for the
+  second: no mutant ran. mutmut writes each file's mutant names to `<mutants_dir>/<file>.meta`. The
   second run gets the exact names from the metas of the changed and covered files. A package's `__init__.py` therefore never selects its submodules' mutants,
   which a name glob would (`fnmatch`'s `*` spans dots). Many mutants make a long command line.
 

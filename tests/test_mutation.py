@@ -821,6 +821,22 @@ def test_mutmut_pr_reports_a_failed_generation_as_error_and_runs_no_second_phase
     assert step_env()["verdict"] == "error"
 
 
+@pytest.mark.parametrize("where", ["phase one", "before phase two"])
+def test_mutmut_pr_that_the_time_box_ends_before_any_mutant_ran_is_an_error(git_repo, step_env, monkeypatch, tmp_path, where):
+    seen = mutmut_pr(git_repo, monkeypatch, tmp_path, changed=["src/pkg/__init__.py"])
+    assert mutation.cmd_prepare() == 0
+    if where == "phase one":
+        monkeypatch.setattr(mutation.gha, "run", lambda *_a, **_k: mutation.TIMED_OUT[0])
+    else:
+        left = iter([600, 600, mutation.MIN_TOOL_SECONDS - 1])  # cmd_run, phase one, phase two
+        monkeypatch.setattr(mutation, "tool_seconds", lambda *_a: next(left))
+    assert mutation.cmd_run() == 0
+    if where == "before phase two":
+        assert seen.read_text(encoding="utf-8").splitlines() == [json.dumps([mutation.MUTMUT_NO_MUTANT])]
+    out = step_env()
+    assert out["verdict"] == "error" and "no mutant ran" in (tmp_path / "summary").read_text(encoding="utf-8")
+
+
 def test_mutmut_pr_without_mutants_in_the_changed_files_runs_no_second_phase(git_repo, step_env, monkeypatch, tmp_path):
     seen = mutmut_pr(git_repo, monkeypatch, tmp_path, changed=["src/pkg/new_without_mutants.py"])
     assert mutation.cmd_prepare() == 0

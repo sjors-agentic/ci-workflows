@@ -716,12 +716,17 @@ def no_mutants_is_empty(tool: str, override: str, rc: int) -> bool:
     return tool == "cargo-mutants" and not override and rc == 0
 
 
+class NoMutantRun(Exception):
+    """The time box ended a mutmut pull request run before any named mutant ran."""
+
+
 def run_mutmut_pr(plan: dict, root_dir: Path, env: dict[str, str], started: float | None) -> int:
     """mutmut in two phases, because only its meta files name the mutants of one file exactly. Phase one
     generates the mutants and collects the test statistics, then stops: no mutant has MUTMUT_NO_MUTANT as its
     name. Phase two runs the mutants named in the metas of the changed and covered files: all of a covered file's,
-    and those of the functions that overlap the changed lines of the others. The exit code is phase two's, or
-    the time box's when the first phase used it up. 0 with no phase two when those files have no mutants.
+    and those of the functions that overlap the changed lines of the others. The exit code is phase two's.
+    0 with no phase two when those files have no mutants. When the time box ends phase one, or leaves too little
+    for phase two, no mutant ran: NoMutantRun, never a partial score of stale metas.
     Phase one must end the way mutmut ends a run that selects nothing: exit 1 and its "nothing matches"
     message. Any other end is a failed generation or statistics run, and its exit code is the result (a 0 becomes 1)."""
     argv = plan["argv"]
@@ -731,7 +736,7 @@ def run_mutmut_pr(plan: dict, root_dir: Path, env: dict[str, str], started: floa
     shown = errors.read_text(encoding="utf-8", errors="replace") if errors.is_file() else ""
     print(shown, end="", file=sys.stderr)
     if rc in TIMED_OUT:
-        return rc
+        raise NoMutantRun("The time box ended mutmut's generation and statistics run, so no mutant ran.")
     if rc != 1 or MUTMUT_NOTHING_MATCHES not in shown:
         return rc or 1
     names = mutmut_mutant_names(
@@ -745,7 +750,10 @@ def run_mutmut_pr(plan: dict, root_dir: Path, env: dict[str, str], started: floa
         return 0
     seconds = tool_seconds(plan["minutes"], started, time.time())
     if seconds < MIN_TOOL_SECONDS:
-        return TIMED_OUT[0]
+        raise NoMutantRun(
+            f"mutmut's generation and statistics run left {max(seconds, 0)} s of the time box, under the "
+            f"{MIN_TOOL_SECONDS} s a mutant run needs, so no mutant ran."
+        )
     return gha.run(time_boxed([*argv, *names], seconds), cwd=str(root_dir), env=env)
 
 
@@ -800,6 +808,8 @@ def cmd_run() -> int:
     elif tool == "mutmut" and mode == "pr":
         try:
             rc = run_mutmut_pr(plan, root_dir, env, started)
+        except NoMutantRun as exc:
+            return stop(str(exc))
         except (OSError, ValueError) as exc:
             return stop(f"The mutmut mutants could not be listed: {exc}")
     else:
