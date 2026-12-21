@@ -22,6 +22,7 @@ against intentionally broken fixtures first (`self-test.yml` and its area shards
 | `plan.yml` | lanes, test tiers, stages and the heavy-tier switch per event, capabilities, the contracts plan | any | `contents: read` | none | [doc](docs/plan.md) |
 | `nightly-since.yml` | skip the nightly heavy tier when the default branch has no commit since the last successful nightly | schedule | `contents: read, actions: read` | none | [doc](docs/nightly-since.md) |
 | `test.yml` | one test runner (nextest, pytest, vitest, bun, go, playwright, custom) over an `os` by shard matrix | any | `contents: read` | none | [doc](docs/test.md) |
+| `mutation.yml` | mutation testing (cargo-mutants, Stryker, mutmut): the PR diff, or the whole project nightly; report-only unless `gate` is set | pull_request, schedule, dispatch | `contents: read` | none | [doc](docs/mutation.md) |
 | `e2e.yml` | web (Playwright), desktop (Tauri WebDriver) or cli (golden) end-to-end tests against the built artifact | any | `contents: read` | none | [doc](docs/e2e.md) |
 | `codecov.yml` | send coverage artifacts to Codecov with OIDC from one hosted job | any | `contents: read, id-token: write` | none | [doc](docs/codecov.md) |
 | `pr-title.yml` | Conventional Commits title check | pull_request, merge_group | none | none | [doc](docs/pr-title.md) |

@@ -1,0 +1,206 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# mutation.yml: mutation testing, report-only by default (docs/mutation.md).
+#
+#   pr       the pull request's diff: cargo-mutants --in-diff, Stryker --mutate over the changed
+#            files, mutmut over the changed modules. Time-boxed, never a required check.
+#   nightly  the whole project, with a longer time box. Stryker and mutmut keep their incremental
+#            state in a cache that only a trusted default-branch run saves (docs/caching.md).
+#
+# The workflow reads one thing from the caller, the changed files, through actions/changed-files.
+# Python glue (scripts/ciwf/mutation.py) builds each tool's command and reads its structured result;
+# it comes from a checkout of this repository at job.workflow_sha, like test.yml's. Tools are pinned:
+# cargo-mutants through taiki-e/install-action (checksummed), Stryker through npx at an exact
+# version, mutmut through `uv run --with` at an exact version.
+#
+# Mutation testing runs the test suite once per mutant. It needs a runner that can take that
+# load; `runs-on` routing is best-effort, as in lint.yml. The job holds no secrets and never
+# writes to the repository.
+name: mutation
+
+on:
+  workflow_call:
+    inputs:
+      tool:
+        description: cargo-mutants, stryker or mutmut.
+        type: string
+        required: true
+      mode:
+        description: "pr: the diff. nightly: the whole project. auto: pr on pull_request and nightly on schedule. Other events need pr or nightly. merge_group is not allowed."
+        type: string
+        default: auto
+      command:
+        description: "Replaces the tool's command, run with bash -c in root. The changed files are in $CIWF_MUTATION_FILES (JSON), the Rust diff in $CIWF_MUTATION_DIFF, and the cargo-mutants output directory in $CIWF_MUTATION_OUT. The command must leave the tool's usual result file (docs/mutation.md)."
+        type: string
+        default: ""
+      timeout-minutes:
+        description: Job timeout. The tool gets this less 5 minutes and then stops with the results so far. 0 means 15 for pr and 180 for nightly.
+        type: number
+        default: 0
+      gate:
+        description: true fails the job when the verdict is fail or error. false (the default) only reports.
+        type: boolean
+        default: false
+      min-score:
+        description: With gate, the lowest accepted mutation score in percent. Ignored without gate.
+        type: number
+        default: 80
+      root:
+        description: Project directory, relative to the repository root. The tool runs there.
+        type: string
+        default: .
+      cache:
+        description: Cache the incremental state of Stryker and mutmut. Only trusted nightly runs save it. false also stops setup-ci saving.
+        type: boolean
+        default: true
+      setup:
+        description: 'JSON object of actions/setup-ci inputs, for example {"tools": "node@24"}. Provide the toolchain the tool needs: Rust for cargo-mutants, node for stryker, uv for mutmut.'
+        type: string
+        default: "{}"
+      runs-on:
+        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners)."
+        type: string
+        default: ubuntu-latest
+    outputs:
+      score:
+        description: "Mutation score in percent: killed and timed-out mutants over those plus survivors. Empty when nothing has a score."
+        value: ${{ jobs.mutation.outputs.score }}
+      survived:
+        description: Number of surviving mutants.
+        value: ${{ jobs.mutation.outputs.survived }}
+      verdict:
+        description: "pass, fail (gate set and score under min-score), error (no usable result) or empty (nothing to mutate or score)."
+        value: ${{ jobs.mutation.outputs.verdict }}
+      results:
+        description: 'JSON: {"tool", "mode", "verdict", "score", "killed", "timeout", "survived", "truncated", "survivors": [{"path", "line", "text"}]}.'
+        value: ${{ jobs.mutation.outputs.results }}
+
+permissions: {}
+
+env:
+  # renovate: datasource=crate depName=cargo-mutants
+  CARGO_MUTANTS_VERSION: 27.1.0
+  # renovate: datasource=npm depName=@stryker-mutator/core
+  STRYKER_VERSION: 10.2.0
+  # renovate: datasource=pypi depName=mutmut
+  MUTMUT_VERSION: 3.10.0
+
+jobs:
+  mutation:
+    name: mutation (${{ inputs.tool }})
+    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
+    # The defaults match DEFAULT_MINUTES in scripts/ciwf/mutation.py.
+    timeout-minutes: ${{ inputs.timeout-minutes > 0 && inputs.timeout-minutes || ((inputs.mode == 'nightly' || (inputs.mode == 'auto' && github.event_name == 'schedule')) && 180 || 15) }}
+    permissions:
+      contents: read
+    outputs:
+      score: ${{ steps.run.outputs.score || steps.prepare.outputs.score }}
+      survived: ${{ steps.run.outputs.survived || steps.prepare.outputs.survived }}
+      verdict: ${{ steps.run.outputs.verdict || steps.prepare.outputs.verdict }}
+      results: ${{ steps.run.outputs.results || steps.prepare.outputs.results }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # actions/changed-files and cargo-mutants' diff need the base commit.
+          fetch-depth: ${{ (inputs.mode == 'nightly' || (inputs.mode == 'auto' && github.event_name == 'schedule')) && 1 || 0 }}
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            scripts
+      - name: Hide the ci-workflows checkout
+        run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
+
+      - name: Plan the run
+        id: plan
+        env:
+          CIWF_MODE: ${{ inputs.mode }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_TOOL: ${{ inputs.tool }}
+          CIWF_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+          CIWF_GATE: ${{ inputs.gate }}
+          CIWF_MIN_SCORE: ${{ inputs.min-score }}
+          CIWF_ROOT: ${{ inputs.root }}
+        run: bash .ci-workflows/scripts/ciwf-run mutation plan
+
+      - name: Changed files
+        id: changed
+        if: ${{ steps.plan.outputs.mode == 'pr' }}
+        uses: ./.ci-workflows/actions/changed-files # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+
+      - name: Prepare the command
+        id: prepare
+        env:
+          CIWF_MODE: ${{ steps.plan.outputs.mode }}
+          CIWF_MINUTES: ${{ steps.plan.outputs.minutes }}
+          CIWF_TOOL: ${{ inputs.tool }}
+          CIWF_TOOL_VERSION: ${{ inputs.tool == 'cargo-mutants' && env.CARGO_MUTANTS_VERSION || inputs.tool == 'stryker' && env.STRYKER_VERSION || env.MUTMUT_VERSION }}
+          CIWF_ROOT: ${{ inputs.root }}
+          CIWF_COMMAND: ${{ inputs.command }}
+          CIWF_CHANGED: ${{ steps.changed.outputs.files }}
+          CIWF_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CIWF_SETUP_CARGO_TOOLS: ${{ fromJSON(inputs.setup)['cargo-tools'] || '' }}
+          CIWF_SETUP_INSTALL_DIRS: ${{ fromJSON(inputs.setup)['install-dirs'] && toJSON(fromJSON(inputs.setup)['install-dirs']) || '' }}
+        run: bash .ci-workflows/scripts/ciwf-run mutation prepare
+
+      # Skipped when the diff holds nothing this tool mutates: no toolchain install for an empty run.
+      - name: setup-ci
+        id: setup
+        if: ${{ steps.prepare.outputs.skip != 'true' }}
+        uses: ./.ci-workflows/actions/setup-ci # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          tools: ${{ fromJSON(inputs.setup).tools || '' }}
+          mise-toml: ${{ fromJSON(inputs.setup)['mise-toml'] || '' }}
+          install: ${{ fromJSON(inputs.setup).install || 'auto' }}
+          install-args: ${{ fromJSON(inputs.setup)['install-args'] || '' }}
+          install-dirs: ${{ steps.prepare.outputs.install-dirs }}
+          cargo-tools: ${{ steps.prepare.outputs.cargo-tools }}
+          rust-cache: ${{ fromJSON(inputs.setup)['rust-cache'] || 'auto' }}
+          cache-key: ${{ fromJSON(inputs.setup)['cache-key'] || '' }}
+          cache-save: ${{ inputs.cache && (fromJSON(inputs.setup)['cache-save'] || 'auto') || 'never' }}
+          system-packages: ${{ fromJSON(inputs.setup)['system-packages'] || '' }}
+
+      # The state of an earlier nightly. Exact keys never repeat (one per commit); the prefix restores the newest.
+      - name: Restore the incremental state
+        id: state
+        if: ${{ steps.prepare.outputs.skip != 'true' && inputs.cache && steps.prepare.outputs.state-path != '' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.prepare.outputs.state-path }}
+          key: ciwf-mutation-v1-${{ steps.prepare.outputs.state-key }}-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: ciwf-mutation-v1-${{ steps.prepare.outputs.state-key }}-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Run the mutation tool
+        id: run
+        if: ${{ steps.prepare.outputs.skip != 'true' }}
+        env:
+          CIWF_GATE: ${{ inputs.gate }}
+          CIWF_MIN_SCORE: ${{ inputs.min-score }}
+        run: bash .ci-workflows/scripts/ciwf-run mutation run
+
+      # Saved after the run even when the gate fails it: the state is the work done. Not after an error.
+      - name: Save the incremental state
+        if: ${{ !cancelled() && steps.setup.outputs.may-save == 'true' && inputs.cache && steps.prepare.outputs.state-path != '' && steps.run.outputs.verdict != 'error' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.prepare.outputs.state-path }}
+          key: ciwf-mutation-v1-${{ steps.prepare.outputs.state-key }}-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+
+      - name: Gate
+        if: ${{ !cancelled() && steps.run.outcome != 'skipped' }}
+        env:
+          CIWF_GATE: ${{ inputs.gate }}
+          CIWF_MIN_SCORE: ${{ inputs.min-score }}
+          CIWF_VERDICT: ${{ steps.run.outputs.verdict }}
+        run: bash .ci-workflows/scripts/ciwf-run mutation gate
