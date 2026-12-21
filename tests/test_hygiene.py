@@ -45,10 +45,16 @@ def test_a_language_that_is_not_resolved_skips_its_checks_only():
     assert reasons(p)["shear"] == "rust not selected"
 
 
-def test_no_language_runs_no_check():
+def test_no_language_and_no_source_runs_no_check():
     p = hygiene.plan(cfg(mode="full"), [], None)
     assert not any(c["run"] for c in p["checks"].values())
-    assert reasons(p)["jscpd"] == "no language selected"
+    assert reasons(p)["jscpd"] == "no source file"
+
+
+def test_the_cross_language_checks_need_a_source_file_not_a_language():
+    """A Java-only or Ruby-only repository still gets jscpd and lizard."""
+    p = hygiene.plan(cfg(mode="full"), [], None, has_source=True)
+    assert {n for n, c in p["checks"].items() if c["run"]} == {"jscpd", "lizard"}
 
 
 def test_checks_input_narrows_the_plan():
@@ -167,34 +173,43 @@ def test_config_rejects_a_bad_number(monkeypatch, name, value):
 # --- project directories and the diff filter -----------------------------------------------------------------------
 
 
-def test_a_project_is_the_top_most_directory_with_its_manifest():
-    files = ["Cargo.toml", "crates/a/Cargo.toml", "tools/x/Cargo.toml", "tools/x/y/Cargo.toml", "README.md"]
-    assert hygiene.project_dirs(files, "Cargo.toml") == ["."]
-    assert hygiene.project_dirs(files[1:], "Cargo.toml") == ["crates/a", "tools/x"]
+def test_every_manifest_is_a_project_unless_a_covering_one_holds_it():
+    files = ["Cargo.toml", "crates/a/Cargo.toml", "tools/x/Cargo.toml", "README.md"]
+    assert hygiene.project_dirs(files, "Cargo.toml") == [".", "crates/a", "tools/x"]
+    assert hygiene.project_dirs(files, "Cargo.toml", lambda o, d: o == ".") == ["."]
+    assert hygiene.project_dirs(files, "Cargo.toml", lambda o, d: o == "crates/a") == [".", "crates/a", "tools/x"]
     assert hygiene.project_dirs(["app/pyproject.toml", "app-extra/pyproject.toml"], "pyproject.toml") == ["app", "app-extra"]
 
 
-def f(file: str, also: str = "", manifest: bool = False) -> dict:
-    return hygiene.finding("r", file, 1, "m", also=also, manifest=manifest)
+def test_a_root_manifest_does_not_hide_a_nested_project_it_does_not_cover():
+    """A tooling pyproject.toml or go.mod at the root leaves services/api its own project."""
+    files = ["pyproject.toml", "services/api/pyproject.toml", "go.mod", "svc/go.mod"]
+    assert hygiene.project_dirs(files, "pyproject.toml") == [".", "services/api"]
+    assert hygiene.project_dirs(files, "go.mod") == [".", "svc"]
 
 
-def test_a_pull_request_keeps_findings_in_changed_files():
-    found = [f("a.py"), f("b.py"), f("c.py", also="a.py")]
+def test_a_project_is_touched_when_a_changed_file_lies_under_it():
+    assert hygiene.touched("crates/a", None)
+    assert hygiene.touched(".", ["x.txt"])
+    assert hygiene.touched("crates/a", ["crates/a/src/lib.rs"])
+    assert not hygiene.touched("crates/a", ["crates/ab/src/lib.rs", "README.md"])
+
+
+def f(file: str, also: str = "") -> dict:
+    return hygiene.finding("r", file, 1, "m", also=also)
+
+
+def test_a_pull_request_keeps_findings_in_changed_files_only():
+    found = [f("a.py"), f("b.py"), f("c.py", also="a.py"), f("package.json")]
     assert [x["file"] for x in hygiene.keep_changed(found, ["a.py"])] == ["a.py", "c.py"]
+    assert hygiene.keep_changed(found, ["web/src/app.ts"]) == []
     assert hygiene.keep_changed(found, None) == found
 
 
-def test_a_manifest_finding_counts_when_any_file_of_its_project_changed():
-    found = [f("web/package.json", manifest=True), f("api/package.json", manifest=True), f("web/src/old.ts")]
-    kept = hygiene.keep_changed(found, ["web/src/app.ts"])
-    assert [x["file"] for x in kept] == ["web/package.json"]
-    assert hygiene.keep_changed(found, ["api/src/app.ts"])[0]["file"] == "api/package.json"
-    assert hygiene.keep_changed([f("package.json", manifest=True)], ["anything.ts"]) != []
-
-
-def test_excluded_paths_drop_their_findings():
-    found = [f("gen/a.py"), f("src/a.py")]
-    assert [x["file"] for x in hygiene.drop_excluded(found, ["gen/*"])] == ["src/a.py"]
+def test_excluded_paths_are_repository_relative_and_findings_root_relative():
+    found = [f("src/generated/a.py"), f("src/a.py")]
+    assert [x["file"] for x in hygiene.drop_excluded(found, ["svc/src/generated/*"], "svc")] == ["src/a.py"]
+    assert hygiene.drop_excluded(found, ["svc/src/generated/*"]) == found
 
 
 # --- git -----------------------------------------------------------------------------------------------------------
@@ -250,9 +265,7 @@ def test_shear_findings_are_the_errors_with_a_line_from_the_offset(tmp_path):
     manifest = tmp_path / "Cargo.toml"
     manifest.write_text("[package]\n" + "x" * 72 + "\n[dependencies]\nitoa = '1'\n", encoding="utf-8")
     found = hygiene.parse_shear(str(out), lambda p: f"crate/{p}", lambda p: str(tmp_path / p))
-    assert [(x["rule"], x["file"], x["line"], x["manifest"]) for x in found] == [
-        ("shear/unused_dependency", "crate/Cargo.toml", 3, True)
-    ]
+    assert [(x["rule"], x["file"], x["line"]) for x in found] == [("shear/unused_dependency", "crate/Cargo.toml", 3)]
 
 
 def test_vulture_lines_become_findings(tmp_path):
@@ -270,13 +283,13 @@ def test_vulture_lines_become_findings(tmp_path):
     ]
 
 
-def test_deptry_issues_become_manifest_findings(tmp_path):
+def test_deptry_issues_become_findings_in_the_manifest(tmp_path):
     out = tmp_path / "d.json"
     issue = {"error": {"code": "DEP002", "message": "'packaging' defined as a dependency but not used"}, "module": "packaging",
              "location": {"file": "pyproject.toml", "line": None, "column": None}}  # fmt: skip
     out.write_text(json.dumps([issue]), encoding="utf-8")
     (x,) = hygiene.parse_deptry(str(out), lambda p: p)
-    assert (x["rule"], x["file"], x["line"], x["manifest"]) == ("deptry/DEP002", "pyproject.toml", 1, True)
+    assert (x["rule"], x["file"], x["line"]) == ("deptry/DEP002", "pyproject.toml", 1)
 
 
 KNIP = {
@@ -293,11 +306,11 @@ def test_knip_issues_become_findings_per_type(tmp_path):
     out = tmp_path / "k.json"
     out.write_text(json.dumps(KNIP), encoding="utf-8")
     found = hygiene.parse_knip(str(out), lambda p: f"web/{p}")
-    assert [(x["rule"], x["file"], x["line"], x["manifest"]) for x in found] == [
-        ("knip/files", "web/src/dead.ts", 1, False),
-        ("knip/dependencies", "web/package.json", 8, True),
-        ("knip/exports", "web/src/a.ts", 3, False),
-        ("knip/enumMembers", "web/src/a.ts", 9, False),
+    assert [(x["rule"], x["file"], x["line"]) for x in found] == [
+        ("knip/files", "web/src/dead.ts", 1),
+        ("knip/dependencies", "web/package.json", 8),
+        ("knip/exports", "web/src/a.ts", 3),
+        ("knip/enumMembers", "web/src/a.ts", 9),
     ]
 
 
@@ -364,14 +377,14 @@ def hy(tmp_path, monkeypatch):
     monkeypatch.setattr(hygiene.shutil, "which", lambda name: f"/bin/{name}")
     base = {"root": ".", "excludes": [], "work": str(tmp_path / "work"), "vulture_paths": "src missing", "vulture_whitelist": "",
             "vulture_confidence": 100}  # fmt: skip
-    files = ["py/pyproject.toml", "py/src/a.py", "rs/Cargo.toml"]
+    default_files = ["py/pyproject.toml", "py/src/a.py", "rs/Cargo.toml"]
 
     class Harness:
         def __init__(self) -> None:
             self.tools = tools
 
-        def __call__(self, changed: list[str] | None = None, **over) -> hygiene.Hygiene:
-            return hygiene.Hygiene({**base, **over}, {"changed": changed}, files)
+        def __call__(self, changed: list[str] | None = None, files: list[str] | None = None, **over) -> hygiene.Hygiene:
+            return hygiene.Hygiene({**base, **over}, {"changed": changed}, files if files is not None else default_files)
 
     return Harness()
 
@@ -548,3 +561,46 @@ def test_the_module_writes_outputs_the_workflow_reads(workflow, monkeypatch, tmp
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))
     gha.write_outputs({k: "x" for k in declared})
     assert declared == outputs
+
+
+def test_vulture_reads_the_size_suffix_of_sort_by_size(tmp_path):
+    out = tmp_path / "v.txt"
+    out.write_text("src/a.py:2: unused function 'f' (100% confidence, 3 lines)\n", encoding="utf-8")
+    (x,) = hygiene.parse_vulture(str(out), lambda p: p)
+    assert (x["rule"], x["line"]) == ("vulture/unused-function", 2)
+
+
+def test_knip_owner_lists_are_not_findings(tmp_path):
+    out = tmp_path / "k.json"
+    row = {"file": "src/a.ts", "owners": [{"name": "@team"}], "exports": [{"name": "x", "line": 2}]}
+    out.write_text(json.dumps({"issues": [row]}), encoding="utf-8")
+    assert [x["rule"] for x in hygiene.parse_knip(str(out), lambda p: p)] == ["knip/exports"]
+
+
+def test_vulture_exit_3_without_a_readable_finding_is_an_error(hy):
+    hy.tools["vulture"] = (3, "something unexpected\n")
+    assert hy().vulture()["status"] == "error"
+
+
+def test_vulture_scans_the_root_of_a_project_without_a_pyproject(hy, tmp_path):
+    (tmp_path / "py" / "pyproject.toml").unlink()
+    (tmp_path / "src").mkdir()
+    hy.tools["vulture"] = (3, "src/a.py:2: unused variable 'x' (100% confidence)\n")
+    r = hy(files=["src/a.py"]).vulture()
+    assert (r["status"], r["count"]) == ("ran", 1)
+
+
+def test_a_pull_request_runs_shear_only_in_projects_it_touches(hy):
+    hy.tools["cargo-shear"] = (1, json.dumps(SHEAR))
+    assert hy(changed=["py/src/a.py"]).shear()["status"] == "empty"
+    assert hy(changed=["rs/src/lib.rs"]).shear()["count"] == 1
+
+
+def test_shear_runs_a_crate_outside_the_workspace_next_to_the_root(hy, tmp_path):
+    members = "members = ['rs', 'crates/*']\nexclude = ['crates/old']\n"
+    (tmp_path / "Cargo.toml").write_text(f"[workspace]\n{members}", encoding="utf-8")
+    hy.tools["cargo-shear"] = (1, json.dumps(SHEAR))
+    h = hy(files=["Cargo.toml", "rs/Cargo.toml", "crates/a/Cargo.toml", "crates/old/Cargo.toml", "other/Cargo.toml"])
+    assert [h.cargo_member(".", d) for d in ("rs", "crates/a", "crates/old", "other")] == [True, True, False, False]
+    r = h.shear()
+    assert (r["status"], r["count"]) == ("ran", 3), "the workspace root, the excluded crate and the loose crate each run once"

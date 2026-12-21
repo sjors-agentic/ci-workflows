@@ -65,15 +65,15 @@ A `pr` run with no diff to take (a push, or a missing merge-group base) is a `fu
 
 ## How each check behaves
 
-- **Which directories.** A check runs once in each top-most directory that holds its manifest
-  (`Cargo.toml`, `pyproject.toml`, `package.json` or `go.mod`). Each project of a monorepo gets a run.
-  `jscpd` and `lizard` run once over `root`.
-- **`pr` mode and global tools.** `vulture`, `jscpd` and `knip` read the whole repository. They then
-  keep the findings in files the PR changed. A `jscpd` clone counts when either side changed.
-  A dependency finding sits in a manifest such as `package.json`. It counts when any file of that
-  project changed. Removing the last import is what makes a dependency unused.
+- **Which directories.** A check runs once in each project that holds its manifest
+  (`Cargo.toml`, `pyproject.toml`, `package.json` or `go.mod`). A nested manifest is its own
+  project, except that a Cargo workspace root and an npm or pnpm workspace root cover their members.
+  Without a `pyproject.toml`, the root is the Python project.
+  `jscpd` and `lizard` run once over `root`, and need only a source file in any language.
+- **`pr` mode.** `shear` and `deptry` run in each project that has a changed file. They report every
+  finding of that project. `vulture`, `jscpd` and `knip` read the whole repository.
+  They then keep the findings in files the PR changed. A `jscpd` clone counts when either side changed.
   Dead code that a PR creates in an unchanged file is for the nightly `full` run.
-  `shear` and `deptry` report every finding of a project they run in.
   `lizard` measures only the changed files.
 - **Trusted runs only.** Three checks run the repository's code:
   - `knip` loads the repository's config and plugins.
@@ -93,12 +93,14 @@ A `pr` run with no diff to take (a push, or a missing merge-group base) is a `fu
   yarn or bun), then `knip --reporter json`. Configure entry points in `knip.json`.
 - **deadcode.** `go tool deadcode -test ./...` when the module's `go.mod` has a `tool` directive for
   `golang.org/x/tools/cmd/deadcode`, else the pinned `go run golang.org/x/tools/cmd/deadcode@v0.54.0`.
+  A module with a `tool` directive runs the version its `go.mod` and `go.sum` pin, not the workflow's.
   It reports unreachable functions from `main` and the tests. For a library with no `main`, almost every
   exported function looks dead: leave `deadcode` out of `checks`.
 - **jscpd.** Without a `.jscpd.json` at `root`, it runs with `jscpd-min-tokens` and a built-in ignore
   list for generated code (`*.pb.go`, `*_pb2.py`, `*.min.js`, `dist`, `vendor`, lockfiles and the
   like). A `.jscpd.json` at `root` replaces both, and `jscpd-min-tokens` is then unused.
 - **lizard.** `lizard -Ecognitive --CogC 15`, filtered to functions over `lizard-cogc`.
+- **Install failures.** A tool that does not install fails only its own check, with status `error`.
 - **Failing fast.** A tool that cannot start or exits with an unexpected code ends its check at once
   with status `error`; the other checks still run.
 
@@ -130,8 +132,8 @@ two dates. Bump them in the same pull request.
 
 ## SARIF and the verdict
 
-`sarif: true` writes one SARIF file per check that ran, off `pull_request`, into the `sarif-hygiene`
-artifact for [sarif-upload.yml](sarif-upload.md). Findings of a check that is not enforced have level
+`sarif: true` writes one SARIF file per check that ran, off `pull_request`, into the `sarif-artifact`
+artifact (`sarif-hygiene` by default; two calls in one run need two names) for [sarif-upload.yml](sarif-upload.md). Findings of a check that is not enforced have level
 `warning`. The `uv` cache that holds the Python tools is saved on trusted runs only
 ([caching.md](caching.md)).
 
@@ -147,7 +149,7 @@ artifact for [sarif-upload.yml](sarif-upload.md). Findings of a check that is no
 | `languages` | string | `auto` | auto, or a JSON array to force ("go"), exclude ("!rust") or detect ("auto"). Names: rust, python, js, go. Others are ignored with a notice. |
 | `root` | string | `.` | Directory to check, relative to the repository root. |
 | `exclude-paths` | string | `""` | Newline-separated fnmatch globs (repository-relative, `*` crosses `/`) whose findings are dropped. |
-| `mode` | string | `auto` | auto: pr on pull_request and merge_group, else full. pr: a check runs when the diff touches its files. full: every check. No diff means full. |
+| `mode` | string | `auto` | auto: pr on pull_request and merge_group, else full. pr: a check runs when the diff touches its files. full: every check. |
 | `checks` | string | `all` | Space or comma separated checks to run, or `all`: shear, vulture, deptry, knip, deadcode, jscpd, lizard. |
 | `enforce` | string | `""` | Space or comma separated checks whose findings (and tool errors) fail the verdict, or `all`. Empty: every check only reports. jscpd and lizard never fail. |
 | `dry-run` | boolean | `false` | true computes the verdict but never fails the job (self-test, adoption dry runs). |
@@ -158,7 +160,8 @@ artifact for [sarif-upload.yml](sarif-upload.md). Findings of a check that is no
 | `lizard-cogc` | number | `15` | Cognitive complexity above which lizard reports a function. |
 | `go-version` | string | `1.27.5` | Go toolchain for deadcode. |
 | `node-version` | string | `24` | Node for knip and jscpd. |
-| `sarif` | boolean | `false` | Off pull_request, write SARIF per check into the `sarif-hygiene` artifact. Upload it with sarif-upload.yml. |
+| `sarif` | boolean | `false` | Off pull_request, write SARIF per check into an artifact. Upload it with sarif-upload.yml. |
+| `sarif-artifact` | string | `sarif-hygiene` | Name of the SARIF artifact. Two calls in one workflow run need two names. |
 | `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). |
 | `timeout-minutes` | number | `20` | Job timeout. |
 | `cache` | boolean | `true` | Restore the uv cache that holds vulture, lizard and deptry. Only trusted runs save it (docs/caching.md). false disables it. |
@@ -167,7 +170,7 @@ artifact for [sarif-upload.yml](sarif-upload.md). Findings of a check that is no
 
 | Output | Description |
 |---|---|
-| `sarif` | 'true' when the run saved SARIF in the `sarif-hygiene` artifact. A caller uploads it only then. |
+| `sarif` | 'true' when the run saved SARIF in the `sarif-artifact` artifact. A caller uploads it only then. |
 | `verdict` | pass, fail, error or empty (nothing ran). Only a check named in `enforce` can make it fail or error. |
 | `findings` | Findings summed over every check that ran, report-only ones included. |
 | `failed` | Comma-separated enforced checks that failed the verdict. |

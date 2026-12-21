@@ -20,6 +20,7 @@ code (knip's config, deadcode's build, deptry's environment sync) are skipped on
 from __future__ import annotations
 
 import csv
+import fnmatch
 import json
 import os
 import pathlib
@@ -27,6 +28,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
+from collections.abc import Callable
 
 from ciwf import gha, languages
 from ciwf.gha import CiwfError, run, slug
@@ -60,12 +63,12 @@ LIZARD_EXCLUDE = ("*/node_modules/*", "*/vendor/*", "*/target/*", "*/dist/*", "*
 MAX_ANNOTATIONS = 25
 MAX_SUMMARY_ROWS = 60
 DEADCODE_TOOL = re.compile(r"^\s*(?:tool\s+)?golang\.org/x/tools/cmd/deadcode\s*$", re.MULTILINE)
-VULTURE_LINE = re.compile(r"^(?P<file>.+?):(?P<line>\d+): (?P<msg>.*) \((?P<conf>\d+)% confidence\)$")
+VULTURE_LINE = re.compile(r"^(?P<file>.+?):(?P<line>\d+): (?P<msg>.*) \((?P<conf>\d+)% confidence(?:, \d+ lines?)?\)$")
 VULTURE_KIND = re.compile(r"^(unused \w+|unreachable code|unsatisfiable \w+|redundant \w+)")
 
 
-def finding(rule: str, file: str, line: int, message: str, also: str = "", manifest: bool = False) -> dict:
-    return {"rule": rule, "file": file, "line": max(int(line or 1), 1), "message": message, "also": also, "manifest": manifest}
+def finding(rule: str, file: str, line: int, message: str, also: str = "") -> dict:
+    return {"rule": rule, "file": file, "line": max(int(line or 1), 1), "message": message, "also": also}
 
 
 def result(status="skipped", count=0, findings=(), reason="", report_only=True) -> dict:
@@ -145,8 +148,8 @@ def applicable(check: str, changed: list[str]) -> str:
     return "" if hit else "no file it reads changed"
 
 
-def plan(cfg: dict, resolved: list[str], changed: list[str] | None) -> dict:
-    """Which checks run, and why the others do not."""
+def plan(cfg: dict, resolved: list[str], changed: list[str] | None, has_source: bool = False) -> dict:
+    """Which checks run, and why the others do not. jscpd and lizard read any source file, so they need no language."""
     full = cfg["mode"] == "full" or changed is None
     if changed is not None:
         why = f"diff of {len(changed)} file(s)"
@@ -160,8 +163,8 @@ def plan(cfg: dict, resolved: list[str], changed: list[str] | None) -> dict:
             run_it, reason = False, f"{name} not in checks"
         elif lang and lang not in resolved:
             run_it, reason = False, f"{lang} not selected"
-        elif not lang and not resolved:
-            run_it, reason = False, "no language selected"
+        elif not lang and not resolved and not has_source:
+            run_it, reason = False, "no source file"
         elif name in TRUSTED_ONLY and cfg["fork"]:
             run_it, reason = False, "a fork's pull request: this check runs the repository's code"
         elif name in FULL_ONLY and not full:
@@ -193,7 +196,8 @@ def run_plan() -> int:
     changed = changed_paths(cfg["event"], cfg["merge_group_base"]) if mode == "pr" else None
     if changed is not None:  # root-relative, and only what lies under the root
         changed = [c for p in changed if (c := gha.to_root(p, root)) is not None]
-    p = plan({**cfg, "mode": mode}, res.languages, changed)
+    has_source = any(f.endswith(SOURCE_EXT) for f in files)
+    p = plan({**cfg, "mode": mode}, res.languages, changed, has_source)
     os.makedirs(cfg["work"], exist_ok=True)
     with open(os.path.join(cfg["work"], "plan.json"), "w", encoding="utf-8") as f:
         json.dump(p, f)
@@ -216,14 +220,22 @@ def run_plan() -> int:
 # --- project directories -----------------------------------------------------------------------------------------
 
 
-def project_dirs(files: list[str], marker: str) -> list[str]:
-    """The top-most directories (root-relative, `.` for the root) that hold `marker`."""
+def project_dirs(files: list[str], marker: str, covers: Callable[[str, str], bool] | None = None) -> list[str]:
+    """Directories (root-relative, `.` for the root) that hold `marker`, outermost first.
+
+    A directory `d` is dropped when an outer project `o` has `covers(o, d)` (a Cargo or npm workspace member).
+    Without `covers`, every directory counts: a nested manifest is its own project."""
     dirs = sorted({os.path.dirname(p) or "." for p in files if os.path.basename(p) == marker}, key=lambda d: (d.count("/"), d))
     out: list[str] = []
     for d in dirs:
-        if not any(o == "." or d == o or d.startswith(o + "/") for o in out):
+        if not any((o == "." or d.startswith(o + "/")) and covers is not None and covers(o, d) for o in out):
             out.append(d)
     return out
+
+
+def touched(d: str, changed: list[str] | None) -> bool:
+    """A pull request touches project `d` when a changed file lies under it; a full run touches every project."""
+    return changed is None or d == "." or any(p.startswith(d + "/") for p in changed)
 
 
 def join(*parts: str) -> str:
@@ -231,26 +243,16 @@ def join(*parts: str) -> str:
 
 
 def keep_changed(findings: list[dict], changed: list[str] | None) -> list[dict]:
-    """A pull request reports the findings in files it changes (a global tool runs on the whole repository).
-
-    A finding in a manifest (an unused dependency) counts when any file beside or below that manifest
-    changed, since removing the last import is what makes a dependency unused."""
+    """A pull request reports the findings in files it changes (a global tool runs on the whole repository)."""
     if changed is None:
         return findings
-    touched = set(changed)
-
-    def under(project: str) -> bool:
-        return project == "." or any(p.startswith(project + "/") for p in touched)
-
-    return [
-        f
-        for f in findings
-        if f["file"] in touched or f["also"] in touched or (f["manifest"] and under(os.path.dirname(f["file"]) or "."))
-    ]
+    names = set(changed)
+    return [f for f in findings if f["file"] in names or f["also"] in names]
 
 
-def drop_excluded(findings: list[dict], excludes: list[str]) -> list[dict]:
-    return [f for f in findings if not languages.is_excluded(f["file"], excludes)]
+def drop_excluded(findings: list[dict], excludes: list[str], root: str = ".") -> list[dict]:
+    """exclude-paths are repository-relative globs; findings are relative to the root."""
+    return [f for f in findings if not languages.is_excluded(gha.from_root(f["file"], root), excludes)]
 
 
 # --- the checks --------------------------------------------------------------------------------------------------
@@ -274,9 +276,30 @@ class Hygiene:
     def at_root(self, path: str) -> str:
         return gha.from_root(path, self.root)
 
+    def cargo_member(self, outer: str, inner: str) -> bool:
+        """True when the workspace at `outer` lists the crate at `inner` in `members` and not in `exclude`."""
+        try:
+            ws = tomllib.loads(self.read(outer, "Cargo.toml")).get("workspace")
+        except tomllib.TOMLDecodeError:
+            return False
+        if not isinstance(ws, dict):
+            return False
+        rel = inner if outer == "." else inner[len(outer) + 1 :]
+
+        def match(globs: list[str] | None) -> bool:
+            return any(fnmatch.fnmatchcase(rel, g.rstrip("/")) for g in globs or [])
+
+        return match(ws.get("members")) and not match(ws.get("exclude"))
+
+    def read(self, d: str, name: str) -> str:
+        try:
+            return pathlib.Path(self.at(d), name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+
     def done(self, name: str, found: list[dict], narrow: bool = False) -> dict:
         """Drop the excluded paths and count. `narrow` keeps a pull request's files only: the check is global."""
-        kept = drop_excluded(found, self.cfg["excludes"])
+        kept = drop_excluded(found, self.cfg["excludes"], self.root)
         if narrow:
             kept = keep_changed(kept, self.changed)
         self.findings[name] = kept
@@ -285,9 +308,13 @@ class Hygiene:
     # shear
 
     def shear(self) -> dict:
-        dirs = project_dirs(self.files, "Cargo.toml")
+        # A workspace root covers its members; a crate outside any workspace is its own project.
+        dirs = project_dirs(self.files, "Cargo.toml", self.cargo_member)
         if not dirs:
             return result("empty", reason="no Cargo.toml")
+        dirs = [d for d in dirs if touched(d, self.changed)]
+        if not dirs:
+            return result("empty", reason="no Rust project changed")
         if not shutil.which("cargo"):
             return result("error", reason="cargo is not on PATH; cargo-shear reads `cargo metadata`")
         found: list[dict] = []
@@ -311,7 +338,8 @@ class Hygiene:
     # vulture
 
     def vulture(self) -> dict:
-        dirs = project_dirs(self.files, "pyproject.toml")
+        # Without a pyproject.toml (a requirements.txt project), the root is the project.
+        dirs = project_dirs(self.files, "pyproject.toml") or ["."]
         paths = words(self.cfg["vulture_paths"])
         whitelist = self.cfg["vulture_whitelist"]
         if whitelist and not os.path.isfile(self.at_root(whitelist)):
@@ -330,9 +358,12 @@ class Hygiene:
             rc = run(cmd, cwd=self.at(d), stdout=out)
             if rc not in (0, 3):
                 return result("error", reason=f"vulture exited {rc} in {d}")
-            found += parse_vulture(out, lambda p, d=d: self.root_rel(d, p))
+            parsed = parse_vulture(out, lambda p, d=d: self.root_rel(d, p))
+            if rc == 3 and not parsed:
+                return result("error", reason=f"vulture exited 3 in {d} but no finding line could be read")
+            found += parsed
         if not ran:
-            return result("empty", reason=f"none of {', '.join(paths)} exists beside a pyproject.toml")
+            return result("empty", reason=f"none of {', '.join(paths)} exists under a Python project")
         return self.done("vulture", found, narrow=True)
 
     # deptry
@@ -346,6 +377,8 @@ class Hygiene:
         sync_env = {k: v for k, v in os.environ.items() if k != "UV_EXCLUDE_NEWER"}
         for d in project_dirs(self.files, "pyproject.toml"):
             if not os.path.isfile(os.path.join(self.at(d), "uv.lock")):
+                continue
+            if not touched(d, self.changed):
                 continue
             ran += 1
             if run(["uv", "sync", "--locked"], cwd=self.at(d), env=sync_env) != 0:
@@ -361,7 +394,9 @@ class Hygiene:
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 return result("error", reason=f"unreadable deptry output in {d}: {exc}")
         if not ran:
-            return result("empty", reason="no pyproject.toml with a uv.lock: deptry needs the synced environment")
+            return result(
+                "empty", reason="no changed project with a pyproject.toml and a uv.lock: deptry needs the synced environment"
+            )
         return self.done("deptry", found)
 
     # knip
@@ -369,7 +404,14 @@ class Hygiene:
     def knip(self) -> dict:
         found: list[dict] = []
         ran = 0
-        for d in project_dirs(self.files, "package.json"):
+
+        # knip reads a workspace from its root, so a root with `workspaces` or a pnpm-workspace.yaml covers its members.
+        def workspace(outer: str, _inner: str) -> bool:
+            return '"workspaces"' in self.read(outer, "package.json") or os.path.isfile(
+                os.path.join(self.at(outer), "pnpm-workspace.yaml")
+            )
+
+        for d in project_dirs(self.files, "package.json", workspace):
             ran += 1
             install = js_install(self.at(d))
             if install:
@@ -489,7 +531,7 @@ def parse_shear(path: str, rel, abspath=None) -> list[dict]:
         file = item.get("file") or "Cargo.toml"
         offset = (item.get("location") or {}).get("offset")
         line = line_of(abspath(file), offset) if abspath and isinstance(offset, int) else 1
-        out.append(finding(item.get("code", "shear"), rel(file), line, item.get("message", ""), manifest=True))
+        out.append(finding(item.get("code", "shear"), rel(file), line, item.get("message", "")))
     return out
 
 
@@ -524,7 +566,6 @@ def parse_deptry(path: str, rel) -> list[dict]:
                 rel(loc.get("file") or "pyproject.toml"),
                 loc.get("line") or 1,
                 err.get("message", ""),
-                manifest=True,
             )
         )
     return out
@@ -538,7 +579,7 @@ def parse_knip(path: str, rel) -> list[dict]:
     for issue in data.get("issues", []):
         file = issue["file"]
         for kind, items in issue.items():
-            if kind == "file" or not isinstance(items, (list, dict)):
+            if kind in ("file", "owners") or not isinstance(items, (list, dict)):
                 continue
             flat = [i for v in items.values() for i in v] if isinstance(items, dict) else items
             for item in flat:
@@ -549,7 +590,6 @@ def parse_knip(path: str, rel) -> list[dict]:
                         rel(file),
                         (item.get("line") if isinstance(item, dict) else 1) or 1,
                         f"unused {kind}: {name}" if kind != "files" else f"unused file: {name}",
-                        manifest=os.path.basename(file) == "package.json",
                     )
                 )
     return out
