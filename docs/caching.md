@@ -61,6 +61,7 @@ do not change it.
 | lint | prek hook environments | `~/.cache/prek` | prek version, `.pre-commit-config.yaml` |
 | lint | JS package store | `~/.npm`, `~/.cache/yarn`, `~/.local/share/pnpm/store`, `~/.bun/install/cache` | node version, the package manager and its version in each lockfile's directory, `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock` |
 | lint | Go modules, build cache, golangci-lint cache | `~/go/pkg/mod`, `~/.cache/go-build`, `~/.cache/golangci-lint` | Go and golangci-lint versions, `go.mod`, `go.sum` |
+| lint (`links` part) | lychee request cache | `<root>/.lycheecache`, `schedule` and `workflow_dispatch` runs only | lychee version and the UTC day; an earlier day is the fallback |
 | lint | Rust `target/` and registry | `Swatinem/rust-cache` for every Cargo workspace under `root` | rust-cache's key (rustc, each `Cargo.lock`, Cargo env) |
 | lint | Rust compiler outputs | sccache, GitHub cache backend | sccache's content hashes |
 | lint, docs-publish | mise tools | jdx/mise-action's cache | mise-action's key over its config and lock files |

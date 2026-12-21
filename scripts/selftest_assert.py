@@ -33,6 +33,7 @@ def tc(verdict: str, checks: dict[str, str] | None = None, **langs: str) -> dict
     return {"verdict": verdict, "langs": langs, "checks": checks or {}}
 
 
+TOOL_PARTS = ("shell", "spell", "docker", "patterns", "imports", "markdown", "links")
 BAD_YML = "fixtures/config/bad-yml/.github/workflows/x.yml"
 BAD_YAML = "fixtures/config/bad-yaml/.github/workflows/x.yaml"
 CONFIG_OK = {"yamllint": "pass", "schemastore": "pass", "taplo": "pass", "cargo-target-dir": "pass"}
@@ -104,6 +105,11 @@ EXPECT: dict[str, dict[str, dict]] = {
         "lint-ts-clean": {"verdict": "pass"},
         "lint-go-bad": {"verdict": "fail", "failed": "go-vet"},
         "lint-go-clean": {"verdict": "pass"},
+    },
+    # results.<part> for each tool part (shell, spell, ...): the status of every part.
+    "parts": {
+        "parts-ok": {"verdict": "pass", "parts": dict.fromkeys([p for p in TOOL_PARTS if p != "docker"], "pass")},
+        "parts-bad": {"verdict": "fail", "parts": dict.fromkeys(TOOL_PARTS, "fail")},
     },
     # results.typecheck: languages -> status, and named checks -> status.
     "typecheck": {
@@ -276,6 +282,14 @@ def check_config(verdict: str, results: dict, exp: dict) -> list[str]:
     return errs
 
 
+def check_parts(out: dict, exp: dict) -> list[str]:
+    errs = [] if out.get("verdict") == exp["verdict"] else [f"verdict {out.get('verdict')!r}, expected {exp['verdict']!r}"]
+    results = json.loads(out.get("results") or "{}")
+    got = {name: results.get(name, {}).get("status") for name in exp["parts"]}
+    errs += [f"{name}: status {got[name]!r}, expected {want!r}" for name, want in exp["parts"].items() if got[name] != want]
+    return errs
+
+
 def check_typecheck(out: dict, exp: dict) -> list[str]:
     errs = [] if out.get("verdict") == exp["verdict"] else [f"verdict {out.get('verdict')!r}, expected {exp['verdict']!r}"]
     results = json.loads(out.get("results") or "{}")
@@ -382,6 +396,8 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
         return [] if any(not t for t in tries) else [e for t in tries for e in t]
     if group == "typecheck":
         return check_typecheck(out, exp)
+    if group == "parts":
+        return check_parts(out, exp)
     if group == "config":
         if "direct" in exp:
             errs = []

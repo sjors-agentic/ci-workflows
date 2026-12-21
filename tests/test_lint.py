@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from ciwf import lint
 from ciwf.gha import CiwfError
@@ -84,6 +86,28 @@ def test_parts_default_to_v1_and_reject_unknown_names():
         lint.parse_parts('["header"]')
 
 
+def test_the_tool_parts_join_parts_in_a_fixed_order_and_need_the_checkout():
+    assert lint.parse_parts('["links", "shell", "lang"]') == ["lang", "shell", "links"]
+    assert lint.V2_PARTS >= set(lint.CHECK_PARTS)
+
+
+def test_the_verdict_covers_the_tool_parts(tmp_path, monkeypatch):
+    fail = {"status": "fail", "reason": "", "checks": {"typos": {"status": "fail", "cwd": ".", "rc": 2}}}
+    skipped = {"status": "not-run", "reason": "no sgconfig.yml", "checks": {}}
+    for k, v in {
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+        "CIWF_LINT_VERDICT": "pass",
+        "CIWF_LINT_RESULTS": "{}",
+        "CIWF_CHECKS": json.dumps({"spell": fail, "patterns": skipped}),
+        "CIWF_ENFORCE": "false",
+    }.items():
+        monkeypatch.setenv(k, v)
+    assert lint.final_verdict() == 0
+    out = dict(line.split("=", 1) for line in (tmp_path / "out").read_text().splitlines())
+    assert out["verdict"] == "fail"
+    assert json.loads(out["results"]) == {"spell": fail, "patterns": skipped}
+
+
 def test_the_typecheck_part_takes_tsc_pyright_and_go_vet_out_of_lang(tmp_path):
     (tmp_path / "package-lock.json").write_text("{}")
     (tmp_path / "pyproject.toml").write_text("[tool.pyright]\n")
@@ -106,6 +130,9 @@ def test_without_the_lang_part_only_prek_runs(tmp_path):
         ("empty", {"typecheck": "not-run"}, "empty"),
         ("pass", {"typecheck": "fail", "config": "pass"}, "fail"),
         ("fail", {"config": "error"}, "error"),
+        ("pass", {"spell": "not-run", "links": "pass"}, "pass"),
+        ("empty", {"shell": "not-run"}, "empty"),
+        ("pass", {"docker": "fail"}, "fail"),
     ],
 )
 def test_combine(lint_verdict, parts, want):

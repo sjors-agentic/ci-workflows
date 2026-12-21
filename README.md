@@ -17,7 +17,7 @@ against intentionally broken fixtures first (`self-test.yml` and its area shards
 | `sarif-upload.yml` | upload a scanner's SARIF artifact to code scanning | nightly only | `contents: read, security-events: write, actions: read` | none | [doc](docs/sarif-upload.md) |
 | `codeql.yml` | CodeQL per language | schedule, dispatch | `contents: read, security-events: write, actions: read` | none | [doc](docs/codeql.md) |
 | `ci-gate.yml` | the single required check, and the fast gate of a staged caller | any | none | none | [doc](docs/ci-gate.md) |
-| `lint.yml` | prek, then a just recipe or built-in checks per language (Biome and tsc for JS and TS); opt-in `typecheck` and `config` parts | any | `contents: read` | none | [doc](docs/lint.md) |
+| `lint.yml` | prek, then a just recipe or built-in checks per language (Biome and tsc for JS and TS); opt-in `typecheck`, `config`, `shell`, `spell`, `docker`, `patterns`, `imports`, `markdown` and `links` parts | any | `contents: read` | none | [doc](docs/lint.md) |
 | `contracts.yml` | contract gates per kind (TypeSpec, JSON Schema, OpenAPI, protobuf, JSON-RPC, CEL) against the base commit | pull_request, merge_group, schedule, dispatch | `contents: read` | none | [doc](docs/contracts.md) |
 | `plan.yml` | lanes, test tiers, stages and the heavy-tier switch per event, capabilities, the contracts plan | any | `contents: read` | none | [doc](docs/plan.md) |
 | `nightly-since.yml` | skip the nightly heavy tier when the default branch has no commit since the last successful nightly | schedule | `contents: read, actions: read` | none | [doc](docs/nightly-since.md) |

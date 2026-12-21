@@ -14,12 +14,12 @@
 
 ## Parts
 
-`parts` selects what runs. It is a JSON array of `prek`, `lang`, `typecheck` and `config`. The
-default is an empty string, which means `["prek","lang"]`. Those are the v1 checks above. `typecheck` and `config`
-are new checks, so they are opt-in until the next major release (see [README.md](README.md)).
-Both run this repository's scripts and composites from a checkout of ci-workflows at
-`job.workflow_sha`, the commit the caller pinned. The checkout sits in `.ci-workflows/` and is
-listed in `.git/info/exclude`.
+`parts` selects what runs. It is a JSON array of `prek`, `lang`, `typecheck`, `config` and the
+tool parts `shell`, `spell`, `docker`, `patterns`, `imports`, `markdown` and `links`. The default is
+an empty string, which means `["prek","lang"]`. Those are the v1 checks above. Every other part is
+a new check, so it is opt-in until the next major release (see [README.md](README.md)). They all run
+this repository's scripts and composites from a checkout of ci-workflows at `job.workflow_sha`, the
+commit the caller pinned. The checkout sits in `.ci-workflows/` and is listed in `.git/info/exclude`.
 
 - `typecheck` runs one step per language, named `typecheck / <language>`, and takes tsc, pyright
   and go vet out of `lang`:
@@ -56,8 +56,66 @@ listed in `.git/info/exclude`.
   `'{"extra": [{"glob": "deploy/*.yml", "schema": "schemas/deploy.json"}], "taplo": false}'`.
   `results.config` holds `{"status", "checks"}`.
 
-With either part on, the verdict covers every part, and the job fails at the end when `enforce`
-is true.
+With any part beyond `prek` and `lang` on, the verdict covers every part, and the job fails at the end
+when `enforce` is true.
+
+### Tool parts
+
+Each tool part wraps one standard tool and runs as one step named after it. The tool is installed
+only when its part is selected. Each part records `results.<part>` as `{"status", "reason",
+"checks"}`. The status is `pass`, `fail`, `error` (the tool could not start) or `not-run` (nothing to
+check). `not-run` never counts as a pass. A run of only `not-run`
+parts has the verdict `empty`.
+
+| Part | Tool | Checks | Configuration it reads |
+|---|---|---|---|
+| `shell` | shellcheck, `shfmt -d` | `*.sh`, `*.bash` and files with a `sh`, `bash`, `dash` or `ksh` shebang | `.shellcheckrc`, `.editorconfig` |
+| `spell` | typos | every file under `root`, hidden directories included | the shared base, then the repository's `typos.toml`, `_typos.toml`, `.typos.toml` or `pyproject.toml` |
+| `docker` | hadolint | each `Dockerfile*`, `Containerfile*` and `*.Dockerfile` | `.hadolint.yaml` |
+| `patterns` | ast-grep scan | the repository's rules; `not-run` without `sgconfig.yml` | `sgconfig.yml` |
+| `imports` | import-linter | Python import contracts; `not-run` without `.importlinter`, `[tool.importlinter]` or a `setup.cfg` `[importlinter]` section | that file |
+| `markdown` | markdownlint-cli2 | every tracked `*.md` and `*.markdown` | the repository's markdownlint-cli2 config |
+| `links` | lychee | every tracked Markdown and HTML file | the shared base, then `lychee.toml` |
+
+`parts-config` is a JSON object of options per part. An unknown part, option or value fails the step:
+
+```yaml
+parts: '["prek","lang","shell","spell","links"]'
+parts-config: '{"shell": {"shfmt-args": "-i 2 -ci"}, "links": {"online": "schedule"}, "docker": {"failure-threshold": "warning"}}'
+```
+
+| Option | Values | Effect |
+|---|---|---|
+| `shell.shfmt-args` | a string | Flags for `shfmt -d`. Without style flags, shfmt reads `.editorconfig`. |
+| `docker.failure-threshold` | `error`, `warning`, `info`, `style`, `ignore`, `none` | Overrides the threshold in `.hadolint.yaml`. |
+| `links.online` | `schedule` (default), `never` | `never` keeps the part offline on every event. |
+
+Notes per part:
+
+- `shell` passes shellcheck and shfmt the same files. Workflow `run:` blocks stay with actionlint.
+- `spell` runs `typos --hidden --config <ci-workflows>/presets/typos/typos.toml`. typos merges that
+  file with the repository's own config ([typos.md](presets/typos.md)).
+- `docker` runs hadolint once over every Dockerfile. On a `schedule` run it runs again with
+  `-f sarif`, which never fails, and saves the result as the `sarif-lint` artifact. The workflow
+  output `sarif` is `true` then, and `sarif-upload.yml` uploads the file. Paths in it are relative to
+  `root`. A workflow run can hold one artifact of that name, so call the docker part once per run.
+- `patterns` runs `ast-grep scan --format github` through `uvx` at a pinned version. Only rules with
+  `severity: error` fail. A rule directory that does not exist is an error in ast-grep itself.
+- `imports` runs `lint-imports` inside the project's environment, because it must import the
+  package: `uv run --locked` with `uv.lock`, plain `uv run` without one. It adds the pinned
+  import-linter unless `uv.lock` already lists it.
+- `markdown` runs `npx markdownlint-cli2@<pinned>` on the tracked files, so the repository's
+  `ignores` and rule settings apply. It needs `node` and `npx` on the runner.
+- `links` runs `lychee --config <ci-workflows>/presets/lychee/lychee.toml`, then `--config
+  lychee.toml` if `root` contains one. It is offline (`--offline`: file links and nothing else) on every
+  event except `schedule` and `workflow_dispatch`. Those run fully online with `--cache`, restore
+  `.lycheecache` and save it on trusted runs only ([caching.md](caching.md)). Links such as
+  `/docs/a.md` resolve against `root`.
+
+No part writes to the repository or needs a secret. hadolint and lychee are release binaries.
+Each is checked against a sha256 and installed under `$RUNNER_TEMP`. `taiki-e/install-action`
+installs shellcheck, shfmt and typos. It checks them too. `uvx`, `uv run` and `npx` run ast-grep,
+import-linter and markdownlint-cli2 at exact versions.
 
 `typecheck-job: true` runs the typecheck part in a second leg of the lint job, in parallel. Use it
 when `tsc -b` takes most of the lint time, as in a large TypeScript monorepo. The legs are named
@@ -94,7 +152,8 @@ rust-cache restores under `root` is not linted.
 | `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). |
 | `timeout-minutes` | number | `20` | Job timeout. |
 | `cache` | boolean | `true` | Restore the dependency and tool caches. Only trusted runs save them (docs/caching.md). false disables every GitHub cache. |
-| `parts` | string | `""` | JSON array of prek, lang, typecheck and config. Empty means v1: ["prek","lang"]. |
+| `parts` | string | `""` | JSON array of prek, lang, typecheck, config, shell, spell, docker, patterns, imports, markdown and links. Empty means v1: ["prek","lang"]. |
+| `parts-config` | string | `{}` | JSON object of options per tool part, for example {"shell":{"shfmt-args":"-i 2 -ci"},"docker":{"failure-threshold":"warning"}}. An unknown part or option fails the step. |
 | `typecheck-required` | boolean | `false` | Fail when a detected language has no configured type checker (not run). false reports it as not run. |
 | `typecheck-job` | boolean | `false` | true runs the typecheck part in a parallel leg, lint (typecheck). The verdict and results outputs cover both legs. |
 | `clippy-features` | string | `""` | Cargo features for the built-in clippy: empty (the default features, as before), 'all' for --all-features, or a comma-separated list for --features. Ignored when a listed recipe replaces the built-ins. |
@@ -106,8 +165,9 @@ rust-cache restores under `root` is not linted.
 |---|---|
 | `verdict` | pass, fail, error or empty, over every part that ran. |
 | `languages` | The resolved languages, as a JSON array. |
-| `results` | JSON: check -> {"status": pass\|fail\|error, "cwd", "rc"}. With the typecheck or config part, also "typecheck" ({"status", "languages"}) and "config" ({"status", "checks"}). |
+| `results` | JSON: check -> {"status": pass\|fail\|error, "cwd", "rc"}. With the typecheck or config part, also "typecheck" ({"status", "languages"}) and "config" ({"status", "checks"}). Each tool part adds <part> ({"status": pass\|fail\|error\|not-run, "reason", "checks"}). |
 | `cache` | JSON: {"enabled", "save", "pool", "caches": {name: hit\|partial\|miss\|off}} (docs/caching.md). |
+| `sarif` | 'true' when the docker part saved hadolint SARIF in the `sarif-lint` artifact (schedule runs). A caller uploads it only then. |
 
 #### Secrets
 

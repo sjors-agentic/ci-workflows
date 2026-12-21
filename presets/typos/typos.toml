@@ -1,0 +1,19 @@
+# ci-workflows typos base (docs/presets/typos.md). lint.yml's spell part passes it with --config.
+# typos merges it with the repository's typos.toml, _typos.toml, .typos.toml or pyproject.toml. For a
+# key both set, this file wins, so a repository adds words and excludes but cannot override a key here.
+
+[files]
+# release-please writes the changelog from commit subjects.
+extend-exclude = [
+    "CHANGELOG.md",
+    "**/testdata/**",
+    "**/vendor/**",
+    "*.svg",
+    "*.min.js",
+    "*.min.css",
+    "*.map",
+]
+
+[default]
+# A line that ends in `typos:disable-line` is not checked.
+extend-ignore-re = ["(?Rm)^.*(#|//)\\s*typos:disable-line$"]

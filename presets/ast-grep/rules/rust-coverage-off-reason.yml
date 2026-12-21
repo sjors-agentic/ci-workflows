@@ -1,0 +1,10 @@
+id: rust-coverage-off-reason
+language: rust
+severity: error
+message: "`coverage(off)` needs a comment on the line above that gives the reason."
+rule:
+  kind: attribute_item
+  regex: 'coverage\(off\)'
+  not:
+    follows:
+      kind: line_comment
