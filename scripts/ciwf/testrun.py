@@ -57,17 +57,49 @@ RETRY_TAGS = ("flakyFailure", "flakyError", "rerunFailure", "rerunError")
 QUARANTINE_TAG = "@quarantine"
 NEXTEST_PRESET = ".config/ciwf/nextest.toml"
 GO_RERUN_MAX_FAILURES = 10
-RERUN_PLUGIN = "ciwf_rerun_events"
-# pytest-rerunfailures hands every rerun to pytest_runtest_logreport with outcome "rerun". Its JUnit
-# output differs by version (16.1 writes one testcase for a fail-then-pass test, 16.7 writes two),
-# so a pytest plugin records the events. Under xdist the worker and the controller both log one.
-RERUN_PLUGIN_SOURCE = """import os
+PYTEST_PLUGIN = "ciwf_pytest_events"
+LIST_PREFIX = "ciwf-item "
+# One pytest plugin does two jobs. pytest-rerunfailures hands every rerun to pytest_runtest_logreport
+# with outcome "rerun", while its JUnit output differs by version (16.1 writes one testcase for a
+# fail-then-pass test, 16.7 writes two); under xdist the worker and the controller both log one. And
+# a collect-only run with CIWF_LIST_PREFIX set prints one prefixed line per collected node id
+# through the terminal reporter, which writes at any verbosity (`-q` in the repository's addopts turns the node ids into counts).
+PYTEST_PLUGIN_SOURCE = """import os
 
 
 def pytest_runtest_logreport(report):
-    if report.outcome == "rerun":
-        with open(os.environ["CIWF_RERUN_FILE"], "a", encoding="utf-8") as f:
+    path = os.environ.get("CIWF_RERUN_FILE")
+    if path and report.outcome == "rerun":
+        with open(path, "a", encoding="utf-8") as f:
             f.write(report.nodeid + "\\n")
+
+
+def pytest_collection_finish(session):
+    prefix = os.environ.get("CIWF_LIST_PREFIX")
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if prefix and reporter is not None:
+        for item in session.items:
+            reporter.write_line(prefix + item.nodeid)
+"""
+# vitest: TestCase.diagnostic().retryCount counts the retries one test used; TestCase.id is stable per
+# project. The reporter writes one JSON line per retried test and a final {"done": n} line, so a run
+# whose reporter never finished is told apart from a run with no retry.
+VITEST_REPORTER = "ciwf-vitest-retries.mjs"
+VITEST_REPORTER_SOURCE = """import { appendFileSync } from "node:fs";
+
+export default class CiwfRetries {
+  onTestCaseResult(testCase) {
+    const retries = testCase.diagnostic()?.retryCount ?? 0;
+    if (retries > 0) {
+      const line = { id: testCase.id, project: testCase.project.name, file: testCase.module.moduleId, name: testCase.fullName };
+      appendFileSync(process.env.CIWF_RETRY_FILE, JSON.stringify(line) + "\\n");
+    }
+  }
+
+  onTestRunEnd(testModules) {
+    appendFileSync(process.env.CIWF_RETRY_FILE, JSON.stringify({ done: testModules.length }) + "\\n");
+  }
+}
 """
 
 
@@ -116,9 +148,10 @@ class Step:
     junit: str = ""  # path the runner writes; empty when unknown (custom without junit-path)
     junit_glob: str = ""  # nextest: a directory searched for the report
     shell: bool = False
-    flaky_json: str = ""  # vitest and Playwright: a JSON report that marks retried tests (JUnit does not)
+    retry_report: str = ""  # vitest and Playwright: a report that marks retried tests (JUnit does not)
     rerun_file: str = ""  # pytest: node ids the rerun plugin appends, one line per rerun
     list_argv: list[str] = field(default_factory=list)  # lists the quarantined tests
+    list_env: dict[str, str] = field(default_factory=dict)
     list_parser: Callable[[str], list[str]] | None = None
 
 
@@ -349,9 +382,12 @@ def retry_flags(runner: str, mode: str, retries: int) -> list[str]:
 
 
 def retry_args(inp: Inputs, runner: str) -> list[str]:
-    """Retry flags for the plan; zero retries when the mode was forced off, so the repository's config cannot retry."""
+    """Retry flags for the plan; zero retries when the mode was forced off, so the repository's config cannot retry.
+
+    pytest-rerunfailures lets a `flaky` marker beat `--reruns 0`; `--force-reruns 0` beats the marker. A
+    per-test setting in vitest or Playwright beats their zero flag too: retries_tracked catches those."""
     if inp.no_retry and inp.flaky == "off":
-        return retry_flags(runner, "report", 0)
+        return ["--force-reruns", "0"] if runner == "pytest" else retry_flags(runner, "report", 0)
     return retry_flags(runner, inp.flaky, inp.retries)
 
 
@@ -504,12 +540,18 @@ def coverage_file(inp: Inputs, tmp: str) -> str:
     return os.path.join(tmp, ext)
 
 
-def rerun_plugin(tmp: str) -> tuple[str, str]:
-    """Write the rerun-event plugin; (its directory for PYTHONPATH, the file it appends to)."""
+def retries_tracked(inp: Inputs) -> bool:
+    """True when the run records retried tests: retries are on, or were forced off and a per-test
+    setting could still retry (that run then fails)."""
+    return inp.flaky != "off" or inp.no_retry
+
+
+def pytest_plugin(tmp: str) -> tuple[str, str]:
+    """Write the pytest plugin; (its directory for PYTHONPATH, the file it appends reruns to)."""
     plugin_dir = os.path.join(tmp, "pytest-plugin")
     os.makedirs(plugin_dir, exist_ok=True)
-    with open(os.path.join(plugin_dir, f"{RERUN_PLUGIN}.py"), "w", encoding="utf-8") as f:
-        f.write(RERUN_PLUGIN_SOURCE)
+    with open(os.path.join(plugin_dir, f"{PYTEST_PLUGIN}.py"), "w", encoding="utf-8") as f:
+        f.write(PYTEST_PLUGIN_SOURCE)
     rerun_file = os.path.join(tmp, "pytest-reruns.txt")
     if os.path.exists(rerun_file):
         os.remove(rerun_file)
@@ -526,13 +568,14 @@ def plan_pytest(inp: Inputs, cwd: str, tmp: str, *, has_split: bool) -> list[Ste
         reject_args(extra, ("-n", "--numprocesses", "--dist"), "xdist sets -n and --dist; remove them from args")
     flags += xdist_flags(inp.xdist, inp.xdist_dist)
     flags += retry_args(inp, "pytest")
+    plugin_dir, rerun_file = pytest_plugin(tmp)
+    plugin_env = {"PYTHONPATH": os.pathsep.join(p for p in (plugin_dir, os.environ.get("PYTHONPATH", "")) if p)}
     env: dict[str, str] = {}
-    rerun_file = ""
-    if inp.flaky != "off":  # pytest-rerunfailures marks a rerun in no JUnit field that every version writes
-        plugin_dir, rerun_file = rerun_plugin(tmp)
-        flags += ["-p", RERUN_PLUGIN]
-        env = {"PYTHONPATH": os.pathsep.join(p for p in (plugin_dir, os.environ.get("PYTHONPATH", "")) if p)}
-        env["CIWF_RERUN_FILE"] = rerun_file
+    if retries_tracked(inp):  # pytest-rerunfailures marks a rerun in no JUnit field that every version writes
+        flags += ["-p", PYTEST_PLUGIN]
+        env = {**plugin_env, "CIWF_RERUN_FILE": rerun_file}
+    else:
+        rerun_file = ""
     if inp.quarantine != "include":
         reject_args(extra, ("-m",), "quarantine builds the pytest -m expression; remove -m from args")
     flags += quarantine_flags("pytest", inp.quarantine)
@@ -548,8 +591,8 @@ def plan_pytest(inp: Inputs, cwd: str, tmp: str, *, has_split: bool) -> list[Ste
             files = shard_items(test_files(cwd, PY_TEST), inp.shard, "pytest files")
     step = Step("pytest", [*base, *flags, *extra, *files], env=env, junit=junit, rerun_file=rerun_file)
     if quarantine_active(inp):
-        quiet = ("-q", "-qq", "-v", "-vv", "--quiet", "--verbose")
-        step.list_argv = [*[a for a in base if a not in quiet], "--collect-only", "-q", "-m", "quarantine"]
+        step.list_argv = [*base, "-p", PYTEST_PLUGIN, "--collect-only", "-m", "quarantine"]
+        step.list_env = {**plugin_env, "CIWF_LIST_PREFIX": LIST_PREFIX}
         step.list_parser = parse_pytest_list
     return [step]
 
@@ -559,10 +602,17 @@ def plan_vitest(inp: Inputs, cwd: str, tmp: str) -> list[Step]:
     base = shlex.split(inp.command) if inp.command else [*js_exec(cwd), "vitest", "run"]
     junit = os.path.join(tmp, "junit.xml")
     flags = ["--reporter=default", "--reporter=junit", f"--outputFile.junit={junit}"]
-    flaky_json = ""
-    if inp.flaky != "off":  # vitest's JUnit does not mark a retried test; its JSON report keeps the failed attempt
-        flaky_json = os.path.join(tmp, "vitest.json")
-        flags += ["--reporter=json", f"--outputFile.json={flaky_json}"]
+    retry_report = ""
+    env: dict[str, str] = {}
+    if retries_tracked(inp):  # vitest's JUnit does not mark a retried test; a reporter reads the retry count
+        retry_report = os.path.join(tmp, "vitest-retries.jsonl")
+        reporter = os.path.join(tmp, VITEST_REPORTER)
+        with open(reporter, "w", encoding="utf-8") as f:
+            f.write(VITEST_REPORTER_SOURCE)
+        if os.path.exists(retry_report):
+            os.remove(retry_report)
+        flags.append(f"--reporter={reporter}")
+        env["CIWF_RETRY_FILE"] = retry_report
     flags += retry_args(inp, "vitest")
     flags += quarantine_flags("vitest", inp.quarantine)
     if inp.affected == "auto":
@@ -577,7 +627,7 @@ def plan_vitest(inp: Inputs, cwd: str, tmp: str) -> list[Step]:
             flags.append(f"--shard={k}/{n}")
         else:
             files = shard_items(test_files(cwd, VITEST_TEST), inp.shard, "vitest files")
-    step = Step("vitest", [*base, *flags, *shlex.split(inp.args), *files], junit=junit, flaky_json=flaky_json)
+    step = Step("vitest", [*base, *flags, *shlex.split(inp.args), *files], env=env, junit=junit, retry_report=retry_report)
     if quarantine_active(inp) and base[-1] == "run":
         step.list_argv = [*base[:-1], "list", "--json", f"--testNamePattern={QUARANTINE_TAG}"]
         step.list_parser = lambda text: parse_vitest_list(text, cwd)
@@ -680,10 +730,10 @@ def plan_playwright(inp: Inputs, cwd: str, tmp: str) -> list[Step]:
         raise CiwfError("runner playwright has no coverage")
     env = {"PLAYWRIGHT_JUNIT_OUTPUT_FILE": junit}
     reporters = "line,junit"
-    flaky_json = ""
-    if inp.flaky != "off":  # the JUnit report does not mark a flaky test; the JSON report has the `flaky` status
-        flaky_json = os.path.join(tmp, "playwright.json")
-        env["PLAYWRIGHT_JSON_OUTPUT_FILE"] = flaky_json
+    retry_report = ""
+    if retries_tracked(inp):  # the JUnit report does not mark a flaky test; the JSON report has every attempt
+        retry_report = os.path.join(tmp, "playwright.json")
+        env["PLAYWRIGHT_JSON_OUTPUT_FILE"] = retry_report
         reporters += ",json"
     flags = [f"--reporter={reporters}", *([f"--shard={k}/{n}"] if n > 1 else [])]
     flags += retry_args(inp, "playwright")
@@ -691,7 +741,7 @@ def plan_playwright(inp: Inputs, cwd: str, tmp: str) -> list[Step]:
     if inp.affected == "auto":
         flags += affected_flags("playwright", inp.affected_base)
     flags += empty_selection_flags(inp)
-    step = Step("playwright", [*base, *flags, *shlex.split(inp.args)], env=env, junit=junit, flaky_json=flaky_json)
+    step = Step("playwright", [*base, *flags, *shlex.split(inp.args)], env=env, junit=junit, retry_report=retry_report)
     if quarantine_active(inp):
         step.list_argv = [*base, "--list", f"--grep={QUARANTINE_TAG}"]
         step.list_parser = parse_playwright_list
@@ -812,37 +862,51 @@ def slowest(times: list[tuple[str, float]], n: int) -> list[tuple[str, float]]:
     return sorted((t for t in times if t[1] > 0), key=lambda t: (-t[1], t[0]))[:n]
 
 
-def flaky_from_vitest_json(text: str, cwd: str) -> list[str]:
-    """Tests that ran more than once: the JSON report keeps the failure message of every failed attempt.
-
-    A pass with a failure message was retried. A failed test with more than one message used its
-    retries up (a test with soft assertions can also show several; it fails the run either way).
-    An id is the file relative to cwd, then the full test name."""
+def flaky_from_vitest_events(text: str, cwd: str) -> list[str]:
+    """Tests that used a retry, from the lines the vitest reporter wrote (one per retried test, then
+    `{"done": n}`). Raises ValueError without the closing line: the reporter never finished, so the
+    file says nothing about the tests that ran after it stopped. An id is the file relative to cwd, the
+    full test name and, when the project has a name, `[project]`: two projects keep two ids."""
     ids = set()
-    for file in json.loads(text).get("testResults", []):
-        rel = os.path.relpath(file.get("name", ""), cwd)
-        for t in file.get("assertionResults", []):
-            messages = len(t.get("failureMessages") or [])
-            if messages and (t.get("status") == "passed" or messages > 1):
-                ids.add(f"{rel}.{t.get('fullName', t.get('title', ''))}")
+    done = False
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        if not isinstance(event, dict):
+            raise TypeError("vitest retry line is not an object")
+        if "done" in event:
+            done = True
+            continue
+        rel = os.path.relpath(event["file"], cwd)
+        project = event.get("project")
+        ids.add(f"{rel}.{event['name']}" + (f" [{project}]" if project else ""))
+    if not done:
+        raise ValueError("vitest retry report has no closing line")
     return sorted(ids)
 
 
 def flaky_from_playwright_json(text: str) -> list[str]:
     """Tests with more than one attempt, from the JSON report (status `flaky`, or `unexpected` after
-    the last retry). An id holds the file, the describe titles, the test title and the project."""
+    the last retry). An id holds the file, the describe titles, the test title and the project.
+
+    Raises TypeError or KeyError when the document is not a Playwright report: `suites` must be a list, and every
+    test must list its `results`. An object without them holds no evidence about any test."""
     ids = set()
 
     def walk(suite: dict, titles: list[str]) -> None:
         for spec in suite.get("specs", []):
-            for t in spec.get("tests", []):
-                if len(t.get("results", [])) > 1:
+            for t in spec["tests"]:
+                if len(t["results"]) > 1:
                     path = " › ".join([spec.get("file", ""), *titles, spec.get("title", "")])
                     ids.add(f"{path} [{t['projectName']}]" if t.get("projectName") else path)
         for child in suite.get("suites", []):
             walk(child, [*titles, child.get("title", "")])
 
-    for top in json.loads(text).get("suites", []):
+    report = json.loads(text)
+    if not isinstance(report, dict) or not isinstance(report.get("suites"), list):
+        raise TypeError("playwright report has no suites list")
+    for top in report["suites"]:
         walk(top, [])  # a top-level suite is the file, which each spec names
     return sorted(ids)
 
@@ -867,8 +931,8 @@ def parse_nextest_list(text: str) -> list[str]:
 
 
 def parse_pytest_list(text: str) -> list[str]:
-    """`pytest --collect-only -q`: one node id per line, then a blank line and a summary."""
-    return [ln.strip() for ln in text.splitlines() if "::" in ln and not ln.startswith((" ", "="))]
+    """`pytest --collect-only` with the ciwf plugin: the node ids on lines that start with LIST_PREFIX."""
+    return [ln[len(LIST_PREFIX) :].strip() for ln in text.splitlines() if ln.startswith(LIST_PREFIX)]
 
 
 def parse_vitest_list(text: str, cwd: str) -> list[str]:
@@ -946,17 +1010,17 @@ def summary(inp: Inputs, label: str, res: Results | None, rc: int, seconds: floa
 
 def read_retry_report(step: Step, cwd: str) -> list[str] | None:
     """Retried tests from the report a runner wrote besides its JUnit file. None when the step
-    expected a JSON report and it is missing or unreadable, which is no evidence of a clean run.
-    An empty list is a valid report with no retried test."""
+    expected a report and it is missing, unreadable or not shaped like that runner's report, which
+    is no evidence of a clean run. An empty list is a valid report with no retried test."""
     if step.rerun_file:
         return read_rerun_events(step.rerun_file)
-    if not step.flaky_json:
+    if not step.retry_report:
         return []
     try:
-        with open(step.flaky_json, encoding="utf-8") as f:
+        with open(step.retry_report, encoding="utf-8") as f:
             text = f.read()
-        return flaky_from_vitest_json(text, cwd) if step.label == "vitest" else flaky_from_playwright_json(text)
-    except (OSError, ValueError, AttributeError, TypeError):
+        return flaky_from_vitest_events(text, cwd) if step.label == "vitest" else flaky_from_playwright_json(text)
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
         return None
 
 
@@ -999,7 +1063,8 @@ def list_quarantined(step: Step, cwd: str) -> list[str] | None:
     if not step.list_argv or step.list_parser is None:
         return None
     try:
-        proc = subprocess.run(resolve(step.list_argv), cwd=cwd, capture_output=True, text=True, check=False)
+        env = {**os.environ, **step.list_env}
+        proc = subprocess.run(resolve(step.list_argv), cwd=cwd, env=env, capture_output=True, text=True, check=False)
         return step.list_parser(proc.stdout) if proc.returncode == 0 else None
     except (OSError, ValueError, KeyError):
         return None
@@ -1101,13 +1166,14 @@ def run() -> int:
         found = read_retry_report(step, cwd)
         if found is not None:
             flaky.update(found)
-        elif inp.flaky == "fail":  # fail closed: without the report, a retried test could have passed unseen
+        elif inp.flaky == "fail" or inp.no_retry:  # fail closed: without the report, a retried test could have passed unseen
             problems.append(
-                f"{step.label} wrote no readable retry report ({step.flaky_json}), so flaky: fail cannot confirm no test was retried"
+                f"{step.label} wrote no usable retry report ({step.retry_report}), so the action cannot confirm that no test was retried"
             )
         else:
             gha.annotate(
-                "warning", f"test: {step.flaky_json} is not a readable JSON report; retried tests may be missing from the summary"
+                "warning",
+                f"test: {step.retry_report} is not a usable retry report; retried tests may be missing from the summary",
             )
         # pytest exits 5 when it collects nothing, which a quarantine-only or changed-only run may do.
         if rc != 0 and not (rc == 5 and inp.runner == "pytest" and empty_ok):
@@ -1125,6 +1191,13 @@ def run() -> int:
         gha.annotate("warning", f"test: {len(flaky)} test(s) were retried or flaky; each needs a bead (see the step summary)")
         if inp.flaky == "fail":
             gha.annotate("error", f"test: flaky is fail, and {len(flaky)} test(s) were retried")
+            failed = True
+        elif inp.no_retry:  # a per-test retry setting beat the zero-retry flag
+            gha.annotate(
+                "error",
+                f"test: retries are off on {inp.event or 'this event'}, but {len(flaky)} test(s) were retried by a per-test setting; "
+                "remove it, or the author never sees the flake",
+            )
             failed = True
     stats = sccache_stats()
     if stats:

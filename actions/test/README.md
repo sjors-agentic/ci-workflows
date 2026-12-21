@@ -60,7 +60,7 @@ Every input here is off by default except `durations` and `uv-compile-bytecode`.
 | Input | Values | Effect |
 |---|---|---|
 | `durations` | N, default 20 | Lists the N slowest tests in the step summary, from the JUnit `time`. pytest also gets `--durations=N`. A positive N uploads `junit-<id>` on a trusted default-branch run, even when the tests pass. A trusted run is a push to that branch, or a schedule. The file is the baseline for a test report. `0` turns both off. |
-| `flaky` | `off`, `report`, `fail` | The runner's own per-test retry, on `merge_group` only. Elsewhere the action turns it off and prints a notice. It also passes the runner a zero-retry flag (`--retries 0`, `--reruns 0`, `--retry 0`, `--retries=0`). A retry count in the repository's config then cannot apply. `fail` also fails the step after any retry. |
+| `flaky` | `off`, `report`, `fail` | The runner's own per-test retry, on `merge_group` only. Elsewhere the action turns it off and prints a notice. It also passes the runner a zero-retry flag (`--retries 0`, `--reruns 0`, `--retry 0`, `--retries=0`; pytest `--force-reruns 0`). A retry count in the repository's config then cannot apply. A per-test retry setting in vitest or Playwright still wins over the flag. The action then fails the step when it sees a retried test. `fail` also fails the step after any retry. |
 | `retries` | 1 to 10, default 2 | Retries per failing test. |
 | `quarantine` | `include`, `exclude`, `only` | `exclude` skips the quarantined tests (the gate run), `only` runs just them (the nightly). `include` runs everything. |
 | `quarantine-file` | path | nextest only: a file holding the filterset. |
@@ -73,9 +73,9 @@ Retries per runner:
 | Runner | Flags | Retried tests are found in |
 |---|---|---|
 | `nextest` | `--retries N`; `fail` adds `--flaky-result fail` | JUnit `flakyFailure`, `flakyError`, `rerunFailure`, `rerunError` |
-| `pytest` | `--reruns N` (pytest-rerunfailures), plus `-p ciwf_rerun_events` | a small pytest plugin the action writes to the runner temp dir. It records each rerun event. The rerun plugin's JUnit output differs by version: 16.1 writes one `testcase` for a fail-then-pass test, 16.7 two. Repeated `testcase` entries are collapsed to the last attempt. |
+| `pytest` | `--reruns N` (pytest-rerunfailures), plus `-p ciwf_pytest_events` | a small pytest plugin the action writes to the runner temp dir. It records each rerun event. The rerun plugin's JUnit output differs by version: 16.1 writes one `testcase` for a fail-then-pass test, 16.7 two. Repeated `testcase` entries are collapsed to the last attempt. |
 | `go` | gotestsum `--rerun-fails=N --rerun-fails-max-failures=10 --packages <targets>` | JUnit: one `testcase` per attempt (`untested` against gotestsum) |
-| `vitest` | `--retry N` | a JSON report, because vitest's JUnit does not mark a retry: a pass with a failure message, or a failure with several (retries used up). An id is the file, relative to the working directory, plus the full test name. |
+| `vitest` | `--retry N` | a small reporter the action writes to the runner temp dir, because vitest's JUnit does not mark a retry. It reads `TestCase.diagnostic().retryCount` (vitest 3 or later). An id is the file (relative to the working directory), the full test name and `[project]` when the project has a name. |
 | `playwright` | `--retries=N`; `fail` adds `--fail-on-flaky-tests` | a JSON report: any test with more than one attempt, which covers `flaky` and retries used up. Ids are file, describe titles, title and `[project]`. |
 | `bun`, `custom` | none | none: the notice says no test is retried |
 
@@ -83,8 +83,9 @@ Every retried test goes to the step summary and the `flaky` output (a JSON list)
 that each needs a bead. The summary list is never cut at 50 and is written with `junit: off` too.
 A retry is a stopgap.
 
-With `flaky: fail`, a missing or unreadable vitest or Playwright JSON report fails the step. With
-`report` it is a warning, and the list may be incomplete.
+With `flaky: fail`, or when `flaky` was forced off, a missing, unreadable or wrong-shaped vitest or
+Playwright retry report fails the step. With `report` it is a warning, and the list may be
+incomplete.
 
 Quarantine per runner:
 
@@ -99,7 +100,7 @@ Quarantine per runner:
   `quarantine-file`, and a runner with no filter. `only` is an error for such a runner.
 - `args` must not carry its own `-E` (nextest) or `-m` (pytest).
 - The summary lists the quarantined tests in every mode, `include` too: `cargo nextest list`
-  (with `quarantine-file`), `pytest --collect-only`, `vitest list` and `playwright test --list`.
+  (with `quarantine-file`), `pytest --collect-only` (through the same plugin, so a `-q` in `addopts` does not hide the node ids), `vitest list` and `playwright test --list`.
   With `include` it prints a section only when a test is tagged. It lists nothing when `command`
   replaces the default command of vitest or playwright, and says so for `exclude` and `only`.
 - A `quarantine: only` or changed-only run may select no test. That is not a failure for it, and

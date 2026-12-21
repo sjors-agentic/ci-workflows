@@ -84,11 +84,16 @@ still reports it. It needs one leg: `shards: 1` and one `os`.
 - It retries on `merge_group` only. On a pull request it is forced off with a notice, so the author
   sees the flake. The runner also gets a zero-retry flag (`--retries 0`, `--reruns 0`,
   `--retry 0`, `--retries=0`), so a retry count in the repository's own config cannot apply.
+  pytest gets `--force-reruns 0`, which also beats a `@pytest.mark.flaky(reruns=N)` marker.
+  A per-test setting in vitest (`{ retry: 2 }`) or Playwright (`test.describe.configure`) still beats
+  the flag. So the run is watched, and any retried test fails the step. Otherwise the author
+  would never see the flake.
 - The step summary lists every retried test, with a note that each needs a bead, however many
   there are and whatever `junit` says. The `flaky` output of actions/test holds the same list.
 - `fail` fails the step when any test was retried, for a nightly flake hunt. For vitest and
-  Playwright it also fails when their JSON retry report is absent or unreadable. A retried pass would
-  otherwise go unseen.
+  Playwright it also fails when their retry report is absent, unreadable or the wrong shape.
+  Examples are a vitest report without its closing line and a Playwright document without `suites`.
+  A retried pass would otherwise go unseen. The same rule applies when `flaky` was forced off.
 - nextest, pytest, gotestsum, vitest and Playwright retry per test. bun and `custom` do not.
 
 ### Quarantine
