@@ -452,6 +452,28 @@ def reject_args(extra: list[str], names: tuple[str, ...], why: str) -> None:
         raise CiwfError(why)
 
 
+def forwarded_args(extra: list[str], names: tuple[str, ...]) -> list[str]:
+    """The options in `names` with their values, as the caller wrote them: `--config p`, `--config=p`,
+    `-c p` and `-cp` all forward. A listing command must read the same config as the test run."""
+    found: list[str] = []
+    i = 0
+    while i < len(extra):
+        arg = extra[i]
+        if arg in names:
+            found += extra[i : i + 2]
+            i += 1
+        elif any(arg.startswith(n + "=") if n.startswith("--") else len(arg) > len(n) and arg.startswith(n) for n in names):
+            found.append(arg)
+        i += 1
+    return found
+
+
+def quarantine_listed(inp: Inputs) -> bool:
+    """True when the quarantine inventory runs. A replacement command is not asked to list: a wrapper
+    that does not forward `--list` would run the whole suite a second time."""
+    return quarantine_active(inp) and not inp.command
+
+
 def nextest_tool_config(tmp: str) -> str:
     """A tool config that adds JUnit to the `ci` profile. The repository's .config/nextest.toml keeps
     precedence key by key, so a repo that already sets [profile.ci.junit] keeps its own path."""
@@ -499,7 +521,7 @@ def plan_nextest(inp: Inputs, cwd: str, tmp: str) -> list[Step]:
     step = Step(
         "nextest", [*base, *tool, *feats, *archive, *shard, *no_tests, *selection, *extra], junit_glob=nextest_junit_dir(cwd)
     )
-    if expr:
+    if expr and not inp.command:
         pkgs = [a for i, a in enumerate(extra) if a in ("-p", "--package") or (i and extra[i - 1] in ("-p", "--package"))]
         step.list_argv = [
             "cargo",
@@ -598,8 +620,9 @@ def plan_pytest(inp: Inputs, cwd: str, tmp: str, *, has_split: bool) -> list[Ste
         else:
             files = shard_items(test_files(cwd, PY_TEST), inp.shard, "pytest files")
     step = Step("pytest", [*base, *flags, *extra, *files], env=env, junit=junit, rerun_file=rerun_file)
-    if quarantine_active(inp):
-        step.list_argv = [*base, "-p", PYTEST_PLUGIN, "--collect-only", "-m", "quarantine"]
+    if quarantine_listed(inp):
+        config = forwarded_args(extra, ("-c", "--config-file", "--rootdir"))
+        step.list_argv = [*base, *config, "-p", PYTEST_PLUGIN, "--collect-only", "-m", "quarantine"]
         step.list_env = {**plugin_env, "CIWF_LIST_PREFIX": LIST_PREFIX}
         step.list_parser = parse_pytest_list
     return [step]
@@ -636,8 +659,9 @@ def plan_vitest(inp: Inputs, cwd: str, tmp: str) -> list[Step]:
         else:
             files = shard_items(test_files(cwd, VITEST_TEST), inp.shard, "vitest files")
     step = Step("vitest", [*base, *flags, *shlex.split(inp.args), *files], env=env, junit=junit, retry_report=retry_report)
-    if quarantine_active(inp) and base[-1] == "run":
-        step.list_argv = [*base[:-1], "list", "--json", f"--testNamePattern={QUARANTINE_TAG}"]
+    if quarantine_listed(inp):
+        config = forwarded_args(shlex.split(inp.args), ("-c", "--config"))
+        step.list_argv = [*base[:-1], "list", "--json", f"--testNamePattern={QUARANTINE_TAG}", *config]
         step.list_parser = lambda text: parse_vitest_list(text, cwd)
     return [step]
 
@@ -750,9 +774,10 @@ def plan_playwright(inp: Inputs, cwd: str, tmp: str) -> list[Step]:
         flags += affected_flags("playwright", inp.affected_base)
     flags += empty_selection_flags(inp)
     step = Step("playwright", [*base, *flags, *shlex.split(inp.args)], env=env, junit=junit, retry_report=retry_report)
-    if quarantine_active(inp):
+    if quarantine_listed(inp):
         # --reporter=list: the parser reads list-reporter text, and a configured json or file reporter must not run
-        step.list_argv = [*base, "--list", "--reporter=list", f"--grep={QUARANTINE_TAG}"]
+        config = forwarded_args(shlex.split(inp.args), ("-c", "--config"))
+        step.list_argv = [*base, "--list", "--reporter=list", f"--grep={QUARANTINE_TAG}", *config]
         step.list_parser = parse_playwright_list
     return [step]
 

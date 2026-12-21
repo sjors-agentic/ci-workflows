@@ -105,7 +105,11 @@ still reports it. It needs one leg: `shards: 1` and one `os`.
 - `exclude` in the gate run, `only` in a nightly run, `include` to run everything.
 - The summary lists the quarantined tests in every mode, `include` too, so tagged tests that still
   run stay visible. It prints no section when nothing is tagged. Each run pays one listing command
-  (`pytest --collect-only`, `vitest list`, `playwright test --list`, `cargo nextest list`).
+  (`pytest --collect-only`, `vitest list`, `playwright test --list`, `cargo nextest list`). The
+  listing reads the same config as the run: `-c`/`--config` in `args` is passed on (pytest also
+  `--config-file` and `--rootdir`).
+- The listing needs the default command. With `command` set, no runner lists quarantined tests, so a
+  wrapper script is never run a second time. The quarantine filter of `exclude` and `only` still applies.
 - With `quarantine: only`, nextest skips `doctests` and prints a notice: `cargo test --doc` has no
   filterset, so an unrelated doctest would fail a quarantine run.
 - Without a configured quarantine the input does nothing.

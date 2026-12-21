@@ -370,6 +370,39 @@ def test_playwright_quarantine_listing_forces_the_list_reporter(tmp_path: Path):
     assert "json" not in " ".join(step.list_argv) and not step.list_env
 
 
+@pytest.mark.parametrize("spelling", [["--config", "ui/pw.config.ts"], ["--config=ui/pw.config.ts"], ["-c", "ui/pw.config.ts"]])
+def test_vitest_and_playwright_quarantine_listing_reads_the_config_of_the_run(tmp_path: Path, spelling: list[str]):
+    args = " ".join(["--bail", *spelling])
+    for plan_runner, runner in ((testrun.plan_vitest, "vitest"), (testrun.plan_playwright, "playwright")):
+        step = plan_runner(inp(runner=runner, args=args), str(tmp_path), str(tmp_path))[0]
+        assert step.list_argv[-len(spelling) :] == spelling and "--bail" not in step.list_argv
+
+
+def test_pytest_quarantine_listing_reads_the_config_of_the_run(tmp_path: Path):
+    for spelling in (["-c", "ci/pytest.ini"], ["--config-file=ci/pytest.ini"], ["--rootdir", "sub"]):
+        step = testrun.plan_pytest(inp(runner="pytest", args=" ".join(spelling)), str(tmp_path), str(tmp_path), has_split=False)[
+            0
+        ]
+        assert step.list_argv[-5 - len(spelling) : -5] == spelling
+
+
+def test_a_replacement_command_schedules_no_quarantine_listing(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(testrun, "nextest_junit_dir", lambda cwd: "")
+    (tmp_path / "q.txt").write_text("test(/::flaky_/)\n")
+    plans = {
+        "playwright": testrun.plan_playwright(inp(runner="playwright", command="./ci/run-e2e"), str(tmp_path), str(tmp_path)),
+        "vitest": testrun.plan_vitest(inp(runner="vitest", command="./ci/run-unit"), str(tmp_path), str(tmp_path)),
+        "pytest": testrun.plan_pytest(inp(runner="pytest", command="./ci/run-py"), str(tmp_path), str(tmp_path), has_split=False),
+        "nextest": testrun.plan_nextest(
+            inp(command="./ci/run-rs", quarantine="include", quarantine_file="q.txt"), str(tmp_path), str(tmp_path)
+        ),
+    }
+    for runner, steps in plans.items():
+        assert len(steps) == 1 and not steps[0].list_argv, runner
+        assert steps[0].argv[0].startswith("./ci/run-"), runner
+        assert [a for a in steps[0].argv if a.startswith("./ci/run-")] == steps[0].argv[:1], runner  # the command appears once
+
+
 def test_empty_selection_is_allowed_for_changed_only_and_quarantine_only_runs():
     assert testrun.empty_run_allowed(inp(runner="vitest", affected="auto"))
     assert testrun.empty_run_allowed(inp(runner="pytest", quarantine="only"))
@@ -646,10 +679,9 @@ def test_pytest_lists_quarantined_node_ids_when_the_repository_adds_quiet_to_add
         "import pytest\n\n\n@pytest.mark.quarantine\n@pytest.mark.parametrize('x', [1, 2])\n"
         "def test_q(x):\n    pass\n\n\ndef test_fine():\n    pass\n"
     )
-    step = testrun.plan_pytest(
-        inp(runner="pytest", command=f"{sys.executable} -m pytest"), str(tmp_path), str(tmp_path / "tmp"), has_split=False
-    )[0]
-    assert step.list_parser is not None
+    step = testrun.plan_pytest(inp(runner="pytest"), str(tmp_path), str(tmp_path / "tmp"), has_split=False)[0]
+    assert step.list_parser is not None and step.list_argv[:4] == ["uv", "run", "pytest", "-q"]
+    step.list_argv = [sys.executable, "-m", "pytest", *step.list_argv[4:]]  # the test interpreter, not uv
     listing = testrun.list_quarantined(step, str(tmp_path))
     assert listing == ["test_a.py::test_q[1]", "test_a.py::test_q[2]"]
 

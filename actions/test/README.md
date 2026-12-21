@@ -160,7 +160,7 @@ CPU quota, that is more than the quota. There, pass `args: -n 2` and leave `xdis
 | `flaky` | string | `off` | off, report or fail. Use the runner's own per-test retry, on merge_group only. Elsewhere a notice says it is off. fail also fails the step after any retry. The summary lists every retried test. |
 | `retries` | string | `2` | Retries per failing test when flaky is not off, 1 to 10. |
 | `quarantine` | string | `include` | include: run every test. exclude: skip the quarantined tests. only: run just them. With nothing configured, nothing happens. nextest needs quarantine-file. The other runners use the quarantine marker or the @quarantine tag. |
-| `quarantine-file` | string | `""` | nextest only. A file holding the nextest filterset that selects the quarantined tests, relative to working-directory. Lines starting with |
+| `quarantine-file` | string | `""` | nextest only. A file holding the nextest filterset that selects the quarantined tests, relative to working-directory. Lines starting with # are comments. |
 | `affected` | string | `off` | off, or auto. On a pull request, vitest and playwright run only what changed since the base sha. merge_group, push, schedule and the heavy tier run everything. The checkout needs the base commit (fetch-depth: 0). |
 | `heavy-tier` | string | `false` | Set true on a heavy-tier lane (needs.plan.outputs.heavy). affected is then off. |
 | `xdist` | string | `off` | pytest only. off, or auto: pytest -n auto --dist <xdist-dist> (needs pytest-xdist). |
