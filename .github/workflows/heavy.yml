@@ -8,7 +8,8 @@
 # `shard` runs `command` once per shard, with SHARD=k/n in the environment, on the PR head commit (rc-gate
 # compares the head's tree) or the event's commit. `heavy-gate` is a plain job that fails unless every
 # shard succeeded, so a skipped or cancelled shard fails it too. Call it from a caller job with the id
-# `heavy`: GitHub then names the gate `heavy / heavy-gate`, the name rc-gate and the families file read.
+# `heavy` and no `name:`: GitHub then names the gate `heavy / heavy-gate`, the name rc-gate and the families
+# file read. Call it on pull_request, never pull_request_target.
 name: heavy
 
 on:
@@ -62,8 +63,14 @@ jobs:
         env:
           SHARDS: ${{ inputs.shards }}
           SETUP: ${{ inputs.setup }}
+          CMD: ${{ inputs.command }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          # A blank command (an unset variable) would pass every shard without running a suite.
+          [ -n "${CMD//[[:space:]]/}" ] || { echo "::error::command is empty: heavy.yml runs no suite"; exit 1; }
+          # pull_request_target runs with the base branch's trust; checking out the PR head there runs untrusted code.
+          [ "$EVENT" != pull_request_target ] || { echo "::error::call heavy.yml on pull_request, not pull_request_target"; exit 1; }
           case "$SHARDS" in
             [1-9] | 1[0-6]) ;;
             *) echo "::error::shards must be 1 to 16, not '$SHARDS'"; exit 1 ;;
@@ -93,7 +100,7 @@ jobs:
         run: |
           set -euo pipefail
           dirs=$(jq -c '."install-dirs" // ["."] | if type == "string" then fromjson else . end' <<<"$SETUP")
-          { echo "cargo-tools=$(jq -r '."cargo-tools" // ""' <<<"$SETUP")"; echo "install-dirs=$dirs"; } >> "$GITHUB_OUTPUT"
+          echo "install-dirs=$dirs" >> "$GITHUB_OUTPUT"
       - name: setup-ci
         uses: ./.ci-workflows/actions/setup-ci # zizmor: ignore[self-repository] (checked out at job.workflow_sha)
         with:
@@ -102,7 +109,7 @@ jobs:
           install: ${{ fromJSON(inputs.setup).install || 'auto' }}
           install-args: ${{ fromJSON(inputs.setup)['install-args'] || '' }}
           install-dirs: ${{ steps.prep.outputs.install-dirs }}
-          cargo-tools: ${{ steps.prep.outputs.cargo-tools }}
+          cargo-tools: ${{ fromJSON(inputs.setup)['cargo-tools'] || '' }}
           rust-cache: ${{ fromJSON(inputs.setup)['rust-cache'] || 'auto' }}
           cache-key: ${{ fromJSON(inputs.setup)['cache-key'] || '' }}
           cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}

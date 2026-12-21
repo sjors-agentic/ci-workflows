@@ -22,7 +22,7 @@ against intentionally broken fixtures first (`self-test.yml` and its area shards
 | `contracts.yml` | contract gates per kind (TypeSpec, JSON Schema, OpenAPI, protobuf, JSON-RPC, CEL) against the base commit | pull_request, merge_group, schedule, dispatch | `contents: read` | none | [doc](docs/contracts.md) |
 | `plan.yml` | lanes, test tiers, stages and the heavy-tier switch per event, capabilities, the contracts plan | any | `contents: read` | none | [doc](docs/plan.md) |
 | `nightly-since.yml` | skip the nightly heavy tier when the default branch has no commit since the last successful nightly | schedule | `contents: read, actions: read` | none | [doc](docs/nightly-since.md) |
-| `heavy.yml` | one sharded heavy-tier suite (`SHARD=k/n`) on the PR head, and its `heavy-gate` | any | `contents: read` | none | [doc](docs/heavy.md) |
+| `heavy.yml` | one sharded heavy-tier suite (`SHARD=k/n`) on the PR head, and its `heavy-gate` | any but pull_request_target | `contents: read` | none | [doc](docs/heavy.md) |
 | `test.yml` | one test runner (nextest, pytest, vitest, bun, go, playwright, custom) over an `os` by shard matrix | any | `contents: read` | none | [doc](docs/test.md) |
 | `affected.yml` | the packages a pull request changes, per language (Rust, Python, TypeScript, Go); every package in the merge queue and on other events | any | `contents: read` | none | [doc](docs/affected.md) |
 | `mutation.yml` | mutation testing (cargo-mutants, mutmut): the PR's changes and the code its tests cover, or the whole project in `mode: release` for the release-candidate gate; report-only unless `gate` is set | pull_request, schedule, dispatch | `contents: read` | none | [doc](docs/mutation.md) |
