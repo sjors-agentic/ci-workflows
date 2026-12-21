@@ -3,6 +3,7 @@ every case runs in exactly one group, and the workflow matrix lists every group.
 
 import re
 
+import pytest
 import selftest_contracts as sc
 
 WORKFLOW = sc.REPO / ".github" / "workflows" / "self-test-contracts.yml"
@@ -29,3 +30,34 @@ def test_read_outputs_parses_lines_and_blocks(tmp_path):
     path = tmp_path / "out"
     path.write_text('verdict=pass\nresults<<CIWF_EOF\n{"a":\n1}\nCIWF_EOF\nproblems=[]\n', encoding="utf-8")
     assert sc.read_outputs(path) == {"verdict": "pass", "results": '{"a":\n1}', "problems": "[]"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["results<<CIWF_EOF\n{}\n", "verdict pass\n"],
+    ids=["unterminated-block", "line-without-separator"],
+)
+def test_read_outputs_rejects_malformed_records(tmp_path, text):
+    path = tmp_path / "out"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError):
+        sc.read_outputs(path)
+
+
+def test_a_broken_case_does_not_stop_the_group(monkeypatch, capsys):
+    monkeypatch.setattr(sc, "all_cases", lambda: ["jsonrpc-a", "jsonrpc-b", "jsonrpc-c", "cel-x"])
+    monkeypatch.setattr(sc, "load", lambda case: {"description": case})
+    ran = []
+
+    def fake_run_check(case):
+        ran.append(case)
+        if case == "jsonrpc-a":
+            raise ValueError("setup failed")
+        return ["verdict fail, expected pass"] if case == "jsonrpc-b" else []
+
+    monkeypatch.setattr(sc, "run_check", fake_run_check)
+    assert sc.run_group("jsonrpc") == 1
+    assert ran == ["jsonrpc-a", "jsonrpc-b", "jsonrpc-c"]
+    out = capsys.readouterr().out
+    assert "jsonrpc-a: ValueError: setup failed" in out
+    assert "failed in group jsonrpc: jsonrpc-a, jsonrpc-b" in out

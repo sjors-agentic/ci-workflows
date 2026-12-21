@@ -184,7 +184,8 @@ def step_env(env: dict[str, str], defaults: dict[str, str], inputs: dict[str, st
 
 
 def read_outputs(path: Path) -> dict[str, str]:
-    """Parse a $GITHUB_OUTPUT file: `key=value` lines and `key<<DELIM` blocks."""
+    """Parse a $GITHUB_OUTPUT file: `key=value` lines and `key<<DELIM` blocks. Like the Actions runner,
+    reject a block without its closing delimiter and a non-empty line with no `=` or `<<`."""
     outputs: dict[str, str] = {}
     lines = path.read_text(encoding="utf-8").split("\n")
     i = 0
@@ -197,11 +198,15 @@ def read_outputs(path: Path) -> dict[str, str]:
             while i < len(lines) and lines[i] != delim:
                 block.append(lines[i])
                 i += 1
+            if i >= len(lines):
+                raise ValueError(f"output {key!r} is not closed by {delim!r}")
             i += 1
             outputs[key] = "\n".join(block)
         elif "=" in line:
             key, value = line.split("=", 1)
             outputs[key] = value
+        elif line:
+            raise ValueError(f"malformed output line {line!r}")
     return outputs
 
 
@@ -247,7 +252,12 @@ def run_group(group: str) -> int:
     failed = []
     for case in cases:
         print(f"::group::contracts case {case}")
-        errs = run_check(case)
+        try:
+            errs = run_check(case)
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+            # A broken case (missing file, bad JSON, a failing setup command, malformed outputs)
+            # fails only that case; the rest of the group still runs.
+            errs = [f"{type(exc).__name__}: {exc}"]
         print("::endgroup::")
         for e in errs:
             print(f"::error::contracts case {case}: {e}")
