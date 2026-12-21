@@ -76,6 +76,32 @@ Sourcemeta rejects that schema.
 The catalog also leaves out `biome.json`, `tspconfig.yaml`,
 `buf.yaml` and `redocly.yaml`, because each tool validates its own config.
 
+## Schemas: CI and hooks
+
+CI validates with Sourcemeta `jsonschema`, and this action stays the check that decides a pull
+request. For editors and local runs, use [check-jsonschema](https://github.com/python-jsonschema/check-jsonschema)
+as a pre-commit hook. Add the hooks that match the files the repository has:
+
+```yaml
+repos:
+  - repo: https://github.com/python-jsonschema/check-jsonschema
+    rev: 0.40.0
+    hooks:
+      - id: check-github-workflows
+      - id: check-github-actions
+      - id: check-dependabot
+      - id: check-github-issue-forms
+      - id: check-github-issue-config
+      - id: check-compose-spec
+```
+
+Both tools read SchemaStore schemas. The catalog vendors them under
+[presets/schemas](../../presets/schemas) at a pinned commit, and check-jsonschema bundles its own
+copy. A pinned snapshot can differ from a newer bundle, so a file that passes the hook can still
+fail here. Fix it to the CI verdict. check-jsonschema has no hook for the catalog's other files,
+such as `.pre-commit-config.yaml` and `mise.toml`. For a repository's own schema, run
+`check-jsonschema --schemafile <path> <files>` from a `local` hook.
+
 ## Tools
 
 The action installs its tools with `mise exec`: `aqua:sourcemeta/jsonschema`,
