@@ -450,8 +450,8 @@ jobs:
     steps:
       - run: echo "the plan selects every gated case"
   gate-rust:
-    needs: [changes, gate-planner, t-rust]
-    if: ${{ needs.changes.outputs.test == 'true' && always() }}
+    needs: [gate-planner, t-rust]
+    if: ${{ needs.gate-planner.result == 'success' && always() }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -460,8 +460,8 @@ jobs:
       planner: gate-planner
       dry-run: true
   gate-rust-fail:
-    needs: [changes, gate-planner, g-rust-fail]
-    if: ${{ needs.changes.outputs.test == 'true' && (always() && github.event_name == 'workflow_dispatch') }}
+    needs: [gate-planner, g-rust-fail]
+    if: ${{ needs.gate-planner.result == 'success' && (always() && github.event_name == 'workflow_dispatch') }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -470,8 +470,8 @@ jobs:
       planner: gate-planner
       dry-run: true
   gate-timeout:
-    needs: [changes, gate-planner, g-timeout]
-    if: ${{ needs.changes.outputs.test == 'true' && (always() && github.event_name == 'workflow_dispatch') }}
+    needs: [gate-planner, g-timeout]
+    if: ${{ needs.gate-planner.result == 'success' && (always() && github.event_name == 'workflow_dispatch') }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -480,8 +480,8 @@ jobs:
       planner: gate-planner
       dry-run: true
   gate-skipped:
-    needs: [changes, gate-planner, t-skipped]
-    if: ${{ needs.changes.outputs.test == 'true' && always() }}
+    needs: [gate-planner, t-skipped]
+    if: ${{ needs.gate-planner.result == 'success' && always() }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -504,8 +504,8 @@ jobs:
     steps:
       - run: echo "a fast job that passes"
   stage-gate-green:
-    needs: [changes, gate-planner, st-fast]
-    if: ${{ needs.changes.outputs.test == 'true' && always() }}
+    needs: [gate-planner, st-fast]
+    if: ${{ needs.gate-planner.result == 'success' && always() }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -524,8 +524,8 @@ jobs:
     steps:
       - run: echo "a slow job after a green fast stage"
   stage-required-green:
-    needs: [changes, gate-planner, stage-gate-green, st-fast, st-slow]
-    if: ${{ needs.changes.outputs.test == 'true' && always() }}
+    needs: [gate-planner, stage-gate-green, st-fast, st-slow]
+    if: ${{ needs.gate-planner.result == 'success' && always() }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -545,8 +545,8 @@ jobs:
     steps:
       - run: echo "never runs"
   stage-gate-red:
-    needs: [changes, gate-planner, st-fast-red]
-    if: ${{ needs.changes.outputs.test == 'true' && always() }}
+    needs: [gate-planner, st-fast-red]
+    if: ${{ needs.gate-planner.result == 'success' && always() }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -565,8 +565,8 @@ jobs:
     steps:
       - run: echo "must be skipped after a failed fast stage"
   stage-required-red:
-    needs: [changes, gate-planner, stage-gate-red, st-fast-red, st-slow-red]
-    if: ${{ needs.changes.outputs.test == 'true' && always() }}
+    needs: [gate-planner, stage-gate-red, st-fast-red, st-slow-red]
+    if: ${{ needs.gate-planner.result == 'success' && always() }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -588,8 +588,8 @@ jobs:
           echo "::error::a deliberate fast-stage failure"
           exit 1
   g-stage-gate:
-    needs: [changes, gate-planner, g-stage-fast]
-    if: ${{ needs.changes.outputs.test == 'true' && (always() && github.event_name == 'workflow_dispatch') }}
+    needs: [gate-planner, g-stage-fast]
+    if: ${{ needs.gate-planner.result == 'success' && (always() && github.event_name == 'workflow_dispatch') }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -607,8 +607,8 @@ jobs:
     steps:
       - run: sleep 600
   g-stage-required:
-    needs: [changes, gate-planner, g-stage-gate, g-stage-fast, g-stage-slow]
-    if: ${{ needs.changes.outputs.test == 'true' && (always() && github.event_name == 'workflow_dispatch') }}
+    needs: [gate-planner, g-stage-gate, g-stage-fast, g-stage-slow]
+    if: ${{ needs.gate-planner.result == 'success' && (always() && github.event_name == 'workflow_dispatch') }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:

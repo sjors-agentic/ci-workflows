@@ -393,9 +393,18 @@ def _cases(gate: str) -> dict[str, tuple[str, tuple[str, ...] | None]]:
         for name, job in _jobs(gate).items():
             if name in ("changes", gate):
                 continue
+            if job.get("uses", "").startswith("./.github/workflows/ci-gate.yml"):
+                # ci-gate judges every job in its needs against its plan, so a ci-gate case cannot need
+                # changes: it runs when gate-planner, a case of its lane, succeeded.
+                assert "changes" not in job["needs"] and "gate-planner" in job["needs"], name
+                assert job["if"].startswith("${{ needs.gate-planner.result == 'success' && "), name
+                continue
             m = _LANE_PREFIX.match(job.get("if", ""))
             assert m, f"{gate} {name}: its if must start with its lane, not {job.get('if')!r}"
             out[name] = (m[1], None)
+        for name, job in _jobs(gate).items():
+            if job.get("uses", "").startswith("./.github/workflows/ci-gate.yml"):
+                out[name] = out["gate-planner"]
         return out
     out = {}
     for name, job in _jobs(gate).items():
@@ -488,6 +497,8 @@ def test_every_case_needs_changes_and_names_a_filtered_lane(gate: str) -> None:
     jobs = _jobs(gate)
     for name in _cases(gate):
         needs = jobs[name]["needs"]
+        if jobs[name].get("uses", "").startswith("./.github/workflows/ci-gate.yml"):
+            continue
         assert "changes" in ([needs] if isinstance(needs, str) else needs), f"{name} reads needs.changes"
     lanes = _lanes(gate)
     assert sorted(_filters(gate)) == sorted([*lanes, "shared"])
