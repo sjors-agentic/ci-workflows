@@ -1,0 +1,66 @@
+# ci-workflows prek baseline, language-independent part (docs/presets/hooks.md#baseline).
+# Each fragment of presets/prek/ is a `repos:` list. repo-template merges the base and the repository's
+# language fragments into `.pre-commit-config.yaml`; the ciwf-presets-drift hook checks that the
+# repository's config holds every hook below at this revision or a newer one.
+#
+# What belongs in a hook: a static check of the changed files that takes about 5 s or less. A check that
+# needs a full build, the network or a secret stays CI-only (clippy, tsc, pyright, lychee).
+#
+# Generated files: release-please writes CHANGELOG.md and .release-please-manifest.json, and Renovate
+# writes lock files. No local hook runs on their pull requests, but CI lint runs prek on the changed
+# files, so the top-level `exclude` skips both release-please files for every hook. That is the choice
+# (exclude, not configure): a generated file needs no check, and no setting makes its output pass every
+# tool.
+#
+# `rev` pins carry the tool version that lint.yml's parts use (test_prek_presets.py checks the pairs). The
+# pre-commit manager of Renovate bumps them; renovate.json groups each pair into one pull request.
+default_install_hook_types: [pre-commit, commit-msg]
+exclude: (^|/)(CHANGELOG\.md|\.release-please-manifest\.json)$
+repos:
+  - repo: builtin
+    hooks:
+      - id: trailing-whitespace
+        # Two trailing spaces are a hard line break in Markdown.
+        args: [--markdown-linebreak-ext=md]
+      - id: end-of-file-fixer
+  # renovate: pairs with TYPOS_VERSION in lint.yml
+  - repo: https://github.com/adhtruong/mirrors-typos
+    rev: v1.53.0
+    hooks:
+      - id: typos
+        # Check only: the mirror's default rewrites files. The exclude mirrors presets/typos/typos.toml.
+        args: [--force-exclude]
+        exclude: (^|/)(testdata|vendor)/|\.(svg|map)$|\.min\.(js|css)$
+  # renovate: pairs with MARKDOWNLINT_CLI2_VERSION in lint.yml
+  - repo: https://github.com/DavidAnson/markdownlint-cli2
+    rev: v0.25.0
+    hooks:
+      - id: markdownlint-cli2
+  - repo: https://github.com/python-jsonschema/check-jsonschema
+    rev: 0.40.0
+    hooks:
+      - id: check-github-workflows
+      - id: check-github-actions
+      - id: check-renovate
+  - repo: https://github.com/rhysd/actionlint
+    rev: v1.7.12
+    hooks:
+      - id: actionlint
+        # actionlint starts shellcheck for each run: block; shell.yaml checks the scripts.
+        args: [-shellcheck=]
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: v1.33.1
+    hooks:
+      - id: zizmor
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+  - repo: https://github.com/sjors-agentic/ci-workflows
+    # CIWF_VERSION stands for the template's ciwf version (the manifest's "ciwf"); repo-template renders it.
+    rev: CIWF_VERSION
+    hooks:
+      - id: ciwf-header
+      - id: ciwf-presets-drift
+      - id: close-keywords
+      - id: no-ai-attribution

@@ -117,9 +117,11 @@ def test_header_line_two_names_the_manifest_version(tmp_path):
     assert header.check(tmp_path) == [f".github/workflows/ci.yml:2: line 2 must be exactly: {LINE2}"]
 
 
-def test_header_without_manifest_treats_every_header_as_a_claim(tmp_path):
+def test_header_without_manifest_passes(tmp_path):
+    # A repository off the template has no manifest to check a header against.
     write(tmp_path, ".github/workflows/ci.yml", f"{header.HEADER}\n{LINE2}\n{WORKFLOW}")
-    assert len(header.check(tmp_path)) == 1
+    write(tmp_path, ".github/workflows/own.yml", WORKFLOW)
+    assert header.check(tmp_path) == []
 
 
 def test_shape_ignores_with_values_comments_and_order(tmp_path):

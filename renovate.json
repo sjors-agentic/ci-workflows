@@ -21,6 +21,61 @@
         "pip-audit"
       ],
       "enabled": false
+    },
+    {
+      "description": "The typos hook rev of presets/prek and its pin in lint.yml move together (tests/test_prek_presets.py)",
+      "matchDepNames": [
+        "adhtruong/mirrors-typos",
+        "crate-ci/typos"
+      ],
+      "groupName": "typos (hook and lint.yml)"
+    },
+    {
+      "description": "The markdownlint-cli2 hook rev of presets/prek and its pin in lint.yml move together (tests/test_prek_presets.py)",
+      "matchDepNames": [
+        "DavidAnson/markdownlint-cli2",
+        "markdownlint-cli2"
+      ],
+      "groupName": "markdownlint-cli2 (hook and lint.yml)"
+    },
+    {
+      "description": "The shellcheck hook rev of presets/prek and its pin in lint.yml move together (tests/test_prek_presets.py)",
+      "matchDepNames": [
+        "shellcheck-py/shellcheck-py",
+        "koalaman/shellcheck"
+      ],
+      "groupName": "shellcheck (hook and lint.yml)"
+    },
+    {
+      "description": "The shfmt hook rev of presets/prek and its pin in lint.yml move together (tests/test_prek_presets.py)",
+      "matchDepNames": [
+        "scop/pre-commit-shfmt",
+        "mvdan/sh"
+      ],
+      "groupName": "shfmt (hook and lint.yml)"
+    },
+    {
+      "description": "The ruff hook rev of presets/prek and its pin in lint.yml move together (tests/test_prek_presets.py)",
+      "matchDepNames": [
+        "astral-sh/ruff-pre-commit",
+        "ruff"
+      ],
+      "groupName": "ruff (hook and lint.yml)"
+    },
+    {
+      "description": "The biome hook rev of presets/prek and its pin in lint.yml move together (tests/test_prek_presets.py)",
+      "matchDepNames": [
+        "biomejs/pre-commit",
+        "@biomejs/biome"
+      ],
+      "groupName": "biome (hook and lint.yml)"
     }
-  ]
+  ],
+  "pre-commit": {
+    "enabled": true,
+    "managerFilePatterns": [
+      "/(^|/)\\.pre-commit-config\\.ya?ml$/",
+      "/^presets/prek/[^/]+\\.ya?ml$/"
+    ]
+  }
 }

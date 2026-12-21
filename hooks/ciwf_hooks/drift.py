@@ -5,6 +5,8 @@ repository's own and must hold every shared setting of its preset:
 
 - `rust/lints.toml`: each baseline lint at its level or stricter, and a group at its priority or
   lower;
+- `prek/*.yaml`: each hook of the fragment present at the fragment's revision or a newer one
+  (`check_prek`);
 - any other preset: each key with the preset's value, and each preset list item present. The
   repository's extra keys and items pass.
 """
@@ -166,6 +168,72 @@ def _same(a, b) -> bool:
     return a == b
 
 
+# The fragments write this for the ciwf hooks' rev; the manifest's version replaces it.
+CIWF_REV = "CIWF_VERSION"
+CIWF_REPO = "https://github.com/sjors-agentic/ci-workflows"
+
+
+def _repo_key(url) -> str:
+    return str(url).strip().removesuffix("/").removesuffix(".git").lower()
+
+
+def _version(rev) -> tuple[int, ...] | None:
+    """The numbers of a tag such as v1.53.0, 0.40.0 or v3.15.0-1; None for a commit SHA or a name."""
+    text = str(rev)
+    if re.fullmatch(r"[0-9a-f]{7,40}", text):
+        return None
+    nums = re.findall(r"\d+", text)
+    return tuple(int(n) for n in nums) if nums else None
+
+
+def _rev_error(rel: str, url: str, have, want, version: str) -> str | None:
+    if want == CIWF_REV:
+        want = version
+        if have != want:
+            return f"{rel}: {url} is at {have!r}, the manifest's ciwf version is {want!r}"
+        return None
+    if have == want:
+        return None
+    got, base = _version(have), _version(want)
+    # A commit SHA cannot be ordered; a tag older than the baseline is drift, a newer one is Renovate ahead.
+    if got is None or base is None or got >= base:
+        return None
+    return f"{rel}: {url} is at {have!r}, older than the baseline {want!r}"
+
+
+def check_prek(rel: str, repo_cfg: dict, baseline: dict, version: str) -> list[str]:
+    """Each hook of a prek fragment is in the repository's config. A hook's own settings (args, exclude, files) are
+    the repository's. A tag older than the baseline is drift; a newer one passes."""
+    errors = []
+    have_repos = repo_cfg.get("repos")
+    if not isinstance(have_repos, list):
+        return [f"{rel}: lacks repos"]
+    types = baseline.get("default_install_hook_types", [])
+    got_types = repo_cfg.get("default_install_hook_types", [])
+    errors += [f"{rel}: default_install_hook_types lacks {t!r}" for t in types if t not in got_types]
+    exclude = baseline.get("exclude")
+    if exclude and exclude not in str(repo_cfg.get("exclude", "")):
+        errors.append(f"{rel}: top-level exclude lacks the generated-file pattern {exclude!r}")
+    for want in baseline.get("repos", []):
+        url = want["repo"]
+        matches = [r for r in have_repos if isinstance(r, dict) and _repo_key(r.get("repo", "")) == _repo_key(url)]
+        if not matches:
+            errors.append(f"{rel}: lacks the repo {url}")
+            continue
+        for h in want.get("hooks", []):
+            holder = next(
+                (r for r in matches if any(isinstance(x, dict) and x.get("id") == h["id"] for x in r.get("hooks", []))),
+                None,
+            )
+            if holder is None:
+                errors.append(f"{rel}: {url} lacks the hook {h['id']}")
+        if "rev" in want:
+            for r in matches:
+                if err := _rev_error(rel, url, r.get("rev"), want["rev"], version):
+                    errors.append(err)
+    return errors
+
+
 def _check_entry(root: Path, presets: Path, entry: mf.Entry, version: str) -> list[str]:
     path = root / entry.path
     if not path.is_file():
@@ -184,6 +252,8 @@ def _check_entry(root: Path, presets: Path, entry: mf.Entry, version: str) -> li
     if entry.preset == "rust/lints.toml":
         lints, where = cargo_lints(root, path)
         return check_lints(where, lints, baseline)
+    if entry.preset.startswith("prek/"):
+        return check_prek(entry.path, load_config(path), baseline, version)
     return check_keys(entry.path, load_config(path), baseline)
 
 

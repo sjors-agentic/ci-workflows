@@ -1,0 +1,11 @@
+# prek baseline for Rust: cargo fmt of lint.yml. clippy stays CI-only, because it builds the whole
+# workspace (docs/presets/hooks.md#baseline). The toolchain is the repository's own (rust-toolchain.toml).
+repos:
+  - repo: local
+    hooks:
+      - id: cargo-fmt
+        name: cargo fmt
+        entry: cargo fmt --all
+        language: system
+        types: [rust]
+        pass_filenames: false
