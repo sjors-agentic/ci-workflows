@@ -194,8 +194,9 @@ def check_plan_action(needs: dict) -> list[str]:
         return [f"plan-action: result {got}, expected success"]
     out = needs.get("plan-live", {}).get("outputs", {})
     action_out = needs.get("plan-action", {}).get("outputs", {})
-    if not out or action_out != out:
-        differing = sorted(k for k in {*out, *action_out} if out.get(k) != action_out.get(k))
+    # A job drops an output whose value is empty (`run` without `lane`); a workflow_call output keeps it as "".
+    differing = sorted(k for k in {*out, *action_out} if out.get(k, "") != action_out.get(k, ""))
+    if not out or differing:
         return [f"plan-action: outputs differ from plan-live in {differing or 'everything (plan-live has none)'}"]
     return []
 
