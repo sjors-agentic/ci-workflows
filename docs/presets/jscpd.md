@@ -3,11 +3,10 @@
 `presets/jscpd/.jscpd.json` is a jscpd config for duplicate-code detection. It sets:
 
 - `minTokens` to 50, so a block under 50 tokens is not a clone;
-- `gitignore` to true, so files that Git ignores are skipped;
 - an `ignore` list for generated code and build output: `node_modules`, `vendor`, `target`, `dist`,
   `build`, `.venv`, `*.min.js`, `*.pb.go`, `*_pb2.py`, `*.generated.*`, lockfiles and snapshots.
 
-jscpd has no extends, so the template copies the file to the repository root as `.jscpd.json`.
+jscpd skips files that `.gitignore` names by default. It has no extends, so the template copies the file to the repository root as `.jscpd.json`.
 
 ## Use it
 

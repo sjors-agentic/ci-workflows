@@ -80,6 +80,13 @@ def _token() -> str:
     return "ghp_" + "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(36))
 
 
+def _check_jscpd(repo: Path, variant: str) -> str:
+    """The preset sets minTokens itself: jscpd's default is 50 too, so the control cannot catch its removal."""
+    del variant
+    cfg = json.loads((repo / ".jscpd.json").read_text(encoding="utf-8"))
+    return "" if cfg.get("minTokens") == 50 else f"the jscpd preset must set minTokens to 50, not {cfg.get('minTokens')!r}"
+
+
 def _plant_token(repo: Path, variant: str) -> None:
     # clean: under target/, which the base's allowlist skips and gitleaks' defaults do not
     # (they already skip node_modules/); bad: in the source tree.
@@ -251,6 +258,7 @@ CASES = [
         ["npx", "--yes", f"jscpd@{JSCPD_VERSION}", "--config", ".jscpd.json", "--exit-code", "1", "."],
         ("Clone found",),
         sync={"jscpd/.jscpd.json": ".jscpd.json"},
+        check=_check_jscpd,
         # bad: a 69-token clone passes once minTokens is 500. clean: clones under dist/ and in *_pb2.py
         # files are generated code, which only the preset's ignore list skips.
         controls=(

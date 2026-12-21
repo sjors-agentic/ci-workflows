@@ -1,8 +1,8 @@
 {
-  "$schema": "https://json.schemastore.org/jscpd.json",
   "minTokens": 50,
-  "gitignore": true,
-  "reporters": ["console"],
+  "reporters": [
+    "console"
+  ],
   "ignore": [
     "**/node_modules/**",
     "**/vendor/**",

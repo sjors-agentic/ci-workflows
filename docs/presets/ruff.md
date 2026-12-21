@@ -37,12 +37,17 @@ extend = ".config/ciwf/ruff-hygiene.toml"
 ```
 
 `presets/ruff/ruff-hygiene-report.toml` extends that file with `ERA` (commented-out code) and
-`ARG` (unused arguments). Both rules are noisy. Ruff has no warning level, so run this config as a
-report that never fails:
+`ARG` (unused arguments). Both rules are noisy. Ruff has no warning level, so run them as a report
+that never fails. Keep the report out of `[tool.ruff]`, so the repository's normal `ruff check` stays
+strict. This command keeps the repository's own settings, exclusions included:
 
 ```bash
-ruff check --config .config/ciwf/ruff-hygiene-report.toml --exit-zero .
+ruff check --extend-select ERA,ARG --exit-zero .
 ```
+
+`ruff check --config .config/ciwf/ruff-hygiene-report.toml` also works. It replaces the repository's
+`pyproject.toml` settings, so it reports files that `extend-exclude` skips. Use it only for a repository
+with no settings of its own.
 
 ## Check
 
