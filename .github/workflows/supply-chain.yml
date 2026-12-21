@@ -133,7 +133,7 @@ permissions: {}
 
 env:
   # renovate: datasource=github-releases depName=google/osv-scanner extractVersion=^v(?<version>.+)$
-  OSV_SCANNER_VERSION: 2.8.0
+  OSV_SCANNER_VERSION: 2.7.1
   # renovate: datasource=crate depName=cargo-deny
   CARGO_DENY_VERSION: 0.22.3
   # renovate: datasource=pypi depName=zizmor
