@@ -178,3 +178,5 @@ rust-cache restores under `root` is not linted.
 None. Never pass `secrets: inherit`.
 
 <!-- interface:end -->
+
+<!-- probe: selection test, never merged -->
