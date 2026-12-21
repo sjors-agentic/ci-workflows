@@ -36,45 +36,6 @@ CARGO_OUTCOMES = {
     ]
 }
 
-STRYKER_REPORT = {
-    "schemaVersion": "1.0",
-    "files": {
-        "src/n.js": {
-            "mutants": [
-                {
-                    "mutatorName": "ArithmeticOperator",
-                    "replacement": "a / b",
-                    "status": "Survived",
-                    "location": {"start": {"line": 1, "column": 36}},
-                },
-                {
-                    "mutatorName": "BlockStatement",
-                    "replacement": "{}",
-                    "status": "Killed",
-                    "location": {"start": {"line": 1, "column": 27}},
-                },
-                {
-                    "mutatorName": "StringLiteral",
-                    "replacement": '""',
-                    "status": "NoCoverage",
-                    "location": {"start": {"line": 4, "column": 1}},
-                },
-                {
-                    "mutatorName": "X",
-                    "replacement": "y",
-                    "status": "CompileError",
-                    "location": {"start": {"line": 5, "column": 1}},
-                },
-                {"mutatorName": "X", "replacement": "y", "status": "Ignored", "location": {"start": {"line": 6, "column": 1}}},
-                {"mutatorName": "X", "replacement": "y", "status": "Timeout", "location": {"start": {"line": 7, "column": 1}}},
-            ]
-        },
-        "src/m.js": {
-            "mutants": [{"mutatorName": "X", "replacement": "y", "status": "Survived", "location": {"start": {"line": 2}}}]
-        },
-    },
-}
-
 MUTMUT_META = {
     "src/pkg/mod.py": {
         "exit_code_by_key": {
@@ -139,90 +100,30 @@ def test_the_tool_gets_what_is_left_of_the_job_timeout_less_the_reserve():
     assert mutation.time_boxed(["tool"], 600)[:3] == ["timeout", "--signal=INT", "--kill-after=60"]
 
 
-def command(tool, mode, files=(), *, package_json=None, uv_lock=False):
+def command(tool, mode, *, uv_lock=False):
     return mutation.build_command(
         tool,
         mode,
-        list(files),
         version="9.9.9",
         out_dir="/out",
         diff_path="/work/changes.diff",
-        package_json=package_json or {},
         uv_lock=uv_lock,
-        config_path="/work/stryker.ciwf.json",
     )
 
 
 def test_cargo_mutants_scopes_a_pr_to_the_diff_and_a_release_to_the_project():
-    pr = command("cargo-mutants", "pr", ["src/lib.rs"])
+    pr = command("cargo-mutants", "pr")
     assert pr[:2] == ["cargo-mutants", "mutants"] and pr[pr.index("--in-diff") + 1] == "/work/changes.diff"
     assert pr[pr.index("--output") + 1] == "/out"
     release = command("cargo-mutants", "release")
     assert "--in-diff" not in release
 
 
-def test_stryker_mutates_the_selected_files_in_a_pr_and_the_whole_project_in_a_release():
-    selected, skipped = mutation.select_files(
-        "stryker", ["src/a.ts", "src/[id].ts", "src/a,b.ts", "src/a\\b.ts", "src/{a,b}.ts", "src/{1..3}.ts", "src/!x.ts"]
-    )
-    assert skipped == ["src/a,b.ts", "src/a\\b.ts", "src/{a,b}.ts", "src/{1..3}.ts"]
-    pr = command("stryker", "pr", selected)
-    assert pr[pr.index("--mutate") + 1] == "src/a.ts,src/[[]id[]].ts,src/!x.ts"
-    assert pr[-1] == "/work/stryker.ciwf.json"  # the generated config, after the options
-    release = command("stryker", "release")
-    assert "--mutate" not in release and not any(a.startswith("--incremental") for a in release + pr)
-
-
-@pytest.mark.parametrize(
-    ("name", "neighbour"),
-    [
-        ("src/[id].ts", "src/i.ts"),
-        ("packages/@scope/app.ts", "packages/scope/app.ts"),
-        ("src/a*b.ts", "src/axxb.ts"),
-        ("src/a?.ts", "src/ab.ts"),
-        ("src/(x).ts", "src/x.ts"),
-        ("src/@(a).ts", "src/a.ts"),
-        ("src/x!(y).ts", "src/xy.ts"),
-        ("src/[a]/x.ts", "src/a/x.ts"),
-    ],
-)
-def test_a_stryker_pattern_matches_its_own_path_and_not_a_neighbour(name, neighbour):
-    """Stryker turns backslashes into `/` before minimatch, so a literal glob character is a one-character
-    class. fnmatch reads the same classes."""
-    (pattern,) = mutation.stryker_patterns([name])
-    assert "\\" not in pattern
-    assert fnmatch.fnmatchcase(name, pattern)
-    assert not fnmatch.fnmatchcase(neighbour, pattern)
-
-
-def test_a_stryker_path_that_starts_with_a_bang_is_not_an_exclusion():
-    assert mutation.stryker_patterns(["!x.ts"]) == ["./!x.ts"]
-
-
-def test_stryker_plugins_the_project_lists_are_pinned_to_the_tool_version():
-    pkg = {
-        "devDependencies": {
-            "@stryker-mutator/core": "^9.0.0",
-            "@stryker-mutator/vitest-runner": "^9.0.0",
-            "@stryker-mutator/api": "1",
-            "vitest": "3",
-        },
-        "dependencies": {"@stryker-mutator/typescript-checker": "9"},
-    }
-    argv = command("stryker", "release", package_json=pkg)
-    packages = [argv[i + 1] for i, a in enumerate(argv) if a == "--package"]
-    assert packages == [
-        "@stryker-mutator/core@9.9.9",
-        "@stryker-mutator/typescript-checker@9.9.9",
-        "@stryker-mutator/vitest-runner@9.9.9",
-    ]
-
-
 def test_mutmut_runs_the_pinned_version_and_names_no_file_itself():
     run = command("mutmut", "release", uv_lock=True)
     assert run[:4] == ["uv", "run", "--frozen", "--with"] and "mutmut==9.9.9" in run
     assert run[-2:] == ["mutmut", "run"]
-    assert command("mutmut", "pr", ["src/pkg/mod.py"]) == command("mutmut", "release")[:-2] + ["mutmut", "run"]
+    assert command("mutmut", "pr") == command("mutmut", "release")[:-2] + ["mutmut", "run"]
     assert "--frozen" not in command("mutmut", "release")
 
 
@@ -242,14 +143,6 @@ def test_cargo_mutants_counts_caught_timeout_and_missed_and_lists_the_missed():
     assert res.survivors[0] == Survivor("src/lib.rs", 3, "replace sub -> i32 with 0")
     scoped = mutation.parse_cargo_mutants(CARGO_OUTCOMES, only={"src/lib.rs"})
     assert scoped.survived == 1
-
-
-def test_stryker_counts_no_coverage_as_survived_and_ignores_errors():
-    res = mutation.parse_stryker(STRYKER_REPORT)
-    assert (res.killed, res.timeout, res.survived) == (1, 1, 3)
-    assert Survivor("src/n.js", 1, "ArithmeticOperator: a / b") in res.survivors
-    assert any(s.text.endswith("(no test covers it)") and s.line == 4 for s in res.survivors)
-    assert mutation.parse_stryker(STRYKER_REPORT, only={"src/n.js"}).survived == 2
 
 
 def test_mutmut_maps_exit_codes_to_outcomes_and_leaves_unchecked_mutants_out():
@@ -316,11 +209,6 @@ def test_the_summary_lists_survivors_as_path_line_and_mutation_and_escapes_the_t
 @pytest.mark.parametrize(
     ("parse", "report"),
     [
-        (mutation.parse_stryker, []),
-        (mutation.parse_stryker, {}),
-        (mutation.parse_stryker, {"files": []}),
-        (mutation.parse_stryker, {"files": {"a.js": {}}}),
-        (mutation.parse_stryker, {"files": {"a.js": {"mutants": [1]}}}),
         (mutation.parse_cargo_mutants, []),
         (mutation.parse_cargo_mutants, {}),
         (mutation.parse_cargo_mutants, {"outcomes": [1]}),
@@ -329,13 +217,6 @@ def test_the_summary_lists_survivors_as_path_line_and_mutation_and_escapes_the_t
         (mutation.parse_mutmut, {"src/a.py": {"exit_code_by_key": {"k": [0]}}}),
         (mutation.parse_mutmut, {"src/a.py": {"exit_code_by_key": {"k": 0}, "source_span_by_key": {"k": "x"}}}),
         (mutation.parse_mutmut, {"src/a.py": {"exit_code_by_key": {"k": 0}, "source_span_by_key": {"k": ["x"]}}}),
-        (mutation.parse_stryker, {"files": {"a.js": {"mutants": [{"status": "Survived", "location": "bad"}]}}}),
-        (mutation.parse_stryker, {"files": {"a.js": {"mutants": [{"status": "Survived", "location": {"start": []}}]}}}),
-        (
-            mutation.parse_stryker,
-            {"files": {"a.js": {"mutants": [{"status": "Survived", "location": {"start": {"line": "1"}}}]}}},
-        ),
-        (mutation.parse_stryker, {"files": {"a.js": {"mutants": [{}]}}}),
         (mutation.parse_cargo_mutants, {"outcomes": [{"scenario": {"Mutant": "x"}, "summary": "MissedMutant"}]}),
         (mutation.parse_cargo_mutants, {"outcomes": [{"scenario": {"Mutant": {"file": 1}}, "summary": "MissedMutant"}]}),
         (mutation.parse_cargo_mutants, {"outcomes": [{"scenario": {"Mutant": {"span": "x"}}, "summary": "MissedMutant"}]}),
@@ -348,7 +229,6 @@ def test_a_report_of_the_wrong_shape_is_an_error_not_an_empty_result(parse, repo
 
 
 def test_a_valid_report_without_mutants_is_empty_not_an_error():
-    assert mutation.parse_stryker({"files": {}}).total == 0
     assert mutation.parse_cargo_mutants({"outcomes": []}).total == 0
 
 
@@ -402,34 +282,6 @@ def test_the_workspace_is_the_one_cargo_locates(git_repo, monkeypatch, tmp_path)
     assert mutation.workspace_dir("crates/a") == "crates"
     fake_bin(tmp_path, monkeypatch, cargo="import sys; sys.exit(1)")
     assert mutation.workspace_dir("crates/a") == "crates/a"
-
-
-def test_stryker_runs_with_the_projects_json_config_and_an_explicit_report(tmp_path):
-    (tmp_path / "stryker.config.json").write_text(
-        json.dumps(
-            {
-                "testRunner": "vitest",
-                "jsonReporter": {"fileName": "out/custom.json"},
-                "thresholds": {"high": 90, "low": 80, "break": 90},
-            }
-        ),
-        encoding="utf-8",
-    )
-    ext, content = mutation.stryker_config(tmp_path, "/work/report.json")
-    config = json.loads(content)
-    assert ext == "json" and config["testRunner"] == "vitest"
-    assert config["jsonReporter"] == {"fileName": "/work/report.json"}
-    assert config["thresholds"] == {"high": 90, "low": 80, "break": None}
-    (tmp_path / "stryker.config.json").unlink()
-    assert json.loads(mutation.stryker_config(tmp_path, "/work/report.json")[1])["thresholds"] == {"break": None}
-
-
-def test_stryker_runs_with_the_projects_script_config_and_an_explicit_report(tmp_path):
-    (tmp_path / "stryker.config.mjs").write_text("export default {};\n", encoding="utf-8")
-    ext, content = mutation.stryker_config(tmp_path, "/work/report.json")
-    assert ext == "mjs"
-    assert f"import base from {json.dumps((tmp_path / 'stryker.config.mjs').resolve().as_uri())};" in content
-    assert 'fileName: "/work/report.json"' in content and "break: null" in content
 
 
 @pytest.fixture
@@ -550,7 +402,7 @@ def test_run_reads_the_result_of_an_overriding_command_and_scores_it(git_repo, s
 
 
 def test_run_reports_error_when_the_tool_fails_and_the_gate_then_fails_the_job(git_repo, step_env, monkeypatch):
-    run_env(monkeypatch, "stryker", command="exit 1")
+    run_env(monkeypatch, "mutmut", command="exit 1")
     assert mutation.cmd_prepare() == 0
     assert mutation.cmd_run() == 0
     assert step_env()["verdict"] == "error"
@@ -559,53 +411,6 @@ def test_run_reports_error_when_the_tool_fails_and_the_gate_then_fails_the_job(g
     monkeypatch.setenv("CIWF_GATE", "true")
     with pytest.raises(CiwfError, match="mutation gate"):
         mutation.cmd_gate()
-
-
-@pytest.mark.parametrize(
-    ("report", "expected"),
-    [("[]", "error"), ("{}", "error"), ('{"files": {}}', "empty"), ("{", "error")],
-)
-def test_run_treats_an_unusable_stryker_report_as_an_error_and_an_empty_one_as_empty(
-    git_repo, step_env, monkeypatch, report, expected
-):
-    git_repo.write("report.json", report)
-    run_env(monkeypatch, "stryker", command="mkdir -p reports/mutation && cp report.json reports/mutation/mutation.json")
-    assert mutation.cmd_prepare() == 0
-    assert mutation.cmd_run() == 0
-    assert step_env()["verdict"] == expected
-
-
-def test_run_does_not_score_a_stryker_report_an_earlier_run_left(git_repo, step_env, monkeypatch):
-    git_repo.write("reports/mutation/mutation.json", json.dumps(STRYKER_REPORT))
-    run_env(monkeypatch, "stryker", command="exit 0")
-    assert mutation.cmd_prepare() == 0
-    assert mutation.cmd_run() == 0
-    assert step_env()["verdict"] == "error"
-
-
-STRYKER_WRITES_THE_REPORT_THE_CONFIG_NAMES = """\
-import json, os, sys
-config = json.load(open(sys.argv[-1]))
-assert config["thresholds"]["break"] is None, config
-path = config["jsonReporter"]["fileName"]
-os.makedirs(os.path.dirname(path), exist_ok=True)
-json.dump(%r, open(path, "w"))
-sys.exit(1 if os.environ.get("NPX_EXIT") else 0)
-"""
-
-
-def test_stryker_is_read_from_the_report_path_the_generated_config_names(git_repo, step_env, monkeypatch, tmp_path):
-    git_repo.write(
-        "stryker.config.json",
-        json.dumps({"jsonReporter": {"fileName": "out/custom.json"}, "thresholds": {"break": 90}}),
-    )
-    fake_bin(monkeypatch=monkeypatch, tmp_path=tmp_path, npx=STRYKER_WRITES_THE_REPORT_THE_CONFIG_NAMES % STRYKER_REPORT)
-    run_env(monkeypatch, "stryker")
-    assert mutation.cmd_prepare() == 0
-    assert mutation.cmd_run() == 0
-    out = step_env()
-    assert out["verdict"] == "pass" and out["survived"] == "3"
-    assert not (git_repo.path / "out").exists()
 
 
 def test_run_does_not_start_the_tool_when_setup_used_up_the_job_timeout(git_repo, step_env, monkeypatch):
@@ -892,11 +697,6 @@ def test_mutmut_pr_without_mutants_in_the_changed_files_runs_no_second_phase(git
     [
         ("mutmut", "mutants/src/pkg/mod.py.meta", "{}"),
         ("mutmut", "mutants/src/pkg/mod.py.meta", "{"),
-        (
-            "stryker",
-            "reports/mutation/mutation.json",
-            '{"files": {"a.js": {"mutants": [{"status": "Survived", "location": "bad"}]}}}',
-        ),
     ],
 )
 @pytest.mark.parametrize("gate", ["false", "true"])

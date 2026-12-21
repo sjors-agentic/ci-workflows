@@ -5,16 +5,16 @@
 # mutation.yml: mutation testing, report-only by default (docs/mutation.md).
 #
 #   pr       the pull request's own changes (base...head): the changed lines, and the sources that a
-#            test the change touches or deletes imports. cargo-mutants --in-diff, Stryker --mutate,
-#            mutmut over the named mutants. Time-boxed, never a required check.
+#            test the change touches or deletes imports. cargo-mutants --in-diff, mutmut over the
+#            named mutants. Time-boxed, never a required check.
 #   release  the whole project, for the release-candidate gate: a caller's rc workflow calls this
 #            with mode: release. No state is kept between runs.
 #
 # The workflow reads one thing from the caller, the changed files, through actions/changed-files.
 # Python glue (scripts/ciwf/mutation.py) builds each tool's command and reads its structured result;
 # it comes from a checkout of this repository at job.workflow_sha, like test.yml's. Tools are pinned:
-# cargo-mutants through taiki-e/install-action (checksummed), Stryker through npx at an exact
-# version, mutmut through `uv run --with` at an exact version.
+# cargo-mutants through taiki-e/install-action (checksummed), mutmut through `uv run --with` at an
+# exact version.
 #
 # Mutation testing runs the test suite once per mutant. It needs a runner that can take that
 # load; `runs-on` routing is best-effort, as in lint.yml. The job holds no secrets and never
@@ -25,7 +25,7 @@ on:
   workflow_call:
     inputs:
       tool:
-        description: cargo-mutants, stryker or mutmut.
+        description: cargo-mutants or mutmut.
         type: string
         required: true
       mode:
@@ -53,7 +53,7 @@ on:
         type: string
         default: .
       setup:
-        description: 'JSON object of actions/setup-ci inputs, for example {"tools": "node@24"}. Provide the toolchain the tool needs: Rust for cargo-mutants, node for stryker, uv for mutmut.'
+        description: 'JSON object of actions/setup-ci inputs, for example {"tools": "node@24"}. Provide the toolchain the tool needs: Rust for cargo-mutants, uv for mutmut.'
         type: string
         default: "{}"
       runs-on:
@@ -79,8 +79,6 @@ permissions: {}
 env:
   # renovate: datasource=crate depName=cargo-mutants
   CARGO_MUTANTS_VERSION: 27.1.0
-  # renovate: datasource=npm depName=@stryker-mutator/core
-  STRYKER_VERSION: 10.2.0
   # renovate: datasource=pypi depName=mutmut
   MUTMUT_VERSION: 3.10.0
 
@@ -151,7 +149,7 @@ jobs:
           CIWF_GATE: ${{ inputs.gate }}
           CIWF_CHANGED_OUTCOME: ${{ steps.changed.outcome }}
           CIWF_TOOL: ${{ inputs.tool }}
-          CIWF_TOOL_VERSION: ${{ inputs.tool == 'cargo-mutants' && env.CARGO_MUTANTS_VERSION || inputs.tool == 'stryker' && env.STRYKER_VERSION || env.MUTMUT_VERSION }}
+          CIWF_TOOL_VERSION: ${{ inputs.tool == 'cargo-mutants' && env.CARGO_MUTANTS_VERSION || env.MUTMUT_VERSION }}
           CIWF_ROOT: ${{ inputs.root }}
           CIWF_COMMAND: ${{ inputs.command }}
           CIWF_CHANGED: ${{ steps.changed.outputs.files }}

@@ -7,16 +7,8 @@ from ciwf import mutation_scope as scope
 
 
 def test_only_this_tools_sources_under_root_are_mutated():
-    changed = [
-        "ui/src/a.ts",
-        "ui/src/a.test.ts",
-        "ui/__tests__/b.ts",
-        "ui/README.md",
-        "api/src/c.ts",
-        "ui/src/d.vue",
-        "ui/src/a.ts",
-    ]
-    assert scope.changed_sources(changed, "stryker", "ui") == ["src/a.ts", "src/d.vue"]
+    changed = ["ui/src/a.py", "ui/tests/b.py", "ui/README.md", "api/src/c.py", "ui/src/d.py", "ui/src/a.py"]
+    assert scope.changed_sources(changed, "mutmut", "ui") == ["src/a.py", "src/d.py"]
     assert scope.changed_sources(["src/a.py", "tests/test_a.py", "src/conftest.py", "src/b_test.py", "x.rs"], "mutmut", ".") == [
         "src/a.py"
     ]
@@ -67,29 +59,6 @@ def test_a_python_import_that_leaves_the_project_or_does_not_parse_covers_nothin
     project("pkg/mod.py")
     assert covered("mutmut", project, {"tests/test_a.py": "from ... import x", "tests/test_b.py": "def ("}) == []
     assert covered("mutmut", project, {"tests/test_a.py": "from pkg.mod import f"}) == ["pkg/mod.py"]
-
-
-def test_a_typescript_test_covers_the_files_it_imports_by_a_relative_path(project):
-    for rel in ("src/a.ts", "src/b.tsx", "src/c/index.ts", "src/d.js", "src/e.mts", "src/util/f.ts", "src/unused.ts"):
-        project(rel)
-    text = """
-import { a } from './a';
-import B from "./b.js";
-import('./c');
-const d = require('./d');
-export * from './e.mjs';
-import f from './util/f.ts';
-import react from 'react';
-import '../../outside';
-"""
-    assert covered("stryker", project, {"src/x.test.ts": text}) == [
-        "src/a.ts",
-        "src/b.tsx",
-        "src/c/index.ts",
-        "src/d.js",
-        "src/e.mts",
-        "src/util/f.ts",
-    ]
 
 
 def test_a_rust_integration_test_covers_every_source_of_its_crate(project):

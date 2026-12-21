@@ -1,7 +1,7 @@
 """mutation.yml, pr mode: which sources a pull request puts under mutation (docs/mutation.md).
 
 A pull request mutates the sources it changed and the sources covered by a test it changed or deleted.
-A test covers the sources it imports directly: its imports in Python and TypeScript, the crate or the
+A test covers the sources it imports directly: its imports in Python, the crate or the
 module that owns it in Rust. Imports of imports are not followed.
 """
 
@@ -18,16 +18,9 @@ from ciwf.gha import CiwfError
 
 SOURCE_SUFFIXES = {
     "cargo-mutants": (".rs",),
-    "stryker": (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte"),
     "mutmut": (".py",),
 }
-TEST_FILE = re.compile(
-    r"(^|/)(tests?|__tests__|__mocks__)/|(^|/)(test_[^/]*\.py|conftest\.py)$|_test\.py$|\.(test|spec)\.[cm]?[jt]sx?$"
-    r"|(^|/)(tests?|[^/]*_tests?)\.rs$"
-)
-# What TypeScript maps a `./x.js` import to: the file a build step emits it from.
-TS_EMITTED_FROM = {".js": (".ts", ".tsx"), ".mjs": (".mts",), ".cjs": (".cts",), ".jsx": (".tsx",)}
-TS_IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire)\s*\(?\s*["'](\.[^"'\n]*)["']""")
+TEST_FILE = re.compile(r"(^|/)(tests?)/|(^|/)(test_[^/]*\.py|conftest\.py)$|_test\.py$|(^|/)(tests?|[^/]*_tests?)\.rs$")
 # Where an absolute Python import is looked up, relative to the project root.
 PYTHON_SOURCE_DIRS = (".", "src")
 
@@ -148,24 +141,6 @@ def python_sources(rel: str, text: str, project: Path) -> set[str]:
     return found
 
 
-def typescript_sources(rel: str, text: str, project: Path) -> set[str]:
-    """Files a test imports by a relative specifier, resolved like a bundler: the exact file, `./x.js` as the
-    TypeScript file it is emitted from, then the specifier plus a suffix, then its index file."""
-    suffixes = SOURCE_SUFFIXES["stryker"]
-    here = posixpath.dirname(rel) or "."
-    found: set[str] = set()
-    for spec in TS_IMPORT.findall(text):
-        target = posixpath.normpath(posixpath.join(here, spec))
-        stem, ext = posixpath.splitext(target)
-        candidates = [target] if ext in suffixes else []
-        candidates += [stem + other for other in TS_EMITTED_FROM.get(ext, ())]
-        candidates += [target + s for s in suffixes] + [f"{target}/index{s}" for s in suffixes]
-        hit = next((c for c in candidates if _exists(project, c)), None)
-        if hit:
-            found.add(hit)
-    return found
-
-
 def rust_sources(rel: str, project: Path) -> set[str]:
     """The sources a Rust test covers. An integration test (`<crate>/tests/...`) covers the crate: every file under
     its src. A test module in src (`foo/tests.rs`, `foo_tests.rs`, `src/tests/x.rs`) covers the module that owns it.
@@ -203,8 +178,6 @@ def covered_sources(tool: str, tests: dict[str, str], project: Path) -> list[str
     for rel, text in tests.items():
         if tool == "mutmut":
             found |= python_sources(rel, text, project)
-        elif tool == "stryker":
-            found |= typescript_sources(rel, text, project)
         else:
             found |= rust_sources(rel, project)
     return sorted(s for s in found if is_source(s, tool))

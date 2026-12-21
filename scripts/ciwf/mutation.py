@@ -6,8 +6,7 @@
     python -m ciwf.mutation gate      # fail the job only when `gate` is set
 
 The tools run as they are; this module picks their scope and flags, reads their structured
-results (cargo-mutants `outcomes.json`, the Stryker mutation-testing-elements report, mutmut's
-`<mutants_dir>/*.meta`) and shapes one score. The score counts killed and timed-out mutants as
+results (cargo-mutants `outcomes.json`, mutmut's `<mutants_dir>/*.meta`) and shapes one score. The score counts killed and timed-out mutants as
 detected: detected / (detected + survived). Mutants a tool marks unviable or cannot compile are
 left out.
 """
@@ -17,7 +16,6 @@ from __future__ import annotations
 import configparser
 import json
 import os
-import re
 import shlex
 import shutil
 import subprocess
@@ -40,7 +38,7 @@ from ciwf.mutation_scope import (
     read_tests,
 )
 
-TOOLS = ("cargo-mutants", "stryker", "mutmut")
+TOOLS = ("cargo-mutants", "mutmut")
 MODES = ("pr", "release", "auto")
 
 # mutation.yml sets the job timeout to the same defaults.
@@ -53,19 +51,10 @@ MIN_TOOL_SECONDS = 60
 KILL_AFTER_SECONDS = 60
 TIMED_OUT = (124, 137)
 # Exit codes that still leave a result: cargo-mutants exits 2 for missed mutants and 3 for timeouts.
-OK_EXIT = {"cargo-mutants": (0, 2, 3), "stryker": (0,), "mutmut": (0,)}
+OK_EXIT = {"cargo-mutants": (0, 2, 3), "mutmut": (0,)}
 
-# Stryker packages that are libraries, not plugins; the rest of @stryker-mutator/* is a plugin to pin.
-STRYKER_LIBRARIES = frozenset({"core", "api", "util", "instrumenter"})
-# The names Stryker looks for a config file under, in its own order (config-file-formats.js).
-STRYKER_CONFIG_NAMES = [
-    f"{prefix}stryker{suffix}.{ext}"
-    for prefix in ("", ".")
-    for suffix in (".conf", ".config")
-    for ext in ("json", "js", "mjs", "cjs")
-]
 MUTMUT_KILLED = frozenset({1, 3, 37})
-MUTMUT_SURVIVED = frozenset({0, 5, 33})  # 5 and 33: no test reaches the mutant, like Stryker's NoCoverage
+MUTMUT_SURVIVED = frozenset({0, 5, 33})  # 5 and 33: no test reaches the mutant
 MUTMUT_TIMEOUT = frozenset({36, 24, -24, 152, 255})
 MAX_LISTED = 50
 MAX_ANNOTATED = 10
@@ -172,71 +161,6 @@ class ResultError(ValueError):
     """A result file that is valid JSON but not the tool's report."""
 
 
-def stryker_patterns(files: list[str]) -> list[str]:
-    """--mutate patterns for files that select_files accepted. Stryker resolves each pattern with path.resolve,
-    turns every backslash into `/`, and matches with minimatch, so a backslash escape cannot work. The characters
-    minimatch reads as a glob or an extglob prefix (`* ? [ ] ( ) + @`) become one-character classes (`[[]` for `[`).
-    `!` stays literal. select_files leaves out the names with a brace pair, which minimatch would expand.
-    A pattern that starts with `!` would exclude, so it starts with `./`."""
-    patterns = []
-    for f in files:
-        pattern = re.sub(r"[*?\[\]()+@]", lambda m: f"[{m.group()}]", f)
-        patterns.append("./" + pattern if pattern.startswith("!") else pattern)
-    return patterns
-
-
-def select_files(tool: str, files: list[str]) -> tuple[list[str], list[str]]:
-    """(files the tool's command can name, files it cannot). Stryker's --mutate splits on commas, reads a
-    backslash as `/`, and minimatch expands a brace pair (`{a,b}`, `{1..3}`) before it matches. mutmut runs
-    mutants by name taken from its own meta files, so it can name any file."""
-    selected, skipped = [], []
-    for f in files:
-        ok = tool != "stryker" or not ("," in f or "\\" in f or re.search(r"\{[^}]*\}", f))
-        (selected if ok else skipped).append(f)
-    return selected, skipped
-
-
-def stryker_packages(package_json: dict, version: str) -> list[str]:
-    """npx --package arguments: core and every @stryker-mutator plugin the project lists, at one version.
-    Stryker loads plugins from the directory that holds core, so they must be installed together."""
-    names = {"core"}
-    for key in ("dependencies", "devDependencies"):
-        deps = package_json.get(key)
-        if not isinstance(deps, dict):
-            continue
-        for dep in deps:
-            if isinstance(dep, str) and dep.startswith("@stryker-mutator/") and dep.split("/", 1)[1] not in STRYKER_LIBRARIES:
-                names.add(dep.split("/", 1)[1])
-    args: list[str] = []
-    for name in sorted(names):
-        args += ["--package", f"@stryker-mutator/{name}@{version}"]
-    return args
-
-
-def stryker_config(project: Path, report: str) -> tuple[str, str]:
-    """(file extension, content) of the config Stryker runs with: the project's own, with the JSON report
-    written to `report` and no breaking threshold. The CLI has no flag for either. Stryker writes its report
-    before it sets exit code 1 for a score under `thresholds.break`, and the workflow's gate decides instead."""
-    found = next((n for n in STRYKER_CONFIG_NAMES if (project / n).is_file()), None)
-    if found is None or found.endswith(".json"):
-        base = json.loads((project / found).read_text(encoding="utf-8")) if found else {}
-        if not isinstance(base, dict):
-            raise ResultError(f"{found} is not a JSON object")
-        merged = base | {
-            "jsonReporter": {**(base.get("jsonReporter") or {}), "fileName": report},
-            "thresholds": {**(base.get("thresholds") or {}), "break": None},
-        }
-        return "json", json.dumps(merged)
-    return "mjs", (
-        f"import base from {json.dumps((project / found).resolve().as_uri())};\n"
-        "export default {\n"
-        "  ...base,\n"
-        f"  jsonReporter: {{ ...base.jsonReporter, fileName: {json.dumps(report)} }},\n"
-        "  thresholds: { ...base.thresholds, break: null },\n"
-        "};\n"
-    )
-
-
 def mutmut_uv(version: str, uv_lock: bool) -> list[str]:
     return ["uv", "run", *(["--frozen"] if uv_lock else []), "--with", f"mutmut=={version}"]
 
@@ -272,39 +196,21 @@ def mutmut_mutants_dir(project: Path) -> str:
 def build_command(
     tool: str,
     mode: str,
-    files: list[str],
     *,
     version: str,
     out_dir: str,
     diff_path: str,
-    package_json: dict,
     uv_lock: bool,
-    config_path: str,
 ) -> list[str]:
-    """argv. pr scopes the run to files (already through select_files); release runs the whole project. For mutmut
+    """argv. pr scopes cargo-mutants to the diff; release runs the whole project. For mutmut
     this is the run without a scope: a pr run names the mutants after the first phase (mutmut_pr_command)."""
     pr = mode == "pr"
     if tool == "cargo-mutants":
         argv = ["cargo-mutants", "mutants", "--output", out_dir, "--timeout", "300", "--no-shuffle"]
         return argv + ["--in-diff", diff_path] if pr else argv
-    if tool == "stryker":
-        argv = [
-            "npx",
-            "--yes",
-            *stryker_packages(package_json, version),
-            "stryker",
-            "run",
-            "--reporters",
-            "json",
-            "--timeoutMS",
-            "60000",
-        ]
-        if pr:
-            argv += ["--mutate", ",".join(stryker_patterns(files))]
-        return argv + [config_path]
     if tool == "mutmut":
         return [*mutmut_uv(version, uv_lock), "mutmut", "run"]
-    raise CiwfError(f"tool must be cargo-mutants, stryker or mutmut, not '{tool}'")
+    raise CiwfError(f"tool must be cargo-mutants or mutmut, not '{tool}'")
 
 
 def mutmut_mutant_names(mutants_dir: Path, files: list[str]) -> list[str]:
@@ -366,31 +272,6 @@ def parse_cargo_mutants(outcomes: dict, only: set[str] | None = None) -> Result:
     return res
 
 
-def parse_stryker(report: dict, only: set[str] | None = None) -> Result:
-    """mutation-testing-elements: files -> mutants with a status. NoCoverage counts as survived."""
-    res = Result()
-    files = _expect(_expect(report, dict, "the Stryker report").get("files"), dict, "the report's `files`")
-    for path, data in files.items():
-        mutants = _expect(_expect(data, dict, f"{path} in the report").get("mutants"), list, f"`mutants` of {path}")
-        if only is not None and path not in only:
-            continue
-        for m in mutants:
-            status = _expect(_expect(m, dict, f"a mutant of {path}").get("status"), str, f"the status of a mutant of {path}")
-            if status == "Killed":
-                res.killed += 1
-            elif status == "Timeout":
-                res.timeout += 1
-            elif status in ("Survived", "NoCoverage"):
-                res.survived += 1
-                text = f"{m.get('mutatorName', 'mutant')}: {_line(str(m.get('replacement', '')))}"
-                if status == "NoCoverage":
-                    text += " (no test covers it)"
-                res.survivors.append(
-                    Survivor(path, _optional_line(m.get("location"), f"the location of a mutant of {path}"), text)
-                )
-    return res
-
-
 def parse_mutmut(metas: dict[str, dict], only: set[str] | None = None) -> Result:
     """metas: source path -> the JSON of its `mutants/<path>.meta` (exit codes and source spans per mutant).
     mutmut always writes `exit_code_by_key`, so a meta without it is not a result."""
@@ -441,7 +322,7 @@ def read_mutmut_metas(mutants_dir: Path, only: list[str] | None = None) -> dict[
     return metas
 
 
-def load_result(tool: str, root_dir: Path, out_dir: Path, report: Path, only: set[str] | None, mutants_dir: str) -> Result | None:
+def load_result(tool: str, root_dir: Path, out_dir: Path, only: set[str] | None, mutants_dir: str) -> Result | None:
     """The parsed result, or None when the tool left no result file. Raises OSError or ValueError for a file
     that cannot be read as the tool's report. `mutants_dir` is mutmut's, relative to the project."""
     if tool == "cargo-mutants":
@@ -449,8 +330,6 @@ def load_result(tool: str, root_dir: Path, out_dir: Path, report: Path, only: se
             if candidate.is_file():
                 return parse_cargo_mutants(json.loads(candidate.read_text(encoding="utf-8")), only)
         return None
-    if tool == "stryker":
-        return parse_stryker(json.loads(report.read_text(encoding="utf-8")), only) if report.is_file() else None
     mutants = root_dir / mutants_dir
     if not mutants.is_dir():
         return None
@@ -563,7 +442,7 @@ def cmd_plan() -> int:
     mode = resolve_mode(gha.env("CIWF_MODE", "auto"), gha.env("CIWF_EVENT"))
     tool = gha.env("CIWF_TOOL")
     if tool not in TOOLS:
-        raise CiwfError(f"tool must be cargo-mutants, stryker or mutmut, not '{tool}'")
+        raise CiwfError(f"tool must be cargo-mutants or mutmut, not '{tool}'")
     minutes = resolve_minutes(float(gha.env("CIWF_TIMEOUT_MINUTES", "0") or 0), mode)
     gate = gha.env_bool("CIWF_GATE", False)
     if gate:
@@ -624,44 +503,27 @@ def prepare(tool: str, mode: str, root: str, gate: bool, work: Path) -> int:
     mutants_dir = mutmut_mutants_dir(Path(root)) if tool == "mutmut" else ""
     outputs = {"skip": "false"}
     notes: list[str] = []
-    base, files, covered, selected = "", [], [], []
+    base, files, covered = "", [], []
     if mode == "pr":
         base, files, covered = pr_scope(tool, root)
-        selected, skipped = select_files(tool, files)
-        if skipped:
-            notes.append("Not mutated, the tool cannot select them alone: " + ", ".join(f"`{cell(s)}`" for s in skipped))
         if covered:
             shown = ", ".join(f"`{cell(s)}`" for s in covered[:MAX_COVERED_LISTED])
             more = f" and {len(covered) - MAX_COVERED_LISTED} more" if len(covered) > MAX_COVERED_LISTED else ""
             notes.append(f"Mutated whole, because a test the change touches or deletes covers them: {shown}{more}.")
-        if not (files if override else selected):
+        if not files:
             notes.insert(
                 0, f"No changed {tool} sources, and none that a changed test covers, under `{root}`, so nothing was mutated."
             )
             report(tool, mode, Result(), "empty", notes, where=root, gate=gate, extra=outputs | {"skip": "true"})
             print("no sources for this tool in the change; nothing to mutate")
             return 0
-    package_json = read_json(Path(root) / "package.json", {}) if tool == "stryker" else {}
-    report_path = Path(root).resolve() / "reports" / "mutation" / "mutation.json"
-    config_path = ""
-    if tool == "stryker" and not override:
-        report_path = work / "stryker-report.json"
-        try:
-            ext, content = stryker_config(Path(root), str(report_path))
-        except (OSError, ValueError) as exc:
-            raise RunError(f"the Stryker config could not be read: {exc}") from exc
-        config_path = str(work / f"stryker.ciwf.{ext}")
-        Path(config_path).write_text(content, encoding="utf-8")
     argv = build_command(
         tool,
         mode,
-        selected,
         version=version,
         out_dir=str(work / "cargo-out"),
         diff_path=str(work / "changes.diff"),
-        package_json=package_json if isinstance(package_json, dict) else {},
         uv_lock=(Path(root) / "uv.lock").is_file(),
-        config_path=config_path,
     )
     plan = {
         "tool": tool,
@@ -670,14 +532,12 @@ def prepare(tool: str, mode: str, root: str, gate: bool, work: Path) -> int:
         "argv": argv,
         "override": override,
         "files": files,
-        "selected": selected,
         "covered": covered,
         "notes": notes,
         "base": base,
         "mutants-dir": mutants_dir,
         "diff": str(work / "changes.diff"),
         "out-dir": str(work / "cargo-out"),
-        "report": str(report_path),
         "minutes": int(gha.env("CIWF_MINUTES", str(DEFAULT_MINUTES[mode]))),
     }
     (work / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
@@ -691,12 +551,10 @@ def prepare(tool: str, mode: str, root: str, gate: bool, work: Path) -> int:
     return 0
 
 
-def clear_stale(tool: str, root_dir: Path, out_dir: Path, report_path: Path) -> None:
+def clear_stale(tool: str, root_dir: Path, out_dir: Path) -> None:
     """A result left by an earlier run (a re-run on the same runner) must not pass for this one."""
     for d in {"cargo-mutants": [out_dir / "mutants.out", root_dir / "mutants.out"]}.get(tool, []):
         shutil.rmtree(d, ignore_errors=True)
-    if tool == "stryker":
-        report_path.unlink(missing_ok=True)
 
 
 def no_mutants_is_empty(tool: str, mode: str, override: str, rc: int) -> bool:
@@ -716,7 +574,7 @@ def run_mutmut_pr(plan: dict, root_dir: Path, env: dict[str, str], started: floa
     rc = gha.run(time_boxed([*argv, MUTMUT_NO_MUTANT], seconds), cwd=str(root_dir), env=env)
     if rc in TIMED_OUT:
         return rc
-    names = mutmut_mutant_names(root_dir / plan["mutants-dir"], plan["selected"])
+    names = mutmut_mutant_names(root_dir / plan["mutants-dir"], plan["files"])
     if not names:
         return 0
     seconds = tool_seconds(plan["minutes"], started, time.time())
@@ -731,7 +589,7 @@ def cmd_run() -> int:
     if not plan:
         raise CiwfError("no mutation plan: the prepare step did not run")
     tool, mode, root, override = plan["tool"], plan["mode"], plan["root"], plan["override"]
-    root_dir, out_dir, report_path = Path(root).resolve(), Path(plan["out-dir"]), Path(plan["report"])
+    root_dir, out_dir = Path(root).resolve(), Path(plan["out-dir"])
     gate = gha.env_bool("CIWF_GATE", False)
     min_score = float(gha.env("CIWF_MIN_SCORE", "80") or 80) if gate else 0.0
     notes: list[str] = list(plan["notes"])
@@ -753,7 +611,7 @@ def cmd_run() -> int:
         if not diff.strip():
             report(tool, mode, Result(), "empty", [*notes, "The diff holds no Rust change."], where=where, gate=gate)
             return 0
-    clear_stale(tool, root_dir, out_dir, report_path)
+    clear_stale(tool, root_dir, out_dir)
     env = os.environ.copy()
     env |= {
         "CIWF_MUTATION_FILES": json.dumps(plan["files"]),
@@ -789,7 +647,7 @@ def cmd_run() -> int:
     # cargo-mutants' diff already scopes its run, and it names files from the workspace root.
     only = set(plan["files"]) if mode == "pr" and tool != "cargo-mutants" else None
     try:
-        res = load_result(tool, root_dir, out_dir, report_path, only, plan["mutants-dir"]) if tool_ok else None
+        res = load_result(tool, root_dir, out_dir, only, plan["mutants-dir"]) if tool_ok else None
     except (OSError, ValueError) as exc:
         res, tool_ok = None, False
         notes.append(f"The {tool} result could not be read: {exc}")
