@@ -132,7 +132,10 @@ So when the pull request's diff (`base...HEAD`) holds a file that is not a scrip
 every test and prints a notice. Scripts are `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` and
 `.cjs`. A test can also spawn a script (`bun scripts/lint.ts`) without importing it.
 So a changed entry-point script selects every test too. An entry point sits under `bin/` or
-`scripts/`, has the executable bit, or starts with a shebang line. The diff covers the whole repository, not only `working-directory`. The run also selects
+`scripts/`, has the executable bit, or starts with a shebang line. Otherwise changed-only follows
+imports alone. A test that spawns another script without importing it runs only in the full
+suites: the merge queue, the nightly and the RC. To opt such a script in, move it under `bin/` or
+`scripts/`, or give it a shebang line. The diff covers the whole repository, not only `working-directory`. The run also selects
 every test, with a notice, in these cases:
 
 - `git diff` fails, or the checkout lacks the base commit.
