@@ -44,7 +44,7 @@ jobs:
     with:
       tool: mutmut
       mode: release
-      setup: '{"tools": "uv@latest"}'
+      setup: '{"tools": "uv@0.13.16"}'
   rc-gate:
     needs: [mutation]
     if: ${{ !cancelled() }}
@@ -55,8 +55,9 @@ jobs:
           VERDICT: ${{ needs.mutation.outputs.verdict }}
 ```
 
-Without `gate` the mutation job stays green. The `rc-gate` job above reads the `verdict` output instead. Set `gate: true` and `min-score` to make the mutation job itself fail. The run keeps no state
-between runs and no cache: every release candidate is scored from scratch.
+Without `gate` the mutation job stays green. The `rc-gate` job above reads the `verdict` output
+instead. Set `gate: true` and `min-score` to make the mutation job itself fail. The run keeps no
+state between runs and no cache: every release candidate is scored from scratch.
 
 ## What each tool runs
 
