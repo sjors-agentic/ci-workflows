@@ -91,6 +91,9 @@ a folded control job never passes.
 
 ## Composite action
 
+A repository whose CI is one job needs no gate job at all: that job is its own required check
+([plan.md, single-lane fast path](plan.md#single-lane-fast-path)).
+
 A reusable workflow always reports as `<caller job> / verdict`. `actions/ci-gate`
 ([README](../actions/ci-gate/README.md)) runs the same script as a step, so it reports under the caller
 job's own name. A repository whose ruleset requires `check` or `Tests gate` keeps that context while the

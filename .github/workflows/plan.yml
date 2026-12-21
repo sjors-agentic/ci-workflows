@@ -72,6 +72,10 @@ on:
         description: free, team or enterprise. GITHUB_TOKEN cannot read the account plan.
         type: string
         default: free
+      lane:
+        description: "Single-lane fast path: the lane whose job runs the planner and is its own required gate. The planner then fails on a draft PR, on a lane the lane file lacks and on a second lane, and writes run. A caller usually runs actions/plan as a step for this instead."
+        type: string
+        default: ""
     outputs:
       lanes:
         description: JSON object, one boolean per lane. Pass it to ci-gate.yml as plan.
@@ -124,6 +128,9 @@ on:
       contracts-plan-digest:
         description: SHA-256 of the contracts path pairs, for actions/contracts to check.
         value: ${{ jobs.plan.outputs.contracts-plan-digest }}
+      run:
+        description: "With lane: true when that lane runs this event, false when it does not. Empty without lane."
+        value: ${{ jobs.plan.outputs.run }}
 
 permissions: {}
 
@@ -151,6 +158,7 @@ jobs:
       contracts-required: ${{ steps.plan.outputs.contracts-required }}
       contracts-skippable: ${{ steps.plan.outputs.contracts-skippable }}
       contracts-plan-digest: ${{ steps.plan.outputs.contracts-plan-digest }}
+      run: ${{ steps.plan.outputs.run }}
     steps:
       # A PR checks out its merge commit at depth 2: HEAD^1 is the base it merges into. A merge
       # group or a push checks out at depth 1, and the action checks out the base commit beside it.
@@ -189,3 +197,4 @@ jobs:
           bot-login: ${{ inputs.bot-login }}
           contracts: ${{ inputs.contracts }}
           github-plan: ${{ inputs.github-plan }}
+          lane: ${{ inputs.lane }}

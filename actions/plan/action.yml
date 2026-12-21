@@ -57,6 +57,9 @@ inputs:
   github-plan:
     description: free, team or enterprise. GITHUB_TOKEN cannot read the account plan.
     default: free
+  lane:
+    description: "Single-lane fast path: the lane whose job runs this step and is its own required gate. The step then fails on a draft PR, on a lane the lane file lacks and on a second lane, and writes run."
+    default: ""
 
 outputs:
   lanes:
@@ -110,6 +113,9 @@ outputs:
   contracts-plan-digest:
     description: SHA-256 of the contracts path pairs, for actions/contracts to check.
     value: ${{ steps.plan.outputs.contracts-plan-digest }}
+  run:
+    description: "With lane: true when that lane runs this event, false when its job skips the work and passes. Empty without lane."
+    value: ${{ steps.plan.outputs.run }}
 
 runs:
   using: composite
@@ -172,6 +178,7 @@ runs:
         CIWF_RELEASE_PR_HEAD_REF: ${{ inputs.release-pr-head-ref }}
         CIWF_CONTRACTS: ${{ inputs.contracts }}
         CIWF_GITHUB_PLAN: ${{ inputs.github-plan }}
+        CIWF_LANE: ${{ inputs.lane }}
         CIWF_FILTER_OUTPUTS: ${{ toJSON(steps.filter.outputs) }}
         CIWF_BASE_DIR: ${{ steps.base.outputs.dir }}
         CIWF_SCRIPTS: ${{ github.action_path }}/../../scripts
