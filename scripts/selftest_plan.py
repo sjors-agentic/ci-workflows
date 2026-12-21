@@ -487,7 +487,7 @@ SCENARIOS = [
         {
             "lanes": lanes(lint=True, rust=True, docs=True, fuzz=False, image=True, contracts=True),
             "heavy": "false",
-            "heavy-reason": "schedule: no commit since the last successful nightly",
+            "heavy-reason": "schedule: nightly-since found the head tested within its window (its step summary says why)",
         },
         env={"CIWF_NIGHTLY_CHANGED": "false"},
     ),
@@ -495,7 +495,7 @@ SCENARIOS = [
         "schedule-changed",
         "schedule",
         {},
-        {"heavy": "true", "heavy-reason": "schedule: new commits since the last successful nightly"},
+        {"heavy": "true", "heavy-reason": "schedule: nightly-since asked for a run (its step summary says why)"},
         env={"CIWF_NIGHTLY_CHANGED": "true"},
     ),
     Scenario(

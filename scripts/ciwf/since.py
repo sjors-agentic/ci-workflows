@@ -4,7 +4,9 @@
 default branch and compares its head commit with the run's head commit. It writes:
 
 - `changed`: `false` only when that run's head equals this run's head, so the heavy tier would
-  test the same commit again, and that run started less than `max-age-hours` ago; `true` otherwise.
+  test the same commit again, and the last run that tested that head started less than `max-age-hours`
+  ago; `true` otherwise. A successful skip counts as a success, so the check replays the rule over
+  the successful runs at that head to find the last run that tested it.
   So a daily nightly runs the full suite every day even on an unchanged branch, and only a schedule
   more frequent than daily skips. Every read failure is `true` (fail closed to run);
 - `since-sha`: the head of the last successful scheduled run, or empty when there is none;
@@ -22,6 +24,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import takewhile
 from typing import Any
 
 from ciwf import gha
@@ -30,6 +33,8 @@ from ciwf.ghapi import Api, ApiError
 
 MAX_LISTED = 50
 DEFAULT_MAX_AGE_HOURS = 20
+# Successful scheduled runs read per check. A head unchanged for longer counts from the oldest run on the page.
+RUN_PAGE = 100
 
 
 @dataclass
@@ -57,22 +62,43 @@ def workflow_file(workflow_ref: str, override: str) -> str:
     return name
 
 
-def last_scheduled_success(api: Api, workflow: str, branch: str) -> dict[str, Any] | None:
-    runs = api.get(
-        f"/repos/{{repo}}/actions/workflows/{workflow}/runs",
-        {"branch": branch, "event": "schedule", "status": "success", "per_page": 1},
-    )["workflow_runs"]
-    return runs[0] if runs else None
+def scheduled_successes(api: Api, workflow: str, branch: str) -> list[dict[str, Any]]:
+    """The newest successful scheduled runs, newest first (one page of RUN_PAGE)."""
+    return list(
+        api.get(
+            f"/repos/{{repo}}/actions/workflows/{workflow}/runs",
+            {"branch": branch, "event": "schedule", "status": "success", "per_page": RUN_PAGE},
+        )["workflow_runs"]
+    )
 
 
-def age_hours(run: dict[str, Any], now: datetime) -> float | None:
-    """Hours since the run started, or None when the run carries no readable start time."""
+def started_at(run: dict[str, Any]) -> datetime | None:
+    """When the run started, or None when it carries no readable, zoned start time."""
     stamp = str(run.get("run_started_at") or run.get("created_at") or "")
     try:
         started = datetime.fromisoformat(stamp)
     except ValueError:
         return None
-    return (now - started).total_seconds() / 3600 if started.tzinfo else None
+    return started if started.tzinfo else None
+
+
+def last_full_run(streak: list[dict[str, Any]], max_age_hours: float) -> tuple[dict[str, Any], datetime] | None:
+    """The newest run of `streak` (successful runs at one head, oldest first) that ran the heavy tier.
+
+    A successful skip is a success too, so the list alone does not say which runs tested the head. The first run
+    at a head ran it: its head differed from the run before. Each later run ran it when it started max_age_hours
+    or more after the previous run that did. None when a start time is unreadable."""
+    first = started_at(streak[0])
+    if first is None:
+        return None
+    ran, ran_at = streak[0], first
+    for run in streak[1:]:
+        at = started_at(run)
+        if at is None:
+            return None
+        if (at - ran_at).total_seconds() / 3600 >= max_age_hours:
+            ran, ran_at = run, at
+    return ran, ran_at
 
 
 def evaluate(
@@ -81,25 +107,29 @@ def evaluate(
     """The pure part: every API failure becomes changed=true with the error as the reason. max_age_hours 0 turns
     the age rule off."""
     try:
-        last = last_scheduled_success(api, workflow, branch)
+        runs = scheduled_successes(api, workflow, branch)
     except ApiError as exc:
         return Since(True, "", head, f"could not read the last successful nightly of {workflow} ({exc}); the heavy tier runs", [])
-    if not last:
+    if not runs:
         return Since(True, "", head, f"no successful scheduled run of {workflow} on {branch} yet; the heavy tier runs", [])
+    last = runs[0]
     since = str(last.get("head_sha") or "")
     if since == head:
-        age = age_hours(last, now)
         unchanged = f"no commit on {branch} since run {last.get('id')} ({since[:12]})"
-        if max_age_hours and (age is None or age >= max_age_hours):
-            started = "has no readable start time" if age is None else f"started {age:.1f} h ago"
+        if not max_age_hours:
+            return Since(False, since, head, f"{unchanged}, and max-age-hours is 0; the heavy tier is skipped", [])
+        streak = list(reversed(list(takewhile(lambda r: r.get("head_sha") == head, runs))))
+        full = last_full_run(streak, max_age_hours)
+        if full is None:
             return Since(
-                True,
-                since,
-                head,
-                f"{unchanged}, but that run {started} (max-age-hours {max_age_hours:g}); the heavy tier runs",
-                [],
+                True, since, head, f"{unchanged}, but a run on this head has no readable start time; the heavy tier runs", []
             )
-        return Since(False, since, head, f"{unchanged}; the heavy tier is skipped", [])
+        run, at = full
+        age = (now - at).total_seconds() / 3600
+        window = f"the last run that tested it, {run.get('id')}, started {age:.1f} h ago (max-age-hours {max_age_hours:g})"
+        if age >= max_age_hours:
+            return Since(True, since, head, f"{unchanged}, but {window}; the heavy tier runs", [])
+        return Since(False, since, head, f"{unchanged}, and {window}; the heavy tier is skipped", [])
     try:
         cmp = api.get(f"/repos/{{repo}}/compare/{since}...{head}")
     except ApiError as exc:

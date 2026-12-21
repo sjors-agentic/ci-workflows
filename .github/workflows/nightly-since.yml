@@ -8,7 +8,7 @@
 #
 # One hosted job. On a schedule it reads the last successful scheduled run of the caller's
 # workflow on the default branch and compares its head commit with this run's. `changed` is false
-# only when they are equal and that run started less than max-age-hours (20) ago, so a daily
+# only when they are equal and the last run that tested the head is under max-age-hours (20) old, so a daily
 # nightly runs the full suite every day; every read failure is true, so the heavy tier fails closed to run. Any
 # other event is true without a read. The step summary names the commit range since the last
 # green nightly and lists its commits. Pass `changed` to plan.yml as nightly-changed.
@@ -26,7 +26,7 @@ on:
         type: string
         default: ""
       max-age-hours:
-        description: An unchanged head still runs when the last successful nightly started this many hours ago or more, so a daily nightly runs every day. 0 skips every unchanged head.
+        description: "Hours until an unchanged head runs again; 20 runs a daily nightly every day. 0 never reruns it."
         type: number
         default: 20
       always-check:
@@ -35,7 +35,7 @@ on:
         default: false
     outputs:
       changed:
-        description: "false when the head equals the last successful scheduled run's head and that run started less than max-age-hours ago; true otherwise, and on any read failure."
+        description: "false when the head is unchanged and the last nightly that tested it is under max-age-hours old. True otherwise, and on any read failure."
         value: ${{ jobs.since.outputs.changed }}
       since-sha:
         description: Head commit of the last successful scheduled run; empty when there is none.

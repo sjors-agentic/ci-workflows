@@ -21,7 +21,7 @@ against intentionally broken fixtures first (`self-test.yml` and its area shards
 | `lint.yml` | prek, then a Task task or built-in checks per language (Biome and tsc for JS and TS); opt-in `typecheck`, `config`, `shell`, `spell`, `docker`, `patterns`, `imports`, `markdown` and `links` parts | any | `contents: read` | none | [doc](docs/lint.md) |
 | `contracts.yml` | contract gates per kind (TypeSpec, JSON Schema, OpenAPI, protobuf, JSON-RPC, CEL) against the base commit | pull_request, merge_group, schedule, dispatch | `contents: read` | none | [doc](docs/contracts.md) |
 | `plan.yml` | lanes, test tiers, stages and the heavy-tier switch per event, capabilities, the contracts plan | any | `contents: read` | none | [doc](docs/plan.md) |
-| `nightly-since.yml` | skip the nightly heavy tier when the default branch has no commit since the last successful nightly | schedule | `contents: read, actions: read` | none | [doc](docs/nightly-since.md) |
+| `nightly-since.yml` | skip the nightly heavy tier when the default branch has no commit since the last nightly that tested it, within `max-age-hours` (20) | schedule | `contents: read, actions: read` | none | [doc](docs/nightly-since.md) |
 | `test.yml` | one test runner (nextest, pytest, vitest, bun, go, playwright, custom) over an `os` by shard matrix | any | `contents: read` | none | [doc](docs/test.md) |
 | `affected.yml` | the packages a pull request changes, per language (Rust, Python, TypeScript, Go); every package in the merge queue and on other events | any | `contents: read` | none | [doc](docs/affected.md) |
 | `mutation.yml` | mutation testing (cargo-mutants, mutmut): the PR's changes and the code its tests cover, or the whole project in `mode: release` for the release-candidate gate; report-only unless `gate` is set | pull_request, schedule, dispatch | `contents: read` | none | [doc](docs/mutation.md) |
@@ -213,7 +213,8 @@ It runs on the default branch, so it also saves the caches that pull requests re
 group's caches are invisible to them).
 
 - `since` calls [nightly-since.yml](docs/nightly-since.md). On a schedule with no commit since the
-  last successful scheduled run, plan turns the heavy tier off. Any failure of that check leaves
+  last nightly that tested the head, and less than `max-age-hours` (20) after it, plan turns the
+  heavy tier off. A daily schedule therefore runs it every day. Any failure of that check leaves
   the heavy tier on.
 - `heavy` calls the repository's own `heavy.yml`.
 - The audit and cache-saving jobs do not need `since`, so they run every night.
