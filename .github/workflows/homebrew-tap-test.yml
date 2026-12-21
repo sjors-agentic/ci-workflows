@@ -34,7 +34,7 @@ on:
         type: string
         default: .
       changed-only:
-        description: On a pull request or merge group, check only the files the change touched. Any other event checks every file.
+        description: On a pull request, check only the files the change touched. The merge queue and any other event check every file.
         type: boolean
         default: true
       timeout-minutes:
@@ -251,7 +251,8 @@ jobs:
           CIWF_PATHS: ${{ inputs.paths }}
           CIWF_TAP_DIR: ${{ inputs.tap-dir }}
           CIWF_CHANGED_ONLY: ${{ inputs.changed-only }}
-          CIWF_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+          # A pull request checks the changed files; the merge queue and every other event check all of them.
+          CIWF_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.homebrew_tap select
 
       - name: Tap a copy as ciwf-test/tap

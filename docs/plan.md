@@ -269,7 +269,7 @@ lanes:
   contracts: {}                # selected when a contract kind is required (below)
   e2e:
     stage: slow                # fast (default) or slow: runs after the fast gate (docs/test-tiers.md#stages)
-force:                         # event -> all, or a list of lanes; default push, schedule and workflow_dispatch: all
+force:                         # event -> all, or a list of lanes; overrides paths, tiers and events (see Which lanes run)
   schedule: all
 contracts:
   exclude: ["specs/**", ".specify/**", "research/**", "archive/**", "**/fixtures/**", "**/node_modules/**"]
@@ -356,16 +356,24 @@ this order:
 
 For each lane, in this order:
 
-1. A lane with `events` that does not list this event is off.
-2. A lane outside this run's tiers is off. `merge-queue: auto` assumes a
+1. A lane that the lane file's `force` names for this event runs. Its `events`, tiers and paths
+   do not apply, and neither do the release-PR lanes. `all` names every lane. One case still skips it: a heavy
+   lane on a schedule whose nightly found no new commits (`nightly-changed: false`).
+2. A lane with `events` that does not list this event is off.
+3. A lane outside this run's tiers is off. `merge-queue: auto` assumes a
    merge queue in public organization repositories only. `false` or `true` states it.
-3. A heavy-tier lane without `paths` runs when the heavy tier is on.
-4. On a release-please PR that changed only `release-pr-files`, only `release-pr-lanes` (`lint`)
-   run, with the heavy-tier lanes of rule 3. A release PR's branch matches
+4. A heavy-tier lane without `paths` runs when the heavy tier is on.
+5. On a release-please PR that changed only `release-pr-files`, only `release-pr-lanes` (`lint`)
+   run, with the heavy-tier lanes of rule 4. A release PR's branch matches
    `release-pr-head-ref` (`release-please--*`), and its author is `bot-login`. With `bot-login` empty, no PR counts as a
    release PR. An unknown lane in `release-pr-lanes` fails the plan.
-5. A lane in this event's `force` entry runs. `force` overrides paths, never tiers.
-6. A lane without `paths` runs. A lane with `paths` runs when a changed path (before or after a
+6. A lane in this event's implicit force runs. The implicit force overrides paths, never tiers or
+   `events`. It covers `merge_group`, so the merge queue runs every lane of its tiers whatever the
+   diff touched. It also covers `push`, `schedule` and `workflow_dispatch` when the lane file has no
+   `force` key. A lane file's `force` replaces the `push`, `schedule` and `workflow_dispatch`
+   entries. The `merge_group` entry stays unless the lane file names `merge_group`;
+   `force: {merge_group: []}` turns the full queue off.
+7. A lane without `paths` runs. A lane with `paths` runs when a changed path (before or after a
    rename) matches, or when there is no diff.
 
 ## Contracts

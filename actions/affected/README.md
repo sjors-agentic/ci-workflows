@@ -1,7 +1,8 @@
 # actions/affected
 
-Selects the packages a pull request or merge group changed, and in the merge queue the packages
-that depend on them, for Rust, Python, TypeScript and Go. It runs one three-dot diff and maps each
+Selects the packages a pull request changed, for Rust, Python, TypeScript and Go. With `mode: auto`
+the merge queue and every other event select every package; `mode: merge_group` selects the changed
+packages and the packages that depend on them. It runs one three-dot diff and maps each
 path to a package. The language's own tool supplies the dependents. The rules, the modes and the
 output shape are in [docs/affected.md](../../docs/affected.md). `affected.yml` wraps this action and
 installs its tools. Use the action directly only in a job that has them.

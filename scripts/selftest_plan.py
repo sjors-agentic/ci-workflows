@@ -132,6 +132,17 @@ def lanes(**values: bool) -> str:
 # Inline lanes for the single-lane fast path: one path-filtered lane whose job is its own gate.
 SINGLE_LANE = json.dumps({"lanes": {"rust": {"paths": ["src/**", "Cargo.*"]}}})
 
+# Inline lanes for the force scenarios: a PR-tier lane, a PR-only lane and a path-filtered lane.
+FORCE_LANES = json.dumps(
+    {
+        "lanes": {
+            "lint": {"tier": "pr"},
+            "title": {"events": ["pull_request"]},
+            "rust": {"paths": ["src/**"]},
+        }
+    }
+)
+
 
 # Inline lanes for the glob translations (docs/plan.md#the-lane-file): picomatch, the matcher of
 # dorny/paths-filter, reads these differently from the lane file, so ciwf.plan rewrites them.
@@ -438,7 +449,8 @@ SCENARIOS = [
         "merge_group",
         {"src/lib.rs": "pub fn g() {}\n"},
         {
-            "lanes": lanes(lint=True, rust=True, docs=False, fuzz=False, image=False, contracts=True),
+            # The queue runs every lane its tiers allow, whatever its paths (DEFAULT_QUEUE_FORCE).
+            "lanes": lanes(lint=True, rust=True, docs=True, fuzz=False, image=True, contracts=True),
             "heavy": "false",
             "tiers": '["queue"]',
             "contracts-required": '["jsonschema"]',
@@ -608,6 +620,88 @@ SCENARIOS = [
         {},
         {"lanes": json.dumps({"lint": True, "unit": True, "integration": True, "fuzz": False}, separators=(",", ":"))},
         env={"CIWF_LANES": TIER_LANES, "CIWF_NIGHTLY_CHANGED": "false"},
+    ),
+    # force (docs/plan.md#which-lanes-run): the queue runs the full suite by default, and a lane the lane
+    # file forces runs whatever its paths, tiers and events say.
+    Scenario(
+        "force-queue-default-overrides-paths",
+        "merge_group",
+        {"docs/a.md": "# a, changed\n"},
+        {"lanes": lanes(rust=True, unit=True)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={
+            "CIWF_LANES": json.dumps(
+                {"lanes": {"rust": {"paths": ["src/**"]}, "unit": {"paths": ["src/**"]}}, "force": {"push": ["rust"]}}
+            )
+        },
+    ),
+    Scenario(
+        "force-queue-default-keeps-tiers-and-events",
+        "merge_group",
+        {"docs/a.md": "# a, changed\n"},
+        {"lanes": lanes(lint=False, title=False, rust=True)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_LANES": FORCE_LANES},
+    ),
+    Scenario(
+        "force-queue-opt-out",
+        "merge_group",
+        {"docs/a.md": "# a, changed\n"},
+        {"lanes": lanes(rust=False)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_LANES": json.dumps({"lanes": {"rust": {"paths": ["src/**"]}}, "force": {"merge_group": []}})},
+    ),
+    Scenario(
+        "force-all-overrides-tiers-and-events",
+        "merge_group",
+        {"docs/a.md": "# a, changed\n"},
+        {"lanes": lanes(lint=True, title=True, rust=True)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_LANES": json.dumps({**json.loads(FORCE_LANES), "force": {"merge_group": "all"}})},
+    ),
+    Scenario(
+        "force-list-equals-all",
+        "merge_group",
+        {"docs/a.md": "# a, changed\n"},
+        {"lanes": lanes(lint=True, title=True, rust=True)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_LANES": json.dumps({**json.loads(FORCE_LANES), "force": {"merge_group": ["lint", "title", "rust"]}})},
+    ),
+    Scenario(
+        "force-queue-default-keeps-a-legacy-heavy-lane-off",
+        "merge_group",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {"heavy": "false", "lanes": lanes(lint=True, fuzz=False)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_LANES": json.dumps({"lanes": {"lint": {}, "fuzz": {"heavy": True}}})},
+    ),
+    Scenario(
+        "force-keeps-a-forced-contracts-lane-on",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {"contracts-required": "[]", "lanes": lanes(contracts=True)},
+        payload=pr(),
+        env={"CIWF_LANES": json.dumps({"lanes": {"contracts": {}}, "force": {"pull_request": "all"}}), "CIWF_CONTRACTS": "none"},
+    ),
+    Scenario(
+        "force-null-is-refused",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {},
+        payload=pr(),
+        env={"CIWF_LANES": json.dumps({"lanes": {"lint": {}}, "force": None})},
+        fails_with="force must map an event to 'all' or a list of lanes",
+    ),
+    Scenario(
+        "force-overrides-the-release-pr-lanes",
+        "pull_request",
+        {"CHANGELOG.md": "# Changelog\n\n## 1.1.0\n"},
+        {"release-pr": "true", "lanes": lanes(lint=True, rust=True)},
+        payload=pr(ref="release-please--branches--main", author="ciwf-release[bot]"),
+        env={
+            "CIWF_BOT_LOGIN": "ciwf-release[bot]",
+            "CIWF_LANES": json.dumps({"lanes": {"lint": {}, "rust": {"paths": ["src/**"]}}, "force": {"pull_request": ["rust"]}}),
+        },
     ),
     Scenario(
         "legacy-heavy-with-paths-workflow_dispatch",
@@ -798,10 +892,10 @@ SCENARIOS = [
         env={"CIWF_LANES": SINGLE_LANE, "CIWF_LANE": "rust"},
     ),
     Scenario(
-        "single-lane-merge_group-docs-skips",
+        "single-lane-merge_group-docs-runs-the-full-suite",
         "merge_group",
         {"docs/a.md": "# a, changed\n"},
-        {"lanes": lanes(rust=False), "run": "false"},
+        {"lanes": lanes(rust=True), "run": "true"},
         payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
         env={"CIWF_LANES": SINGLE_LANE, "CIWF_LANE": "rust", "CIWF_MERGE_QUEUE": "true"},
     ),
