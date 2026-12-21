@@ -74,4 +74,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     gha.run_main(main)
-# probe: selection test, never merged
