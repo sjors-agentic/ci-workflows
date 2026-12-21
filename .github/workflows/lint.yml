@@ -107,7 +107,7 @@ on:
         value: ${{ jobs.lint.outputs.cache }}
       sarif:
         description: "'true' when the docker part saved hadolint SARIF in the `sarif-lint` artifact (schedule runs). A caller uploads it only then."
-        value: ${{ jobs.lint.outputs.sarif }}
+        value: ${{ jobs.lint.outputs.sarif-artifact-id != '' }}
 
 permissions: {}
 
@@ -180,7 +180,9 @@ jobs:
       languages: ${{ steps.lint.outputs.languages }}
       results: ${{ steps.verdict.outputs.results || steps.lint.outputs.results }}
       cache: ${{ steps.cache-report.outputs.cache }}
-      sarif: ${{ steps.save-sarif.outcome == 'success' }}
+      # Set only by the leg that uploaded the artifact; the other leg leaves it empty, and an empty output
+      # does not replace a set one. The `sarif` output is derived from it after the matrix finishes.
+      sarif-artifact-id: ${{ steps.save-sarif.outputs.artifact-id }}
       # Per-leg outputs for the verdict job. A leg leaves the other leg's names empty, and an empty
       # output does not replace a set one.
       verdict-lint: ${{ matrix.group == 'lint' && (steps.verdict.outputs.verdict || steps.lint.outputs.verdict) || '' }}
@@ -955,6 +957,9 @@ jobs:
            print("\n".join(lines))
            return 1 if verdict in ("fail", "error") and enforce else 0
           PART_RANK = {"pass": 1, "fail": 2, "error": 3}
+          def absent_part_result() -> dict:
+           """The result of a selected check part whose step died before it wrote one."""
+           return {"status": "error", "reason": "the step ended without a result", "checks": {}}
           def combine(lint_verdict: str, parts: dict[str, str]) -> str:
            """The job verdict over lint's own verdict and each part's status. not-run and empty never pass."""
            statuses = [lint_verdict, *parts.values()]
@@ -973,11 +978,15 @@ jobs:
             status = gha.env("CIWF_CONFIG_VERDICT") or "error"
             results["config"] = {"status": status, "checks": config}
             parts["config"] = status
-           checks = gha.env("CIWF_CHECKS")
-           if checks:
-            for name, result in json.loads(checks).items():
-             results[name] = result
-             parts[name] = result["status"]
+           checks = json.loads(gha.env("CIWF_CHECKS") or "{}")
+           if gha.env("CIWF_RUST_BLOCKED") != "true":
+            selected = parse_parts(gha.env("CIWF_PARTS"))
+            for name in CHECK_PARTS:
+             if name in selected and name not in checks:
+              checks[name] = absent_part_result()
+           for name, result in checks.items():
+            results[name] = result
+            parts[name] = result["status"]
            verdict = combine(gha.env("CIWF_LINT_VERDICT") or "empty", parts)
            gha.write_outputs({"verdict": verdict, "results": json.dumps(results, separators=(",", ":"))})
            print(f"lint verdict: {verdict} ({', '.join(f'{k} {v}' for k, v in parts.items())})")
@@ -1464,7 +1473,7 @@ jobs:
         run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.checks merge
 
       # Hadolint's findings on a schedule run, for sarif-upload.yml. Paths in it are repository-relative.
-      # The `sarif` output is true only when this upload succeeded.
+      # The job output `sarif-artifact-id` is the upload's artifact ID, and the `sarif` output is true only when it is set.
       - name: Save SARIF
         id: save-sarif
         if: ${{ !cancelled() && steps.checks.outputs.sarif == 'true' }}
@@ -1486,6 +1495,8 @@ jobs:
           CIWF_CONFIG_VERDICT: ${{ steps.config.outputs.verdict }}
           CIWF_CONFIG_RESULTS: ${{ steps.config.outputs.results }}
           CIWF_CHECKS: ${{ steps.checks.outputs.checks }}
+          CIWF_PARTS: ${{ steps.parts.outputs.parts }}
+          CIWF_RUST_BLOCKED: ${{ steps.guard.outputs.blocked }}
           CIWF_ENFORCE: ${{ inputs.enforce }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint verdict
 

@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from ciwf import checks, lint
+from ciwf import checks, gha, lint
 from ciwf.gha import CiwfError
 
 
@@ -270,14 +270,40 @@ def finished(tmp_path, content, status):
     return path
 
 
+def sarif_report(version="2.1.0", runs=None):
+    location = {"physicalLocation": {"artifactLocation": {"uri": "Dockerfile"}}}
+    run = {"results": [{"locations": [location]}]}
+    return json.dumps({"version": version, "runs": [run] if runs is None else runs})
+
+
 def test_a_sarif_file_is_kept_only_for_a_passing_run_with_a_report(tmp_path):
-    report = json.dumps(
-        {"runs": [{"results": [{"locations": [{"physicalLocation": {"artifactLocation": {"uri": "Dockerfile"}}}]}]}]}
-    )
-    kept = finished(tmp_path, report, "pass")
-    assert json.loads(kept.read_text())["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"][
-        "uri"
-    ] == ("sub/Dockerfile")
+    kept = finished(tmp_path, sarif_report(), "pass")
+    location = json.loads(kept.read_text())["runs"][0]["results"][0]["locations"][0]["physicalLocation"]
+    assert location["artifactLocation"]["uri"] == "sub/Dockerfile"
     assert not finished(tmp_path, "", "pass").exists()  # the runner opened the file; hadolint never wrote it
     assert not finished(tmp_path, "[]", "pass").exists()
-    assert not finished(tmp_path, report, "error").exists()
+    assert not finished(tmp_path, sarif_report(), "error").exists()
+
+
+def test_a_sarif_file_the_uploader_would_reject_is_dropped(tmp_path):
+    assert not finished(tmp_path, json.dumps({"runs": []}), "pass").exists()
+    assert not finished(tmp_path, sarif_report(runs=[]), "pass").exists()
+    assert not finished(tmp_path, sarif_report(version="2.0.0"), "pass").exists()
+    assert not finished(tmp_path, json.dumps({"version": "2.1.0"}), "pass").exists()
+
+
+def test_a_spell_only_call_with_an_unknown_option_errors_and_merges_as_error(tmp_path, monkeypatch):
+    store = tmp_path / "checks.json"
+    for k, v in {
+        "CIWF_CHECKS_FILE": str(store),
+        "CIWF_PARTS_CONFIG": '{"spell": {"nonsense": "x"}}',
+        "CIWF_ROOT": str(tmp_path),
+    }.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr("sys.argv", ["checks", "spell"])
+    with pytest.raises(SystemExit) as exit_info:
+        gha.run_main(checks.main)
+    assert exit_info.value.code == 1
+    parts, _ = checks.merge(checks.load(str(store)), str(tmp_path / "none"), ["spell"])
+    assert parts["spell"]["status"] == "error"
+    assert lint.combine("empty", {k: v["status"] for k, v in parts.items()}) == "error"

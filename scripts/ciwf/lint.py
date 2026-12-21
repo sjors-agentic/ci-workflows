@@ -352,6 +352,11 @@ def main() -> int:
 PART_RANK = {"pass": 1, "fail": 2, "error": 3}
 
 
+def absent_part_result() -> dict:
+    """The result of a selected check part whose step died before it wrote one."""
+    return {"status": "error", "reason": "the step ended without a result", "checks": {}}
+
+
 def combine(lint_verdict: str, parts: dict[str, str]) -> str:
     """The job verdict over lint's own verdict and each part's status. not-run and empty never pass."""
     statuses = [lint_verdict, *parts.values()]
@@ -372,11 +377,17 @@ def final_verdict() -> int:
         status = gha.env("CIWF_CONFIG_VERDICT") or "error"
         results["config"] = {"status": status, "checks": config}
         parts["config"] = status
-    checks = gha.env("CIWF_CHECKS")
-    if checks:
-        for name, result in json.loads(checks).items():
-            results[name] = result
-            parts[name] = result["status"]
+    # ciwf.checks merge reports the parts that left no result. When it did not run (the helper checkout
+    # failed), a selected part with no result here is an error too. The Cargo guard skips parts on purpose.
+    checks = json.loads(gha.env("CIWF_CHECKS") or "{}")
+    if gha.env("CIWF_RUST_BLOCKED") != "true":
+        selected = parse_parts(gha.env("CIWF_PARTS"))
+        for name in CHECK_PARTS:
+            if name in selected and name not in checks:
+                checks[name] = absent_part_result()
+    for name, result in checks.items():
+        results[name] = result
+        parts[name] = result["status"]
     verdict = combine(gha.env("CIWF_LINT_VERDICT") or "empty", parts)
     gha.write_outputs({"verdict": verdict, "results": json.dumps(results, separators=(",", ":"))})
     print(f"lint verdict: {verdict} ({', '.join(f'{k} {v}' for k, v in parts.items())})")

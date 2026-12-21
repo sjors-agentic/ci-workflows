@@ -18,10 +18,11 @@ import sys
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
+from typing import TypeGuard
 
 from ciwf import gha, languages
 from ciwf.gha import CiwfError
-from ciwf.lint import CHECK_PARTS, parse_parts
+from ciwf.lint import CHECK_PARTS, absent_part_result, parse_parts
 from ciwf.typecheck import check, run_checks, worst
 
 PRESETS = Path(__file__).resolve().parents[2] / "presets"
@@ -266,11 +267,17 @@ def localize_sarif(report: dict, root: str) -> dict:
     return report
 
 
+def uploadable(report: object) -> TypeGuard[dict]:
+    """What sarif-upload.yml accepts: SARIF 2.1.0 with at least one run."""
+    return isinstance(report, dict) and report.get("version") == "2.1.0" and bool(report.get("runs"))
+
+
 def finish_sarif(path: str, root: str, result: dict) -> None:
-    """Keep the SARIF file only when its hadolint run passed and it holds a SARIF report: the runner opens
-    the file before it starts hadolint, so a launch failure leaves an empty one. Else delete it."""
+    """Keep the SARIF file only when its hadolint run passed and it is a report sarif-upload.yml accepts
+    (`uploadable`): the runner opens the file before it starts hadolint, so a launch failure leaves an
+    empty one. Else delete it."""
     report = load(path) if result["checks"].get("hadolint-sarif", {}).get("status") == "pass" else None
-    if not isinstance(report, dict) or not isinstance(report.get("runs"), list):
+    if not uploadable(report):
         if os.path.exists(path):
             os.remove(path)
         gha.annotate("warning", "docker: hadolint wrote no valid SARIF report; none is saved")
@@ -288,7 +295,7 @@ def merge(store: dict[str, dict], sarif_dir: str, expected: list[str], blocked: 
         if p in store:
             parts[p] = store[p]
         elif p in expected and not blocked:
-            parts[p] = {"status": "error", "reason": "the step ended without a result", "checks": {}}
+            parts[p] = absent_part_result()
     return parts, os.path.isdir(sarif_dir) and bool(os.listdir(sarif_dir))
 
 

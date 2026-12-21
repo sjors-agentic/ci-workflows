@@ -108,6 +108,27 @@ def test_the_verdict_covers_the_tool_parts(tmp_path, monkeypatch):
     assert json.loads(out["results"]) == {"spell": fail, "patterns": skipped}
 
 
+def test_the_verdict_reports_a_selected_part_whose_merge_output_is_missing_as_error(tmp_path, monkeypatch):
+    # ciwf.checks merge never ran (the helper checkout failed), so CIWF_CHECKS is empty.
+    for k, v in {
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+        "CIWF_LINT_VERDICT": "empty",
+        "CIWF_LINT_RESULTS": "{}",
+        "CIWF_CHECKS": "",
+        "CIWF_PARTS": '["spell"]',
+        "CIWF_ENFORCE": "false",
+    }.items():
+        monkeypatch.setenv(k, v)
+    assert lint.final_verdict() == 0
+    out = dict(line.split("=", 1) for line in (tmp_path / "out").read_text().splitlines())
+    assert out["verdict"] == "error"
+    assert json.loads(out["results"])["spell"]["status"] == "error"
+    monkeypatch.setenv("CIWF_RUST_BLOCKED", "true")
+    lint.final_verdict()
+    out = dict(line.split("=", 1) for line in (tmp_path / "out").read_text().splitlines())
+    assert out["verdict"] == "empty"
+
+
 def test_the_typecheck_part_takes_tsc_pyright_and_go_vet_out_of_lang(tmp_path):
     (tmp_path / "package-lock.json").write_text("{}")
     (tmp_path / "pyproject.toml").write_text("[tool.pyright]\n")
