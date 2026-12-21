@@ -232,6 +232,11 @@ def read_inputs() -> Inputs:
         raise CiwfError(f"name may hold letters, digits, '.', '_' and '-' only, not '{inp.name}'")
     if inp.xdist != "off" and runner != "pytest":
         raise CiwfError("xdist is for runner pytest (pytest-xdist)")
+    if runner == "go" and inp.coverage != "off" and inp.flaky != "off":
+        raise CiwfError(
+            "runner go cannot combine coverage with flaky: gotestsum reruns write the cover profile again, "
+            "so the profile would hold only the rerun; set flaky: off, or run coverage in a separate job"
+        )
     if inp.quarantine_file and runner != "nextest":
         raise CiwfError(
             "quarantine-file is a nextest filterset file; pytest uses the quarantine marker, vitest and playwright the @quarantine tag"
@@ -283,6 +288,9 @@ def apply_policy(inp: Inputs) -> tuple[Inputs, list[str]]:
         elif out.runner == "nextest" and not out.quarantine_file:
             notes.append("quarantine: nextest has no quarantine-file, so nothing is quarantined")
             out.quarantine = "include"
+    if out.runner == "nextest" and out.doctests and out.quarantine == "only":
+        notes.append("doctests: off, because quarantine only runs the filterset and cargo test --doc cannot apply it")
+        out.doctests = False
     return out, notes
 
 
@@ -743,7 +751,8 @@ def plan_playwright(inp: Inputs, cwd: str, tmp: str) -> list[Step]:
     flags += empty_selection_flags(inp)
     step = Step("playwright", [*base, *flags, *shlex.split(inp.args)], env=env, junit=junit, retry_report=retry_report)
     if quarantine_active(inp):
-        step.list_argv = [*base, "--list", f"--grep={QUARANTINE_TAG}"]
+        # --reporter=list: the parser reads list-reporter text, and a configured json or file reporter must not run
+        step.list_argv = [*base, "--list", "--reporter=list", f"--grep={QUARANTINE_TAG}"]
         step.list_parser = parse_playwright_list
     return [step]
 
@@ -869,8 +878,8 @@ def slowest(times: list[tuple[str, float]], n: int) -> list[tuple[str, float]]:
 
 def flaky_from_vitest_events(text: str, cwd: str) -> list[str]:
     """Tests that used a retry, from the lines the vitest reporter wrote (one per retried test, then
-    `{"done": n}`). Raises ValueError without the closing line, or with a closing line whose count is
-    not a nonnegative integer: the reporter never finished, so the file says nothing about the tests
+    `{"done": n}`). Raises ValueError without the closing line as the last nonblank record, or with a
+    closing line whose count is not a nonnegative integer: the reporter never finished, so the file says nothing about the tests
     that ran after it stopped. Tests are told apart by the vitest test id. A name is the file relative
     to cwd, the full test name and, when the project has a name, `[project]`; tests that share a name
     (`test.each` rows with one title) get the test id appended."""
@@ -879,6 +888,8 @@ def flaky_from_vitest_events(text: str, cwd: str) -> list[str]:
     for line in text.splitlines():
         if not line.strip():
             continue
+        if done:
+            raise ValueError("vitest retry report has a record after its closing line")
         event = json.loads(line)
         if not isinstance(event, dict):
             raise TypeError("vitest retry line is not an object")
@@ -899,11 +910,13 @@ def flaky_from_vitest_events(text: str, cwd: str) -> list[str]:
 
 def flaky_from_playwright_json(text: str) -> list[str]:
     """Tests with more than one attempt, from the JSON report (status `flaky`, or `unexpected` after
-    the last retry). An id holds the file, the describe titles, the test title and the project.
+    the last retry). An id holds the file, the describe titles, the test title and the project name.
+    Projects are told apart by `projectId`, which Playwright makes unique: tests that share every
+    other part of the id (projects with one name, or none) get the project id appended.
 
     Raises TypeError or KeyError when the document is not a Playwright report: `suites` must be a list, and every
     test must have `results`, a list of attempt objects. Anything else holds no evidence about the test."""
-    ids = set()
+    found: dict[tuple[str, str], str] = {}  # (path, project id) -> display id
 
     def walk(suite: dict, titles: list[str]) -> None:
         for spec in suite.get("specs", []):
@@ -913,7 +926,8 @@ def flaky_from_playwright_json(text: str) -> list[str]:
                     raise TypeError("playwright test results are not a list of attempts")
                 if len(attempts) > 1:
                     path = " › ".join([spec.get("file", ""), *titles, spec.get("title", "")])
-                    ids.add(f"{path} [{t['projectName']}]" if t.get("projectName") else path)
+                    shown = f"{path} [{t['projectName']}]" if t.get("projectName") else path
+                    found[(path, str(t.get("projectId", t.get("projectName", ""))))] = shown
         for child in suite.get("suites", []):
             walk(child, [*titles, child.get("title", "")])
 
@@ -922,7 +936,10 @@ def flaky_from_playwright_json(text: str) -> list[str]:
         raise TypeError("playwright report has no suites list")
     for top in report["suites"]:
         walk(top, [])  # a top-level suite is the file, which each spec names
-    return sorted(ids)
+    shown_all = list(found.values())
+    return sorted(
+        f"{shown} (project id {json.dumps(pid)})" if shown_all.count(shown) > 1 else shown for (_, pid), shown in found.items()
+    )
 
 
 def read_rerun_events(path: str) -> list[str]:

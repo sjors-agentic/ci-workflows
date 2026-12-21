@@ -95,6 +95,8 @@ still reports it. It needs one leg: `shards: 1` and one `os`.
   Examples are a vitest report without its closing line and a Playwright document without `suites`.
   A retried pass would otherwise go unseen. The same rule applies when `flaky` was forced off.
 - nextest, pytest, gotestsum, vitest and Playwright retry per test. bun and `custom` do not.
+- Runner `go` rejects `coverage` together with `flaky`, on every event. Each gotestsum rerun
+  writes the cover profile again. The profile then holds only the last run.
 
 ### Quarantine
 
@@ -104,6 +106,8 @@ still reports it. It needs one leg: `shards: 1` and one `os`.
 - The summary lists the quarantined tests in every mode, `include` too, so tagged tests that still
   run stay visible. It prints no section when nothing is tagged. Each run pays one listing command
   (`pytest --collect-only`, `vitest list`, `playwright test --list`, `cargo nextest list`).
+- With `quarantine: only`, nextest skips `doctests` and prints a notice: `cargo test --doc` has no
+  filterset, so an unrelated doctest would fail a quarantine run.
 - Without a configured quarantine the input does nothing.
 
 ### Changed-only runs

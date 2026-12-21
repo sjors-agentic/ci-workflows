@@ -262,6 +262,7 @@ def test_quarantine_only_needs_a_runner_with_a_filter(monkeypatch):
         ({"CIWF_RUNNER": "pytest", "CIWF_RETRIES": "0"}, "retries must be a whole number"),
         ({"CIWF_RUNNER": "pytest", "CIWF_DURATIONS": "-1"}, "durations must be a whole number"),
         ({"CIWF_RUNNER": "pytest", "CIWF_XDIST_DIST": "random"}, "xdist-dist must be one of"),
+        ({"CIWF_RUNNER": "go", "CIWF_COVERAGE": "lcov", "CIWF_FLAKY": "report"}, "go cannot combine coverage with flaky"),
     ],
 )
 def test_new_input_errors(monkeypatch, env, error):
@@ -319,6 +320,18 @@ def test_nextest_quarantine_builds_the_filterset_and_lists_it(tmp_path: Path, mo
         testrun.plan_nextest(inp(quarantine="exclude", quarantine_file="q.txt", args="-E all()"), str(tmp_path), str(tmp_path))
 
 
+def test_nextest_quarantine_only_skips_the_unfiltered_doctests(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(testrun, "nextest_junit_dir", lambda cwd: "")
+    (tmp_path / "q.txt").write_text("test(/::flaky_/)\n")
+    only, notes = testrun.apply_policy(inp(quarantine="only", quarantine_file="q.txt", doctests=True))
+    assert not only.doctests and "doctests: off" in " ".join(notes)
+    assert [s.label for s in testrun.plan_nextest(only, str(tmp_path), str(tmp_path))] == ["nextest"]
+    for mode in ("exclude", "include"):
+        kept, notes = testrun.apply_policy(inp(quarantine=mode, quarantine_file="q.txt", doctests=True))
+        assert kept.doctests and not notes
+        assert [s.label for s in testrun.plan_nextest(kept, str(tmp_path), str(tmp_path))] == ["nextest", "doctests"]
+
+
 def test_nextest_layers_the_repository_preset_before_the_action_defaults(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(testrun, "nextest_junit_dir", lambda cwd: "")
     (tmp_path / ".config" / "ciwf").mkdir(parents=True)
@@ -349,6 +362,12 @@ def test_vitest_and_playwright_record_retries_only_when_retries_are_tracked(tmp_
     assert "--reporter=line,junit,json" in pw.argv and "PLAYWRIGHT_JSON_OUTPUT_FILE" in pw.env
     forced_off, _ = testrun.apply_policy(inp(runner="playwright", flaky="fail", event="pull_request"))
     assert testrun.plan_playwright(forced_off, str(tmp_path), str(tmp_path))[0].retry_report  # a per-test setting can still retry
+
+
+def test_playwright_quarantine_listing_forces_the_list_reporter(tmp_path: Path):
+    step = testrun.plan_playwright(inp(runner="playwright", quarantine="only"), str(tmp_path), str(tmp_path))[0]
+    assert "--reporter=list" in step.list_argv and "--list" in step.list_argv
+    assert "json" not in " ".join(step.list_argv) and not step.list_env
 
 
 def test_empty_selection_is_allowed_for_changed_only_and_quarantine_only_runs():
@@ -448,6 +467,24 @@ def test_flaky_from_playwright_json_counts_attempts_and_keeps_ids_distinct():
     ]
 
 
+def test_flaky_from_playwright_json_keeps_projects_with_one_name_apart():
+    def retried(project_id: str, name: str = "") -> dict:
+        return {**pw_test(name, "failed", "passed"), "projectId": project_id}
+
+    def report(*tests: dict) -> str:
+        spec = {"file": "a.spec.ts", "title": "shaky", "tests": list(tests)}
+        return json.dumps({"suites": [{"title": "a.spec.ts", "specs": [spec]}]})
+
+    assert testrun.flaky_from_playwright_json(report(retried("web", "web"), retried("api", "api"))) == [
+        "a.spec.ts › shaky [api]",
+        "a.spec.ts › shaky [web]",
+    ]
+    same = testrun.flaky_from_playwright_json(report(retried("", "web"), retried("web-1", "web")))
+    assert same == ['a.spec.ts › shaky [web] (project id "")', 'a.spec.ts › shaky [web] (project id "web-1")']
+    unnamed = testrun.flaky_from_playwright_json(report(retried(""), retried("-1")))
+    assert unnamed == ['a.spec.ts › shaky (project id "")', 'a.spec.ts › shaky (project id "-1")']
+
+
 def test_flaky_from_playwright_json_rejects_a_document_that_is_not_a_report():
     bad_results = ('{"results": {}}', '{"results": null}', '{"results": ["passed"]}')
     for text in (
@@ -480,7 +517,8 @@ def test_flaky_from_vitest_events_keeps_projects_apart_and_needs_the_closing_lin
         "b/v.test.js.shaky [one]",
     ]
     assert testrun.flaky_from_vitest_events(vitest_lines({"done": 0}), "/w") == []
-    unfinished = ("", vitest_lines(retried("one")), "{}\n")
+    after_done = vitest_lines(retried("one"), {"done": 1}, retried("two"))
+    unfinished = ("", vitest_lines(retried("one")), "{}\n", after_done, vitest_lines({"done": 1}, {"done": 1}))
     no_count = tuple(vitest_lines(retried("one"), {"done": v}) for v in (None, True, -1, "2", 1.5))
     for text in (*unfinished, *no_count):
         with pytest.raises((ValueError, KeyError)):

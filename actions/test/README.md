@@ -79,6 +79,10 @@ Retries per runner:
 | `playwright` | `--retries=N`; `fail` adds `--fail-on-flaky-tests` | a JSON report: any test with more than one attempt, which covers `flaky` and retries used up. Ids are file, describe titles, title and `[project]`. |
 | `bun`, `custom` | none | none: the notice says no test is retried |
 
+Runner `go` rejects `coverage` together with `flaky`: gotestsum writes the cover profile again on each rerun, so the profile would hold only the last run. Turn one off, or run coverage in a job without `flaky`.
+
+Playwright projects with one name stay apart: the id gets the project id added.
+
 Every retried test goes to the step summary and the `flaky` output (a JSON list), under a note
 that each needs a bead. The summary list is never cut at 50 and is written with `junit: off` too.
 A retry is a stopgap.
@@ -100,11 +104,12 @@ Quarantine per runner:
   `quarantine-file`, and a runner with no filter. `only` is an error for such a runner.
 - `args` must not carry its own `-E` (nextest) or `-m` (pytest).
 - The summary lists the quarantined tests in every mode, `include` too: `cargo nextest list`
-  (with `quarantine-file`), `pytest --collect-only` (through the same plugin, so a `-q` in `addopts` does not hide the node ids), `vitest list` and `playwright test --list`.
+  (with `quarantine-file`), `pytest --collect-only` (through the same plugin, so a `-q` in `addopts` does not hide the node ids), `vitest list` and `playwright test --list --reporter=list` (the list reporter, so a configured JSON or file reporter does not run).
   With `include` it prints a section only when a test is tagged. It lists nothing when `command`
   replaces the default command of vitest or playwright, and says so for `exclude` and `only`.
 - A `quarantine: only` or changed-only run may select no test. That is not a failure for it, and
   nextest gets `--no-tests=pass`, vitest `--passWithNoTests` and Playwright `--pass-with-no-tests`.
+- With `quarantine: only` the action skips `doctests` and prints a notice. `cargo test --doc` has no filterset, so it would run every doctest.
 
 `affected` needs the base commit in the checkout (`fetch-depth: 0`). test.yml fetches it when
 `affected` is `auto`. Without the commit, the step turns `affected` off and prints a notice.
