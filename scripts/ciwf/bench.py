@@ -6,11 +6,13 @@
 
 Every runner is reduced to `{benchmark name: {"value", "unit"}}`, lower is better: wall-time tools to
 nanoseconds (the median), gungraun to instructions (Ir under Valgrind). Only instruction counts may
-gate, and only for benchmarks whose name has a segment that starts with `gating`.
+gate, and only for benchmarks whose name has a segment that starts with `gating`. The codspeed runner
+is not handled here: it runs in its own hosted job, and CodSpeed does the comparison.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -24,9 +26,8 @@ from pathlib import Path
 from ciwf import gha
 from ciwf.gha import CiwfError
 
-RUNNERS = ("criterion", "gungraun", "pytest-benchmark", "go", "vitest", "hyperfine", "codspeed")
-GATE_RUNNERS = ("gungraun", "codspeed")  # instruction counts; the others measure wall time
-NEEDS_COMMAND = ("hyperfine", "codspeed")
+RUNNERS = ("criterion", "gungraun", "pytest-benchmark", "go", "vitest", "hyperfine")
+GATE_RUNNERS = ("gungraun",)  # instruction counts; the others measure wall time
 MIN_GATE_THRESHOLD_PCT = 5.0
 GATING_PREFIX = "gating"
 GUNGRAUN_SUMMARY_VERSION = "7"  # gungraun 0.20
@@ -61,12 +62,31 @@ def base_sha(event: str, pr_base: str, merge_group_base: str, push_before: str) 
     return "" if sha == ZERO_SHA else sha
 
 
-def gungraun_version(cargo_lock: str) -> str:
-    """The `gungraun` library version a Cargo.lock pins. gungraun-runner must be the same version."""
+def locked_gungraun(cargo_lock: str) -> str:
+    """The `gungraun` library version a Cargo.lock pins, or "" when it is not locked."""
     m = re.search(r'^name = "gungraun"\nversion = "([^"]+)"', cargo_lock, re.MULTILINE)
-    if not m:
+    return m.group(1) if m else ""
+
+
+def gungraun_version(cargo_lock: str) -> str:
+    """The version gungraun-runner must have: the one the project locks."""
+    version = locked_gungraun(cargo_lock)
+    if not version:
         raise CiwfError("gungraun is not in Cargo.lock: add it as a dev-dependency and commit the lockfile")
-    return m.group(1)
+    return version
+
+
+def identity(*parts: str) -> str:
+    """Eight hex digits that tell apart inputs a readable slug would merge (`a/b` and `a-b`)."""
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:8]
+
+
+def base_cargo_lock(sha: str, root: str) -> str:
+    """Cargo.lock as the base commit has it, or "" when the commit or the file is not there."""
+    try:
+        return gha.git("show", f"{sha}:{gha.from_root('Cargo.lock', root)}")
+    except (subprocess.CalledProcessError, OSError):
+        return ""
 
 
 def plan(env: dict[str, str]) -> dict[str, str]:
@@ -74,36 +94,41 @@ def plan(env: dict[str, str]) -> dict[str, str]:
     runner, compare = env["runner"], env["compare"]
     if runner not in RUNNERS:
         raise CiwfError(f"runner must be one of {', '.join(RUNNERS)}, not '{runner}'")
-    if compare not in ("base", "artifact"):
-        raise CiwfError(f"compare must be base or artifact, not '{compare}'")
+    if compare not in ("base", "baseline"):
+        raise CiwfError(f"compare must be base or baseline, not '{compare}'")
     threshold = parse_threshold(env["threshold"])
     gate = env["gate"] == "true"
     if gate and runner not in GATE_RUNNERS:
         raise CiwfError(
             f"gate: true is not allowed for {runner}: it measures wall time, which is too noisy to gate on a shared "
-            f"or pool runner. Only gungraun and codspeed (simulation) count instructions. Run {runner} report-only."
+            f"or pool runner. Only gungraun counts instructions. Run {runner} report-only."
         )
     if gate and threshold < MIN_GATE_THRESHOLD_PCT:
         raise CiwfError(f"threshold-pct must be at least {MIN_GATE_THRESHOLD_PCT:g} when gate is true, not {threshold:g}")
-    if runner == "codspeed" and env["runner_environment"] != "github-hosted":
-        raise CiwfError("codspeed runs on a GitHub-hosted runner only: it needs its own token. Set runs-on to a hosted label.")
-    command = env["command"].strip() or DEFAULT_COMMANDS.get(runner, "")
+    given = env["command"].strip()
+    command = given or DEFAULT_COMMANDS.get(runner, "")
     if not command:
         raise CiwfError(f"{runner} has no default command: set `command`")
-    command = command.replace("{pytest_benchmark}", env["pytest_benchmark_version"])
-    out = {"mode": "codspeed" if runner == "codspeed" else "run", "command": command, "slug": gha.slug(env["root"])}
-    if runner == "codspeed":
-        return out
-    if compare == "artifact" and env["cache"] != "true":
-        raise CiwfError("compare: artifact keeps the baseline in the Actions cache, so it needs cache: true")
+    if compare == "baseline" and env["cache"] != "true":
+        raise CiwfError("compare: baseline keeps the baseline in the Actions cache, so it needs cache: true")
+    slug = gha.slug(env["root"])
+    out = {
+        "command": command.replace("{pytest_benchmark}", env["pytest_benchmark_version"]),
+        # One baseline series per runner, root and command; one artifact name per distinct set of call inputs.
+        "baseline-id": f"{runner}-{slug}-{identity(runner, env['root'], given)}",
+        "artifact-id": f"{runner}-{slug}-{identity(env['inputs'])}",
+    }
     if compare == "base":
         sha = base_sha(env["event"], env["pr_base"], env["merge_group_base"], env["push_before"])
-        if not sha:
-            raise CiwfError("compare: base needs a pull_request, merge_group or push event; use compare: artifact")
+        # The first push of a branch has no previous tip: benchmark the head and say there is no baseline.
+        if not sha and env["event"] != "push":
+            raise CiwfError("compare: base needs a pull_request, merge_group or push event; use compare: baseline")
         out["base-sha"] = sha
     if runner == "gungraun":
         lock = Path(env["root"]) / "Cargo.lock"
         out["gungraun-version"] = gungraun_version(lock.read_text(encoding="utf-8") if lock.is_file() else "")
+        # The base commit may lock another gungraun, and its benchmarks need that runner.
+        out["base-gungraun-version"] = locked_gungraun(env["base_cargo_lock"]) if out.get("base-sha") else ""
     return out
 
 
@@ -114,25 +139,35 @@ def metric(value: float, unit: str) -> dict:
     return {"value": float(value), "unit": unit}
 
 
-def read_json(path: Path):
+def read_json(path: Path, unreadable: list[str] | None = None):
+    """The parsed file, or None. A file that cannot be read is named in `unreadable`, so a run whose
+    results are unreadable is told apart from one that measured nothing."""
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         gha.annotate("warning", f"cannot read {path.name}: {exc}")
+        if unreadable is not None:
+            unreadable.append(f"{path.name}: {exc}")
         return None
+    if not isinstance(data, dict):
+        if unreadable is not None:
+            unreadable.append(f"{path.name}: not a JSON object")
+        return None
+    return data
 
 
 def target_dir(workdir: Path) -> Path:
-    return Path(os.environ.get("CARGO_TARGET_DIR") or workdir / "target")
+    """Cargo resolves a relative CARGO_TARGET_DIR against the directory it runs in, which is the side's workdir."""
+    return workdir / (os.environ.get("CARGO_TARGET_DIR") or "target")
 
 
-def parse_criterion(directory: Path) -> dict[str, dict]:
+def parse_criterion(directory: Path, unreadable: list[str] | None = None) -> dict[str, dict]:
     """<target>/criterion/**/new/estimates.json: the median in ns, named by the sibling benchmark.json full_id."""
     out: dict[str, dict] = {}
     for est in sorted((directory / "criterion").glob("**/new/estimates.json")):
-        data = read_json(est)
+        data = read_json(est, unreadable)
         info = read_json(est.with_name("benchmark.json"))
-        if not isinstance(data, dict):
+        if data is None:
             continue
         if not isinstance(info, dict):
             info = {}
@@ -145,17 +180,18 @@ def parse_criterion(directory: Path) -> dict[str, dict]:
     return out
 
 
-def parse_gungraun(directory: Path) -> dict[str, dict]:
+def parse_gungraun(directory: Path, unreadable: list[str] | None = None) -> dict[str, dict]:
     """<target>/gungraun/**/summary.json (schema v7, GUNGRAUN_SAVE_SUMMARY=json): total Ir of the first profile that has it."""
     out: dict[str, dict] = {}
     for path in sorted((directory / "gungraun").glob("**/summary.json")):
-        data = read_json(path)
-        if not isinstance(data, dict):
+        data = read_json(path, unreadable)
+        if data is None:
             continue
         if data.get("version") != GUNGRAUN_SUMMARY_VERSION:
-            gha.annotate(
-                "warning", f"{path.name} is summary schema v{data.get('version')}; this block reads v{GUNGRAUN_SUMMARY_VERSION}"
-            )
+            problem = f"{path.name} is summary schema v{data.get('version')}; this block reads v{GUNGRAUN_SUMMARY_VERSION}"
+            gha.annotate("warning", problem)
+            if unreadable is not None:
+                unreadable.append(problem)
             continue
         for profile in data.get("profiles") or []:
             try:
@@ -179,34 +215,38 @@ def parse_pytest_benchmark(data: dict) -> dict[str, dict]:
     }
 
 
-def hyperfine_median(data: dict, result: dict) -> float | None:
-    """Seconds. hyperfine 2 (schema_version 2) keeps it in summary.<primary_metric>; hyperfine 1 had it on the result."""
+def hyperfine_median(result: dict) -> float | None:
+    """Wall time in seconds. hyperfine 2 keeps it in summary.time_wall_clock (its primary metric can be another
+    one, such as memory); hyperfine 1 had it on the result. A result without wall time has no median here."""
     if "median" in result:
         return result["median"]
-    summary = result.get("summary") or {}
-    return (summary.get(data.get("primary_metric", "time_wall_clock")) or {}).get("median")
+    return ((result.get("summary") or {}).get("time_wall_clock") or {}).get("median")
 
 
 def parse_hyperfine(data: dict) -> dict[str, dict]:
     """--export-json: median wall time in seconds, named by --command-name or the command."""
     out: dict[str, dict] = {}
     for r in data.get("results") or []:
-        seconds = hyperfine_median(data, r)
+        seconds = hyperfine_median(r)
         if "command" in r and seconds is not None:
             out[r.get("name") or r["command"]] = metric(seconds * 1e9, "ns")
     return out
 
 
 def parse_vitest(data: dict) -> dict[str, dict]:
-    """--reporter=json: the benchmarks of each test, tinybench results in ms. untested against a real vitest 5 run."""
+    """--reporter=json: each test's benchmarks[].tasks[], tinybench latency in ms (the shape of vitest 5.1.2's
+    TestBenchmark types; untested against a real run). A task is named test > benchmark > task; a task read from
+    a stored baseline (`fromStore`) was not measured and is skipped."""
     out: dict[str, dict] = {}
     for file in data.get("testResults") or []:
         for test in file.get("assertionResults") or []:
             for b in test.get("benchmarks") or []:
-                latency = b.get("latency") or {}
-                ms = latency.get("p50", latency.get("mean", b.get("mean")))
-                if ms is not None and "name" in b:
-                    out[f"{test.get('fullName', '')} > {b['name']}"] = metric(ms * 1e6, "ns")
+                for task in b.get("tasks") or []:
+                    latency = task.get("latency") or {}
+                    ms = latency.get("p50", latency.get("mean"))
+                    if ms is not None and "name" in task and not task.get("fromStore"):
+                        name = f"{test.get('fullName', '')} > {b.get('name', '')} > {task['name']}"
+                        out[name] = metric(ms * 1e6, "ns")
     return out
 
 
@@ -231,26 +271,30 @@ def parse_go(text: str) -> dict[str, dict]:
 JSON_PARSERS = {"pytest-benchmark": parse_pytest_benchmark, "hyperfine": parse_hyperfine, "vitest": parse_vitest}
 
 
-def collect(runner: str, workdir: Path, out_dir: Path) -> dict[str, dict]:
+def collect(runner: str, workdir: Path, out_dir: Path) -> tuple[dict[str, dict], list[str]]:
+    """The normalised benchmarks and the result files that could not be read."""
+    unreadable: list[str] = []
     if runner == "criterion":
-        return parse_criterion(target_dir(workdir))
+        return parse_criterion(target_dir(workdir), unreadable), unreadable
     if runner == "gungraun":
-        return parse_gungraun(target_dir(workdir))
+        return parse_gungraun(target_dir(workdir), unreadable), unreadable
     if runner == "go":
         stdout = out_dir / "stdout.txt"
-        return parse_go(stdout.read_text(encoding="utf-8", errors="replace")) if stdout.is_file() else {}
+        return (parse_go(stdout.read_text(encoding="utf-8", errors="replace")) if stdout.is_file() else {}), unreadable
     merged: dict[str, dict] = {}
     for path in sorted(out_dir.glob("*.json")):
-        data = read_json(path)
-        if isinstance(data, dict):
+        data = read_json(path, unreadable)
+        if data is not None:
             merged.update(JSON_PARSERS[runner](data))
-    return merged
+    return merged, unreadable
 
 
 def clean(runner: str, workdir: Path, out_dir: Path) -> None:
-    """Drop the previous run's output, so a base run never leaks into the head run's results."""
-    for directory in (target_dir(workdir) / "criterion", target_dir(workdir) / "gungraun", out_dir):
-        shutil.rmtree(directory, ignore_errors=True)
+    """Drop the previous run's output, so a base run never leaks into the head run's results.
+    Only the runner's own result directory goes: another runner's `target/` output is not ours to delete."""
+    if runner in ("criterion", "gungraun"):
+        shutil.rmtree(target_dir(workdir) / runner, ignore_errors=True)
+    shutil.rmtree(out_dir, ignore_errors=True)
     out_dir.mkdir(parents=True)
 
 
@@ -385,7 +429,7 @@ def cmd_plan() -> int:
         "gate": "CIWF_GATE",
         "root": "CIWF_ROOT",
         "cache": "CIWF_CACHE",
-        "runner_environment": "CIWF_RUNNER_ENVIRONMENT",
+        "inputs": "CIWF_INPUTS",
         "event": "CIWF_EVENT",
         "pr_base": "CIWF_PR_BASE_SHA",
         "merge_group_base": "CIWF_MERGE_GROUP_BASE_SHA",
@@ -394,6 +438,8 @@ def cmd_plan() -> int:
     }
     env = {key: gha.env(name) for key, name in keys.items()}
     env["root"] = gha.normalize_root(env["root"])
+    sha = base_sha(env["event"], env["pr_base"], env["merge_group_base"], env["push_before"])
+    env["base_cargo_lock"] = base_cargo_lock(sha, env["root"]) if sha and env["runner"] == "gungraun" else ""
     gha.write_outputs(plan(env))
     return 0
 
@@ -409,46 +455,44 @@ def cmd_run() -> int:
     clean(runner, workdir, out_dir)
     extra = {"GUNGRAUN_SAVE_SUMMARY": "json"} if runner == "gungraun" else {}
     rc = run_command(gha.env("CIWF_COMMAND"), workdir, out_dir, extra)
-    benchmarks = collect(runner, workdir, out_dir)
+    benchmarks, unreadable = collect(runner, workdir, out_dir)
     if rc != 0:
         gha.annotate("warning", f"bench {label}: the command exited {rc}")
-    (results / f"{label}.json").write_text(json.dumps({"rc": rc, "benchmarks": benchmarks}, sort_keys=True), encoding="utf-8")
+    side = {"rc": rc, "benchmarks": benchmarks, "unreadable": unreadable}
+    (results / f"{label}.json").write_text(json.dumps(side, sort_keys=True), encoding="utf-8")
     print(f"bench {label}: {len(benchmarks)} benchmark(s)")
     return 0
 
 
-def load_side(path: Path) -> dict[str, dict] | None:
-    """Normalised results, or None when the side did not run or its command failed."""
+def load_side(path: Path) -> tuple[dict[str, dict] | None, str]:
+    """The normalised results and why they are missing: (None, reason) when the side did not run, its
+    command failed or its results could not be read; (benchmarks, "") otherwise, even when empty."""
     if not path.is_file():
-        return None
+        return None, "missing"
     data = read_json(path)
-    if not isinstance(data, dict) or data.get("rc") != 0:
-        return None
-    return data.get("benchmarks") or {}
+    if data is None:
+        return None, "unreadable"
+    if data.get("rc") != 0:
+        return None, f"the command exited {data.get('rc')}"
+    if data.get("unreadable"):
+        return None, "unreadable: " + "; ".join(data["unreadable"])
+    return data.get("benchmarks") or {}, ""
 
 
-def codspeed_report(runner: str, threshold: float, gate: bool) -> int:
-    """CodSpeed compares the run itself (its PR comment and check); there is nothing to read here."""
-    note = "CodSpeed ran in simulation mode. It compares the run itself: read its PR comment and check. `threshold-pct` is set in CodSpeed, not here."
-    if gate:
-        gha.annotate("notice", "gate: true cannot fail this job for codspeed; require the CodSpeed status check instead")
-    result = evaluate({}, {}, threshold, False)
-    result["verdict"] = "pass"
-    gha.write_summary(render_summary(result, runner, threshold, gate, note))
-    gha.write_outputs({"verdict": "pass", "regressions": "[]"})
-    return 0
-
-
-def side_note(runner: str, gate: bool, skipped: bool, base: dict | None, head: dict | None) -> str:
+def side_note(runner: str, gate: bool, skipped: bool, base: dict | None, head: dict | None, head_reason: str = "") -> str:
     """The line the summary leads with when a side is missing, and the annotation that goes with it."""
     if skipped:
         return "The benchmark tool is not installed on this runner, so nothing ran. See the notice in the install step."
     if head is None:
-        gha.annotate("error" if gate else "warning", f"bench: the {runner} command failed or produced no results on the head")
+        level = "error" if gate else "warning"
+        if head_reason.startswith("unreadable"):
+            gha.annotate(level, f"bench: the {runner} results on the head could not be read ({head_reason})")
+            return f"The {runner} results on the head could not be read ({head_reason}). Nothing was compared."
+        gha.annotate(level, f"bench: the {runner} command failed or produced no results on the head")
         return "The benchmark command failed on the head commit; see the step log."
     if base is None:
         gha.annotate("notice", "bench: no baseline results, so nothing was compared")
-        return "No baseline results: the base run failed or no baseline is stored yet. Nothing was compared."
+        return "No baseline results: there is no base commit (a first push), the base run failed or its results could not be read, or no baseline is stored yet. Nothing was compared."
     if not head:
         gha.annotate("warning", f"bench: {runner} produced no benchmarks")
         return f"The command ran, but {runner} left no results to read."
@@ -469,23 +513,32 @@ def regression_json(regressions: list[dict]) -> str:
 
 def cmd_compare() -> int:
     runner, threshold, gate = gha.env("CIWF_RUNNER"), parse_threshold(gha.env("CIWF_THRESHOLD")), gha.env_bool("CIWF_GATE")
-    if gha.env("CIWF_MODE") == "codspeed":
-        return codspeed_report(runner, threshold, gate)
     results = Path(gha.env("CIWF_RESULTS"))
-    head = load_side(results / "head.json")
-    base = load_side(Path(gha.env("CIWF_BASE_RESULTS") or results / "base.json"))
+    head, head_reason = load_side(results / "head.json")
+    base, _ = load_side(Path(gha.env("CIWF_BASE_RESULTS") or results / "base.json"))
     result = evaluate(base, head, threshold, gate)
     skipped = gha.env("CIWF_SKIPPED") == "true"
     if skipped:
         result["verdict"] = "empty"
-    note = side_note(runner, gate, skipped, base, head)
+    note = side_note(runner, gate, skipped, base, head, head_reason)
+    if gha.env("CIWF_SETUP_FAILED") == "true":
+        gha.annotate("warning", "bench: a setup step (tool install or dependencies) failed; see the job log")
+        note = f"A setup step (tool install or dependencies) failed; see the job log. {note}".strip()
     for r in result["regressions"]:
         gha.annotate(
             "warning",
             f"bench regression: {r['name']} {fmt_pct(r['pct'])} ({fmt_value(r['base'], r['unit'])} to {fmt_value(r['head'], r['unit'])})",
         )
     gha.write_summary(render_summary(result, runner, threshold, gate, note))
-    gha.write_outputs({"verdict": result["verdict"], "regressions": regression_json(result["regressions"])})
+    # Only a measured, non-empty head may become the next baseline.
+    saveable = head is not None and bool(head) and not skipped
+    gha.write_outputs(
+        {
+            "verdict": result["verdict"],
+            "regressions": regression_json(result["regressions"]),
+            "saveable": "true" if saveable else "false",
+        }
+    )
     print(f"bench verdict: {result['verdict']}, {len(result['regressions'])} regression(s)")
     if result["gate_failed"]:
         names = ", ".join(r["name"] for r in result["regressions"] if r["gating"])

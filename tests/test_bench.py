@@ -1,5 +1,7 @@
 import json
 import math
+import os
+import subprocess
 
 import pytest
 from ciwf import bench
@@ -21,7 +23,8 @@ def inputs(**over):
         "gate": "false",
         "root": ".",
         "cache": "true",
-        "runner_environment": "github-hosted",
+        "inputs": "{}",
+        "base_cargo_lock": "",
         "event": "pull_request",
         "pr_base": "a" * 40,
         "merge_group_base": "",
@@ -47,24 +50,18 @@ def test_a_gate_needs_a_threshold_of_at_least_five(threshold):
 
 
 def test_a_report_only_run_may_use_a_low_threshold():
-    assert bench.plan(inputs(threshold="1"))["mode"] == "run"
+    assert bench.plan(inputs(threshold="1"))["command"] == "cargo bench"
 
 
-def test_codspeed_is_refused_off_a_hosted_runner():
-    with pytest.raises(CiwfError, match="GitHub-hosted"):
-        bench.plan(inputs(runner="codspeed", command="cargo codspeed run", runner_environment="self-hosted"))
+def test_codspeed_is_not_a_runner_of_this_script():
+    """The workflow runs codspeed in its own hosted job; a call that reached the script would carry the caller's routing."""
+    with pytest.raises(CiwfError, match="runner must be one of"):
+        bench.plan(inputs(runner="codspeed", command="cargo codspeed run"))
 
 
-def test_codspeed_gate_is_allowed_on_a_hosted_runner():
-    out = bench.plan(inputs(runner="codspeed", command="cargo codspeed run", gate="true"))
-    assert out["mode"] == "codspeed"
-    assert "base-sha" not in out
-
-
-@pytest.mark.parametrize("runner", ["hyperfine", "codspeed"])
-def test_runners_without_a_default_command_need_one(runner):
+def test_hyperfine_has_no_default_command():
     with pytest.raises(CiwfError, match="set `command`"):
-        bench.plan(inputs(runner=runner))
+        bench.plan(inputs(runner="hyperfine"))
 
 
 def test_the_default_pytest_benchmark_command_pins_the_plugin():
@@ -73,6 +70,16 @@ def test_the_default_pytest_benchmark_command_pins_the_plugin():
 
 def test_a_command_overrides_the_default():
     assert bench.plan(inputs(command="cargo bench --bench parse"))["command"] == "cargo bench --bench parse"
+
+
+def test_the_first_push_of_a_branch_plans_a_head_only_run():
+    out = bench.plan(inputs(event="push", push_before=bench.ZERO_SHA))
+    assert out["base-sha"] == ""
+
+
+def test_a_first_push_compares_nothing_and_is_not_an_error(tmp_path, monkeypatch):
+    rc, out = run_compare(tmp_path, monkeypatch, None, ok(gating_a=1), CIWF_GATE="true")
+    assert (rc, out["verdict"], out["saveable"]) == (0, "empty", "true")
 
 
 @pytest.mark.parametrize(
@@ -85,18 +92,76 @@ def test_base_sha_per_event(event, expected):
 
 
 def test_compare_base_needs_a_base_commit():
-    with pytest.raises(CiwfError, match="compare: artifact"):
+    with pytest.raises(CiwfError, match="compare: baseline"):
         bench.plan(inputs(event="schedule"))
 
 
-def test_compare_artifact_needs_the_cache():
+def test_compare_baseline_needs_the_cache():
     with pytest.raises(CiwfError, match="cache: true"):
-        bench.plan(inputs(event="schedule", compare="artifact", cache="false"))
+        bench.plan(inputs(event="schedule", compare="baseline", cache="false"))
+
+
+def test_compare_baseline_plans_without_a_base_commit():
+    assert "base-sha" not in bench.plan(inputs(event="schedule", compare="baseline"))
+
+
+def test_baseline_ids_tell_apart_roots_that_share_a_slug():
+    a = bench.plan(inputs(root="a/b"))["baseline-id"]
+    b = bench.plan(inputs(root="a-b"))["baseline-id"]
+    assert a != b and a.startswith("criterion-a-b-") and b.startswith("criterion-a-b-")
+
+
+def test_the_baseline_survives_a_changed_threshold_but_the_artifact_name_does_not():
+    one = bench.plan(inputs(threshold="10", inputs='{"threshold-pct": 10}'))
+    two = bench.plan(inputs(threshold="20", inputs='{"threshold-pct": 20}'))
+    assert one["baseline-id"] == two["baseline-id"]
+    assert one["artifact-id"] != two["artifact-id"]
+
+
+def test_two_calls_with_different_commands_get_different_baselines_and_artifacts():
+    one = bench.plan(inputs(command="cargo bench --bench a", inputs='{"command": "a"}'))
+    two = bench.plan(inputs(command="cargo bench --bench b", inputs='{"command": "b"}'))
+    assert one["baseline-id"] != two["baseline-id"]
+    assert one["artifact-id"] != two["artifact-id"]
 
 
 def test_gungraun_runner_version_comes_from_cargo_lock(tmp_path):
     write(tmp_path / "Cargo.lock", 'version = 4\n\n[[package]]\nname = "gungraun"\nversion = "0.20.1"\n')
     assert bench.plan(inputs(runner="gungraun", root=str(tmp_path)))["gungraun-version"] == "0.20.1"
+
+
+def test_gungraun_runner_follows_each_commits_lockfile(tmp_path):
+    write(tmp_path / "Cargo.lock", '[[package]]\nname = "gungraun"\nversion = "0.21.0"\n')
+    base_lock = '[[package]]\nname = "gungraun"\nversion = "0.20.1"\n'
+    out = bench.plan(inputs(runner="gungraun", root=str(tmp_path), base_cargo_lock=base_lock))
+    assert (out["gungraun-version"], out["base-gungraun-version"]) == ("0.21.0", "0.20.1")
+
+
+def test_a_base_without_gungraun_has_no_runner_version(tmp_path):
+    write(tmp_path / "Cargo.lock", '[[package]]\nname = "gungraun"\nversion = "0.21.0"\n')
+    out = bench.plan(
+        inputs(runner="gungraun", root=str(tmp_path), base_cargo_lock='[[package]]\nname = "serde"\nversion = "1.0.0"\n')
+    )
+    assert out["base-gungraun-version"] == ""
+
+
+def test_the_base_lockfile_is_read_from_the_base_commit(tmp_path):
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    write(tmp_path / "sub" / "Cargo.lock", "old lock")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, check=True, capture_output=True, text=True).stdout.strip()
+    write(tmp_path / "sub" / "Cargo.lock", "new lock")
+    cwd = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        assert bench.base_cargo_lock(sha, "sub") == "old lock"
+        assert bench.base_cargo_lock("f" * 40, "sub") == ""
+    finally:
+        os.chdir(cwd)
 
 
 def test_gungraun_needs_to_be_locked(tmp_path):
@@ -134,9 +199,22 @@ def test_gungraun_reads_total_instructions_per_benchmark_id(tmp_path):
     }
 
 
-def test_gungraun_skips_an_unsupported_schema_version(tmp_path):
+def test_gungraun_reports_an_unsupported_schema_version_as_unreadable(tmp_path):
     write(tmp_path / "gungraun" / "p" / "summary.json", gungraun_summary(version="6"))
-    assert bench.parse_gungraun(tmp_path) == {}
+    unreadable = []
+    assert bench.parse_gungraun(tmp_path, unreadable) == {}
+    assert len(unreadable) == 1 and "schema v6" in unreadable[0]
+
+
+def test_a_run_with_no_result_files_has_nothing_unreadable(tmp_path):
+    assert bench.collect("gungraun", tmp_path, tmp_path / "out") == ({}, [])
+
+
+def test_collect_reports_a_broken_json_file(tmp_path):
+    out = tmp_path / "out"
+    write(out / "hyperfine.json", "{not json")
+    benchmarks, unreadable = bench.collect("hyperfine", tmp_path, out)
+    assert benchmarks == {} and len(unreadable) == 1
 
 
 def test_pytest_benchmark_seconds_become_nanoseconds():
@@ -174,13 +252,33 @@ def test_go_takes_the_median_of_repeated_lines_per_package():
     }
 
 
-def test_vitest_reads_tinybench_latency_in_milliseconds():
+def test_vitest_reads_each_task_latency_in_milliseconds():
+    """The reporter shape: assertionResults[].benchmarks[].tasks[].latency."""
     data = {
         "testResults": [
-            {"assertionResults": [{"fullName": "sorting", "benchmarks": [{"name": "native", "latency": {"p50": 0.002}}]}]}
+            {
+                "assertionResults": [
+                    {
+                        "fullName": "sorting",
+                        "benchmarks": [
+                            {
+                                "name": "sort",
+                                "tasks": [
+                                    {"name": "native", "latency": {"p50": 0.002, "mean": 0.5}},
+                                    {"name": "custom", "latency": {"mean": 0.004}},
+                                    {"name": "stored", "fromStore": True, "latency": {"p50": 9}},
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
         ]
     }
-    assert bench.parse_vitest(data) == {"sorting > native": {"value": pytest.approx(2000), "unit": "ns"}}
+    assert bench.parse_vitest(data) == {
+        "sorting > sort > native": {"value": pytest.approx(2000), "unit": "ns"},
+        "sorting > sort > custom": {"value": pytest.approx(4000), "unit": "ns"},
+    }
 
 
 # --- comparison and gate --------------------------------------------------------------------------
@@ -297,9 +395,53 @@ def test_a_missing_baseline_compares_nothing(tmp_path, monkeypatch):
     assert (rc, out["verdict"], out["regressions"]) == (0, "empty", "[]")
 
 
-def test_codspeed_reports_a_pass_without_comparing(tmp_path, monkeypatch):
-    rc, out = run_compare(tmp_path, monkeypatch, None, None, CIWF_MODE="codspeed", CIWF_RUNNER="codspeed", CIWF_GATE="true")
-    assert (rc, out) == (0, {"verdict": "pass", "regressions": "[]"})
+def test_unreadable_head_results_are_an_error_that_fails_the_gate(tmp_path, monkeypatch):
+    """A valid marked baseline must not let a head whose results cannot be read pass as `empty`."""
+    head = {"rc": 0, "benchmarks": {}, "unreadable": ["summary.json is summary schema v8; this block reads v7"]}
+    rc, out = run_compare(tmp_path, monkeypatch, ok(gating_a=100), head)
+    assert (rc, out["verdict"], out["saveable"]) == (0, "error", "false")
+    rc, out = run_compare(tmp_path / "gate", monkeypatch, ok(gating_a=100), head, CIWF_GATE="true")
+    assert (rc, out["verdict"]) == (1, "error")
+
+
+def test_a_head_that_measured_nothing_is_not_saved_as_the_baseline(tmp_path, monkeypatch):
+    rc, out = run_compare(tmp_path, monkeypatch, ok(a=1), {"rc": 0, "benchmarks": {}, "unreadable": []})
+    assert (rc, out["verdict"], out["saveable"]) == (0, "empty", "false")
+
+
+def test_a_skipped_tool_saves_no_baseline(tmp_path, monkeypatch):
+    _, out = run_compare(tmp_path, monkeypatch, None, None, CIWF_SKIPPED="true")
+    assert out["saveable"] == "false"
+
+
+def test_a_measured_head_is_saveable_even_when_it_regressed(tmp_path, monkeypatch):
+    _, out = run_compare(tmp_path, monkeypatch, ok(a=100), ok(a=500))
+    assert (out["verdict"], out["saveable"]) == ("fail", "true")
+
+
+def test_a_failed_setup_step_is_noted_and_keeps_a_report_only_run_green(tmp_path, monkeypatch):
+    rc, out = run_compare(
+        tmp_path, monkeypatch, ok(a=1), None, CIWF_SETUP_FAILED="true", GITHUB_STEP_SUMMARY=str(tmp_path / "s.md")
+    )
+    assert (rc, out["verdict"]) == (0, "error")
+    assert "setup step" in (tmp_path / "s.md").read_text()
+
+
+def test_clean_removes_only_the_selected_runners_output(tmp_path):
+    for sub in ("criterion", "gungraun"):
+        write(tmp_path / "target" / sub / "x.json", "{}")
+    bench.clean("go", tmp_path, tmp_path / "out")
+    assert (tmp_path / "target" / "criterion" / "x.json").exists() and (tmp_path / "target" / "gungraun" / "x.json").exists()
+    bench.clean("criterion", tmp_path, tmp_path / "out")
+    assert not (tmp_path / "target" / "criterion").exists() and (tmp_path / "target" / "gungraun" / "x.json").exists()
+
+
+def test_a_relative_target_dir_is_resolved_in_each_workdir(tmp_path, monkeypatch):
+    monkeypatch.setenv("CARGO_TARGET_DIR", "out/t")
+    assert bench.target_dir(tmp_path / "head") == tmp_path / "head" / "out" / "t"
+    assert bench.target_dir(tmp_path / "base") == tmp_path / "base" / "out" / "t"
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "shared"))
+    assert bench.target_dir(tmp_path / "base") == tmp_path / "shared"
 
 
 def test_run_collects_go_output_and_survives_a_failing_command(tmp_path, monkeypatch):
@@ -319,6 +461,7 @@ def test_run_collects_go_output_and_survives_a_failing_command(tmp_path, monkeyp
     assert json.loads((results / "head.json").read_text()) == {
         "rc": 3,
         "benchmarks": {"p.BenchmarkX": {"value": 5.0, "unit": "ns"}},
+        "unreadable": [],
     }
 
 
@@ -332,10 +475,20 @@ def test_a_skipped_tool_is_empty_not_an_error(tmp_path, monkeypatch):
     assert (rc, out["verdict"]) == (0, "empty")
 
 
-def test_hyperfine_2_keeps_the_median_in_the_summary():
+def test_hyperfine_2_reads_wall_time_even_when_another_metric_comes_first():
     data = {
         "schema_version": 2,
-        "primary_metric": "time_wall_clock",
-        "results": [{"command": "tool", "summary": {"time_wall_clock": {"median": 0.25}, "instructions": {"median": 9}}}],
+        "primary_metric": "memory_peak_resident",
+        "results": [
+            {
+                "command": "tool",
+                "summary": {"memory_peak_resident": {"median": 9e6}, "time_wall_clock": {"median": 0.25}},
+            }
+        ],
     }
     assert bench.parse_hyperfine(data) == {"tool": {"value": pytest.approx(2.5e8), "unit": "ns"}}
+
+
+def test_hyperfine_2_without_wall_time_yields_no_benchmark():
+    data = {"schema_version": 2, "results": [{"command": "tool", "summary": {"memory_peak_resident": {"median": 9e6}}}]}
+    assert bench.parse_hyperfine(data) == {}
