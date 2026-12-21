@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.0](https://github.com/sjors-agentic/ci-workflows/compare/v2.1.0...v2.2.0) (2026-12-21)
+
+
+### Features
+
+* **changed-files:** add the changed-files composite action ([#124](https://github.com/sjors-agentic/ci-workflows/issues/124)) ([11c8789](https://github.com/sjors-agentic/ci-workflows/commit/11c878943843f685f6f45b276f0311638108bac7))
+
 ## [2.1.0](https://github.com/sjors-agentic/ci-workflows/compare/v2.0.0...v2.1.0) (2026-12-21)
 
 
