@@ -3,7 +3,7 @@
 version: '3.55'
 
 vars:
-  LANGS: rust python ts shell terraform
+  LANGS: rust python ts go shell terraform
   TF: tofu
 
 includes:
@@ -18,6 +18,9 @@ includes:
     flatten: true
   ts:
     taskfile: ../../taskfiles/ts.yml
+    flatten: true
+  go:
+    taskfile: ../../taskfiles/go.yml
     flatten: true
   shell:
     taskfile: ../../taskfiles/shell.yml
