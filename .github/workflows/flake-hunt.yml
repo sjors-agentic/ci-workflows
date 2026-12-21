@@ -1,0 +1,193 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# flake-hunt.yml: repeat tests to find flaky ones, nightly or weekly (docs/flake-hunt.md).
+#
+# It reports and never gates: it refuses pull_request and merge_group, it forces every runner's
+# own retries to 0, and only an error (a missing report, a failed setup) fails the job. A flaky
+# test gives verdict `fail` and a line in the step summary, and the job stays green.
+#
+# Each run checks out the caller (full history, for the last-day scope) and this repository at
+# job.workflow_sha into .ci-workflows/ (hidden through .git/info/exclude), runs setup-ci with the
+# `setup` JSON, and runs ciwf.flakehunt from that checkout. setup-ci owns the caches and saves them
+# on trusted runs only.
+#
+# `runs-on` routing is best-effort. The job needs no Docker, no secret and no write grant, so it can
+# use a pool runner, and it never assumes root or a writable /usr/local.
+name: flake-hunt
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: "nightly: tests in files changed in the last 24 hours, plus the quarantined tests. weekly: every test, with a smaller default count."
+        type: string
+        default: nightly
+      runner:
+        description: nextest, pytest or go.
+        type: string
+        required: true
+      count:
+        description: Repetitions per test. 0 means the mode's default (nightly 20, weekly 5). Not with duration.
+        type: number
+        default: 0
+      duration:
+        description: nextest only. A time cap such as 90m, run through --stress-duration instead of count.
+        type: string
+        default: ""
+      quarantine-file:
+        description: "nextest: a filterset file (default test(/::quarantine::/)). go: top-level test names, one per line. pytest ignores it and uses the quarantine marker."
+        type: string
+        default: ""
+      root:
+        description: Directory to test in, relative to the repository root.
+        type: string
+        default: .
+      setup:
+        description: 'JSON object of actions/setup-ci inputs, for example {"tools": "rust@1.100.1"}. cargo-nextest is added for runner nextest.'
+        type: string
+        default: "{}"
+      runs-on:
+        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Routing is best-effort."
+        type: string
+        default: ubuntu-latest
+      timeout-minutes:
+        description: Job timeout.
+        type: number
+        default: 60
+    outputs:
+      flaky:
+        description: 'JSON list of the flaky tests: [{"test", "passed", "failed", "quarantined"}].'
+        value: ${{ jobs.hunt.outputs.flaky }}
+      verdict:
+        description: pass (no flaky or failing test), fail (a test was flaky or failed every run), error (a refused event, a setup problem or a missing report) or empty (no tests ran).
+        value: ${{ jobs.hunt.outputs.verdict }}
+      results:
+        description: 'JSON: {"mode", "runner", "since", "selectors", "tests", "flaky", "failing", "quarantined", "errors"}.'
+        value: ${{ jobs.hunt.outputs.results }}
+
+permissions: {}
+
+jobs:
+  hunt:
+    name: flake-hunt (${{ inputs.mode }}, ${{ inputs.runner }})
+    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    outputs:
+      # A step before the hunt that fails (checkout, setup JSON, setup-ci) sets no output: the verdict is error.
+      flaky: ${{ steps.hunt.outputs.flaky || steps.guard.outputs.flaky || '[]' }}
+      verdict: ${{ steps.hunt.outputs.verdict || steps.guard.outputs.verdict || 'error' }}
+      results: ${{ steps.hunt.outputs.results || steps.guard.outputs.results || '{}' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # First step, before the checkout and any install: a pull_request or merge_group call stops here with verdict error.
+      - name: Refuse gating events
+        id: guard
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          case "$EVENT" in
+            pull_request | pull_request_target | merge_group)
+              echo "::error::flake-hunt reports flaky tests and never gates a change: it does not run on $EVENT. Call it from a schedule or workflow_dispatch job, and do not make it a required check"
+              { echo "verdict=error"; echo "flaky=[]"; echo "results={}"; } >> "$GITHUB_OUTPUT"
+              exit 1
+              ;;
+          esac
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the last-day scope diffs against the newest commit older than 24 hours
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            scripts
+      - name: Hide the ci-workflows checkout
+        run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
+
+      - name: Find Python
+        run: |
+          set -euo pipefail
+          py=""
+          for c in python3 python; do
+            if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+          done
+          if [ -z "$py" ] && command -v uv >/dev/null; then
+            py=$(uv python find '>=3.11' 2>/dev/null || { uv python install 3.12 >/dev/null && uv python find '>=3.11'; })
+          fi
+          if [ -z "$py" ]; then echo "::error::ci-workflows needs Python 3.11+ or uv on the runner"; exit 1; fi
+          echo "CIWF_PYTHON=$py" >> "$GITHUB_ENV"
+
+      - name: Plan the setup
+        id: prep
+        env:
+          SETUP: ${{ inputs.setup }}
+          RUNNER: ${{ inputs.runner }}
+          MODE: ${{ inputs.mode }}
+          ROOT: ${{ inputs.root }}
+        run: |
+          set -euo pipefail
+          # The setup JSON must be an object; its cargo-tools gain what the runner needs.
+          jq -e 'type == "object"' <<<"$SETUP" >/dev/null || { echo "::error::setup must be a JSON object, not $SETUP"; exit 1; }
+          tools=$(jq -r '."cargo-tools" // ""' <<<"$SETUP")
+          if [ "$RUNNER" = nextest ]; then tools="${tools:+$tools,}cargo-nextest"; fi
+          dirs=$(jq -c --arg root "$ROOT" '."install-dirs" // [$root] | if type == "string" then fromjson else . end' <<<"$SETUP")
+          # One artifact name per mode, runner and root, so a caller can call this workflow more than once.
+          slug=$(printf '%s' "$ROOT" | tr -c 'A-Za-z0-9._-' '-')
+          { echo "cargo-tools=$tools"; echo "install-dirs=$dirs"; echo "artifact=flake-hunt-$MODE-$RUNNER-$slug"; } >> "$GITHUB_OUTPUT"
+
+      - name: setup-ci
+        id: setup
+        uses: ./.ci-workflows/actions/setup-ci # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          tools: ${{ fromJSON(inputs.setup).tools || '' }}
+          mise-toml: ${{ fromJSON(inputs.setup)['mise-toml'] || '' }}
+          install: ${{ fromJSON(inputs.setup).install || 'auto' }}
+          install-args: ${{ fromJSON(inputs.setup)['install-args'] || '' }}
+          install-dirs: ${{ steps.prep.outputs.install-dirs }}
+          cargo-tools: ${{ steps.prep.outputs.cargo-tools }}
+          rust-cache: ${{ fromJSON(inputs.setup)['rust-cache'] || 'auto' }}
+          cache-key: ${{ fromJSON(inputs.setup)['cache-key'] || '' }}
+          cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}
+          system-packages: ${{ fromJSON(inputs.setup)['system-packages'] || '' }}
+
+      - name: Hunt for flaky tests
+        id: hunt
+        env:
+          CIWF_MODE: ${{ inputs.mode }}
+          CIWF_RUNNER: ${{ inputs.runner }}
+          CIWF_COUNT: ${{ inputs.count }}
+          CIWF_DURATION: ${{ inputs.duration }}
+          CIWF_QUARANTINE_FILE: ${{ inputs.quarantine-file }}
+          CIWF_ROOT: ${{ inputs.root }}
+          CIWF_EVENT: ${{ github.event_name }}
+        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.flakehunt run
+
+      - name: Upload JUnit
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.prep.outputs.artifact }}
+          path: ${{ runner.temp }}/ciwf-flake-hunt/*.xml
+          retention-days: 7
+          if-no-files-found: ignore
+
+      # setup-ci restores the Go build cache; a composite has no post step, so the caller saves it
+      # after the build, on the same T4 gate (actions/setup-ci/README.md, "Go build cache").
+      - name: Save the Go build cache
+        if: ${{ success() && steps.setup.outputs.may-save == 'true' && steps.setup.outputs.go-build-key != '' && steps.setup.outputs.go-build-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.go-build-path }}
+          key: ${{ steps.setup.outputs.go-build-key }}
