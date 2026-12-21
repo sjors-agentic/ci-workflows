@@ -299,6 +299,18 @@ def test_a_tool_failure_selects_everything_and_keeps_its_error(tmp_path):
     assert res.languages["rust"].all and res.languages["rust"].error  # the error annotation stays
 
 
+def test_a_failing_selector_selects_every_language(tmp_path):
+    # Go alone would select its one package, but the Rust failure leaves the change's reach unknown. unmapped:
+    # ignore takes the unmapped fallback away, so only the selector-error rule widens Go.
+    tools = Tools(tmp_path, {"cargo": Proc(101, "", "boom"), "go list": fixture("go-list.txt", tmp_path)})
+    (tmp_path / "go").mkdir()
+    tools.answers["gta"] = fixture("gta-core.json", tmp_path)
+    entries = [entry("rust", dir="rs"), entry("go", dir=".")]
+    res = run_plan(tmp_path, tools, entries, "pr", ["rs/a.rs", "core/core.go"], unmapped="ignore")
+    assert res.all and res.languages["go"].all and not res.languages["go"].error
+    assert res.languages["rust"].all and res.languages["rust"].error
+
+
 def test_an_unavailable_tool_selects_everything_without_running_it(tmp_path):
     tools = rust_tools(tmp_path)
     res = run_plan(tmp_path, tools, [entry("rust")], "pr", ["crates/core/src/lib.rs"], unavailable=["rust"])

@@ -919,6 +919,13 @@ def plan(
             # A fixture, a README or a data file can be read by any package (include_str!("../../x"), a test that
             # opens a path): the graph does not name its readers, so the language runs in full.
             results[entry.id] = forced(f"non-source file changed: {asset}; its readers are unknown", owned=res.owned)
+    failed = [key for key, res in results.items() if res.error]
+    if failed:
+        # A failed selector cannot say what its change feeds in the other languages (a generated client, a shared
+        # fixture), so every language runs in full. The failed ones keep their error annotation.
+        everything = all_selection(entries, mode, f"selector error in {', '.join(failed)}: every language runs")
+        everything.languages |= {key: results[key] for key in failed}
+        return everything
     claimed = set().union(*(r.owned for r in results.values())) if results else set()
     _, unmapped_paths = unowned(cls.rest, claimed, ignore)
     # auto selects everything for an unmapped path in every mode: nobody knows what it feeds, so the selection

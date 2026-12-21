@@ -158,9 +158,9 @@ without it, as below.
 A tool can exit non-zero, print something the code does not understand, or not exist. Each makes
 that language `all`, with the error as `reason` and an error annotation on the run.
 
-A failed language claims no path. A changed path that no working language claims and no `ignore`
-glob drops is unmapped, so under `unmapped: auto` every language selects everything. The failed
-language keeps its own reason and annotation.
+A failed selector makes every language `all`, whatever `unmapped` says. Its change can feed
+another language (a generated client, a shared fixture), and only the failed tool could say so.
+The failed language keeps its own reason and annotation.
 
 A missing base commit or a failed diff makes every language `all`.
 
