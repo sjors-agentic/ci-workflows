@@ -96,31 +96,32 @@ MUTMUT_META = {
     ("mode", "event", "expected"),
     [
         ("auto", "pull_request", "pr"),
-        ("auto", "schedule", "nightly"),
         ("pr", "push", "pr"),
-        ("nightly", "workflow_dispatch", "nightly"),
+        ("release", "workflow_dispatch", "release"),
+        ("release", "push", "release"),
     ],
 )
 def test_mode_follows_the_event_unless_forced(mode, event, expected):
     assert mutation.resolve_mode(mode, event) == expected
 
 
-@pytest.mark.parametrize("mode", ["auto", "pr", "nightly"])
+@pytest.mark.parametrize("mode", ["auto", "pr", "release"])
 def test_a_merge_group_is_refused_in_every_mode(mode):
     with pytest.raises(CiwfError, match="merge_group"):
         mutation.resolve_mode(mode, "merge_group")
 
 
-def test_auto_needs_a_pull_request_or_a_schedule():
-    with pytest.raises(CiwfError, match="set mode"):
-        mutation.resolve_mode("auto", "push")
+def test_auto_needs_a_pull_request_and_the_nightly_mode_is_gone():
+    for event in ("push", "schedule", "workflow_dispatch"):
+        with pytest.raises(CiwfError, match="set mode"):
+            mutation.resolve_mode("auto", event)
     with pytest.raises(CiwfError, match="mode must be"):
-        mutation.resolve_mode("weekly", "schedule")
+        mutation.resolve_mode("nightly", "schedule")
 
 
 def test_the_job_timeout_follows_the_mode():
     assert mutation.resolve_minutes(0, "pr") == 15
-    assert mutation.resolve_minutes(0, "nightly") == 180
+    assert mutation.resolve_minutes(0, "release") == 180
     assert mutation.resolve_minutes(40, "pr") == 40
 
 
@@ -138,23 +139,6 @@ def test_the_tool_gets_what_is_left_of_the_job_timeout_less_the_reserve():
     assert mutation.time_boxed(["tool"], 600)[:3] == ["timeout", "--signal=INT", "--kill-after=60"]
 
 
-def test_only_this_tools_sources_under_root_are_mutated():
-    changed = [
-        "ui/src/a.ts",
-        "ui/src/a.test.ts",
-        "ui/__tests__/b.ts",
-        "ui/README.md",
-        "api/src/c.ts",
-        "ui/src/d.vue",
-        "ui/src/a.ts",
-    ]
-    assert mutation.changed_sources(changed, "stryker", "ui") == ["src/a.ts", "src/d.vue"]
-    assert mutation.changed_sources(
-        ["src/a.py", "tests/test_a.py", "src/conftest.py", "src/b_test.py", "x.rs"], "mutmut", "."
-    ) == ["src/a.py"]
-    assert mutation.changed_sources(["src/lib.rs", "src/a.py"], "cargo-mutants", ".") == ["src/lib.rs"]
-
-
 def command(tool, mode, files=(), *, package_json=None, uv_lock=False):
     return mutation.build_command(
         tool,
@@ -163,31 +147,56 @@ def command(tool, mode, files=(), *, package_json=None, uv_lock=False):
         version="9.9.9",
         out_dir="/out",
         diff_path="/work/changes.diff",
-        state_path="/work/state.json",
         package_json=package_json or {},
         uv_lock=uv_lock,
         config_path="/work/stryker.ciwf.json",
     )
 
 
-def test_cargo_mutants_scopes_a_pr_to_the_diff_and_a_nightly_to_the_project():
+def test_cargo_mutants_scopes_a_pr_to_the_diff_and_a_release_to_the_project():
     pr = command("cargo-mutants", "pr", ["src/lib.rs"])
     assert pr[:2] == ["cargo-mutants", "mutants"] and pr[pr.index("--in-diff") + 1] == "/work/changes.diff"
     assert pr[pr.index("--output") + 1] == "/out"
-    nightly = command("cargo-mutants", "nightly")
-    assert "--in-diff" not in nightly
+    release = command("cargo-mutants", "release")
+    assert "--in-diff" not in release
 
 
-def test_stryker_mutates_the_changed_files_in_a_pr_and_runs_incrementally_at_night():
-    selected, skipped = mutation.select_files("stryker", ["src/a.ts", "src/[id].ts", "src/a,b.ts"])
-    assert skipped == ["src/a,b.ts"]
+def test_stryker_mutates_the_selected_files_in_a_pr_and_the_whole_project_in_a_release():
+    selected, skipped = mutation.select_files(
+        "stryker", ["src/a.ts", "src/[id].ts", "src/a,b.ts", "src/a\\b.ts", "src/{a,b}.ts", "src/{1..3}.ts", "src/!x.ts"]
+    )
+    assert skipped == ["src/a,b.ts", "src/a\\b.ts", "src/{a,b}.ts", "src/{1..3}.ts"]
     pr = command("stryker", "pr", selected)
-    assert pr[pr.index("--mutate") + 1] == r"src/a.ts,src/\[id\].ts"
+    assert pr[pr.index("--mutate") + 1] == "src/a.ts,src/[[]id[]].ts,src/!x.ts"
     assert pr[-1] == "/work/stryker.ciwf.json"  # the generated config, after the options
-    assert "--incremental" not in pr
-    nightly = command("stryker", "nightly")
-    assert "--mutate" not in nightly
-    assert nightly[nightly.index("--incrementalFile") + 1] == "/work/state.json" and "--incremental" in nightly
+    release = command("stryker", "release")
+    assert "--mutate" not in release and not any(a.startswith("--incremental") for a in release + pr)
+
+
+@pytest.mark.parametrize(
+    ("name", "neighbour"),
+    [
+        ("src/[id].ts", "src/i.ts"),
+        ("packages/@scope/app.ts", "packages/scope/app.ts"),
+        ("src/a*b.ts", "src/axxb.ts"),
+        ("src/a?.ts", "src/ab.ts"),
+        ("src/(x).ts", "src/x.ts"),
+        ("src/@(a).ts", "src/a.ts"),
+        ("src/x!(y).ts", "src/xy.ts"),
+        ("src/[a]/x.ts", "src/a/x.ts"),
+    ],
+)
+def test_a_stryker_pattern_matches_its_own_path_and_not_a_neighbour(name, neighbour):
+    """Stryker turns backslashes into `/` before minimatch, so a literal glob character is a one-character
+    class. fnmatch reads the same classes."""
+    (pattern,) = mutation.stryker_patterns([name])
+    assert "\\" not in pattern
+    assert fnmatch.fnmatchcase(name, pattern)
+    assert not fnmatch.fnmatchcase(neighbour, pattern)
+
+
+def test_a_stryker_path_that_starts_with_a_bang_is_not_an_exclusion():
+    assert mutation.stryker_patterns(["!x.ts"]) == ["./!x.ts"]
 
 
 def test_stryker_plugins_the_project_lists_are_pinned_to_the_tool_version():
@@ -200,7 +209,7 @@ def test_stryker_plugins_the_project_lists_are_pinned_to_the_tool_version():
         },
         "dependencies": {"@stryker-mutator/typescript-checker": "9"},
     }
-    argv = command("stryker", "nightly", package_json=pkg)
+    argv = command("stryker", "release", package_json=pkg)
     packages = [argv[i + 1] for i, a in enumerate(argv) if a == "--package"]
     assert packages == [
         "@stryker-mutator/core@9.9.9",
@@ -209,26 +218,22 @@ def test_stryker_plugins_the_project_lists_are_pinned_to_the_tool_version():
     ]
 
 
-def test_mutmut_runs_the_pinned_version_with_name_globs_for_the_changed_modules():
-    selected, skipped = mutation.select_files("mutmut", ["src/pkg/mod.py", "src/pkg/__init__.py", "src/pkg/a[1].py"])
-    assert skipped == ["src/pkg/a[1].py"]
-    pr = command("mutmut", "pr", selected, uv_lock=True)
-    assert pr[:4] == ["uv", "run", "--frozen", "--with"] and "mutmut==9.9.9" in pr
-    assert pr[pr.index("mutmut") + 1 :] == ["run", "pkg.mod.x_*", "pkg.mod.xǁ*", "pkg.x_*", "pkg.xǁ*"]
-    nightly = command("mutmut", "nightly")
-    assert nightly[-2:] == ["mutmut", "run"] and "--frozen" not in nightly
+def test_mutmut_runs_the_pinned_version_and_names_no_file_itself():
+    run = command("mutmut", "release", uv_lock=True)
+    assert run[:4] == ["uv", "run", "--frozen", "--with"] and "mutmut==9.9.9" in run
+    assert run[-2:] == ["mutmut", "run"]
+    assert command("mutmut", "pr", ["src/pkg/mod.py"]) == command("mutmut", "release")[:-2] + ["mutmut", "run"]
+    assert "--frozen" not in command("mutmut", "release")
 
 
-def test_a_package_init_selects_the_packages_own_mutants_and_not_its_submodules():
-    names = ["pkg.x_top__mutmut_1", "pkg.xǁCǁm__mutmut_1", "pkg.mod.x_inner__mutmut_1", "other.pkg.x_f__mutmut_1"]
-    globs = mutation.mutmut_globs(["src/pkg/__init__.py"])
-    assert [n for n in names if any(fnmatch.fnmatchcase(n, g) for g in globs)] == names[:2]
-
-
-def test_a_module_with_a_non_ascii_name_is_selected_and_an_unnameable_one_leaves_no_selector():
-    assert mutation.select_files("mutmut", ["src/pkg/café.py"]) == (["src/pkg/café.py"], [])
-    assert mutation.mutmut_globs(["src/pkg/café.py"]) == ["pkg.café.x_*", "pkg.café.xǁ*"]
-    assert mutation.select_files("mutmut", ["src/pkg/a?.py"]) == ([], ["src/pkg/a?.py"])
+def test_mutmut_names_the_mutants_of_each_file_exactly_so_a_packages_init_leaves_its_submodules_alone(tmp_path):
+    """fnmatch's `*` spans dots: the glob `pkg.x_*` also matches `pkg.x_utils.x_f__mutmut_1`, unchanged code."""
+    write_meta(tmp_path, "src/pkg/__init__.py", json.dumps({"exit_code_by_key": {"pkg.x_top__mutmut_1": None}}))
+    write_meta(tmp_path, "src/pkg/x_utils.py", json.dumps({"exit_code_by_key": {"pkg.x_utils.x_f__mutmut_1": None}}))
+    write_meta(tmp_path, "src/pkg/mod.py", json.dumps({"exit_code_by_key": {"pkg.mod.xǁCǁm__mutmut_1": None}}))
+    assert mutation.mutmut_mutant_names(tmp_path, ["src/pkg/__init__.py"]) == ["pkg.x_top__mutmut_1"]
+    assert mutation.mutmut_mutant_names(tmp_path, ["src/pkg/mod.py", "src/pkg/gone.py"]) == ["pkg.mod.xǁCǁm__mutmut_1"]
+    assert fnmatch.fnmatchcase("pkg.x_utils.x_f__mutmut_1", "pkg.x_*")  # the collision a glob would have
 
 
 def test_cargo_mutants_counts_caught_timeout_and_missed_and_lists_the_missed():
@@ -258,18 +263,24 @@ def test_mutmut_maps_exit_codes_to_outcomes_and_leaves_unchecked_mutants_out():
     assert mutation.parse_mutmut(MUTMUT_META, only={"src/other.py"}).total == 0
 
 
-def test_mutmut_metas_are_read_for_the_sources_that_exist_now(tmp_path):
-    mutants = tmp_path / "mutants"
-    (mutants / "src" / "pkg").mkdir(parents=True)
-    (tmp_path / "src" / "pkg").mkdir(parents=True)
-    for name in ("mod", "broken", "removed"):
-        (mutants / "src" / "pkg" / f"{name}.py.meta").write_text(
-            "{" if name == "broken" else json.dumps(MUTMUT_META["src/pkg/mod.py"]), encoding="utf-8"
-        )
-    for name in ("mod", "broken"):
-        (tmp_path / "src" / "pkg" / f"{name}.py").write_text("", encoding="utf-8")
-    # `removed.py` was deleted since the nightly that saved the restored mutants/ directory
-    assert list(mutation.read_mutmut_metas(mutants, tmp_path)) == ["src/pkg/mod.py"]
+def write_meta(mutants: Path, rel: str, text: str | None = None) -> None:
+    path = mutants / f"{rel}.meta"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(MUTMUT_META["src/pkg/mod.py"]) if text is None else text, encoding="utf-8")
+
+
+def test_mutmut_metas_are_read_for_the_named_files_or_for_all_of_them(tmp_path):
+    for rel in ("src/pkg/mod.py", "src/pkg/other.py"):
+        write_meta(tmp_path, rel)
+    assert list(mutation.read_mutmut_metas(tmp_path)) == ["src/pkg/mod.py", "src/pkg/other.py"]
+    # a file without a meta has no mutants yet
+    assert list(mutation.read_mutmut_metas(tmp_path, ["src/pkg/mod.py", "src/new/fresh.py"])) == ["src/pkg/mod.py"]
+
+
+def test_a_torn_mutmut_meta_is_an_error(tmp_path):
+    write_meta(tmp_path, "src/pkg/mod.py", "{")
+    with pytest.raises(mutation.ResultError):
+        mutation.read_mutmut_metas(tmp_path, ["src/pkg/mod.py"])
 
 
 def test_the_score_is_detected_over_detected_plus_survived():
@@ -314,6 +325,21 @@ def test_the_summary_lists_survivors_as_path_line_and_mutation_and_escapes_the_t
         (mutation.parse_cargo_mutants, {}),
         (mutation.parse_cargo_mutants, {"outcomes": [1]}),
         (mutation.parse_mutmut, {"src/a.py": {"exit_code_by_key": []}}),
+        (mutation.parse_mutmut, {"src/a.py": {}}),
+        (mutation.parse_mutmut, {"src/a.py": {"exit_code_by_key": {"k": [0]}}}),
+        (mutation.parse_mutmut, {"src/a.py": {"exit_code_by_key": {"k": 0}, "source_span_by_key": {"k": "x"}}}),
+        (mutation.parse_mutmut, {"src/a.py": {"exit_code_by_key": {"k": 0}, "source_span_by_key": {"k": ["x"]}}}),
+        (mutation.parse_stryker, {"files": {"a.js": {"mutants": [{"status": "Survived", "location": "bad"}]}}}),
+        (mutation.parse_stryker, {"files": {"a.js": {"mutants": [{"status": "Survived", "location": {"start": []}}]}}}),
+        (
+            mutation.parse_stryker,
+            {"files": {"a.js": {"mutants": [{"status": "Survived", "location": {"start": {"line": "1"}}}]}}},
+        ),
+        (mutation.parse_stryker, {"files": {"a.js": {"mutants": [{}]}}}),
+        (mutation.parse_cargo_mutants, {"outcomes": [{"scenario": {"Mutant": "x"}, "summary": "MissedMutant"}]}),
+        (mutation.parse_cargo_mutants, {"outcomes": [{"scenario": {"Mutant": {"file": 1}}, "summary": "MissedMutant"}]}),
+        (mutation.parse_cargo_mutants, {"outcomes": [{"scenario": {"Mutant": {"span": "x"}}, "summary": "MissedMutant"}]}),
+        (mutation.parse_cargo_mutants, {"outcomes": [{"scenario": {"Mutant": {"name": 3}}, "summary": "MissedMutant"}]}),
     ],
 )
 def test_a_report_of_the_wrong_shape_is_an_error_not_an_empty_result(parse, report):
@@ -340,12 +366,6 @@ def test_results_of_a_run_without_a_score_hold_zero_counts():
         "survivors": [],
     }
     assert mutation.results_json("mutmut", "pr", "empty", Result(), False) == empty
-
-
-def test_an_all_zero_base_means_the_previous_commit():
-    assert mutation.base_ref("0" * 40) == "HEAD~1"
-    assert mutation.base_ref("") == "HEAD~1"
-    assert mutation.base_ref("abc123") == "abc123"
 
 
 @pytest.mark.parametrize(("workspace", "path"), [(".", "crates/a/src/lib.rs"), ("crates", "a/src/lib.rs")])
@@ -382,14 +402,6 @@ def test_the_workspace_is_the_one_cargo_locates(git_repo, monkeypatch, tmp_path)
     assert mutation.workspace_dir("crates/a") == "crates"
     fake_bin(tmp_path, monkeypatch, cargo="import sys; sys.exit(1)")
     assert mutation.workspace_dir("crates/a") == "crates/a"
-
-
-def test_the_state_key_names_the_root_and_the_tool_version(tmp_path):
-    key = lambda root, version: mutation.tool_state("stryker", root, version, tmp_path)[1]
-    assert (
-        len({key("web", "10.2.0"), key("admin", "10.2.0"), key("web", "10.3.0"), key("a/b", "10.2.0"), key("a-b", "10.2.0")}) == 5
-    )
-    assert mutation.tool_state("cargo-mutants", ".", "27.1.0", tmp_path) == ("", "")
 
 
 def test_stryker_runs_with_the_projects_json_config_and_an_explicit_report(tmp_path):
@@ -446,16 +458,17 @@ def set_env(monkeypatch, **values: str) -> None:
 
 def test_plan_resolves_the_mode_and_refuses_a_merge_group(step_env, monkeypatch):
     monkeypatch.setenv("CIWF_TOOL", "mutmut")
-    monkeypatch.setenv("CIWF_EVENT", "schedule")
+    monkeypatch.setenv("CIWF_MODE", "release")
+    monkeypatch.setenv("CIWF_EVENT", "push")
     assert mutation.cmd_plan() == 0
-    assert step_env() == {"mode": "nightly", "minutes": "180"}
+    assert step_env() == {"mode": "release", "minutes": "180"}
     monkeypatch.setenv("CIWF_EVENT", "merge_group")
     with pytest.raises(CiwfError, match="merge_group"):
         mutation.cmd_plan()
 
 
 def test_min_score_is_validated_only_when_the_gate_uses_it(step_env, monkeypatch):
-    set_env(monkeypatch, CIWF_TOOL="mutmut", CIWF_EVENT="schedule", CIWF_MIN_SCORE="101")
+    set_env(monkeypatch, CIWF_TOOL="mutmut", CIWF_MODE="release", CIWF_EVENT="push", CIWF_MIN_SCORE="101")
     assert mutation.cmd_plan() == 0
     monkeypatch.setenv("CIWF_GATE", "true")
     with pytest.raises(CiwfError, match="min-score"):
@@ -477,21 +490,6 @@ def test_prepare_skips_a_pr_with_nothing_for_the_tool_and_reports_the_results_ob
     assert json.loads(out["results"]) == mutation.results_json("mutmut", "pr", "empty", None, False)
 
 
-def test_a_pr_that_changes_only_modules_mutmut_cannot_name_runs_nothing_instead_of_the_whole_project(step_env, monkeypatch):
-    set_env(
-        monkeypatch,
-        CIWF_MODE="pr",
-        CIWF_TOOL="mutmut",
-        CIWF_ROOT=".",
-        CIWF_TOOL_VERSION="3.10.0",
-        CIWF_CHANGED=json.dumps(["src/pkg/a[1].py"]),
-    )
-    assert mutation.cmd_prepare() == 0
-    out = step_env()
-    assert (out["skip"], out["verdict"]) == ("true", "empty")
-    assert not (mutation.work_dir() / "plan.json").exists()
-
-
 def test_prepare_turns_a_failed_changed_files_step_into_an_error_result(step_env, monkeypatch):
     set_env(monkeypatch, CIWF_MODE="pr", CIWF_TOOL="mutmut", CIWF_ROOT=".", CIWF_CHANGED_OUTCOME="failure")
     assert mutation.cmd_prepare() == 0
@@ -504,21 +502,30 @@ def test_prepare_turns_a_failed_changed_files_step_into_an_error_result(step_env
         mutation.cmd_gate()
 
 
-def test_prepare_diffs_a_new_branch_push_against_the_previous_commit(git_repo, step_env, monkeypatch):
-    set_env(
-        monkeypatch,
-        CIWF_MODE="pr",
-        CIWF_TOOL="cargo-mutants",
-        CIWF_ROOT=".",
-        CIWF_TOOL_VERSION="27.1.0",
-        CIWF_BASE_SHA="0" * 40,
-        CIWF_CHANGED=json.dumps(["src/lib.rs"]),
-    )
-    assert mutation.cmd_prepare() == 0
-    assert json.loads((mutation.work_dir() / "plan.json").read_text(encoding="utf-8"))["base"] == "HEAD~1"
+@pytest.mark.parametrize(
+    ("pyproject", "setup_cfg", "expected"),
+    [
+        (None, None, "mutants"),
+        ('[tool.mutmut]\nmutants_dir = "build/mutants"\n', None, "build/mutants"),
+        ('[tool.mutmut]\nsource_paths = ["src"]\n', "[mutmut]\nmutants_dir = ignored\n", "mutants"),
+        ("[project]\nname = 'x'\n", "[mutmut]\nmutants_dir = out/m\n", "out/m"),
+    ],
+)
+def test_the_mutants_directory_is_the_one_mutmut_is_configured_with(tmp_path, pyproject, setup_cfg, expected):
+    if pyproject:
+        (tmp_path / "pyproject.toml").write_text(pyproject, encoding="utf-8")
+    if setup_cfg:
+        (tmp_path / "setup.cfg").write_text(setup_cfg, encoding="utf-8")
+    assert mutation.mutmut_mutants_dir(tmp_path) == expected
 
 
-def run_env(monkeypatch, tool, *, mode="nightly", command="", root=".", minutes="15", **more):
+def test_a_mutants_directory_that_is_not_a_path_stops_the_run(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[tool.mutmut]\nmutants_dir = 3\n", encoding="utf-8")
+    with pytest.raises(mutation.RunError):
+        mutation.mutmut_mutants_dir(tmp_path)
+
+
+def run_env(monkeypatch, tool, *, mode="release", command="", root=".", minutes="15", **more):
     set_env(
         monkeypatch,
         CIWF_MODE=mode,
@@ -642,7 +649,8 @@ def pr_cargo_repo(git_repo, monkeypatch, tmp_path, *, comment_only: bool, tool_s
         "cargo-mutants",
         mode="pr",
         root="crates/a",
-        CIWF_BASE_SHA=base,
+        CIWF_EVENT="pull_request",
+        CIWF_PR_BASE=base,
         CIWF_CHANGED=json.dumps(["crates/a/src/lib.rs"]),
     )
 
@@ -695,3 +703,207 @@ def test_survivors_of_a_workspace_member_are_located_from_the_repository_root(gi
     assert step_env()["verdict"] == "pass"
     summary = Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text(encoding="utf-8")
     assert "`src/lib.rs:3`" in summary  # the workspace is the repository root, so no crates/a prefix
+
+
+def cargo_pr(git_repo, monkeypatch, tmp_path, **env: str) -> Path:
+    """cargo-mutants at the repository root; the tool copies the diff it gets. Returns the copy's path."""
+    seen = tmp_path / "seen.diff"
+    fake_bin(
+        tmp_path,
+        monkeypatch,
+        cargo=f"print({str(git_repo.path / 'Cargo.toml')!r})",
+        **{"cargo-mutants": COPY_THE_DIFF % str(seen)},
+    )
+    run_env(monkeypatch, "cargo-mutants", mode="pr", **env)
+    return seen
+
+
+def test_a_push_that_creates_its_branch_keeps_a_change_from_its_first_commit(git_repo, step_env, monkeypatch, tmp_path):
+    git_repo.write("src/lib.rs", "pub fn f() -> i32 { 1 }\n")
+    git_repo.commit("root")
+    git_repo.write("src/lib.rs", "pub fn f() -> i32 { 2 }\n")
+    git_repo.commit("first pushed commit")
+    git_repo.write("src/other.rs", "pub fn g() {}\n")
+    git_repo.commit("second pushed commit")
+    seen = cargo_pr(
+        git_repo,
+        monkeypatch,
+        tmp_path,
+        CIWF_EVENT="push",
+        CIWF_PUSH_BEFORE="0" * 40,
+        CIWF_CHANGED=json.dumps(["src/lib.rs", "src/other.rs"]),
+    )
+    assert mutation.cmd_prepare() == 0
+    assert mutation.cmd_run() == 0
+    diff = seen.read_text(encoding="utf-8")
+    assert "+pub fn f() -> i32 { 2 }" in diff and "+pub fn g() {}" in diff
+
+
+def test_a_rust_change_to_a_test_mutates_the_crate_it_tests_whole_and_the_changed_lines_of_the_rest(
+    git_repo, step_env, monkeypatch, tmp_path
+):
+    for rel in ("crates/a/src/lib.rs", "crates/a/src/util.rs", "crates/b/src/lib.rs"):
+        git_repo.write(rel, "pub fn f() -> i32 { 1 }\npub fn g() -> i32 { 1 }\n")
+    git_repo.write("crates/a/Cargo.toml", "[package]\n")
+    git_repo.write("crates/b/Cargo.toml", "[package]\n")
+    git_repo.write("crates/a/tests/it.rs", "fn t() {}\n")
+    git_repo.commit("base")
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.write("crates/a/tests/it.rs", "fn t() { assert!(true); }\n")
+    git_repo.write("crates/b/src/lib.rs", "pub fn f() -> i32 { 1 }\npub fn g() -> i32 { 2 }\n")
+    git_repo.commit("change")
+    seen = cargo_pr(
+        git_repo,
+        monkeypatch,
+        tmp_path,
+        CIWF_EVENT="pull_request",
+        CIWF_PR_BASE=base,
+        CIWF_CHANGED=json.dumps(["crates/a/tests/it.rs", "crates/b/src/lib.rs"]),
+    )
+    assert mutation.cmd_prepare() == 0
+    assert mutation.cmd_run() == 0
+    diff = seen.read_text(encoding="utf-8")
+    # crate a: its sources, every line, as new files. crate b: only the changed line.
+    assert "+++ b/crates/a/src/util.rs" in diff and "+pub fn f() -> i32 { 1 }" in diff
+    assert "+++ b/crates/a/src/lib.rs" in diff
+    assert diff.count("+pub fn g() -> i32 { 2 }") == 1 and "tests/it.rs" not in diff
+
+
+def test_a_deleted_python_test_still_puts_the_modules_it_imported_under_mutation(git_repo, step_env, monkeypatch):
+    git_repo.write("src/pkg/__init__.py", "")
+    git_repo.write("src/pkg/mod.py", "def f(): return 1\n")
+    git_repo.write("src/pkg/unrelated.py", "def g(): return 1\n")
+    git_repo.write("tests/test_mod.py", "from pkg import mod\n")
+    git_repo.commit("base")
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.git("rm", "-q", "tests/test_mod.py")
+    git_repo.commit("delete the test")
+    run_env(
+        monkeypatch,
+        "mutmut",
+        mode="pr",
+        command="exit 0",
+        CIWF_EVENT="pull_request",
+        CIWF_PR_BASE=base,
+        CIWF_CHANGED="[]",
+    )
+    assert mutation.cmd_prepare() == 0
+    plan = json.loads((mutation.work_dir() / "plan.json").read_text(encoding="utf-8"))
+    assert plan["files"] == plan["covered"] == ["src/pkg/__init__.py", "src/pkg/mod.py"]  # not unrelated.py
+
+
+def test_a_pr_that_changes_no_source_and_no_test_is_empty(git_repo, step_env, monkeypatch):
+    git_repo.write("README.md", "a\n")
+    git_repo.commit("base")
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.write("README.md", "b\n")
+    git_repo.commit("docs")
+    run_env(
+        monkeypatch,
+        "mutmut",
+        mode="pr",
+        CIWF_EVENT="pull_request",
+        CIWF_PR_BASE=base,
+        CIWF_CHANGED=json.dumps(["README.md"]),
+    )
+    assert mutation.cmd_prepare() == 0
+    assert (step_env()["skip"], step_env()["verdict"]) == ("true", "empty")
+
+
+MUTMUT_FAKE = """\
+import json, os, sys
+args = sys.argv[sys.argv.index("mutmut") + 2:]
+with open(%(seen)r, "a") as f:
+    f.write(json.dumps(args) + "\\n")
+mutants = %(mutants)r
+if args == [%(none)r]:  # phase one: generate every mutant, run none, stop with an error
+    for rel, keys in %(metas)r.items():
+        os.makedirs(os.path.dirname(os.path.join(mutants, rel)), exist_ok=True)
+        json.dump({"exit_code_by_key": {k: None for k in keys}}, open(os.path.join(mutants, rel + ".meta"), "w"))
+    sys.exit(1)
+for rel, keys in %(metas)r.items():
+    path = os.path.join(mutants, rel + ".meta")
+    meta = json.load(open(path))
+    for k in keys:
+        if k in args:
+            meta["exit_code_by_key"][k] = 0
+    json.dump(meta, open(path, "w"))
+"""
+
+
+def mutmut_pr(git_repo, monkeypatch, tmp_path, *, changed: list[str], mutants_dir: str = "mutants") -> Path:
+    git_repo.write("src/pkg/__init__.py", "")
+    git_repo.write("src/pkg/x_utils.py", "")
+    git_repo.write("src/pkg/mod.py", "")
+    if mutants_dir != "mutants":
+        git_repo.write("pyproject.toml", f'[tool.mutmut]\nmutants_dir = "{mutants_dir}"\n')
+    git_repo.commit("base")
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.write("src/pkg/mod.py", "x = 1\n")
+    git_repo.commit("change")
+    seen = tmp_path / "seen.jsonl"
+    metas = {
+        "src/pkg/__init__.py": ["pkg.x_top__mutmut_1"],
+        "src/pkg/x_utils.py": ["pkg.x_utils.x_f__mutmut_1"],
+        "src/pkg/mod.py": ["pkg.mod.x_h__mutmut_1"],
+    }
+    fake = MUTMUT_FAKE % {
+        "seen": str(seen),
+        "mutants": str(git_repo.path / mutants_dir),
+        "none": mutation.MUTMUT_NO_MUTANT,
+        "metas": metas,
+    }
+    fake_bin(tmp_path, monkeypatch, uv=fake)
+    run_env(
+        monkeypatch,
+        "mutmut",
+        mode="pr",
+        CIWF_EVENT="pull_request",
+        CIWF_PR_BASE=base,
+        CIWF_CHANGED=json.dumps(changed),
+    )
+    return seen
+
+
+@pytest.mark.parametrize("mutants_dir", ["mutants", "build/mutants"])
+def test_mutmut_pr_runs_exactly_the_mutants_of_the_changed_files_from_the_configured_directory(
+    git_repo, step_env, monkeypatch, tmp_path, mutants_dir
+):
+    seen = mutmut_pr(git_repo, monkeypatch, tmp_path, changed=["src/pkg/__init__.py"], mutants_dir=mutants_dir)
+    assert mutation.cmd_prepare() == 0
+    assert mutation.cmd_run() == 0
+    calls = [json.loads(line) for line in seen.read_text(encoding="utf-8").splitlines()]
+    assert calls == [[mutation.MUTMUT_NO_MUTANT], ["pkg.x_top__mutmut_1"]]  # not pkg.x_utils.*
+    out = step_env()
+    assert out["verdict"] == "pass" and out["survived"] == "1"
+    assert json.loads(out["results"])["survivors"][0]["path"] == "src/pkg/__init__.py"
+
+
+def test_mutmut_pr_without_mutants_in_the_changed_files_runs_no_second_phase(git_repo, step_env, monkeypatch, tmp_path):
+    seen = mutmut_pr(git_repo, monkeypatch, tmp_path, changed=["src/pkg/new_without_mutants.py"])
+    assert mutation.cmd_prepare() == 0
+    assert mutation.cmd_run() == 0
+    assert len(seen.read_text(encoding="utf-8").splitlines()) == 1
+    assert step_env()["verdict"] == "empty"
+
+
+@pytest.mark.parametrize(
+    ("tool", "path", "text"),
+    [
+        ("mutmut", "mutants/src/pkg/mod.py.meta", "{}"),
+        ("mutmut", "mutants/src/pkg/mod.py.meta", "{"),
+        (
+            "stryker",
+            "reports/mutation/mutation.json",
+            '{"files": {"a.js": {"mutants": [{"status": "Survived", "location": "bad"}]}}}',
+        ),
+    ],
+)
+@pytest.mark.parametrize("gate", ["false", "true"])
+def test_a_malformed_result_is_an_error_verdict_under_both_gate_settings(git_repo, step_env, monkeypatch, tool, path, text, gate):
+    git_repo.write(path, text)
+    run_env(monkeypatch, tool, command="exit 0", CIWF_GATE=gate)
+    assert mutation.cmd_prepare() == 0
+    assert mutation.cmd_run() == 0
+    assert step_env()["verdict"] == "error"
+    assert mutation.cmd_run() == 0  # the step never fails the job; only the gate step does
