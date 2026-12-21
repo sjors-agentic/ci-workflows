@@ -12,7 +12,7 @@ name: self-test-codspeed
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened]
     paths:
       - ".github/workflows/codspeed.yml"
       - ".github/workflows/self-test-codspeed.yml"
@@ -37,7 +37,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ (github.event_name == 'pull_request' && !(github.event.action == 'labeled' && github.event.label.name != 'bench:macro')) && format('self-test-codspeed-pr-{0}', github.event.pull_request.number) || format('self-test-codspeed-run-{0}', github.run_id) }}
+  group: ${{ github.event_name == 'pull_request' && format('self-test-codspeed-pr-{0}', github.event.pull_request.number) || format('self-test-codspeed-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -52,6 +52,9 @@ jobs:
       python-version-file: fixtures/codspeed/.python-version
       command: uv run --frozen pytest --codspeed
       arch: '["x64","arm64"]'
+      # The self-test keeps both architectures and both modes on a pull request (the defaults are x64, simulation).
+      pr-arch: '["x64","arm64"]'
+      pr-mode: simulation,memory
       # This self-test runs walltime only on a dispatch that asks (codspeed.yml lists the other triggers).
       macro: ${{ (github.event_name == 'workflow_dispatch' && inputs.macro_test) && 'gen1' || 'none' }}
       macro-test: ${{ inputs.macro_test || false }}
@@ -68,3 +71,6 @@ jobs:
       build: cargo codspeed build -m simulation -m memory
       command: cargo codspeed run
       macro: none
+      # A pull request that changes only fixtures/codspeed skips this call (the paths filter's skip); every other
+      # trigger path of this self-test matches, so the filter's match runs too.
+      paths: '[".github/workflows/codspeed.yml", ".github/workflows/self-test-codspeed.yml", "actions/setup-ci/**", "scripts/ciwf/setup_ci.py", "scripts/ciwf/codspeed.py", "fixtures/codspeed-rust/**"]'
