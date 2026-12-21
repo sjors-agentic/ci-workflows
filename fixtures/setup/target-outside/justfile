@@ -1,3 +1,0 @@
-# The Cargo target guard must stop this recipe: it would build into ../shared-target.
-lint:
-    cargo build

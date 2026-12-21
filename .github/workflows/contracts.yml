@@ -125,8 +125,8 @@ on:
         description: The scripted-peer test over the committed frame corpus.
         type: string
         default: ""
-      cel-recipes:
-        description: JSON map from CEL step to just recipe (business-rules-ci names by default).
+      cel-tasks:
+        description: JSON map from CEL step to task name (business-rules-ci names by default).
         type: string
         default: ""
       cel-engines:
@@ -334,7 +334,7 @@ jobs:
           openrpc-paths: ${{ inputs.openrpc-paths }}
           mcp-snapshots: ${{ inputs.mcp-snapshots }}
           jsonrpc-test-command: ${{ inputs.jsonrpc-test-command }}
-          cel-recipes: ${{ inputs.cel-recipes }}
+          cel-tasks: ${{ inputs.cel-tasks }}
           cel-engines: ${{ inputs.cel-engines }}
           cel-expr-version: ${{ inputs.cel-expr-version }}
           cel-bundle: ${{ inputs.cel-bundle }}
@@ -432,7 +432,7 @@ jobs:
           head-sha: ${{ inputs.head-sha }}
           lanes-file: ${{ inputs.lanes-file }}
           exclude: ${{ inputs.exclude }}
-          cel-recipes: ${{ inputs.cel-recipes }}
+          cel-tasks: ${{ inputs.cel-tasks }}
           cel-engine: ${{ matrix.engine }}
           enforce: "false"
       - name: Record the verdict

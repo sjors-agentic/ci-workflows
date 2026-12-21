@@ -4,7 +4,7 @@
 // approval and group. The validator (`renovate-config-validator --strict`) only checks the schema;
 // this checks what the rules do.
 //
-// Run through `just renovate`, which puts the pinned renovate package on PATH:
+// Run through `task renovate`, which puts the pinned renovate package on PATH:
 //   npm exec --yes --package renovate@45.35.2 -- node scripts/renovate_rules_check.mjs [preset.json ...]
 // With no argument it checks renovate/default.json. To check another repository's preset against
 // the same cases, pass local JSON files; they merge in order, later files overriding earlier ones.
@@ -12,7 +12,7 @@
 // that extends this one needs only its own file. Any other github> extends is skipped with a note:
 // add its file to the list. A #ref pin on any extends, or a non-empty ignorePresets, is an error.
 // Set RENOVATE_DIR to a renovate package directory to bypass the PATH lookup. RENOVATE_VERSION
-// (default: the version in justfile's renovate_version) must equal the loaded package's version.
+// (default: the version in Taskfile.yml's renovate_version) must equal the loaded package's version.
 //
 // How a case is evaluated, mirroring renovate/workers/repository/updates/flatten.js:
 //   1. applyPackageRules, merge the update-type block, applyPackageRules again.
@@ -33,8 +33,8 @@ const repo = path.resolve(here, "..");
 
 function pinnedVersion() {
   if (process.env.RENOVATE_VERSION) return process.env.RENOVATE_VERSION;
-  const m = /^renovate_version\s*:=\s*"([^"]+)"/m.exec(readFileSync(path.join(repo, "justfile"), "utf8"));
-  if (!m) throw new Error("renovate_version not found in justfile");
+  const m = /^\s+renovate_version:\s*"([^"]+)"/m.exec(readFileSync(path.join(repo, "Taskfile.yml"), "utf8"));
+  if (!m) throw new Error("renovate_version not found in Taskfile.yml");
   return m[1];
 }
 
