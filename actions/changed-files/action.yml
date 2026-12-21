@@ -43,28 +43,10 @@ runs:
         CIWF_PR_BASE: ${{ github.event.pull_request.base.sha }}
         CIWF_MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
         CIWF_PUSH_BEFORE: ${{ github.event.before }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
       run: |
         set -euo pipefail
-        if ! git rev-parse --git-dir >/dev/null 2>&1; then
-          echo "::error::changed-files needs a checkout; run actions/checkout first"
-          exit 1
-        fi
-        base="$CIWF_INPUT_BASE"
-        if [ -z "$base" ]; then
-          case "$CIWF_EVENT_NAME" in
-            pull_request) base="$CIWF_PR_BASE" ;;
-            merge_group) base="$CIWF_MERGE_GROUP_BASE" ;;
-            push) base="$CIWF_PUSH_BEFORE" ;;
-          esac
-        fi
-        # An empty or all-zero sha (a new branch) leaves the choice to the tool: the previous commit.
-        case "$base" in *[!0]*) ;; *) base="" ;; esac
-        if [ -z "$base" ] && ! git rev-parse --verify --quiet "$CIWF_HEAD^" >/dev/null; then
-          # The tool would stop here without any output, and an empty list would read as "nothing changed".
-          echo "::error::changed-files has no commit to compare $CIWF_HEAD with: it is the first commit, or the checkout is shallow. Use fetch-depth: 0 or pass base-sha."
-          exit 1
-        fi
-        echo "sha=$base" >> "$GITHUB_OUTPUT"
+        bash "$CIWF_RUN" changed_base
         # The tool writes core.quotepath (and diff.relative) with git config --global. A copy of the
         # global config keeps those writes out of the runner's ~/.gitconfig, which later jobs may share.
         cfg="$(mktemp "$RUNNER_TEMP/ciwf-changed-files.XXXXXX")"

@@ -37,9 +37,8 @@ the checkout lacks, such as the `before` commit of a force-push, fails the
 step, not an empty list. Without a checkout the action fails at once instead of
 falling back to the REST API.
 
-The action fails when it finds no base commit: `base-sha` is empty, the event has no base, and
-`head-sha` has no parent. That holds for the first commit of a repository and for a shallow
-checkout. Fetch the history or pass `base-sha`.
+The action fails when `head-sha` needs a parent that a shallow checkout lacks. Fetch the history
+or pass `base-sha`.
 
 ## What it compares
 
@@ -48,9 +47,16 @@ checkout. Fetch the history or pass `base-sha`.
 | `pull_request` | the pull request's base commit | `HEAD`, the merge commit | `base...head` |
 | `merge_group` | the group's `base_sha` | `HEAD` | `base..head` |
 | `push` | `github.event.before` | `HEAD` | `base..head` |
-| anything else, or a push to a new branch | the previous commit | `HEAD` | `base..head` |
+| a push that creates its branch | nothing: every file of `head` | `HEAD` | all files |
+| anything else | the parent of `head` | `HEAD` | `base..head` |
 
-`base-sha` and `head-sha` override the table.
+`base-sha` and `head-sha` override the table. With `head-sha` set, the parent is that commit's
+parent, not the parent of the checkout's `HEAD`. A commit without a parent, such as the first
+commit of a repository, lists all its files.
+
+A push that creates a branch has no `before` commit, and the commits it brings have no known
+parent. The action lists every file of `head`, a superset of what the push changed. Pass
+`base-sha`, for example the branch point, for a narrower list.
 
 `base...head` diffs from the merge base, so a pull request lists only its own changes.
 `base..head` diffs the two trees. After a push with diverged history, the list also holds
@@ -76,7 +82,9 @@ not open as is.
 
 ## Never
 
-- Check out, fetch, or write a file or a comment.
+- Check out, fetch, or change the working tree, the index, the refs or the runner's own global Git
+  config. Where there is no commit to compare with, it adds one unreachable empty commit to the
+  object store.
 - Pick lanes. Use `plan.yml`.
 - Use a token other than the job's read-only one.
 
