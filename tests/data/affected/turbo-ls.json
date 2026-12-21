@@ -1,0 +1,24 @@
+{
+  "packageManager": "bun",
+  "packages": {
+    "count": 4,
+    "items": [
+      {
+        "name": "@w/app",
+        "path": "packages/app"
+      },
+      {
+        "name": "@w/core",
+        "path": "packages/core"
+      },
+      {
+        "name": "@w/mid",
+        "path": "packages/mid"
+      },
+      {
+        "name": "@w/solo",
+        "path": "packages/solo"
+      }
+    ]
+  }
+}

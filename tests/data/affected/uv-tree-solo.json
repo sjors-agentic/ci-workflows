@@ -1,0 +1,39 @@
+{
+  "schema": {
+    "version": "preview"
+  },
+  "workspace_root": "/ws",
+  "workspace": {
+    "path": "/ws",
+    "id": "workspace+/ws"
+  },
+  "roots": [
+    {
+      "id": "solo==0.1.0@editable+/ws/packages/solo"
+    }
+  ],
+  "inverted": true,
+  "members": [
+    {
+      "name": "solo",
+      "path": "/ws/packages/solo",
+      "id": "solo==0.1.0@editable+/ws/packages/solo"
+    }
+  ],
+  "resolution": {
+    "solo==0.1.0@editable+/ws/packages/solo": {
+      "name": "solo",
+      "version": "0.1.0",
+      "source": {
+        "editable": "/ws/packages/solo"
+      },
+      "kind": "package",
+      "dependencies": []
+    },
+    "workspace+/ws": {
+      "kind": "workspace",
+      "path": "/ws",
+      "dependencies": []
+    }
+  }
+}

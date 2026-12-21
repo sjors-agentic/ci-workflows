@@ -23,6 +23,7 @@ against intentionally broken fixtures first (`self-test.yml` and its area shards
 | `plan.yml` | lanes, test tiers, stages and the heavy-tier switch per event, capabilities, the contracts plan | any | `contents: read` | none | [doc](docs/plan.md) |
 | `nightly-since.yml` | skip the nightly heavy tier when the default branch has no commit since the last successful nightly | schedule | `contents: read, actions: read` | none | [doc](docs/nightly-since.md) |
 | `test.yml` | one test runner (nextest, pytest, vitest, bun, go, playwright, custom) over an `os` by shard matrix | any | `contents: read` | none | [doc](docs/test.md) |
+| `affected.yml` | the packages a pull request or merge group changes, plus their dependents in the queue, per language (Rust, Python, TypeScript, Go) | any | `contents: read` | none | [doc](docs/affected.md) |
 | `mutation.yml` | mutation testing (cargo-mutants, mutmut): the PR's changes and the code its tests cover, or the whole project in `mode: release` for the release-candidate gate; report-only unless `gate` is set | pull_request, schedule, dispatch | `contents: read` | none | [doc](docs/mutation.md) |
 | `test-report.yml` | one summary of a run's JUnit and coverage artifacts: failed, flaky and quarantined tests, test cost against the default branch, a budget, diff coverage | any | `contents: read, actions: read` | none | [doc](docs/test-report.md) |
 | `flake-hunt.yml` | nightly or weekly repeat runs of tests (nextest, pytest, go) that report flaky tests and never gate a change | schedule, dispatch | `contents: read` | none | [doc](docs/flake-hunt.md) |
@@ -69,6 +70,7 @@ Composite actions, for a caller's own job steps ([actions/README.md](actions/REA
 | `actions/publish-npm` | npm trusted publishing to the tag's dist-tag | [README](actions/publish-npm/README.md) |
 | `actions/publish-crates` | crates.io trusted publishing in dependency order | [README](actions/publish-crates/README.md) |
 | `actions/publish-homebrew` | render a formula or cask and open a tap PR | [README](actions/publish-homebrew/README.md) |
+| `actions/affected` | the changed packages and their dependents, per language, from one three-dot diff | [README](actions/affected/README.md) |
 | `actions/changed-files` | the changed files of a pull request, merge group or push, as a JSON array | [README](actions/changed-files/README.md) |
 
 The publish actions run in a job of the caller's release workflow, never in a reusable workflow
