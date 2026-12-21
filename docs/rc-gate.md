@@ -154,14 +154,17 @@ input: `lint.yml`, `security.yml`, `supply-chain.yml`, `test.yml` and `e2e.yml`.
 - `auto` (the default) checks out `github.event.pull_request.head.sha` when the head branch starts
   with `release-please--`. Other PRs keep the merge commit.
 - `true` always checks out the PR head. A repository whose release PRs use another branch name
-  passes `exact-head: ${{ needs.plan.outputs.release-pr == 'true' }}`.
+  tests that name: `exact-head: ${{ startsWith(github.head_ref, 'release/') && 'true' || 'false' }}`.
+  Do not pass plan's `release-pr` output: it is true only for a release PR that changed nothing
+  but release files.
+- Any other value fails the job.
 - `false` keeps the merge commit.
 
 Events other than `pull_request` ignore the input.
 
 On an exact-head checkout, the supply-chain audit covers every file. The head has no merge commit
-whose first parent is the base. The lint and test blocks diff `base...HEAD`. That names the same
-files on the head as on the merge commit.
+whose first parent is the base. The changed-only checks in the lint and test blocks still compare
+against the PR base (`base...HEAD`).
 
 ## Verdicts
 

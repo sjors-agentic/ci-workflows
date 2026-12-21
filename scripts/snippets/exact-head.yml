@@ -1,0 +1,31 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+# The exact-head step. scripts/embed.py copies it between `# >>> snippet exact-head` and
+# `# <<< snippet` in each workflow with an exact-head input; tests/test_exact_head.py runs its script.
+
+# Which commit the job checks out (docs/rc-gate.md#exact-head-checkouts). On pull_request, `ref` is the
+# PR head when exact-head is true, or auto on a release-please branch; empty keeps the merge commit.
+- name: Exact head
+  id: exact-head
+  env:
+    CIWF_EXACT_HEAD: ${{ inputs.exact-head }}
+    CIWF_EVENT: ${{ github.event_name }}
+    CIWF_HEAD_REF: ${{ github.head_ref }}
+    CIWF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  run: |
+    set -euo pipefail
+    case "$CIWF_EXACT_HEAD" in
+      auto | true | false) ;;
+      *) echo "::error::exact-head must be auto, true or false, not '$CIWF_EXACT_HEAD'"; exit 1 ;;
+    esac
+    ref=""
+    if [ "$CIWF_EVENT" = pull_request ]; then
+      case "$CIWF_EXACT_HEAD:$CIWF_HEAD_REF" in
+        true:* | auto:release-please--*) ref="$CIWF_HEAD_SHA" ;;
+      esac
+    fi
+    echo "ref=$ref" >> "$GITHUB_OUTPUT"
+    if [ -n "$ref" ]; then
+      echo "::notice::exact-head: checking out the PR head $ref, not the merge commit"
+    fi

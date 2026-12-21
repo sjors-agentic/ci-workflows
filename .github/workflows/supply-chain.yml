@@ -29,7 +29,7 @@ on:
         type: string
         default: auto
       mode:
-        description: "auto: diff on pull_request and merge_group, full otherwise. full: every resolved auditor. A merge group with no audited file is a no-op."
+        description: "auto: diff on pull_request and merge_group, full otherwise; an exact-head checkout is full too. full: every resolved auditor. A merge group with no audited file is a no-op."
         type: string
         default: auto
       exact-head:
@@ -182,6 +182,33 @@ jobs:
       # On pull_request the ref is the test merge commit; depth 2 brings both parents, so the
       # planner diffs HEAD^1..HEAD without the 3,000-file API cap. On merge_group the planner diffs
       # merge_group.base_sha..HEAD: a blob-less full-history clone holds every tree it needs.
+      # >>> snippet exact-head
+      # Which commit the job checks out (docs/rc-gate.md#exact-head-checkouts). On pull_request, `ref` is the
+      # PR head when exact-head is true, or auto on a release-please branch; empty keeps the merge commit.
+      - name: Exact head
+        id: exact-head
+        env:
+          CIWF_EXACT_HEAD: ${{ inputs.exact-head }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_HEAD_REF: ${{ github.head_ref }}
+          CIWF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          case "$CIWF_EXACT_HEAD" in
+            auto | true | false) ;;
+            *) echo "::error::exact-head must be auto, true or false, not '$CIWF_EXACT_HEAD'"; exit 1 ;;
+          esac
+          ref=""
+          if [ "$CIWF_EVENT" = pull_request ]; then
+            case "$CIWF_EXACT_HEAD:$CIWF_HEAD_REF" in
+              true:* | auto:release-please--*) ref="$CIWF_HEAD_SHA" ;;
+            esac
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if [ -n "$ref" ]; then
+            echo "::notice::exact-head: checking out the PR head $ref, not the merge commit"
+          fi
+      # <<< snippet
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -189,7 +216,7 @@ jobs:
           filter: ${{ github.event_name == 'merge_group' && 'blob:none' || '' }}
           # exact-head: the PR head, so a release PR's evidence names the commit rc-gate certifies. The head has
           # no test merge commit to diff, so the audit runs in full (full-scan-reason below).
-          ref: ${{ github.event_name == 'pull_request' && (inputs.exact-head == 'true' || (inputs.exact-head == 'auto' && startsWith(github.head_ref, 'release-please--'))) && github.event.pull_request.head.sha || '' }}
+          ref: ${{ steps.exact-head.outputs.ref }}
 
       # >>> snippet cache-plan
       # Trusted runs save: merge_group, and push or schedule on the default branch. Every other
@@ -2101,7 +2128,7 @@ jobs:
           CIWF_REPO_PRIVATE: ${{ github.event.repository.private }}
           CIWF_LANGUAGES: ${{ inputs.languages }}
           CIWF_MODE: ${{ inputs.mode }}
-          CIWF_FULL_SCAN_REASON: ${{ inputs.full-scan-reason || (github.event_name == 'pull_request' && (inputs.exact-head == 'true' || (inputs.exact-head == 'auto' && startsWith(github.head_ref, 'release-please--'))) && 'exact-head, so the PR head has no test merge commit to diff') || '' }}
+          CIWF_FULL_SCAN_REASON: ${{ inputs.full-scan-reason || (steps.exact-head.outputs.ref && 'exact-head, so the PR head has no test merge commit to diff') || '' }}
           CIWF_DEPENDENCY_REVIEW: ${{ inputs.dependency-review }}
           CIWF_CODE_SECURITY: ${{ inputs.code-security }}
           CIWF_REPORT_ONLY: ${{ inputs.report-only }}
