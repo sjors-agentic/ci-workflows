@@ -37,7 +37,7 @@ its outputs and the step summary.
 - Select fewer packages after an error. Any error widens to everything.
 - Run tests, install dependencies or change the working tree. A python entry with `collect` runs
   `pytest --collect-only`, which imports the tests. When the change deletes a path, the action adds
-  a temporary git worktree of the base commit outside the working tree. It reads the package layout
+  a temporary git worktree of the merge base (where the three-dot diff starts) outside the working tree. It reads the package layout
   there, then removes the worktree.
 - Skip a job. An empty selection is `empty: true`, and the caller decides what that means.
 

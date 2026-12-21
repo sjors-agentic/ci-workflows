@@ -22,6 +22,7 @@ import functools
 import html
 import json
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -78,19 +79,18 @@ DEFAULT_SHARED = (
 DEFAULT_SHARED_ON = ("merge_group",)
 DEFAULT_OWNS = {"python": ("tests/**", "tools/**")}
 UV_TREE = [
-    *("uv", "tree", "--frozen", "--universal", "--all-groups", "--invert"),
+    *("uv", "tree", "--locked", "--universal", "--all-groups", "--invert"),
     *("--preview-features", "json-output", "--format", "json"),
 ]
 PYTEST_NO_TESTS = 5
 CARGO_METADATA = ["cargo", "metadata", "--no-deps", "--format-version", "1"]
-GO_LIST = [
-    "go",
-    "list",
-    "-e",
-    "-f",
-    '{{.ImportPath}}\t{{.Dir}}\t{{if or .GoFiles .CgoFiles}}code{{else}}tests{{end}}\t{{join .TestImports " "}}\t{{join .XTestImports " "}}',
-    "./...",
-]
+GO_TEMPLATE = (
+    "{{.ImportPath}}\t{{.Dir}}\t{{if or .GoFiles .CgoFiles}}code{{else}}tests{{end}}"
+    '\t{{join .Imports " "}}\t{{join .TestImports " "}}\t{{join .XTestImports " "}}'
+    "\t{{range .EmbedFiles}}{{.}}|{{end}}{{range .TestEmbedFiles}}{{.}}|{{end}}{{range .XTestEmbedFiles}}{{.}}|{{end}}"
+    "\t{{if or .Error .Incomplete}}error{{else}}ok{{end}}"
+)
+GO_LIST = ["go", "list", "-e", "-f", GO_TEMPLATE, "./..."]
 
 
 class ToolError(Exception):
@@ -108,11 +108,19 @@ Runner = Callable[[list[str], str], Proc]
 
 
 def run_tool(argv: list[str], cwd: str) -> Proc:
+    """Run a tool. Anything that keeps it from giving a usable answer is a failed Proc, which the caller turns into a
+    ToolError: a missing or non-executable file, and output that is not UTF-8 (a name cannot be matched)."""
     try:
-        done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False)
+        done = subprocess.run(argv, cwd=cwd, capture_output=True, check=False)
     except FileNotFoundError:
         return Proc(127, "", f"{argv[0]}: command not found")
-    return Proc(done.returncode, done.stdout, done.stderr)
+    except OSError as exc:
+        return Proc(126, "", f"{argv[0]}: cannot run: {exc.strerror or exc}")
+    try:
+        out = done.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        return Proc(65, "", f"{argv[0]}: printed output that is not UTF-8")
+    return Proc(done.returncode, out, done.stderr.decode("utf-8", "replace"))
 
 
 def tool_json(run: Runner, argv: list[str], cwd: str) -> Any:
@@ -375,7 +383,7 @@ def finish(mode: str, changed: list[str], dependents: Callable[[list[str]], list
 
 
 class BaseTree:
-    """The comparison base, checked out on first use. `deleted` lists the paths the change removes. The base layout
+    """The merge base of the comparison (the commit the three-dot diff starts from), checked out on first use. `deleted` lists the paths the change removes. The base layout
     tells which package owned a deleted path, once the head layout no longer has that package."""
 
     def __init__(self, deleted: Iterable[str] = (), base: str = "", repo_root: str = "."):
@@ -434,12 +442,13 @@ def removal(
     return forced(f"package removed: {', '.join(sorted(gone))}", owned=owned | claimed)
 
 
-def owned_outside(entry: Entry, unowned: list[str], noun: str) -> Result | None:
-    """The `owns` paths that lie outside every package: nothing narrows them, so the language selects everything."""
+def owned_outside(entry: Entry, unowned: list[str], noun: str, owned: set[str]) -> Result | None:
+    """The `owns` paths that lie outside every package: nothing narrows them, so the language selects everything.
+    It still claims the paths a package owns, or another language would call them unmapped."""
     outside = {p for p in unowned if matches_any(entry.owns, p)}
     if not outside:
         return None
-    return forced(f"a path owned by this entry lies outside every {noun}: {min(outside)}", owned=outside)
+    return forced(f"a path owned by this entry lies outside every {noun}: {min(outside)}", owned=owned | outside)
 
 
 # ---- Rust --------------------------------------------------------------------------------------
@@ -483,7 +492,7 @@ def select_rust(entry: Entry, mode: str, files: list[str], run: Runner, repo_roo
     mapped, unowned = map_files(files, dirs)
     owned = {p for paths in mapped.values() for p in paths}
     early = removal(files, owned, dirs, base, lambda root: rust_layout(entry, run, root)[0])
-    early = early or owned_outside(entry, unowned, "crate")
+    early = early or owned_outside(entry, unowned, "crate", owned)
     if early:
         return early
     result = Result(owned=owned, changed=sorted(mapped))
@@ -623,7 +632,7 @@ def select_typescript(entry: Entry, mode: str, files: list[str], run: Runner, re
     mapped, unowned = map_files(files, packages)
     owned = {p for paths in mapped.values() for p in paths}
     early = removal(files, owned, packages, base, lambda root: ts_layout(entry, run, root))
-    early = early or owned_outside(entry, unowned, "package")
+    early = early or owned_outside(entry, unowned, "package", owned)
     if early:
         return early
     result = Result(owned=owned, changed=sorted(mapped))
@@ -633,6 +642,9 @@ def select_typescript(entry: Entry, mode: str, files: list[str], run: Runner, re
         got = ts_packages(tool_json(run, ts_commands(manager, selectors), cwd), manager, repo_root, cwd)
         if not set(names) <= set(got):
             raise ToolError(f"{manager}: the dependents of {', '.join(names)} do not contain them")
+        unknown = sorted(set(got) - set(packages))
+        if unknown:
+            raise ToolError(f"{manager}: the dependents of {', '.join(names)} name {', '.join(unknown)}, not a workspace package")
         return sorted(got)
 
     result.packages, result.reason = finish(mode, result.changed, dependents)
@@ -647,21 +659,36 @@ def select_typescript(entry: Entry, mode: str, files: list[str], run: Runner, re
 class GoPackage:
     dir: str
     test_only: bool  # no non-test Go file: gta cannot see what such a package imports
+    imports: tuple[str, ...]  # imports of its non-test files
     test_imports: tuple[str, ...]  # imports of its _test.go files, in-package and external
+    embeds: tuple[str, ...]  # repository paths of the files its go:embed lines match, tests included
 
 
 def go_packages(out: str, repo_root: str) -> dict[str, GoPackage]:
     """import path -> package, from `go list -e` with the format GO_LIST has: import path, directory, `code` or
-    `tests`, the test imports, the external test imports; tab-separated."""
+    `tests`, the imports, the test imports, the external test imports, the embedded files (each followed by `|`),
+    and `ok` or `error`; tab-separated. A package with an error, or a dependency with one, fails closed: the import
+    graph and the embedded files are not known."""
     packages = {}
     for line in out.splitlines():
         if not line.strip():
             continue
         fields = line.split("\t")
-        if len(fields) != 5 or not fields[0] or not fields[1] or fields[2] not in ("code", "tests"):
+        if (
+            len(fields) != 8
+            or not fields[0]
+            or not fields[1]
+            or fields[2] not in ("code", "tests")
+            or fields[7] not in ("ok", "error")
+        ):
             raise ToolError(f"go list: cannot read the line {line!r}")
-        imports = tuple(fields[3].split() + fields[4].split())
-        packages[fields[0]] = GoPackage(repo_relative(fields[1], repo_root), fields[2] == "tests", imports)
+        if fields[7] == "error":
+            raise ToolError(f"go list: package {fields[0]} has an error, so its imports are not known")
+        directory = repo_relative(fields[1], repo_root)
+        embeds = tuple(posixpath.normpath(posixpath.join(directory, e)) for e in fields[6].split("|") if e)
+        imports = tuple(fields[3].split())
+        test_imports = tuple(fields[4].split() + fields[5].split())
+        packages[fields[0]] = GoPackage(directory, fields[2] == "tests", imports, test_imports, embeds)
     return packages
 
 
@@ -673,15 +700,22 @@ def go_layout(entry: Entry, run: Runner, root: str) -> dict[str, GoPackage]:
     return go_packages(proc.out, root)
 
 
-def go_owner(path: str, dirs: dict[str, str]) -> str | None:
-    """A file belongs to the package in its own directory; testdata directories belong to their package."""
+def go_embedders(packages: dict[str, GoPackage]) -> dict[str, list[str]]:
+    """Embedded file -> the packages that embed it: a file under a directory that is no package belongs to them."""
+    out: dict[str, list[str]] = {}
+    for name, pkg in packages.items():
+        for path in pkg.embeds:
+            out.setdefault(path, []).append(name)
+    return out
+
+
+def go_owners(path: str, dirs: dict[str, str], embedders: dict[str, list[str]]) -> list[str]:
+    """The packages a file belongs to: the package in its own directory (testdata directories belong to their
+    package) and every package that embeds it."""
     parts = path.split("/")
     cut = parts.index("testdata") if "testdata" in parts else len(parts) - 1
     directory = "/".join(parts[:cut]) or "."
-    for name, d in dirs.items():
-        if d == directory:
-            return name
-    return None
+    return sorted({*(n for n, d in dirs.items() if d == directory), *embedders.get(path, ())})
 
 
 def gta_result(doc: Any) -> tuple[list[str], list[str]]:
@@ -710,11 +744,20 @@ def gta_input(paths: list[str]) -> bytes:
 
 def select_go(entry: Entry, mode: str, files: list[str], run: Runner, repo_root: str, base: BaseTree) -> Result:
     cwd = os.path.join(repo_root, entry.dir)
-    packages = go_layout(entry, run, repo_root)
+    layout_at = functools.cache(lambda root: go_layout(entry, run, root))
+    packages = layout_at(repo_root)
     dirs = {name: pkg.dir for name, pkg in packages.items()}
-    owned = [p for p in files if go_owner(p, dirs)]
-    early = removal(files, set(owned), dirs, base, lambda root: {n: p.dir for n, p in go_layout(entry, run, root).items()})
-    early = early or owned_outside(entry, [p for p in files if p not in owned], "package")
+    embedders = go_embedders(packages)
+    owners = {p: go_owners(p, dirs, embedders) for p in files}
+    deleted = [p for p in files if p in base.deleted]
+    if deleted:
+        # The head layout no longer lists a deleted asset: the comparison base says which package embedded it.
+        was = go_embedders(layout_at(base.root()))
+        for path in deleted:
+            owners[path] = sorted({*owners[path], *(n for n in was.get(path, ()) if n in packages)})
+    owned = [p for p in files if owners[p]]
+    early = removal(files, set(owned), dirs, base, lambda root: {n: p.dir for n, p in layout_at(root).items()})
+    early = early or owned_outside(entry, [p for p in files if p not in owned], "package", set(owned))
     if early:
         return early
     result = Result(owned=set(owned))
@@ -733,12 +776,25 @@ def select_go(entry: Entry, mode: str, files: list[str], run: Runner, repo_root:
     changes, everything = [c for c in changes if c in packages], [c for c in everything if c in packages]
     if not changes:
         return forced("gta found no package for the changed files", owned=owned)
+    # gta reports a package only for a Go file, an embedded file or testdata: a package it leaves out (a `.s` file,
+    # an asset deleted from a package that survives) would drop out of the selection.
+    omitted = sorted({n for p in owned for n in owners[p]} - set(changes))
+    if omitted:
+        return forced(f"gta did not report {', '.join(omitted[:3])} for the changed files", owned=owned)
     result.changed = changes
-    # gta does not see a package with only _test.go files: it may import a changed package and run in the queue.
-    test_only = sorted(n for n, p in packages.items() if p.test_only and n not in everything)
-    result.packages, result.reason = finish(
-        mode, changes, lambda _: sorted({*everything, *go_test_importers(test_only, packages, everything)})
-    )
+    importers: dict[str, set[str]] = {}
+    for name, pkg in packages.items():
+        for imported in pkg.imports:
+            importers.setdefault(imported, set()).add(name)
+
+    def dependents(_: list[str]) -> list[str]:
+        # gta leaves the importers out when only a test file of a package changed: the queue wants them.
+        closure = {*everything, *reverse_closure(changes, importers)}
+        # gta does not see a package with only _test.go files: it may import a changed package and run in the queue.
+        test_only = sorted(n for n, p in packages.items() if p.test_only and n not in closure)
+        return sorted({*closure, *go_test_importers(test_only, packages, sorted(closure))})
+
+    result.packages, result.reason = finish(mode, changes, dependents)
     return result
 
 
@@ -819,6 +875,7 @@ def plan(
 class Diff:
     paths: list[str]
     deleted: frozenset[str]
+    merge_base: str  # the commit the paths are compared with: the layout that owned a deleted path is read there
 
 
 def git_diff(base: str, head: str, cwd: str) -> Diff:
@@ -828,6 +885,10 @@ def git_diff(base: str, head: str, cwd: str) -> Diff:
     have = subprocess.run(["git", "cat-file", "-e", f"{base}^{{commit}}"], cwd=cwd, capture_output=True, check=False)
     if have.returncode != 0:
         raise ToolError(f"the base commit {base} is not in the checkout; check out with fetch-depth: 0")
+    found = subprocess.run(["git", "merge-base", base, head], cwd=cwd, capture_output=True, text=True, check=False)
+    if found.returncode != 0 or not found.stdout.strip():
+        raise ToolError(f"{base} and {head} have no merge base; check out with fetch-depth: 0")
+    merge_base = found.stdout.strip()
     done = subprocess.run(
         ["git", "-c", "core.quotepath=off", "diff", "--no-renames", "--name-status", "-z", f"{base}...{head}"],
         cwd=cwd,
@@ -850,7 +911,7 @@ def git_diff(base: str, head: str, cwd: str) -> Diff:
         paths.append(path)
         if status == b"D":
             deleted.add(path)
-    return Diff(paths, frozenset(deleted))
+    return Diff(paths, frozenset(deleted), merge_base)
 
 
 def cell(text: str) -> str:
@@ -943,7 +1004,7 @@ def main() -> int:
             head = head_done.stdout.strip()
             diff = git_diff(base, head, repo_root)
             paths = diff.paths
-            base_tree = BaseTree(diff.deleted, base, repo_root)
+            base_tree = BaseTree(diff.deleted, diff.merge_base, repo_root)
             sel = plan(
                 entries,
                 mode,

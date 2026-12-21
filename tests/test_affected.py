@@ -8,6 +8,7 @@ unrelated `solo`), with the workspace path replaced by /ws.
 import json
 import os
 import shlex
+import shutil
 from pathlib import Path
 
 import pytest
@@ -302,7 +303,7 @@ def test_rust_path_owned_outside_any_crate_selects_all(tmp_path):
 
 # ---- Python ----
 
-UV = "uv tree --frozen --universal --all-groups --invert --preview-features json-output --format json"
+UV = "uv tree --locked --universal --all-groups --invert --preview-features json-output --format json"
 
 
 def uv_tools(root: Path, **extra: str | Proc) -> Tools:
@@ -522,6 +523,16 @@ def test_pnpm_fails_closed_on_an_unexpected_shape(tmp_path):
     assert res.languages["typescript"].all
 
 
+def test_pnpm_fails_closed_when_the_closure_names_a_package_the_listing_lacks(tmp_path):
+    root = pnpm_root(tmp_path)
+    doc = json.loads(fixture("pnpm-list-core.json", root))
+    doc.append({"name": "@w/ghost", "path": str(root / "packages" / "ghost"), "private": True})
+    tools = ts_tools(root, **{"pnpm --filter ...{packages/core} list": json.dumps(doc)})
+    res = run_plan(root, tools, [entry("typescript")], "merge_group", ["packages/core/a.ts"])
+    ts = res.languages["typescript"]
+    assert ts.all and ts.error and "@w/ghost" in ts.reason
+
+
 # ---- Go ----
 
 
@@ -601,6 +612,118 @@ def test_go_changed_path_with_a_line_break_fails_closed_because_gta_reads_lines(
     assert not any(c[0] == "gta" for c in tools.calls)
 
 
+def go_line(name, directory, kind="code", imports="", tests="", xtests="", embeds="", status="ok"):
+    return "\t".join([f"example.com/w/{name}", f"/ws/{directory}", kind, imports, tests, xtests, embeds, status]) + "\n"
+
+
+W = "example.com/w/"
+
+
+def gta_says(changes, everything=None):
+    return json.dumps({"changes": [W + c for c in changes], "all_changes": [W + c for c in everything or changes]})
+
+
+def embed_layout():
+    """core embeds _embed/data.json, which lies in a directory that is no package; mid imports core."""
+    return (
+        go_line("core", "core", embeds="_embed/data.json|")
+        + go_line("mid", "mid", imports=W + "core")
+        + go_line("app", "app", imports=W + "mid")
+    )
+
+
+def test_go_embedded_file_outside_a_package_directory_belongs_to_the_embedding_package(tmp_path):
+    answers: dict[str, str | Proc] = {
+        "go list": embed_layout().replace("/ws", str(tmp_path)),
+        "gta": gta_says(["core"], ["core", "mid", "app"]),
+    }
+    seen = []
+
+    class Spy(Tools):
+        def __call__(self, argv, cwd):
+            if argv[0] == "gta":
+                seen.append(Path(argv[2]).read_text())
+            return super().__call__(argv, cwd)
+
+    for mode, packages in (("pr", ["example.com/w/core"]), ("merge_group", [W + "app", W + "core", W + "mid"])):
+        res = run_plan(tmp_path, Spy(tmp_path, answers), [entry("go")], mode, ["core/_embed/data.json"], unmapped="all")
+        go = res.languages["go"]
+        assert (go.all, go.packages, go.changed) == (False, packages, [W + "core"])
+    assert seen[0] == f"{tmp_path.resolve()}/core/_embed/data.json\n"
+
+
+def test_go_deleted_embedded_file_is_found_in_the_base_layout_and_gta_must_report_its_package(tmp_path):
+    answers: dict[str, str | Proc] = {
+        "go list": embed_layout().replace("/ws", str(tmp_path)),
+        "gta": gta_says(["mid"], ["mid", "app"]),
+    }
+    deleted = {"core/_embed/data.json"}
+    res = run_plan(
+        tmp_path, Tools(tmp_path, answers), [entry("go")], "pr", sorted(deleted), base_tree=FakeBase(deleted, tmp_path)
+    )
+    go = res.languages["go"]
+    # gta cannot know that the deleted file was embedded: core would drop out of the selection
+    assert go.all and not go.error and "gta did not report example.com/w/core" in go.reason
+
+
+def test_go_embedded_file_of_a_package_that_gta_reports_is_selected(tmp_path):
+    answers: dict[str, str | Proc] = {"go list": embed_layout().replace("/ws", str(tmp_path)), "gta": gta_says(["core"])}
+    deleted = {"core/_embed/data.json"}
+    res = run_plan(
+        tmp_path, Tools(tmp_path, answers), [entry("go")], "pr", sorted(deleted), base_tree=FakeBase(deleted, tmp_path)
+    )
+    assert res.languages["go"].packages == [W + "core"]
+
+
+def test_go_selects_everything_when_gta_leaves_out_a_package_that_owns_a_changed_path(tmp_path):
+    # a `.s` file in the root package and a Go file of another package: gta reports only the second
+    listing = go_line("root", ".") + go_line("mid", "mid", imports=W + "root")
+    answers: dict[str, str | Proc] = {"go list": listing.replace("/ws", str(tmp_path)), "gta": gta_says(["mid"])}
+    for mode in ("pr", "merge_group"):
+        res = run_plan(tmp_path, Tools(tmp_path, answers), [entry("go")], mode, ["w_amd64.s", "mid/mid.go"])
+        go = res.languages["go"]
+        assert go.all and not go.error and "gta did not report example.com/w/root" in go.reason
+
+
+def test_go_queue_adds_the_importers_that_gta_leaves_out_for_a_test_only_change(tmp_path):
+    answers: dict[str, str | Proc] = {"go list": embed_layout().replace("/ws", str(tmp_path)), "gta": gta_says(["core"])}
+    pr = run_plan(tmp_path, Tools(tmp_path, answers), [entry("go")], "pr", ["core/core_test.go"])
+    assert pr.languages["go"].packages == [W + "core"]
+    queue = run_plan(tmp_path, Tools(tmp_path, answers), [entry("go")], "merge_group", ["core/core_test.go"])
+    assert queue.languages["go"].packages == [W + "app", W + "core", W + "mid"]
+
+
+@pytest.mark.parametrize("status", ["error", "bogus"])
+def test_go_package_with_a_go_list_error_fails_closed(tmp_path, status):
+    listing = go_line("core", "core") + go_line("multi", "multi", status=status)
+    tools = Tools(tmp_path, {"go list": listing.replace("/ws", str(tmp_path)), "gta": gta_says(["core"])})
+    res = run_plan(tmp_path, tools, [entry("go")], "pr", ["core/core.go"])
+    go = res.languages["go"]
+    assert go.all and go.error and go.reason.startswith("go: go list")
+    assert not any(c[0] == "gta" for c in tools.calls)
+
+
+def test_go_list_format_reports_the_error_of_a_malformed_package_and_the_embedded_files(tmp_path):
+    if shutil.which("go") is None:
+        pytest.skip("go is not installed")
+    (tmp_path / "go.mod").write_text("module example.com/w\n\ngo 1.22\n")
+    for name, text in {
+        "core/core.go": 'package core\n\nimport _ "embed"\n\n//go:embed _embed/data.json\nvar Data []byte\n',
+        "core/_embed/data.json": "{}\n",
+        "multi/a.go": "package a\n",
+        "multi/b.go": "package b\n",
+    }.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    proc = affected.run_tool(affected.GO_LIST, str(tmp_path))
+    assert proc.rc == 0  # go list -e reports the broken package and still exits 0
+    with pytest.raises(ToolError, match="multi has an error"):
+        affected.go_packages(proc.out, str(tmp_path))
+    (tmp_path / "multi" / "b.go").unlink()
+    listing = affected.go_packages(affected.run_tool(affected.GO_LIST, str(tmp_path)).out, str(tmp_path))
+    assert listing[W + "core"].embeds == ("core/_embed/data.json",)
+
+
 def test_owns_paths_outside_every_package_select_all_for_typescript_and_go(tmp_path):
     root = pnpm_root(tmp_path)
     ts = run_plan(root, ts_tools(root), [entry("typescript", owns=["tools/**"])], "pr", ["tools/build.ts"])
@@ -609,6 +732,25 @@ def test_owns_paths_outside_every_package_select_all_for_typescript_and_go(tmp_p
     assert go.languages["go"].all and not go.languages["go"].error
     plain = run_plan(root, ts_tools(root), [entry("typescript")], "pr", ["tools/build.ts"])
     assert plain.languages["typescript"].empty
+
+
+def test_an_owns_match_outside_the_packages_keeps_the_paths_a_package_owns_claimed(tmp_path):
+    # tools/build.ts selects all TypeScript, and packages/core/... is still owned: the Go entry must not see it as unmapped
+    root = pnpm_root(tmp_path)
+    entries = [entry("typescript", owns=["tools/**"]), entry("go", dir="svc")]
+    paths = ["tools/build.ts", "packages/core/src/index.ts"]
+    res = run_plan(root, ts_tools(root), entries, "merge_group", paths)
+    assert res.languages["typescript"].all and not res.languages["typescript"].error
+    assert res.languages["typescript"].owned == set(paths)
+    assert not res.all and res.languages["go"].empty
+
+
+def test_an_owns_match_outside_the_crates_keeps_the_crate_paths_claimed(tmp_path):
+    entries = [entry("rust", owns=["xtask/**"]), entry("go", dir="svc")]
+    paths = ["xtask/src/main.rs", "crates/core/src/lib.rs"]
+    res = run_plan(tmp_path, rust_tools(tmp_path), entries, "merge_group", paths)
+    assert res.languages["rust"].owned == set(paths)
+    assert not res.all
 
 
 # ---- modes, outputs, git ----
@@ -707,6 +849,78 @@ def test_base_tree_without_a_usable_base_is_a_tool_error(git_repo):
     git_repo.commit("base")
     with pytest.raises(ToolError, match="cannot check out the base commit"):
         affected.BaseTree({"a.py"}, "f" * 40, str(git_repo.path)).root()
+
+
+def test_run_tool_turns_a_file_that_cannot_run_and_output_that_is_not_utf8_into_a_failed_proc(tmp_path):
+    plain = tmp_path / "plain"
+    plain.write_text("not a program\n")
+    plain.chmod(0o644)
+    broken = tmp_path / "broken"
+    broken.write_text("#!/bin/sh\nprintf '\\377\\376'\nprintf '\\377' >&2\n")
+    broken.chmod(0o755)
+    cannot = affected.run_tool([str(plain)], str(tmp_path))
+    assert cannot.rc == 126 and "cannot run" in cannot.err
+    missing = affected.run_tool([str(tmp_path / "absent")], str(tmp_path))
+    assert missing.rc == 127
+    not_utf8 = affected.run_tool([str(broken)], str(tmp_path))
+    assert not_utf8.rc != 0 and "not UTF-8" in not_utf8.err
+    with pytest.raises(ToolError):
+        affected.tool_json(affected.run_tool, [str(broken)], str(tmp_path))
+
+
+def test_a_stale_uv_lock_selects_all_python(tmp_path):
+    # `uv tree --locked` exits 2 when uv.lock does not match the manifests; --frozen would answer from the stale lock
+    stale = Proc(2, "", "error: The lockfile at `uv.lock` needs to be updated, but `--locked` was provided.")
+    res = run_plan(tmp_path, uv_tools(tmp_path, **{UV: stale}), [entry("python")], "pr", ["packages/new/a.py"])
+    py = res.languages["python"]
+    assert py.all and py.error and "needs to be updated" in py.reason
+
+
+def test_git_diff_reports_the_merge_base_not_the_base_tip(git_repo):
+    git_repo.write("a.py", "x = 1\n")
+    git_repo.commit("base")
+    fork = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.git("checkout", "-q", "-b", "topic")
+    git_repo.write("topic.py", "t = 1\n")
+    git_repo.commit("topic")
+    git_repo.git("checkout", "-q", "main")
+    git_repo.git("rm", "-q", "a.py")
+    git_repo.commit("main moves on")
+    git_repo.git("checkout", "-q", "topic")
+    diff = affected.git_diff("main", "topic", str(git_repo.path))
+    assert diff.merge_base == fork
+
+
+def test_main_reads_the_layout_of_the_merge_base_when_both_branches_removed_a_member(git_repo, tmp_path, monkeypatch):
+    git_repo.write("pkg/a.py", "x = 1\n")
+    git_repo.write("keep.py", "k = 1\n")
+    git_repo.commit("base")
+    fork = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.git("checkout", "-q", "-b", "topic")
+    git_repo.git("rm", "-q", "-r", "pkg")
+    git_repo.commit("topic removes pkg")
+    git_repo.git("checkout", "-q", "main")
+    git_repo.git("rm", "-q", "-r", "pkg")
+    git_repo.commit("main removes pkg too")
+    git_repo.git("checkout", "-q", "topic")
+    seen = []
+    real_plan = affected.plan
+
+    def spy(*args, **kwargs):
+        seen.append((kwargs["base_tree"].base, sorted(kwargs["base_tree"].deleted)))
+        return real_plan(*args, **kwargs)
+
+    monkeypatch.setattr(affected, "plan", spy)
+    for key, value in {
+        "CIWF_EVENT_NAME": "pull_request",
+        "CIWF_LANGUAGES": '["rust"]',
+        "CIWF_PR_BASE": "main",
+        "CIWF_REPO_ROOT": str(git_repo.path),
+        "GITHUB_OUTPUT": str(tmp_path / "output.txt"),
+    }.items():
+        monkeypatch.setenv(key, value)
+    assert affected.main() == 0
+    assert seen == [(fork, ["pkg/a.py"])]  # the base tip has no pkg: its layout would not show the removal
 
 
 # ---- a package the change removes ----

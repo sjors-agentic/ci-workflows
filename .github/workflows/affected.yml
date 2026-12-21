@@ -13,6 +13,7 @@
 #
 # A tool that fails to install or to verify does not fail the job: its language is passed to the action as
 # unavailable and selects everything, and its tool never runs. The other languages keep their selection.
+# A setup-ci failure marks every language unavailable and skips the installs.
 name: affected
 
 on:
@@ -144,7 +145,11 @@ jobs:
       - name: Hide the ci-workflows checkout
         run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
 
+      # A setup-ci failure (its probe runs cargo metadata on a root Cargo manifest) must not stop the selection: every
+      # language is then unavailable, and the action selects everything for each path that changed under it.
       - name: setup-ci
+        id: setup
+        continue-on-error: true
         uses: ./.ci-workflows/actions/setup-ci # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
         with:
           tools: ${{ fromJSON(inputs.setup).tools || '' }}
@@ -159,7 +164,7 @@ jobs:
       # everything for that language. setup-uv checks the archive against UV_SHA256 and refuses to run without one.
       - name: Install uv
         id: uv
-        if: ${{ contains(inputs.languages, 'python') }}
+        if: ${{ steps.setup.outcome != 'failure' && contains(inputs.languages, 'python') }}
         continue-on-error: true
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -173,7 +178,7 @@ jobs:
       # the runner's /usr/local is not writable on every runner.
       - name: Install pnpm and turbo
         id: npm
-        if: ${{ contains(inputs.languages, 'typescript') }}
+        if: ${{ steps.setup.outcome != 'failure' && contains(inputs.languages, 'typescript') }}
         continue-on-error: true
         run: |
           set -euo pipefail
@@ -186,7 +191,7 @@ jobs:
       - name: Install gta
         id: gta
         continue-on-error: true
-        if: ${{ contains(inputs.languages, 'go') }}
+        if: ${{ steps.setup.outcome != 'failure' && contains(inputs.languages, 'go') }}
         run: |
           set -euo pipefail
           export GOWORK=off GOFLAGS=
@@ -202,12 +207,17 @@ jobs:
       - name: Collect the tools that did not install
         id: tools
         env:
+          SETUP: ${{ steps.setup.outcome }}
           UV: ${{ steps.uv.outcome }}
           NPM: ${{ steps.npm.outcome }}
           GTA: ${{ steps.gta.outcome }}
         run: |
           set -euo pipefail
           failed=""
+          if [ "$SETUP" = failure ]; then
+            echo "::error::setup-ci failed; every language selects everything for a changed path"
+            failed=" rust python typescript go"
+          fi
           [ "$UV" != failure ] || failed="$failed python"
           [ "$NPM" != failure ] || failed="$failed typescript"
           [ "$GTA" != failure ] || failed="$failed go"

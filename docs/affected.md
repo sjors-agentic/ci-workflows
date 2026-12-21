@@ -147,11 +147,15 @@ languages keep their selection.
 A failed language claims no path. A change that no other language owns is still unmapped, so the
 merge queue still selects everything. The failed language keeps its own reason and annotation.
 
-A missing base commit or a failed diff makes every language `all`. `uv tree` prints a preview
-schema. The code checks `schema.version`, `inverted` and the fields it reads in both of its
-answers, the workspace and the closure. The closure may name only members of the workspace.
-gta's `changes` and `all_changes` must be lists of strings. The second must hold the first.
-A changed path with a line break cannot go to gta, which reads one path per line: Go selects
+A missing base commit or a failed diff makes every language `all`.
+
+`uv tree --locked` fails when `uv.lock` does not match the manifests. A stale lock selects all
+Python. `uv tree` prints a preview schema. The code checks `schema.version`, `inverted` and the
+fields it reads in both answers, the workspace and the closure. The closure may name only members
+of the workspace. The pnpm and turbo closures may name only packages of the workspace listing.
+
+gta's `changes` and `all_changes` must be lists of strings. The second must hold the first. A
+changed path with a line break cannot go to gta, which reads one path per line: Go selects
 everything.
 
 `affected.yml` does not fail when a tool does not install or verify. It passes the language to the
@@ -230,10 +234,15 @@ directory) then passes. `collect` needs the project installed (`setup: {"install
   `npm ci` from `actions/affected/npm/package-lock.json`, platform packages included. Each tarball
   is checked against a committed integrity hash.
 - **Go: gta 0.3.0.** It publishes no release assets, so the workflow builds it with `go install`. It
-  first checks the module's hash against a pinned value. gta reads absolute paths, one per line. Only
-  paths inside a package directory are passed. gta does not see a package that has only `_test.go`
-  files, so in the merge queue the action adds each such package whose test imports (`go list`
-  `TestImports` and `XTestImports`) include a package of the closure.
+  first checks the module's hash against a pinned value. gta reads absolute paths, one per line.
+  Only paths that belong to a package are passed. These are a path in a package directory, a
+  `testdata` path, and a file the package embeds (`go list` `EmbedFiles`, `TestEmbedFiles`,
+  `XTestEmbedFiles`).
+  A deleted asset is looked up in the base layout. gta must report every package that owns a
+  changed path, or Go selects everything. In the merge queue the action adds the importers of the
+  changed packages (`go list` `Imports`). gta leaves them out when only a `_test.go` file changed. gta does not see a package that has only `_test.go` files. The action adds each such
+  package whose test imports (`TestImports` and `XTestImports`) include a package of the closure.
+  A package with a `go list` error, or a dependency with one, makes Go select everything.
 
 The workflow pins uv (with its sha256), pnpm and turbo (in the lockfile) and gta by exact version,
 with Renovate comments.
