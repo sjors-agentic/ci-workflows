@@ -33,7 +33,7 @@ major. Only the latest major gets fixes. The previous major gets security fixes 
 ## Inside this repository
 
 - Renovate bumps the action pins and the `env` tool versions marked `# renovate:`.
-- gitleaks, actionlint, trivy, scorecard and golangci-lint carry hand-copied sha256 values.
+- gitleaks, actionlint, trivy, scorecard, golangci-lint, rustup-init and cargo-fuzz carry hand-copied sha256 values.
   Renovate skips them. Bump them by hand with the values from the release's checksums file.
 - A tool that taiki-e/install-action installs needs the taiki-e pin bumped first when the new
   version does not appear in its manifest.

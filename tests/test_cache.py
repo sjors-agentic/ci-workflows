@@ -116,6 +116,7 @@ def test_every_cache_write_is_gated_on_the_save_rule(path):
                 "steps.cache.outputs.save == 'true'",
                 "env.CIWF_SELFTEST_SAVE == 'true'",
                 "steps.setup.outputs.may-save == 'true'",
+                "needs.plan.outputs.save == 'true'",  # fuzz.yml: ciwf.fuzz's cache_plan
             )
             assert any(g in s["if"] for g in gates), s["name"]
         if uses.startswith("astral-sh/setup-uv@") and w.get("enable-cache", "false") != "false":
