@@ -59,11 +59,13 @@ NEXTEST_PRESET = ".config/ciwf/nextest.toml"
 GO_RERUN_MAX_FAILURES = 10
 PYTEST_PLUGIN = "ciwf_pytest_events"
 LIST_PREFIX = "ciwf-item "
-# One pytest plugin does two jobs. pytest-rerunfailures hands every rerun to pytest_runtest_logreport
+# One pytest plugin does three jobs. pytest-rerunfailures hands every rerun to pytest_runtest_logreport
 # with outcome "rerun", while its JUnit output differs by version (16.1 writes one testcase for a
 # fail-then-pass test, 16.7 writes two); under xdist the worker and the controller both log one. And
 # a collect-only run with CIWF_LIST_PREFIX set prints one prefixed line per collected node id
 # through the terminal reporter, which writes at any verbosity (`-q` in the repository's addopts turns the node ids into counts).
+# And with CIWF_QUARANTINE set it deselects the tests marked `quarantine` (exclude), or all the others (only),
+# because a `-m` flag would replace the repository's own `-m` in addopts: pytest uses the last one.
 PYTEST_PLUGIN_SOURCE = """import os
 
 
@@ -72,6 +74,19 @@ def pytest_runtest_logreport(report):
     if path and report.outcome == "rerun":
         with open(path, "a", encoding="utf-8") as f:
             f.write(report.nodeid + "\\n")
+
+
+def pytest_collection_modifyitems(config, items):
+    mode = os.environ.get("CIWF_QUARANTINE")
+    if mode not in ("exclude", "only"):
+        return
+    keep, drop = [], []
+    for item in items:
+        quarantined = item.get_closest_marker("quarantine") is not None
+        (keep if quarantined == (mode == "only") else drop).append(item)
+    if drop:
+        config.hook.pytest_deselected(items=drop)
+        items[:] = keep
 
 
 def pytest_collection_finish(session):
@@ -418,8 +433,6 @@ def quarantine_flags(runner: str, mode: str, filterset: str = "") -> list[str]:
     only = mode == "only"
     if runner == "nextest":
         return ["-E", f"({filterset})" if only else f"not ({filterset})"]
-    if runner == "pytest":
-        return ["-m", "quarantine" if only else "not quarantine"]
     if runner == "vitest":  # no invert option: a negative lookahead on the full test name
         return [f"--testNamePattern={QUARANTINE_TAG}" if only else f"--testNamePattern=^(?!.*{QUARANTINE_TAG})"]
     if runner == "playwright":
@@ -601,14 +614,15 @@ def plan_pytest(inp: Inputs, cwd: str, tmp: str, *, has_split: bool) -> list[Ste
     plugin_dir, rerun_file = pytest_plugin(tmp)
     plugin_env = {"PYTHONPATH": os.pathsep.join(p for p in (plugin_dir, os.environ.get("PYTHONPATH", "")) if p)}
     env: dict[str, str] = {}
-    if retries_tracked(inp):  # pytest-rerunfailures marks a rerun in no JUnit field that every version writes
+    if retries_tracked(inp) or inp.quarantine != "include":
         flags += ["-p", PYTEST_PLUGIN]
-        env = {**plugin_env, "CIWF_RERUN_FILE": rerun_file}
+        env = dict(plugin_env)
+    if retries_tracked(inp):  # pytest-rerunfailures marks a rerun in no JUnit field that every version writes
+        env["CIWF_RERUN_FILE"] = rerun_file
     else:
         rerun_file = ""
-    if inp.quarantine != "include":
-        reject_args(extra, ("-m",), "quarantine builds the pytest -m expression; remove -m from args")
-    flags += quarantine_flags("pytest", inp.quarantine)
+    if inp.quarantine != "include":  # the plugin deselects; a `-m` flag would replace the repository's own
+        env["CIWF_QUARANTINE"] = inp.quarantine
     if inp.coverage == "lcov":
         flags += ["--cov", f"--cov-report=lcov:{coverage_file(inp, tmp)}"]
     elif inp.coverage == "cobertura":
@@ -622,8 +636,8 @@ def plan_pytest(inp: Inputs, cwd: str, tmp: str, *, has_split: bool) -> list[Ste
     step = Step("pytest", [*base, *flags, *extra, *files], env=env, junit=junit, rerun_file=rerun_file)
     if quarantine_listed(inp):
         config = forwarded_args(extra, ("-c", "--config-file", "--rootdir"))
-        step.list_argv = [*base, *config, "-p", PYTEST_PLUGIN, "--collect-only", "-m", "quarantine"]
-        step.list_env = {**plugin_env, "CIWF_LIST_PREFIX": LIST_PREFIX}
+        step.list_argv = [*base, *config, "-p", PYTEST_PLUGIN, "--collect-only"]
+        step.list_env = {**plugin_env, "CIWF_LIST_PREFIX": LIST_PREFIX, "CIWF_QUARANTINE": "only"}
         step.list_parser = parse_pytest_list
     return [step]
 

@@ -1,5 +1,7 @@
 import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -167,8 +169,7 @@ def test_retry_flags(runner, mode, want):
     [
         ("nextest", "exclude", ["-E", "not (test(/q/))"]),
         ("nextest", "only", ["-E", "(test(/q/))"]),
-        ("pytest", "exclude", ["-m", "not quarantine"]),
-        ("pytest", "only", ["-m", "quarantine"]),
+        ("pytest", "only", []),
         ("playwright", "exclude", ["--grep-invert=@quarantine"]),
         ("playwright", "only", ["--grep=@quarantine"]),
         ("vitest", "only", ["--testNamePattern=@quarantine"]),
@@ -282,7 +283,7 @@ def test_pytest_flags_for_durations_xdist_retries_and_quarantine(tmp_path: Path)
     assert "--durations=5" in argv
     assert argv[argv.index("-n") : argv.index("-n") + 4] == ["-n", "auto", "--dist", "loadgroup"]
     assert ["--reruns", "2"] == argv[argv.index("--reruns") : argv.index("--reruns") + 2]
-    assert ["-m", "not quarantine"] == argv[argv.index("-m") : argv.index("-m") + 2]
+    assert "-m" not in argv and "ciwf_pytest_events" in argv
 
 
 def test_pytest_defaults_add_no_new_flag_but_durations(tmp_path: Path):
@@ -298,13 +299,9 @@ def test_pytest_xdist_keeps_coverage_and_pytest_split(tmp_path: Path):
     assert "--cov" in argv and "-n" in argv and argv[-4:] == ["--splits", "3", "--group", "2"]
 
 
-def test_pytest_refuses_args_that_clash_with_xdist_and_quarantine(tmp_path: Path):
+def test_pytest_refuses_args_that_clash_with_xdist(tmp_path: Path):
     with pytest.raises(CiwfError, match="xdist sets -n"):
         testrun.plan_pytest(inp(runner="pytest", xdist="auto", args="-n 4"), str(tmp_path), str(tmp_path), has_split=False)
-    with pytest.raises(CiwfError, match="remove -m"):
-        testrun.plan_pytest(
-            inp(runner="pytest", quarantine="only", args="-m slow"), str(tmp_path), str(tmp_path), has_split=False
-        )
 
 
 def test_nextest_quarantine_builds_the_filterset_and_lists_it(tmp_path: Path, monkeypatch):
@@ -383,7 +380,7 @@ def test_pytest_quarantine_listing_reads_the_config_of_the_run(tmp_path: Path):
         step = testrun.plan_pytest(inp(runner="pytest", args=" ".join(spelling)), str(tmp_path), str(tmp_path), has_split=False)[
             0
         ]
-        assert step.list_argv[-5 - len(spelling) : -5] == spelling
+        assert step.list_argv[-3 - len(spelling) : -3] == spelling
 
 
 def test_a_replacement_command_schedules_no_quarantine_listing(tmp_path: Path, monkeypatch):
@@ -635,7 +632,7 @@ def test_nextest_plan_on_a_pull_request_overrides_the_repository_retry_setting(t
 
 def test_quarantined_tests_are_listed_in_include_mode_without_a_filter(tmp_path: Path):
     step = testrun.plan_pytest(inp(runner="pytest", quarantine="include"), str(tmp_path), str(tmp_path), has_split=False)[0]
-    assert step.list_argv[-2:] == ["-m", "quarantine"]
+    assert step.list_argv[-1] == "--collect-only" and step.list_env["CIWF_QUARANTINE"] == "only"
     assert "-m" not in step.argv  # the run itself is not filtered
     pw = testrun.plan_playwright(inp(runner="playwright"), str(tmp_path), str(tmp_path))[0]
     assert pw.list_argv and not any(a.startswith("--grep") for a in pw.argv)
@@ -774,3 +771,38 @@ def test_a_retry_forced_off_still_fails_when_a_per_test_setting_retries(tmp_path
     assert rc == 1  # no report, no evidence that nothing retried
     rc, _, _ = run_vitest(tmp_path, monkeypatch, "off", "summary", None, "pull_request")
     assert rc == 0  # retries were never asked for: nothing is tracked
+
+
+def test_pytest_quarantine_keeps_the_repository_marker_expression(tmp_path: Path):
+    """A real pytest run: addopts `-m "not integration"` still applies next to the quarantine selection."""
+    (tmp_path / "pytest.ini").write_text(
+        '[pytest]\naddopts = -m "not integration"\nmarkers =\n    integration: slow\n    quarantine: flaky\n'
+    )
+    (tmp_path / "test_sample.py").write_text(
+        "import pytest\n\n"
+        "def test_plain(): pass\n\n"
+        "@pytest.mark.integration\ndef test_integration(): pass\n\n"
+        "@pytest.mark.quarantine\ndef test_quarantined(): pass\n\n"
+        "@pytest.mark.quarantine\n@pytest.mark.integration\ndef test_quarantined_integration(): pass\n"
+    )
+
+    def run(mode: str) -> set[str]:
+        out = tmp_path / "out"
+        out.mkdir(exist_ok=True)
+        command = f"{sys.executable} -m pytest -p no:cacheprovider"
+        step = testrun.plan_pytest(
+            inp(runner="pytest", command=command, quarantine=mode), str(tmp_path), str(out), has_split=False
+        )[0]
+        proc = subprocess.run(
+            [*step.argv, "--collect-only", "-q"],
+            cwd=tmp_path,
+            env={**os.environ, **step.env},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return {ln.split("::")[1] for ln in proc.stdout.splitlines() if ln.startswith("test_sample.py::")}
+
+    assert run("include") == {"test_plain", "test_quarantined"}
+    assert run("exclude") == {"test_plain"}
+    assert run("only") == {"test_quarantined"}
