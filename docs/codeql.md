@@ -14,8 +14,11 @@ scanning there) and when no language is found.
 
 `languages` is optional. Empty detects them from the tracked file extensions: actions (a workflow
 file), c-cpp, csharp, go, java-kotlin, javascript-typescript, python, ruby, rust and swift. Pass
-the list to scan fewer languages. A language is scanned whole: to leave out fixtures or vendored
-directories, set `config-file` to a CodeQL config with `paths-ignore`.
+the list to scan fewer languages. A language is scanned whole. For languages with
+`build-mode: none` (the default), set `config-file` to a CodeQL config with `paths-ignore` to
+leave out fixtures or vendored directories. For a compiled language that CodeQL builds
+(`autobuild`), `paths-ignore` filters results but not the build: limit the build itself, or keep
+that language in a local workflow with custom build steps.
 
 No ruleset requires CodeQL. A nightly run can't gate a pull request, so its results land in
 code scanning and its failures show on the nightly run. Don't add a code-scanning merge

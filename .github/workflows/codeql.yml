@@ -107,24 +107,30 @@ jobs:
         run: |
           set -euo pipefail
           if [ -n "$LANGUAGES" ]; then
-            if ! jq -e 'type == "array" and all(type == "string")' <<<"$LANGUAGES" >/dev/null; then
-              echo "::error::languages must be a JSON array of strings, for example [\"actions\", \"rust\"]"
+            LANGUAGES=$(jq -s -c 'if length == 1 and (.[0] | type == "array" and all(type == "string")) then .[0] else error("languages must be one JSON array of strings") end' <<<"$LANGUAGES") || {
+              echo "::error::languages must be one JSON array of strings, for example [\"actions\", \"rust\"]"
               exit 1
-            fi
-            LANGUAGES=$(jq -c . <<<"$LANGUAGES")
+            }
           else
-            LANGUAGES=$(git ls-files -z | tr '\0' '\n' | awk '
-              /^\.github\/workflows\/.*\.ya?ml$/ { l["actions"] = 1 }
-              /\.(c|cc|cpp|cxx|h|hh|hpp)$/ { l["c-cpp"] = 1 }
-              /\.cs$/ { l["csharp"] = 1 }
-              /\.go$/ { l["go"] = 1 }
-              /\.(java|kt)$/ { l["java-kotlin"] = 1 }
-              /\.(js|jsx|mjs|cjs|ts|tsx|mts|cts)$/ { l["javascript-typescript"] = 1 }
-              /\.py$/ { l["python"] = 1 }
-              /\.rb$/ { l["ruby"] = 1 }
-              /\.rs$/ { l["rust"] = 1 }
-              /\.swift$/ { l["swift"] = 1 }
-              END { for (k in l) print k }' | sort | jq -R . | jq -sc .)
+            # Whole NUL-delimited paths: a newline or a quote in a file name cannot fake a match.
+            LANGUAGES=$(git ls-files -z | python3 -c '
+          import json, re, sys
+          rules = [
+              ("actions", r"^\.github/workflows/[^/]*\.ya?ml$"),
+              ("c-cpp", r"\.(c|cc|cpp|cxx|h|hh|hpp)$"),
+              ("csharp", r"\.cs$"),
+              ("go", r"\.go$"),
+              ("java-kotlin", r"\.(java|kt)$"),
+              ("javascript-typescript", r"\.(js|jsx|mjs|cjs|ts|tsx|mts|cts)$"),
+              ("python", r"\.py$"),
+              ("ruby", r"\.rb$"),
+              ("rust", r"\.rs$"),
+              ("swift", r"\.swift$"),
+          ]
+          paths = [p for p in sys.stdin.buffer.read().decode("utf-8", "replace").split("\0") if p]
+          found = sorted({name for name, rx in rules for p in paths if re.search(rx, p, re.S)})
+          print(json.dumps(found, separators=(",", ":")))
+          ')
           fi
           if [ "$(jq 'length' <<<"$LANGUAGES")" = 0 ]; then
             echo "::notice::codeql skipped: no CodeQL language found in the tracked files"

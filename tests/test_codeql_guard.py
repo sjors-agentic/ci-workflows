@@ -89,7 +89,13 @@ def test_explicit_list_is_kept(tmp_path):
     assert json.loads(out["languages"]) == ["rust", "go"]
 
 
-@pytest.mark.parametrize("bad", ["{}", "null", '"rust"', "[1]"])
+def test_newline_in_a_file_name_is_no_match(tmp_path):
+    proc, out = run_langs(tmp_path, "", ["notes.py\nREADME.md"])
+    assert proc.returncode == 0, proc.stderr
+    assert out["skip"] == "true"
+
+
+@pytest.mark.parametrize("bad", ["{}", "null", '"rust"', "[1]", '["go"] ["rust"]'])
 def test_bad_languages_fail(tmp_path, bad):
     proc, _ = run_langs(tmp_path, bad, ["a.py"])
     assert proc.returncode != 0
