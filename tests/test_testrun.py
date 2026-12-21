@@ -848,6 +848,25 @@ def test_a_changed_fixture_runs_every_test(tmp_path):
     assert why.startswith("tests/fixtures/x.json changed")
 
 
+@pytest.mark.parametrize(
+    ("path", "text", "mode"),
+    [
+        ("skills/s/scripts/lint.ts", "export {}\n", 0o644),
+        ("packages/cli/bin/cli.js", "export {}\n", 0o644),
+        ("src/tool.ts", "#!/usr/bin/env bun\nexport {}\n", 0o644),
+        ("src/run.mjs", "export {}\n", 0o755),
+    ],
+)
+@pytest.mark.parametrize("runner", ["vitest", "bun"])
+def test_a_changed_entry_point_script_runs_every_test(tmp_path, monkeypatch, runner, path, text, mode):
+    # tool-clis.test.ts spawns `bun <script>` and never imports it, so --changed would select none of its tests.
+    monkeypatch.setattr(testrun, "bun_version", lambda cwd, launcher: (1, 4, 4))
+    base = _pr_repo(tmp_path, {path: text})
+    (tmp_path / path).chmod(mode)  # the checkout's mode is what the action reads
+    why = testrun.affected_fallback(inp(runner=runner, affected="auto", affected_base=base), str(tmp_path))
+    assert why.startswith(f"{path} changed, a script")
+
+
 def test_a_missing_base_runs_every_test(tmp_path):
     _pr_repo(tmp_path, {"src/a.ts": "export const a = 2\n"})
     why = testrun.affected_fallback(inp(runner="vitest", affected="auto", affected_base="f" * 40), str(tmp_path))

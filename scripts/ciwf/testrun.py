@@ -493,6 +493,37 @@ def outside_the_graph(paths: list[str]) -> list[str]:
     return [p for p in paths if not p.endswith(GRAPH_SUFFIXES)]
 
 
+SCRIPT_DIRS = frozenset({"bin", "scripts"})
+
+
+def repo_root(cwd: str) -> str | None:
+    done = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True, check=False)
+    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
+
+
+def entry_points(root: str, paths: list[str]) -> list[str]:
+    """Changed scripts a test can spawn (`bun x.ts`, `node x.js`) without importing them, so the module graph does
+    not map them to their tests: a path under a `bin/` or `scripts/` directory, a file with the executable bit, or a
+    file whose first line is a shebang."""
+    found = []
+    for path in paths:
+        if not path.endswith(GRAPH_SUFFIXES):
+            continue
+        if SCRIPT_DIRS.intersection(path.split("/")[:-1]):
+            found.append(path)
+            continue
+        full = os.path.join(root, path)
+        try:
+            with open(full, "rb") as f:
+                shebang = f.read(2) == b"#!"
+            executable = os.stat(full).st_mode & 0o111 != 0
+        except OSError:
+            continue  # deleted: a test that spawned it fails on its own, and one that imported it is in the graph
+        if shebang or executable:
+            found.append(path)
+    return found
+
+
 def bun_launcher(command: str) -> str:
     """The Bun executable a command starts with: `bun`, or a path ending in `/bun`. Empty for any other launcher
     (npx, bunx, a wrapper script), whose --version is not Bun's."""
@@ -511,7 +542,8 @@ def bun_version(cwd: str, launcher: str) -> tuple[int, ...] | None:
 
 def affected_fallback(inp: Inputs, cwd: str) -> str:
     """Why changed-only selection must run every test after all; empty when it may select. A missing base, a diff
-    git cannot give, a changed file outside the module graph and a Bun without --changed all run every test."""
+    git cannot give, a changed file outside the module graph, a changed entry-point script and a Bun without --changed
+    all run every test."""
     if not base_commit_present(cwd, inp.affected_base):
         return f"the base commit {inp.affected_base} is not in the checkout (fetch-depth: 0 fetches it)"
     if inp.runner == "playwright":
@@ -524,6 +556,11 @@ def affected_fallback(inp: Inputs, cwd: str) -> str:
         if outside:
             more = f" and {len(outside) - 1} more" if len(outside) > 1 else ""
             return f"{outside[0]}{more} changed, and the module graph does not say which tests read it"
+        root = repo_root(cwd)
+        spawned = entry_points(root, paths) if root else paths
+        if spawned:
+            more = f" and {len(spawned) - 1} more" if len(spawned) > 1 else ""
+            return f"{spawned[0]}{more} changed, a script a test can run without importing it"
     if inp.runner == "bun":
         if inp.shard[1] > 1:
             return "a sharded bun run passes its own test files, which --changed would not narrow"

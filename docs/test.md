@@ -122,15 +122,17 @@ tier run everything. pytest, nextest and go have no native mode. They run everyt
 notice. For pytest and nextest, pass the package arguments of [actions/affected](affected.md) in
 `args`. Go returns import paths in `packages` and leaves `args` empty, so the Go run still covers `./...`.
 
-With `affected: auto`, `args` must not hold `--changed` (vitest, Bun) or `--only-changed`
-(Playwright): the run fails. The action adds the flag itself and withholds it on a full run, and a
+With `affected: auto`, neither `args` nor `command` may hold `--changed` (vitest, Bun) or
+`--only-changed` (Playwright): the run fails. The action adds the flag itself and withholds it on a full run, and a
 second flag would still narrow that run. Set `affected: off` to choose the selection yourself.
 
 vitest and Bun follow the module graph: they select the tests whose imports reach a changed file.
 A test that opens a fixture, reads a JSON file with `fs` or compares a snapshot does not import it.
 So when the pull request's diff (`base...HEAD`) holds a file that is not a script, the run selects
 every test and prints a notice. Scripts are `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` and
-`.cjs`. The diff covers the whole repository, not only `working-directory`. The run also selects
+`.cjs`. A test can also spawn a script (`bun scripts/lint.ts`) without importing it.
+So a changed entry-point script selects every test too. An entry point sits under `bin/` or
+`scripts/`, has the executable bit, or starts with a shebang line. The diff covers the whole repository, not only `working-directory`. The run also selects
 every test, with a notice, in these cases:
 
 - `git diff` fails, or the checkout lacks the base commit.
