@@ -29,7 +29,7 @@ def test_scenario(scenario):
         ("**/CHANGELOG.md", ["**/CHANGELOG.md"]),
         ("Cargo.*", ["Cargo.*"]),
         ("**", ["**"]),
-        ("**/*.{rs,toml}", ["**/*.{rs,toml}"]),
+        ("**/*.{rs,toml}", ["**/*.rs", "**/*.toml"]),
         # `**` inside a segment: picomatch reads it as `*`, a lane glob as any characters.
         ("**.md", ["*.md", "*/**/*.md"]),
         ("docs/**.md", ["docs/*.md", "docs/*/**/*.md"]),
@@ -37,20 +37,31 @@ def test_scenario(scenario):
         # Characters that are literal in a lane glob and special in picomatch.
         ("app/[id]/**", ["app/\\[id\\]/**/*"]),
         ("a+b/(c)/x", ["a\\+b/\\(c\\)/x"]),
+        ('a$$b^^c"d', ['a\\$\\$b\\^\\^c\\"d']),
+        ("a\\b", ["a[\\\\]b"]),
         ("./README.md", ["\\./README.md"]),
         ("{docs}/**", ["docs/**/*"]),
-        ("{a,b+}/x", ["{a,b\\+}/x"]),
-        ("{*.md,x}", ["{\\*.md,x}"]),
+        ("{a,b+}/x", ["a/x", "b\\+/x"]),
+        ("{*.md,x}", ["\\*.md", "x"]),
+        # The pieces of a brace are literal: picomatch reads `|` and `..` in one as alternation and a range.
+        ("x/{a|b,c}", ["x/a\\|b", "x/c"]),
+        ("{a..z,x}", ["a..z", "x"]),
+        ("{a,b}/{c,d}", ["a/c", "a/d", "b/c", "b/d"]),
+        ("x{,y}", ["x", "xy"]),
+        # A run of stars reads from the left: `***` is `**` then `*`.
+        ("docs/***/index.md", ["docs/*/index.md", "docs/*/**/*/index.md"]),
     ],
 )
 def test_picomatch_alternatives_read_a_lane_glob_as_the_lane_file_defines_it(glob, want):
     assert plan.picomatch_alternatives(glob) == want
 
 
-@pytest.mark.parametrize("glob", ["***", "a/***/b", "docs/****.md"])
-def test_a_run_of_three_stars_is_refused(glob):
-    with pytest.raises(CiwfError, match="three or more"):
-        plan.picomatch_alternatives(glob)
+def test_a_question_mark_is_one_character_even_outside_the_bmp():
+    [pattern] = plan.picomatch_alternatives(".config/?")
+    assert pattern == ".config/" + plan.ONE_CHARACTER
+    # A surrogate pair is one character, any other UTF-16 unit but `/` too.
+    assert "[\ud800-\udbff][\udc00-\udfff]" in plan.ONE_CHARACTER
+    assert "[^/\ud800-\udfff]" in plan.ONE_CHARACTER
 
 
 def test_an_unclosed_brace_is_refused():
@@ -117,11 +128,25 @@ def test_select_runs_a_lane_on_its_hit_and_every_lane_without_a_diff():
     assert plan.select(lanes, {}, hits=None, **kwargs).lanes == {"lint": True, "rust": True}
 
 
+def tag_push_runs_heavy(tag: str, tags: list[str]) -> bool:
+    heavy = plan.HeavyInputs(["schedule"], "ci:heavy", tags, False, True, "")
+    return plan.heavy_run(plan.Event("push", {"ref": f"refs/tags/{tag}"}), heavy)[0]
+
+
 def test_a_heavy_tag_matches_its_glob():
-    heavy = plan.HeavyInputs(["schedule"], "ci:heavy", ["**-rc.*"], False, True, "")
-    push = plan.Event("push", {"ref": "refs/tags/v1.2.0-rc.1"})
-    assert plan.heavy_run(push, heavy)[0] is True
-    assert plan.heavy_run(plan.Event("push", {"ref": "refs/tags/v1.2.0"}), heavy)[0] is False
+    assert tag_push_runs_heavy("v1.2.0-rc.1", ["**-rc.*"]) is True
+    assert tag_push_runs_heavy("v1.2.0", ["**-rc.*"]) is False
+
+
+def test_a_heavy_tag_glob_keeps_the_lane_dialect_and_the_ordered_excludes():
+    # `**/` may match nothing, so `**/*-rc.*` matches a tag without a slash.
+    assert tag_push_runs_heavy("v1.0-rc.1", ["**/*-rc.*"]) is True
+    assert tag_push_runs_heavy("v1.0", ["**/*-rc.*"]) is False
+    # A later `!glob` excludes what an earlier glob matched.
+    assert tag_push_runs_heavy("test/rc.1", ["**", "!test/**"]) is False
+    assert tag_push_runs_heavy("v1.0-rc.1", ["**", "!test/**"]) is True
+    assert tag_push_runs_heavy("v1.0.0-{a,b}", ["**-{a,b}"]) is False
+    assert tag_push_runs_heavy("v1.0.0-a", ["**-{a,b}"]) is True
 
 
 @pytest.mark.parametrize(
@@ -222,3 +247,22 @@ def test_plan_yml_and_actions_plan_share_one_interface():
     assert set(call["outputs"]) == set(action["outputs"])
     passed = workflow["jobs"]["plan"]["steps"][-1]["with"]
     assert set(passed) == set(action["inputs"])
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="the fake paths-filter is a node script")
+def test_a_paths_filter_that_exits_nonzero_fails_the_scenario(tmp_path, monkeypatch):
+    # A broken diff or filter must not read as a skip: pytest would stay green.
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist" / "index.js").write_text("console.error('bad filter'); process.exit(1);\n")
+    monkeypatch.setenv("CIWF_PATHS_FILTER_DIR", str(tmp_path))
+    scenario = selftest_plan.Scenario(
+        "paths-filter-exits-nonzero",
+        "pull_request",
+        {"docs/a.md": "# b\n"},
+        {},
+        payload=selftest_plan.pr(),
+        env={"CIWF_LANES": '{"lanes": {"docs": {"paths": ["docs/**"]}}}'},
+    )
+    problems = selftest_plan.run(scenario)
+    assert len(problems) == 1
+    assert "paths-filter exited 1" in problems[0]

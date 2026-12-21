@@ -144,6 +144,24 @@ TRANSLATED_GLOB_LANES = json.dumps(
 )
 
 
+# Inline lanes for the globs picomatch reads differently from the lane file even after rewriting the
+# punctuation: literal brace pieces (`|`, `..`), `?` on a character outside the BMP, and a run of stars.
+LITERAL_PIECE_LANES = json.dumps(
+    {
+        "lanes": {
+            "pipe-piece": {"paths": ["x/{a|b,c}"]},
+            "range-piece": {"paths": ["{a..z,x}"]},
+            "one-character": {"paths": [".config/?"]},
+            "three-stars": {"paths": ["docs/***/index.md"]},
+        }
+    }
+)
+
+
+def literal_piece_expect(**values: bool) -> dict[str, str]:
+    return {"lanes": json.dumps(values, separators=(",", ":"))}
+
+
 SCENARIOS = [
     Scenario(
         "pull_request-docs",
@@ -267,6 +285,30 @@ SCENARIOS = [
         },
         payload=pr(),
         env={"CIWF_LANES": TRANSLATED_GLOB_LANES},
+    ),
+    Scenario(
+        "paths-literal-brace-pieces-and-wide-characters-hit",
+        "pull_request",
+        {"x/a|b": "x\n", ".config/\U0001f600": "x\n", "docs/api/index.md": "x\n"},
+        literal_piece_expect(**{"pipe-piece": True, "range-piece": False, "one-character": True, "three-stars": True}),
+        payload=pr(),
+        env={"CIWF_LANES": LITERAL_PIECE_LANES},
+    ),
+    Scenario(
+        "paths-literal-brace-pieces-and-wide-characters-miss",
+        "pull_request",
+        {"x/a": "x\n", "a": "x\n", ".config/ab": "x\n", "docs/index.md": "x\n"},
+        literal_piece_expect(**{"pipe-piece": False, "range-piece": False, "one-character": False, "three-stars": False}),
+        payload=pr(),
+        env={"CIWF_LANES": LITERAL_PIECE_LANES},
+    ),
+    Scenario(
+        "paths-range-piece-is-literal",
+        "pull_request",
+        {"a..z": "x\n"},
+        literal_piece_expect(**{"pipe-piece": False, "range-piece": True, "one-character": False, "three-stars": False}),
+        payload=pr(),
+        env={"CIWF_LANES": LITERAL_PIECE_LANES},
     ),
     Scenario(
         "push-forced-has-no-diff",
@@ -467,6 +509,22 @@ SCENARIOS = [
         {},
         {"heavy": "true", "base-sha": ""},
         payload={"ref": "refs/tags/rc/lib-v0.3.0-rc.2", "before": ZERO},
+    ),
+    Scenario(
+        "push-rc-tag-custom-glob-matches-without-a-slash",
+        "push",
+        {},
+        {"heavy": "true", "base-sha": ""},
+        payload={"ref": "refs/tags/v1.0-rc.1", "before": ZERO},
+        env={"CIWF_HEAVY_TAGS": '["**/*-rc.*"]'},
+    ),
+    Scenario(
+        "push-tag-custom-glob-with-an-exclude",
+        "push",
+        {},
+        {"heavy": "false", "base-sha": ""},
+        payload={"ref": "refs/tags/test/rc.1", "before": ZERO},
+        env={"CIWF_HEAVY_TAGS": '["**","!test/**"]'},
     ),
     Scenario(
         "push-stable-tag",
@@ -715,13 +773,17 @@ class PathsFilterUnavailable(Exception):
     """node or the pinned paths-filter is missing, so a scenario with a diff cannot run."""
 
 
+class PathsFilterFailed(Exception):
+    """paths-filter ran and exited nonzero: a broken diff or filter, which fails the scenario."""
+
+
 def paths_filter_dist() -> Path:
     """dist/index.js of the paths-filter commit actions/plan pins (the one pin; Renovate bumps it)."""
+    if shutil.which("node") is None:
+        raise PathsFilterUnavailable("node is not on PATH")
     given = os.environ.get("CIWF_PATHS_FILTER_DIR")
     if given:
         return Path(given) / "dist" / "index.js"
-    if shutil.which("node") is None:
-        raise PathsFilterUnavailable("node is not on PATH")
     text = (REPO / "actions" / "plan" / "action.yml").read_text(encoding="utf-8")
     found = re.search(r"dorny/paths-filter@([0-9a-f]{40})", text)
     if not found:
@@ -784,7 +846,7 @@ def run_paths_filter(rendered: dict[str, str], root: Path, tmp: str, event: str,
     }
     proc = subprocess.run(["node", str(paths_filter_dist())], cwd=root, env=env, capture_output=True, text=True, check=False)
     if proc.returncode:
-        raise PathsFilterUnavailable(f"paths-filter failed: {proc.stdout[-600:]}{proc.stderr[-600:]}")
+        raise PathsFilterFailed(f"paths-filter exited {proc.returncode}: {proc.stdout[-600:]}{proc.stderr[-600:]}")
     return read_outputs(out_path)
 
 
@@ -871,7 +933,10 @@ def run(sc: Scenario) -> list[str]:
             rendered = read_outputs(out_path)
             out_path.unlink()
             if rendered["diff"] == "true":
-                filter_out = run_paths_filter(rendered, root, tmp, sc.event, event_path)
+                try:
+                    filter_out = run_paths_filter(rendered, root, tmp, sc.event, event_path)
+                except PathsFilterFailed as exc:
+                    return [f"{sc.name}: {exc}"]
                 env["CIWF_FILTER_OUTPUTS"] = json.dumps(filter_out)
             proc = subprocess.run(plan_cmd, cwd=root, env=env, capture_output=True, text=True, check=False)
         if sc.fails_with:

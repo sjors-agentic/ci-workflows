@@ -6,8 +6,9 @@
 # runner start. plan.yml is a wrapper over this action, so both write the same outputs.
 #
 # The caller checks out the repository with `persist-credentials: false` and a fetch-depth of 2 on a
-# pull request, 1 otherwise. The action checks out the base commit of a merge group or a push into
-# `.ciwf-base/` (plan fetches it from there), and finds the scripts beside itself, as actions/ci-gate does.
+# pull request, 1 otherwise. The action checks out the base commit of a merge group or a push into a
+# directory it creates in the workspace (`.ciwf-plan-base.XXXXXX`; plan fetches from it, and the last step
+# removes it), and finds the scripts beside itself, as actions/ci-gate does.
 # dorny/paths-filter matches the changed files against the lane globs. Its token is empty, so it runs
 # `git diff` between the two commits and never calls the REST API.
 name: plan
@@ -113,17 +114,23 @@ outputs:
 runs:
   using: composite
   steps:
-    # A merge group or a push has the head checked out at depth 1. Its base commit comes beside it.
-    - name: plan / base commit
+    # A merge group or a push has the head checked out at depth 1. Its base commit comes beside it, into a
+    # directory this step creates, so it never replaces a directory the caller's earlier steps own.
+    - name: plan / base directory
+      id: base
       if: ${{ github.event_name == 'merge_group' || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && !github.event.forced) }}
+      shell: bash
+      run: |
+        dir="$(mktemp -d "$GITHUB_WORKSPACE/.ciwf-plan-base.XXXXXX")"
+        printf '/%s/\n' "$(basename "$dir")" >> "$(git rev-parse --git-path info/exclude)"
+        printf 'dir=%s\n' "$(basename "$dir")" >> "$GITHUB_OUTPUT"
+    - name: plan / base commit
+      if: ${{ steps.base.outputs.dir != '' }}
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         ref: ${{ github.event.merge_group.base_sha || github.event.before }}
-        path: .ciwf-base
+        path: ${{ steps.base.outputs.dir }}
         persist-credentials: false
-    - name: plan / hide the base checkout
-      shell: bash
-      run: printf '/.ciwf-base/\n' >> "$(git rev-parse --git-path info/exclude)"
 
     # render resolves the base and head commits and writes the paths-filter `filters` for the lane globs
     # and the release files. The next step diffs those two commits, and the last one builds the plan.
@@ -134,6 +141,7 @@ runs:
         CIWF_LANES_FILE: ${{ inputs.lanes-file }}
         CIWF_LANES: ${{ inputs.lanes }}
         CIWF_RELEASE_PR_FILES: ${{ inputs.release-pr-files }}
+        CIWF_BASE_DIR: ${{ steps.base.outputs.dir }}
         CIWF_SCRIPTS: ${{ github.action_path }}/../../scripts
       run: PYTHONPATH="$CIWF_SCRIPTS" python3 -P -m ciwf.plan render
     - name: plan / match the changed files
@@ -165,5 +173,12 @@ runs:
         CIWF_CONTRACTS: ${{ inputs.contracts }}
         CIWF_GITHUB_PLAN: ${{ inputs.github-plan }}
         CIWF_FILTER_OUTPUTS: ${{ toJSON(steps.filter.outputs) }}
+        CIWF_BASE_DIR: ${{ steps.base.outputs.dir }}
         CIWF_SCRIPTS: ${{ github.action_path }}/../../scripts
       run: PYTHONPATH="$CIWF_SCRIPTS" python3 -P -m ciwf.plan
+    - name: plan / remove the base checkout
+      if: ${{ always() && steps.base.outputs.dir != '' }}
+      shell: bash
+      env:
+        CIWF_BASE_DIR: ${{ steps.base.outputs.dir }}
+      run: rm -rf -- "${GITHUB_WORKSPACE:?}/${CIWF_BASE_DIR:?}"

@@ -605,7 +605,38 @@ jobs:
       - run: echo "running on $RUNNER_NAME ($RUNNER_ENVIRONMENT)"
 
   # actions/plan on the same fixture: every output must equal plan.yml's (scripts/selftest_blocks_e.py).
+  # A PR runs it only when a file the planner uses changes (plan-scope); merge_group and dispatch run it
+  # always, and the assert job expects it skipped exactly when plan-scope says no.
+  plan-scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      planner: ${{ steps.scope.outputs.planner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          planner=true
+          if [ "$EVENT" = pull_request ]; then
+            changed="$(git diff --name-only HEAD^1 HEAD)"
+            printf '%s\n' "$changed"
+            planner=false
+            if grep -Eq '^(actions/plan/|fixtures/plan/|\.github/workflows/(plan|self-test-blocks-e)\.yml$|scripts/ciwf/(plan|contracts_plan|gha|globs)\.py$|scripts/selftest_blocks_e\.py$)' <<< "$changed"; then
+              planner=true
+            fi
+          fi
+          echo "planner=$planner" >> "$GITHUB_OUTPUT"
+
   plan-action:
+    needs: plan-scope
+    if: ${{ needs.plan-scope.outputs.planner == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -728,7 +759,7 @@ jobs:
           dry-run: "true"
 
   assert-blocks-e:
-    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, st-fast, stage-gate-green, st-slow, stage-required-green, st-fast-red, stage-gate-red, st-slow-red, stage-required-red, g-stage-fast, g-stage-gate, g-stage-slow, g-stage-required, g-fail-fast, assert-fail-fast, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-action, plan-events, since-live, since-missing, since-event, gate-action-pass, gate-action-fail]
+    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, st-fast, stage-gate-green, st-slow, stage-required-green, st-fast-red, stage-gate-red, st-slow-red, stage-required-red, g-stage-fast, g-stage-gate, g-stage-slow, g-stage-required, g-fail-fast, assert-fail-fast, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-scope, plan-action, plan-events, since-live, since-missing, since-event, gate-action-pass, gate-action-fail]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

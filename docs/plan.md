@@ -134,7 +134,8 @@ jobs:
 The caller checks out the repository with `persist-credentials: false`. It uses a `fetch-depth` of 2
 on a pull request, where the base is the merge commit's first parent, and 1 on every other event.
 A merge group and a push with a known `before` commit have a base commit. The action checks it out
-into `.ciwf-base/` beside the head and excludes the directory through `.git/info/exclude`.
+into a directory it creates in the workspace (`.ciwf-plan-base.XXXXXX`), excludes it through
+`.git/info/exclude` and removes it at the end. A directory of the caller's own stays as it is.
 The action finds its scripts beside itself, as actions/ci-gate does, and needs no second checkout
 of ci-workflows. The job needs `contents: read` only.
 
@@ -143,7 +144,7 @@ of ci-workflows. The job needs `contents: read` only.
 | Event | Base | Head |
 |---|---|---|
 | `pull_request` | the merge commit's first parent (checked out at depth 2) | the merge commit |
-| `merge_group` | `merge_group.base_sha`, checked out beside the head into `.ciwf-base/` | the queue's commit |
+| `merge_group` | `merge_group.base_sha`, checked out beside the head | the queue's commit |
 | `push` | `before`, the same way; none for a new branch (`before` all zeros) or a forced push | the pushed commit |
 | `schedule`, `workflow_dispatch`, others | none | the checked-out commit |
 
@@ -170,7 +171,7 @@ API and ignores `base`. Without one it uses git only, so the step spends no API 
 
 The base is a commit hash, never a branch name. So paths-filter searches for no merge base and
 fetches no history. The job checks out at depth 2 for a pull request and depth 1 otherwise, and
-plan fetches the base from `.ciwf-base/`, as before.
+plan fetches the base from that directory.
 
 A pull request uses the merge commit's first parent, not the payload's `base.sha`. A run that starts
 after the base branch moved would otherwise list the base branch's own commits.
@@ -225,12 +226,15 @@ contracts:
   match as they did with the earlier matcher:
   - `**` inside a segment (`**.md`, `docs**`, `a**/b`) spans directories. plan writes two
     alternatives, one with and one without a directory break.
-  - These are literal in a lane glob: `[`, `]`, `(`, `)`, `{` and `}` outside a `{a,b}`, `+`, `@`,
-    `!`, a backslash, and a leading `./`. plan escapes them, so `app/[id]/**` is the directory `[id]`.
-  - `{a}` with one piece is `a`. The pieces of `{a,b}` are literal.
-  - A run of three or more `*` fails the plan, and so does an unclosed `{`.
-- `heavy-tags` globs are not paths. `**` crosses `/` and `*` does not, as in a ruleset. They take no
-  `{a,b}`.
+  - Punctuation is literal in a lane glob, and a leading `./` is too. plan escapes `[`, `(`, `+`, `@`,
+    `!`, `$`, `^`, `|`, quotes and a backslash. So `app/[id]/**` is the directory `[id]`.
+  - The pieces of `{a,b}` are literal. picomatch reads `|` and `..` in a brace as alternation and a
+    range. So plan writes one pattern per combination of pieces, without braces.
+  - `?` is one character. picomatch counts UTF-16 code units, so plan also matches an emoji as a pair.
+  - A run of stars reads from the left, as before: `***` is `**` then `*`. So `docs/***/index.md`
+    matches `docs/api/index.md`. An unclosed `{` fails the plan.
+- `heavy-tags` globs are not paths. `ciwf.plan` matches them against the tag name. They keep the lane
+  glob forms and the ordered `!glob` rule.
 - `release-pr-files` reads globs the same way. The contracts section does too, but
   `ciwf.contracts_plan` matches it (see Contracts).
 - A lane that `requires` a hosted-only capability reads `hosted` in `lane-class`, whatever its

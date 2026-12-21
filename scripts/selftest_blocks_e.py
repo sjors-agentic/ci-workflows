@@ -27,7 +27,7 @@ PASS = [
     "e-web-firefox",
     "plan-live",
     "plan-consumer",
-    "plan-action",
+    "plan-scope",
     "plan-events",
     "since-live",
     "since-missing",
@@ -147,11 +147,7 @@ def main() -> int:
         got = json.loads(out.get("lanes") or "{}")
         if got != want_lanes:
             problems.append(f"plan-live: lanes {got}, expected {want_lanes} on {event}")
-    # actions/plan is the code path of plan.yml: same event, same lane file, so the same outputs.
-    action_out = needs.get("plan-action", {}).get("outputs", {})
-    if not out or action_out != out:
-        differing = sorted(k for k in {*out, *action_out} if out.get(k) != action_out.get(k))
-        problems.append(f"plan-action: outputs differ from plan-live in {differing or 'everything (plan-live has none)'}")
+    problems += check_plan_action(needs)
     # v2 removed routing: plan-live must not write any of the old routing outputs.
     removed = (
         "route-light",
@@ -180,6 +176,25 @@ def main() -> int:
         print(f"::error::{p}")
     print(f"{'FAIL' if problems else 'pass'}: {len(problems)} problems")
     return 1 if problems else 0
+
+
+def check_plan_action(needs: dict) -> list[str]:
+    """actions/plan is the code path of plan.yml: same event, same lane file, so the same outputs. plan-scope
+    skips it on a PR that touches no planner file; it must then be skipped, and otherwise it must run."""
+    scope = needs.get("plan-scope", {}).get("outputs", {}).get("planner")
+    got = needs.get("plan-action", {}).get("result", "missing")
+    if scope not in ("true", "false"):
+        return [f"plan-scope: planner output is {scope!r}, expected 'true' or 'false'"]
+    if scope == "false":
+        return [] if got == "skipped" else [f"plan-action: result {got}, expected skipped (no planner file changed)"]
+    if got != "success":
+        return [f"plan-action: result {got}, expected success"]
+    out = needs.get("plan-live", {}).get("outputs", {})
+    action_out = needs.get("plan-action", {}).get("outputs", {})
+    if not out or action_out != out:
+        differing = sorted(k for k in {*out, *action_out} if out.get(k) != action_out.get(k))
+        return [f"plan-action: outputs differ from plan-live in {differing or 'everything (plan-live has none)'}"]
+    return []
 
 
 def check_stages(needs: dict, dispatch: bool) -> list[str]:

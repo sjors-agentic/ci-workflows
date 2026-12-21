@@ -193,12 +193,11 @@ Token = tuple[str, object]  # (kind, value): kind is "dsl" (`**/`), "ds" (`**`),
 
 def glob_tokens(glob: str) -> list[Token]:
     """The glob as the lane file defines it (docs/plan.md#the-lane-file): `**/` spans directories, `**` any
-    characters, `*` and `?` stay inside one directory, `{a,b}` alternates its literal pieces."""
+    characters, `*` and `?` stay inside one directory, `{a,b}` alternates its literal pieces. A run of
+    stars reads from the left: `***` is `**` then `*`."""
     i, out = 0, []
     while i < len(glob):
         c = glob[i]
-        if glob.startswith("***", i):
-            raise CiwfError(f"glob '{glob}': a run of three or more * is not a glob; write ** or *")
         if glob.startswith("**/", i):
             out.append(("dsl", None))
             i += 3
@@ -219,11 +218,22 @@ def glob_tokens(glob: str) -> list[Token]:
     return out
 
 
-PICOMATCH_SPECIAL = "\\[](){}!*?+@"
+PICOMATCH_LITERAL = frozenset("-_./")
 
 
 def escape(text: str) -> str:
-    return "".join("\\" + c if c in PICOMATCH_SPECIAL else c for c in text)
+    """The text as literal picomatch: a backslash before each ASCII punctuation mark and space, except `-`, `_`, `.`
+    and `/`. Picomatch reads `"`, `$`, `^`, `|`, `[`, `(`, `!` and more as syntax. A backslash is `[\\\\]`: picomatch
+    misreads an escaped backslash before another escape."""
+    out = []
+    for c in text:
+        if c == "\\":
+            out.append("[\\\\]")
+        elif c.isascii() and not c.isalnum() and c not in PICOMATCH_LITERAL:
+            out.append("\\" + c)
+        else:
+            out.append(c)
+    return "".join(out)
 
 
 def picomatch_alternatives(glob: str) -> list[str]:
@@ -232,15 +242,40 @@ def picomatch_alternatives(glob: str) -> list[str]:
     - `dir/**` ends in `/**/*`: picomatch also matches a file named `dir`, a lane glob means the contents;
     - `**` inside a path segment (`**.md`, `a**/b`) is a `*` in picomatch; it becomes the alternatives
       without and with a directory break;
-    - `[`, `]`, `(`, `)`, `{`, `}`, `+`, `@`, `!` and `\\` are literal in a lane glob and special in picomatch, so
-      they are escaped, and so is a leading `./` (picomatch drops it; no changed path starts with it);
-    - a `{a}` with one piece is its piece, and the pieces of `{a,b}` are literal."""
-    return [
-        pattern.replace("./", "\\./", 1) if pattern.startswith("./") else pattern for pattern in render_tokens(glob_tokens(glob))
-    ]
+    - punctuation (`[`, `(`, `{`, `+`, `@`, `!`, `$`, `^`, `|`, quotes, a space) and a backslash are literal in a lane
+      glob and may be special in picomatch, so it is escaped, and so is a leading `./` (picomatch drops it;
+      no changed path starts with it);
+    - the pieces of `{a,b}` are literal, and picomatch reads `|` and `..` in a brace as alternation and a range,
+      so each combination of pieces is a pattern of its own, without braces;
+    - `?` is one character, where picomatch counts UTF-16 code units, so a character outside the BMP
+      (a surrogate pair) is matched as a pair."""
+    patterns: list[str] = []
+    for tokens in expand_alternations(glob_tokens(glob)):
+        for pattern in render_tokens(tokens):
+            pattern = pattern.replace("./", "\\./", 1) if pattern.startswith("./") else pattern
+            if pattern and pattern not in patterns:  # an empty pattern matches no path, and picomatch refuses it
+                patterns.append(pattern)
+    return patterns
+
+
+def expand_alternations(tokens: list[Token]) -> list[list[Token]]:
+    """The token lists of every combination of the pieces of each `{a,b}`, a piece being literal text."""
+    out: list[list[Token]] = [[]]
+    for kind, value in tokens:
+        if kind == "alt":
+            pieces = [[("lit", c) for c in piece] for piece in value]  # type: ignore[attr-defined]
+            out = [[*done, *piece] for done in out for piece in pieces]
+        else:
+            out = [[*done, (kind, value)] for done in out]
+    return out
+
+
+# One character, as picomatch's `?` is one UTF-16 code unit: a surrogate pair, or a unit that is none.
+ONE_CHARACTER = "@([\ud800-\udbff][\udc00-\udfff]|[^/\ud800-\udfff])"
 
 
 def render_tokens(tokens: list[Token]) -> list[str]:
+    tokens = [t for i, t in enumerate(tokens) if not (t == ("s", None) and i and tokens[i - 1] == ("s", None))]
     slash: Token = ("lit", "/")
     for i, (kind, _) in enumerate(tokens):
         before, after = tokens[:i], tokens[i + 1 :]
@@ -260,10 +295,7 @@ def render_tokens(tokens: list[Token]) -> list[str]:
         elif kind == "s":
             out.append("*")
         elif kind == "q":
-            out.append("?")
-        elif kind == "alt":
-            pieces = [escape(piece) for piece in value]  # type: ignore[attr-defined]
-            out.append(pieces[0] if len(pieces) == 1 else "{" + ",".join(pieces) + "}")
+            out.append(ONE_CHARACTER)
         else:
             out.append(escape(value))  # type: ignore[arg-type]
     return ["".join(out)]
@@ -626,7 +658,7 @@ def heavy_run(ev: Event, h: HeavyInputs) -> tuple[bool, str]:
         if h.release_pr and h.release_pr_heavy:
             return True, "release PR"
     ref = str(ev.payload.get("ref", ""))
-    if ev.name == "push" and ref.startswith("refs/tags/") and any(glob_match(t, ref.removeprefix("refs/tags/")) for t in h.tags):
+    if ev.name == "push" and ref.startswith("refs/tags/") and matches(ref.removeprefix("refs/tags/"), h.tags):
         return True, f"release-candidate tag {ref.removeprefix('refs/tags/')}"
     return False, f"{ev.name} runs no heavy tier"
 
@@ -663,7 +695,7 @@ def resolve_base(ev: Event, cwd: str, base_dir: str) -> tuple[str, str]:
     try:
         got = git_out("rev-parse", "--verify", f"{want}^{{commit}}", cwd=cwd).strip()
     except subprocess.CalledProcessError as exc:
-        raise CiwfError(f"base commit {want} is not available; plan.yml checks it out into .ciwf-base") from exc
+        raise CiwfError(f"base commit {want} is not available; the plan action checks it out beside the head") from exc
     return got, head
 
 
@@ -733,7 +765,7 @@ def load_setup() -> Setup:
     if ev.name == "pull_request_target":
         # Its checkout is the base branch, not the PR, so a diff would plan the wrong commit.
         raise CiwfError("plan.yml does not plan pull_request_target runs; call it from a pull_request workflow")
-    base, head = resolve_base(ev, cwd, os.path.join(cwd, ".ciwf-base"))
+    base, head = resolve_base(ev, cwd, os.path.join(cwd, gha.env("CIWF_BASE_DIR", ".ciwf-base")))
     if inline:
         head_doc = to_json(inline, "the lanes input")
         base_doc = head_doc

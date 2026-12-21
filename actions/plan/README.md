@@ -23,7 +23,7 @@ jobs:
 ```
 
 Check out the repository first, with a `fetch-depth` of 2 on a pull request and 1 otherwise. On a
-merge group or a push, the action checks out the base commit into `.ciwf-base/`. The job needs
+merge group or a push, the action checks out the base commit into a directory it creates (`.ciwf-plan-base.XXXXXX`) and removes at the end. The job needs
 `contents: read`, `python3`, `git` and `yq` for a YAML lane file; every GitHub-hosted image has them.
 dorny/paths-filter matches the changed files with `git diff`. The action gives it no token, so the REST API is never called.
 
