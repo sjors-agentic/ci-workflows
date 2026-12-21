@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,12 +40,31 @@ def job(
     }
 
 
+def parse(value: str) -> datetime:
+    return datetime.fromisoformat(value)
+
+
 def t(minute: int, second: int = 0) -> str:
     return f"2025-01-01T10:{minute:02d}:{second:02d}Z"
 
 
-def run(run_id: int = 1, attempt: int = 1, event: str = "pull_request", sha: str = SHA, name: str = "ci") -> dict[str, Any]:
-    return {"id": run_id, "run_attempt": attempt, "event": event, "head_sha": sha, "head_branch": "b", "name": name}
+def run(
+    run_id: int = 1,
+    attempt: int = 1,
+    event: str = "pull_request",
+    sha: str = SHA,
+    name: str = "ci",
+    created: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "id": run_id,
+        "run_attempt": attempt,
+        "event": event,
+        "head_sha": sha,
+        "head_branch": "b",
+        "name": name,
+        "created_at": created,
+    }
 
 
 class FakeGh:
@@ -177,7 +196,7 @@ def test_attempts_one_to_n_are_enumerated_and_retries_flagged() -> None:
         )
     attempts, rows = collect_one(responses, run(attempt=3))
     assert [a.attempt for a in attempts] == [1, 2, 3]
-    assert [a.partial_retry for a in attempts] == [False, True, True]
+    assert [a.retry for a in attempts] == [False, True, True]
     assert [a.conclusion for a in attempts] == ["failure", "failure", "success"]
     assert [r["attempt"] for r in rows] == [1, 2, 3]
 
@@ -193,10 +212,11 @@ def test_list_runs_paginates_until_a_short_page_and_respects_limit() -> None:
     base = f"repos/{REPO}/actions/runs?event=pull_request&per_page=100&created=2025-01-01..2025-01-31"
     gh = FakeGh({f"{base}&page=1": [{"workflow_runs": full}], f"{base}&page=2": [{"workflow_runs": [run(0)]}]})
     got = ci_wall.list_runs(REPO, "pull_request", date(2025, 1, 1), date(2025, 1, 31), None, gh)
-    assert len(got) == 101
+    assert len(got.runs) == 101 and not got.truncated
     gh = FakeGh({f"{base}&page=1": [{"workflow_runs": full}]})
     limited = ci_wall.list_runs(REPO, "pull_request", date(2025, 1, 1), date(2025, 1, 31), 5, gh)
-    assert [r["id"] for r in limited] == [100, 99, 98, 97, 96]
+    assert [r["id"] for r in limited.runs] == [100, 99, 98, 97, 96]
+    assert limited.truncated
     assert [c[0] for c in gh.calls] == [f"{base}&page=1"]
 
 
@@ -217,7 +237,8 @@ def make_attempt(
 ) -> AttemptRow:
     jobs = [job(run_id, f"job{run_id}", created, created, completed)]
     meta = {"conclusion": kw.pop("conclusion", "success"), "status": "completed", "name": f"wf{run_id}"}
-    return ci_wall.build_attempt(REPO, run(run_id, event=event, sha=sha, name=f"wf{run_id}"), 1, meta, jobs)
+    r = run(run_id, event=event, sha=sha, name=f"wf{run_id}", created=kw.pop("run_created", created))
+    return ci_wall.build_attempt(REPO, r, 1, meta, jobs)
 
 
 def test_siblings_within_120s_group_and_wall_spans_earliest_to_latest() -> None:
@@ -237,7 +258,7 @@ def test_update_wall_is_unknown_when_a_member_is_incomplete() -> None:
     done = make_attempt(1, t(0), t(2))
     pending = ci_wall.build_attempt(
         REPO,
-        run(2, name="wf2"),
+        run(2, name="wf2", created=t(0, 10)),
         1,
         {"conclusion": None, "status": "in_progress"},
         [job(2, "j", t(0, 10), t(0, 20), None, conclusion=None, status="in_progress")],
@@ -249,11 +270,88 @@ def test_update_wall_is_unknown_when_a_member_is_incomplete() -> None:
 
 def test_update_with_an_unplaceable_member_is_unknown_and_never_split() -> None:
     ok = make_attempt(1, t(0), t(2))
-    no_created = ci_wall.build_attempt(
-        REPO, run(2), 1, {"conclusion": "success", "status": "completed"}, [job(2, "j", None, t(0), t(1))]
-    )
-    (update,) = ci_wall.group_updates([ok, no_created])
+    no_run_created = make_attempt(2, t(0), t(1), run_created=None)
+    (update,) = ci_wall.group_updates([ok, no_run_created])
     assert update.wall_s is None and update.run_ids == [1, 2]
+
+
+def test_failed_jobs_read_loses_only_its_own_update_not_a_later_one() -> None:
+    """A push and a retitle two hours apart share an event and SHA; run creation times keep them apart."""
+    push = make_attempt(1, t(0), t(2))
+    broken = ci_wall.build_attempt(
+        REPO, run(2, created=t(0, 5)), 1, {"conclusion": "success", "status": "completed"}, None
+    )  # jobs read failed: no job timestamps at all
+    retitle = make_attempt(3, "2025-01-01T12:00:00Z", "2025-01-01T12:01:00Z")
+    by_runs = {tuple(u.run_ids): u for u in ci_wall.group_updates([push, broken, retitle])}
+    assert set(by_runs) == {(1, 2), (3,)}
+    assert by_runs[(1, 2)].wall_s is None
+    assert by_runs[(3,)].wall_s == 60
+    assert by_runs[(3,)].first_created == "2025-01-01T12:00:00+00:00"  # job times still drive the wall
+
+
+def test_queued_sibling_without_jobs_keeps_the_update_unknown() -> None:
+    done = make_attempt(1, t(0), t(1))  # a 60 s sibling
+    queued = ci_wall.build_attempt(REPO, run(2, name="wf2", created=t(0, 5)), 1, {"conclusion": None, "status": "queued"}, [])
+    assert not queued.idle and queued.flags == [ci_wall.FLAG_INCOMPLETE, ci_wall.FLAG_NO_JOBS]
+    (update,) = ci_wall.group_updates([done, queued])
+    assert update.run_ids == [1, 2] and update.wall_s is None and update.outcome == "other"
+    text = ci_wall.summary([done, queued], [update])
+    assert "| Update, success | 0 | | | | |" in text  # not a timed success
+
+
+def test_startup_failure_without_jobs_keeps_the_update_unknown_and_failed() -> None:
+    done = make_attempt(1, t(0), t(1))
+    failed = ci_wall.build_attempt(
+        REPO, run(2, name="wf2", created=t(0, 5)), 1, {"conclusion": "startup_failure", "status": "completed"}, []
+    )
+    assert not failed.idle
+    (update,) = ci_wall.group_updates([done, failed])
+    assert update.run_ids == [1, 2] and update.wall_s is None and update.outcome == "failure"
+
+
+def test_collect_marks_a_truncated_listing_and_boundary_groups_have_unknown_wall() -> None:
+    """--limit 1: the newer 60 s workflow has a 400 s sibling one second older, past the cut."""
+    newer = run(2, name="wf2", created=t(0, 1))
+    older = run(1, name="wf1", created=t(0))
+    runs_endpoint = f"repos/{REPO}/actions/runs?event=pull_request&per_page=100&page=1"
+    responses: dict[str, Any] = {runs_endpoint: [{"workflow_runs": [newer, older]}]}
+    responses.update(one_attempt([job(2, "j", t(0, 1), t(0, 1), t(1, 1))], run_id=2))
+    responses.update(one_attempt([job(1, "j", t(0), t(0), t(6, 40))], run_id=1))
+    _jobs, attempts, cutoffs = ci_wall.collect(REPO, ["pull_request"], None, None, 1, FakeGh(responses))
+    assert [a.run_id for a in attempts] == [2]  # the attempt figures respect the limit
+    assert cutoffs == {(REPO, "pull_request"): datetime(2025, 1, 1, 10, 0, 1, tzinfo=UTC)}
+    (update,) = ci_wall.group_updates(attempts, cutoffs)
+    assert update.boundary and update.wall_s is None
+    text = ci_wall.summary(attempts, [update])
+    assert "| Update, success | 0 | | | | |" in text
+    assert "Updates with a wall unknown at the listing boundary: 1" in text
+    # without truncation the same group is a timed update
+    (plain,) = ci_wall.group_updates(attempts)
+    assert not plain.boundary and plain.wall_s == 60
+
+
+def test_groups_far_from_the_cutoff_keep_their_wall() -> None:
+    old = make_attempt(1, t(0), t(1))
+    new = make_attempt(2, t(30), t(31), sha="b" * 40)
+    cutoffs: ci_wall.Cutoffs = {(REPO, "pull_request"): parse(t(0))}
+    by_runs = {tuple(u.run_ids): u for u in ci_wall.group_updates([old, new], cutoffs)}
+    assert by_runs[(1,)].boundary and by_runs[(1,)].wall_s is None
+    assert not by_runs[(2,)].boundary and by_runs[(2,)].wall_s == 60
+    unknown_cutoff = ci_wall.group_updates([new], {(REPO, "pull_request"): None})
+    assert unknown_cutoff[0].boundary
+
+
+def test_list_runs_marks_the_api_cap_and_an_exact_fit_as_truncated() -> None:
+    pages = {
+        f"repos/{REPO}/actions/runs?event=pull_request&per_page=100&page={p}": [
+            {"workflow_runs": [run(1000 - 100 * (p - 1) - i) for i in range(100)]}
+        ]
+        for p in range(1, 11)
+    }
+    capped = ci_wall.list_runs(REPO, "pull_request", None, None, None, FakeGh(pages))
+    assert len(capped.runs) == 1000 and capped.truncated
+    short = {next(iter(pages)): [{"workflow_runs": [run(i) for i in range(1, 4)]}]}
+    assert not ci_wall.list_runs(REPO, "pull_request", None, None, 3, FakeGh(short)).truncated
 
 
 def test_updates_use_first_attempts_only_and_skip_idle_attempts() -> None:
@@ -278,7 +376,7 @@ def test_over_budget_counts_only_successes_and_shows_other_outcomes() -> None:
     ]
     attempts.append(ci_wall.build_attempt(REPO, run(5, name="wf5"), 1, {"conclusion": "success", "status": "completed"}, []))
     text = ci_wall.summary(attempts, ci_wall.group_updates(attempts))
-    assert "| Attempt, success | 2 | 250 | 301 | 301 | 1/2 |" in text
+    assert "| Attempt, success | 2 | 250.5 | 301 | 301 | 1/2 |" in text
     assert "| Attempt, not success | 2 | 305 | 600 | 600 | not judged |" in text
     assert "| Attempts | 5 | 3 | 1 | 1 | 0 | 1 |" in text  # the no-jobs success has an unknown wall
     assert "Budget: 300 s" in text
@@ -292,6 +390,37 @@ def test_budgets_per_event() -> None:
     assert "Budget: none" in text and "| Attempt, success | 1 | 1800 | 1800 | 1800 | no budget |" in text
 
 
+def test_median_keeps_a_half_second() -> None:
+    a = make_attempt(1, t(0), t(5), sha="1" * 40)  # 300 s
+    b = make_attempt(2, t(0), t(5, 1), sha="2" * 40)  # 301 s
+    text = ci_wall.summary([a, b], ci_wall.group_updates([a, b]))
+    assert "| Attempt, success | 2 | 300.5 | 301 | 301 | 1/2 |" in text
+    assert "| Update, success | 2 | 300.5 | 301 | 301 | 1/2 |" in text
+
+
+def test_retries_are_labelled_with_unknown_scope_and_apart_from_first_attempts() -> None:
+    first = make_attempt(1, t(0), t(2))
+    retry = ci_wall.build_attempt(
+        REPO, run(1, 2), 2, {"conclusion": "success", "status": "completed"}, [job(9, "j", t(50), t(50), t(59))]
+    )
+    text = ci_wall.summary([first, retry], ci_wall.group_updates([first, retry]))
+    assert "Retries (attempt > 1, scope unknown): 1" in text
+    assert "Partial" not in text
+    assert "| Attempts | 1 | 1 | 0 | 0 | 0 | 0 |" in text
+    assert ci_wall.attempt_csv_row(retry)["retry"] == "true" and "partial_retry" not in ci_wall.ATTEMPT_COLUMNS
+
+
+def test_a_requested_event_with_no_runs_is_shown_as_unverified() -> None:
+    queue_free = make_attempt(1, t(0), t(1))
+    requested = [(REPO, "merge_group"), (REPO, "pull_request")]
+    text = ci_wall.summary([queue_free], ci_wall.group_updates([queue_free]), requested)
+    section = text.split("## o/r merge_group")[1].split("## o/r pull_request")[0]
+    assert "Unverified: 0 runs observed" in section and "Budget: 600 s" in section
+    assert "| Attempts |" not in section
+    assert "## o/r pull_request" in text and "| Attempts | 1 |" in text
+    assert "merge_group" not in ci_wall.summary([queue_free], [], [(REPO, "pull_request")])
+
+
 def test_percentile_is_nearest_rank() -> None:
     values = list(range(1, 21))
     assert ci_wall.percentile(values, 0.95) == 19
@@ -300,7 +429,7 @@ def test_percentile_is_nearest_rank() -> None:
 
 def test_main_writes_the_four_outputs(tmp_path: Path) -> None:
     runs_endpoint = f"repos/{REPO}/actions/runs?event=pull_request&per_page=100&page=1"
-    responses: dict[str, Any] = {runs_endpoint: [{"workflow_runs": [run(1), run(2, sha="d" * 40)]}]}
+    responses: dict[str, Any] = {runs_endpoint: [{"workflow_runs": [run(1, created=t(0)), run(2, sha="d" * 40, created=t(0))]}]}
     responses.update(one_attempt([job(1, "a", t(0), t(1), t(4))], run_id=1))
     responses[attempt_endpoint(2, 1)] = GhError("HTTP 500")
     responses[f"{attempt_endpoint(2, 1)}/jobs?per_page=100"] = GhError("HTTP 500")
@@ -313,6 +442,7 @@ def test_main_writes_the_four_outputs(tmp_path: Path) -> None:
     assert [(r["run_id"], r["wall_s"], r["flags"]) for r in attempts] == [("1", "240", ""), ("2", "", "api-error")]
     updates = list(csv.DictReader((out / "updates.csv").open()))
     assert [(u["wall_s"], u["grouping"]) for u in updates] == [("240", "head_sha+120s"), ("unknown", "head_sha+120s")]
+    assert [u["boundary"] for u in updates] == ["false", "false"]
     assert (out / "summary.md").exists()
 
 

@@ -8,9 +8,9 @@ It reads the runs of one repository through `gh api` (REST only), and for every 
 
 - `jobs.jsonl`: one row per job, with the run, attempt, workflow, runner and timestamps;
 - `attempts.csv`: one row per (repo, run_id, attempt) with its wall time and `flags`;
-- `updates.csv`: sibling workflows of one code update (same event and head SHA, started within
+- `updates.csv`: sibling workflows of one code update (same event and head SHA, runs created within
   120 s of each other), with the wall across them;
-- `summary.md`: count, median, p95, max and budget compliance per repository and event.
+- `summary.md`: count, median, p95, max and budget compliance per repository and requested event.
 
 The wall of an attempt is the latest job completion minus the earliest job creation among the
 non-skipped jobs, so runner waits and advisory jobs count. An API failure is missing data: the row
@@ -62,7 +62,8 @@ ATTEMPT_COLUMNS = [
     "last_job_url",
     "queue_s",
     "exec_s",
-    "partial_retry",
+    "run_created",
+    "retry",
     "flags",
     "url",
 ]
@@ -74,6 +75,7 @@ UPDATE_COLUMNS = [
     "first_created",
     "last_completed",
     "wall_s",
+    "boundary",
     "outcome",
     "run_ids",
     "workflows",
@@ -137,15 +139,23 @@ class AttemptRow:
     exec_s: int | None
     flags: list[str] = field(default_factory=list)
     url: str = ""
+    run_created: str = ""  # the run's `created_at` from the listing, set on attempt 1 only; places it in an update
 
     @property
-    def partial_retry(self) -> bool:
+    def retry(self) -> bool:
+        """An attempt after the first. The API does not say whether it reran all jobs or only the failed ones."""
         return self.attempt > 1
 
     @property
     def idle(self) -> bool:
-        """Fetched fine, but no non-skipped job: the attempt has no clock."""
-        return FLAG_NO_JOBS in self.flags and FLAG_API_ERROR not in self.flags
+        """Finished with no non-skipped job and no failure or cancellation: nothing ran, and nothing went wrong.
+        A queued run that has no jobs yet, a startup failure and a cancellation are not idle: they belong to the update."""
+        return (
+            FLAG_NO_JOBS in self.flags
+            and FLAG_API_ERROR not in self.flags
+            and FLAG_INCOMPLETE not in self.flags
+            and self.outcome not in ("failure", "cancelled")
+        )
 
     @property
     def outcome(self) -> str:
@@ -163,6 +173,13 @@ class UpdateRow:
     outcome: str
     run_ids: list[int]
     workflows: list[str]
+    boundary: bool = False  # the run listing was cut near this group, so an unseen sibling may exist
+
+
+@dataclass
+class RunListing:
+    runs: list[dict[str, Any]]
+    truncated: bool  # older runs than the oldest one returned may exist
 
 
 def outcome(conclusion: str) -> str:
@@ -278,6 +295,7 @@ def build_attempt(
         exec_s=seconds(parse_ts(last.get("started_at")), parse_ts(last.get("completed_at"))) if last else None,
         flags=flags,
         url=f"https://github.com/{repo}/actions/runs/{run['id']}/attempts/{attempt}",
+        run_created=str(run.get("created_at") or "") if attempt == 1 else "",
     )
 
 
@@ -314,10 +332,9 @@ def created_filter(since: date | None, until: date | None) -> str:
     return ""
 
 
-def list_runs(
-    repo: str, event: str, since: date | None, until: date | None, limit: int | None, gh: GhApi
-) -> list[dict[str, Any]]:
-    """Runs of one event, newest first. A failure here is fatal: nothing is known about the window."""
+def list_runs(repo: str, event: str, since: date | None, until: date | None, limit: int | None, gh: GhApi) -> RunListing:
+    """Runs of one event, newest first. A failure here is fatal: nothing is known about the window.
+    `truncated` is set when the limit or the API cap may have cut off older runs."""
     query = f"event={event}&per_page={RUNS_PER_PAGE}"
     window = created_filter(since, until)
     if window:
@@ -335,27 +352,40 @@ def list_runs(
                 seen.add(run["id"])
                 runs.append(run)
         if limit is not None and len(runs) >= limit:
-            return runs[:limit]
+            return RunListing(runs[:limit], truncated=len(runs) > limit or len(batch) == RUNS_PER_PAGE)
         if len(batch) < RUNS_PER_PAGE:
-            return runs
+            return RunListing(runs, truncated=False)
     gha.annotate(
         "warning",
         f"{repo} {event}: {MAX_RUN_PAGES * RUNS_PER_PAGE} runs is the API maximum for one window; narrow --since and --until",
     )
-    return runs
+    return RunListing(runs, truncated=True)
+
+
+# (repo, event) of a truncated listing -> creation time of its oldest run; None when that is unknown.
+Cutoffs = dict[tuple[str, str], datetime | None]
+
+
+def oldest_created(runs: list[dict[str, Any]]) -> datetime | None:
+    created = [parse_ts(r.get("created_at")) for r in runs]
+    return None if not created or None in created else min(t for t in created if t)
 
 
 def collect(
     repo: str, events: list[str], since: date | None, until: date | None, limit: int | None, gh: GhApi
-) -> tuple[list[dict[str, Any]], list[AttemptRow]]:
+) -> tuple[list[dict[str, Any]], list[AttemptRow], Cutoffs]:
     jobs: list[dict[str, Any]] = []
     attempts: list[AttemptRow] = []
+    cutoffs: Cutoffs = {}
     for event in events:
-        for run in list_runs(repo, event, since, until, limit, gh):
+        listing = list_runs(repo, event, since, until, limit, gh)
+        if listing.truncated:
+            cutoffs[(repo, event)] = oldest_created(listing.runs)
+        for run in listing.runs:
             a, j = collect_attempts(repo, run, gh)
             attempts += a
             jobs += j
-    return jobs, attempts
+    return jobs, attempts, cutoffs
 
 
 def update_outcome(members: list[AttemptRow]) -> str:
@@ -366,9 +396,10 @@ def update_outcome(members: list[AttemptRow]) -> str:
     return "success" if outcomes else "other"
 
 
-def make_update(members: list[AttemptRow], *, known: bool) -> UpdateRow:
+def make_update(members: list[AttemptRow], *, known: bool, boundary: bool = False) -> UpdateRow:
     first = min((m.first_created for m in members if m.first_created), default="")
     last = max((m.last_completed for m in members if m.last_completed), default="")
+    known = known and not boundary
     wall = seconds(parse_ts(first), parse_ts(last)) if known and first and last else None
     return UpdateRow(
         repo=members[0].repo,
@@ -380,34 +411,49 @@ def make_update(members: list[AttemptRow], *, known: bool) -> UpdateRow:
         outcome=update_outcome(members),
         run_ids=[m.run_id for m in members],
         workflows=sorted({m.workflow for m in members}),
+        boundary=boundary,
     )
 
 
-def group_updates(attempts: list[AttemptRow]) -> list[UpdateRow]:
-    """Sibling workflows of one code update: first attempts with one event and head SHA whose first job
-    was created within GROUP_WINDOW_S of the group's earliest. The wall runs from the earliest creation to
-    the latest completion across the group, and is unknown when any member lacks a trustworthy wall."""
+def group_updates(attempts: list[AttemptRow], cutoffs: Cutoffs | None = None) -> list[UpdateRow]:
+    """Sibling workflows of one code update: first attempts with one event and head SHA whose run was
+    created within GROUP_WINDOW_S of the group's earliest run. Placement uses the run creation time from
+    the listing, so one unreadable jobs page does not merge a push with a later retitle. The wall runs
+    from the earliest job creation to the latest job completion across the group, and is unknown when
+    any member lacks a trustworthy wall, including a run that is still queued or that failed to start.
+    A group near the oldest run of a truncated listing may have an unseen sibling: it is a boundary
+    group and its wall is unknown."""
+    cutoffs = cutoffs or {}
     keys: dict[tuple[str, str, str], list[AttemptRow]] = {}
     for a in attempts:
         if a.attempt == 1 and not a.idle:
             keys.setdefault((a.repo, a.event, a.head_sha), []).append(a)
+
+    def near_cutoff(members: list[AttemptRow]) -> bool:
+        key = (members[0].repo, members[0].event)
+        if key not in cutoffs:
+            return False
+        cutoff = cutoffs[key]
+        earliest = min((t for t in (parse_ts(m.run_created) for m in members) if t), default=None)
+        return cutoff is None or earliest is None or (earliest - cutoff).total_seconds() <= GROUP_WINDOW_S
+
     updates: list[UpdateRow] = []
     for members in keys.values():
-        if any(not m.first_created for m in members):
-            updates.append(make_update(members, known=False))
+        if any(parse_ts(m.run_created) is None for m in members):
+            updates.append(make_update(members, known=False, boundary=near_cutoff(members)))
             continue
-        members.sort(key=lambda m: m.first_created)
+        members.sort(key=lambda m: parse_ts(m.run_created) or datetime.min)
         group: list[AttemptRow] = []
         origin = datetime.min
         for m in members:
-            created = parse_ts(m.first_created) or origin
+            created = parse_ts(m.run_created) or origin
             if group and (created - origin).total_seconds() > GROUP_WINDOW_S:
-                updates.append(make_update(group, known=all(g.wall_s is not None for g in group)))
+                updates.append(make_update(group, known=all(g.wall_s is not None for g in group), boundary=near_cutoff(group)))
                 group = []
             if not group:
                 origin = created
             group.append(m)
-        updates.append(make_update(group, known=all(g.wall_s is not None for g in group)))
+        updates.append(make_update(group, known=all(g.wall_s is not None for g in group), boundary=near_cutoff(group)))
     return updates
 
 
@@ -415,6 +461,11 @@ def percentile(values: list[int], q: float) -> int:
     """Nearest-rank percentile of a non-empty list."""
     ordered = sorted(values)
     return ordered[max(0, math.ceil(q * len(ordered)) - 1)]
+
+
+def format_seconds(value: float) -> str:
+    """A median of whole seconds is whole or ends in .5; keep the half."""
+    return f"{value:.1f}".removesuffix(".0")
 
 
 def stats_row(label: str, walls: list[int], budget: int | None, *, judge: bool) -> str:
@@ -426,27 +477,32 @@ def stats_row(label: str, walls: list[int], budget: int | None, *, judge: bool) 
         over = "no budget"
     else:
         over = f"{sum(w > budget for w in walls)}/{len(walls)}"
-    return f"| {label} | {len(walls)} | {int(statistics.median(walls))} | {percentile(walls, 0.95)} | {max(walls)} | {over} |"
+    return f"| {label} | {len(walls)} | {format_seconds(statistics.median(walls))} | {percentile(walls, 0.95)} | {max(walls)} | {over} |"
 
 
 def outcome_counts(items: list[Any]) -> list[int]:
     return [sum(i.outcome == k for i in items) for k in ("success", "failure", "cancelled", "other")]
 
 
-def summary(attempts: list[AttemptRow], updates: list[UpdateRow]) -> str:
+def summary(attempts: list[AttemptRow], updates: list[UpdateRow], requested: list[tuple[str, str]] | None = None) -> str:
+    """`requested` lists the (repo, event) pairs asked for; one with no runs is shown as unverified."""
     lines = [
         "# CI wall time",
         "",
         "Wall is in seconds. Budget compliance counts successful attempts and updates with a known wall only;",
         "failed, cancelled and never-started ones are listed beside them and never count as passing.",
         f"Update grouping is a heuristic (`{GROUPING}`). Retries (attempt > 1) are counted apart and left out of every wall figure.",
+        "An update whose run listing was cut by --limit or the 1,000-run API cap may miss a sibling; its wall is unknown.",
     ]
-    for repo, event in sorted({(a.repo, a.event) for a in attempts}):
+    for repo, event in sorted({(a.repo, a.event) for a in attempts} | set(requested or [])):
         budget = BUDGET_S.get(event)
         fresh = [a for a in attempts if (a.repo, a.event) == (repo, event) and a.attempt == 1]
-        retries = sum(a.repo == repo and a.event == event and a.attempt > 1 for a in attempts)
+        retries = sum(a.repo == repo and a.event == event and a.retry for a in attempts)
         ups = [u for u in updates if (u.repo, u.event) == (repo, event)]
         lines += ["", f"## {repo} {event}", "", f"Budget: {f'{budget} s' if budget is not None else 'none'}", ""]
+        if not any((a.repo, a.event) == (repo, event) for a in attempts):
+            lines += ["Unverified: 0 runs observed in the window. This is no queue or CI data, not a passing result.", ""]
+            continue
         lines += ["| | total | success | failure | cancelled | other | unknown wall |", "|---|---:|---:|---:|---:|---:|---:|"]
         lines.append(
             "| Attempts | "
@@ -458,7 +514,12 @@ def summary(attempts: list[AttemptRow], updates: list[UpdateRow]) -> str:
             + " | ".join(str(n) for n in [len(ups), *outcome_counts(ups), sum(u.wall_s is None for u in ups)])
             + " |"
         )
-        lines += ["", f"Partial retries (attempt > 1): {retries}", ""]
+        lines += [
+            "",
+            f"Retries (attempt > 1, scope unknown): {retries}",
+            f"Updates with a wall unknown at the listing boundary: {sum(u.boundary for u in ups)}",
+            "",
+        ]
         lines += ["| Wall | n | median | p95 | max | over budget |", "|---|---:|---:|---:|---:|---:|"]
         for label, items in (("Attempt", fresh), ("Update", ups)):
             known = [i for i in items if i.wall_s is not None]
@@ -492,7 +553,8 @@ def attempt_csv_row(a: AttemptRow) -> dict[str, Any]:
         "last_job_url": a.last_job_url,
         "queue_s": "" if a.queue_s is None else a.queue_s,
         "exec_s": "" if a.exec_s is None else a.exec_s,
-        "partial_retry": str(a.partial_retry).lower(),
+        "run_created": a.run_created,
+        "retry": str(a.retry).lower(),
         "flags": ";".join(a.flags),
         "url": a.url,
     }
@@ -507,6 +569,7 @@ def update_csv_row(u: UpdateRow) -> dict[str, Any]:
         "first_created": u.first_created,
         "last_completed": u.last_completed,
         "wall_s": "unknown" if u.wall_s is None else u.wall_s,
+        "boundary": str(u.boundary).lower(),
         "outcome": u.outcome,
         "run_ids": " ".join(str(i) for i in u.run_ids),
         "workflows": ";".join(u.workflows),
@@ -520,13 +583,19 @@ def write_csv(path: Path, columns: list[str], rows: list[dict[str, Any]]) -> Non
         writer.writerows(rows)
 
 
-def write_outputs(out: Path, jobs: list[dict[str, Any]], attempts: list[AttemptRow]) -> list[UpdateRow]:
+def write_outputs(
+    out: Path,
+    jobs: list[dict[str, Any]],
+    attempts: list[AttemptRow],
+    cutoffs: Cutoffs | None = None,
+    requested: list[tuple[str, str]] | None = None,
+) -> list[UpdateRow]:
     out.mkdir(parents=True, exist_ok=True)
-    updates = group_updates(attempts)
+    updates = group_updates(attempts, cutoffs)
     (out / "jobs.jsonl").write_text("".join(json.dumps(j, sort_keys=True) + "\n" for j in jobs), encoding="utf-8")
     write_csv(out / "attempts.csv", ATTEMPT_COLUMNS, [attempt_csv_row(a) for a in attempts])
     write_csv(out / "updates.csv", UPDATE_COLUMNS, [update_csv_row(u) for u in updates])
-    (out / "summary.md").write_text(summary(attempts, updates), encoding="utf-8")
+    (out / "summary.md").write_text(summary(attempts, updates, requested), encoding="utf-8")
     return updates
 
 
@@ -554,8 +623,9 @@ def main(argv: list[str] | None = None, gh: GhApi = gh_api) -> int:
         raise CiwfError(f"--repo must be OWNER/REPO, not '{args.repo}'")
     if args.limit is not None and args.limit < 1:
         raise CiwfError("--limit must be at least 1")
-    jobs, attempts = collect(args.repo, list(dict.fromkeys(args.event)), args.since, args.until, args.limit, gh)
-    updates = write_outputs(args.out, jobs, attempts)
+    events = list(dict.fromkeys(args.event))
+    jobs, attempts, cutoffs = collect(args.repo, events, args.since, args.until, args.limit, gh)
+    updates = write_outputs(args.out, jobs, attempts, cutoffs, [(args.repo, e) for e in events])
     flagged = sum(bool(a.flags) for a in attempts)
     print(f"{len(attempts)} attempts ({flagged} flagged), {len(jobs)} jobs, {len(updates)} updates written to {args.out}")
     return 0
