@@ -171,6 +171,18 @@ def _prepare_drift(repo: Path, variant: str) -> None:
     _hooks_config(repo, ["ciwf-presets-drift"])
 
 
+def _own_zizmor_config(repo: Path) -> None:
+    """Make the manifest list .github/zizmor.yml as the repository's own, unchecked file."""
+    (repo / "local-config").touch()
+
+
+def _prepare_zizmor(repo: Path, variant: str) -> None:
+    del variant
+    mode = "--local" if (repo / "local-config").exists() else "--verified"
+    _manifest(repo, mode, ".github/zizmor.yml" if mode == "--local" else ".github/zizmor.yml=zizmor/zizmor.yml")
+    _hooks_config(repo, ["ciwf-presets-drift"])
+
+
 def _prepare_commit_msg(repo: Path, variant: str) -> None:
     del variant
     _hooks_config(repo, ["close-keywords", "no-ai-attribution"])
@@ -188,6 +200,7 @@ BIOME_FORMAT = '{{ "formatter": {{ "indentStyle": "space", "indentWidth": 2, "li
 
 PREK = ["prek", "run", "--all-files", "--no-progress", "--color", "never"]
 # `git commit` runs the commit-msg hooks prek installed; prek install happens in run_variant.
+ZIZMOR = ["sh", "-c", f"{' '.join(PREK)} && zizmor --offline --min-severity low .github/workflows"]
 COMMIT = ["git", "commit", "-q", "--allow-empty", "-F", "message.txt"]
 
 CASES = [
@@ -298,6 +311,14 @@ CASES = [
         ("no-untyped-def",),
         sync={"mypy/mypy.ini": "mypy.ini"},
         controls=(Control("bad", True, drop=("mypy/mypy.ini",)),),  # mypy is not strict by default
+    ),
+    Case(
+        "zizmor",
+        ZIZMOR,
+        ("lacks rules.unpinned-uses.config.policies.*",),
+        prepare=_prepare_zizmor,
+        # zizmor accepts the bad fixture's weaker policy; listed as local, nothing checks the file.
+        controls=(Control("bad", True, tweak=_own_zizmor_config),),
     ),
     Case("hooks/header", PREK, ("claims to be managed", "line 2 must be"), prepare=_prepare_header),
     Case(
