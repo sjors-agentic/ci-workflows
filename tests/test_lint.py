@@ -368,6 +368,39 @@ def run_main(
     return ran
 
 
+def test_main_runs_prek_with_skip_and_names_the_hooks_in_the_summary(tmp_path, monkeypatch):
+    (tmp_path / ".pre-commit-config.yaml").write_text("repos: []\n")
+    envs: dict[str, dict | None] = {}
+
+    def record(cmd, cwd, env=None):
+        envs[cmd[0]] = env
+        return 0
+
+    monkeypatch.setenv("CIWF_SKIP_HOOKS", "cargo-deny, lychee")
+    monkeypatch.setenv("CIWF_PARTS", '["prek","lang"]')
+    (tmp_path / "Cargo.toml").write_text("[package]\nname='x'\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(lint.languages, "list_files", lambda root, excludes: ["Cargo.toml", ".pre-commit-config.yaml"])
+    monkeypatch.setattr(lint, "run", record)
+    monkeypatch.setattr(lint, "rust_workspaces", lambda root, files, metadata=None: [{"target": "."}])
+    monkeypatch.setattr(lint, "task_listed", lambda task, root: False)
+    for k, v in {
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "CIWF_ROOT": ".",
+        "CIWF_LANGUAGES_RESOLVED": '["rust"]',
+        "CIWF_EVENT": "push",
+    }.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr("sys.argv", ["lint"])
+    assert lint.main() == 0
+    prek_env = envs["prek"]
+    assert prek_env is not None and prek_env["SKIP"] == "cargo-deny,lychee"
+    assert envs["cargo"] is None  # the other checks keep the job's environment
+    summary = (tmp_path / "summary").read_text()
+    assert "`cargo-deny`" in summary and "`lychee`" in summary
+
+
 def test_main_passes_all_features_to_clippy(tmp_path, monkeypatch):
     clippy = next(c for c in run_main(tmp_path, monkeypatch, features="all") if c[:2] == ["cargo", "clippy"])
     assert "--all-features" in clippy and clippy.index("--all-features") < clippy.index("--")

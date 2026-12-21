@@ -275,7 +275,7 @@ def main() -> int:
         gha.write_outputs({"workspaces": cache_workspaces(rust_workspaces(root, files))})
         return 0
     if sys.argv[1:] == ["parts"]:
-        skip_hooks(gha.env("CIWF_SKIP_HOOKS"))  # a bad value fails before any tool is set up
+        skip_hooks(gha.env("CIWF_SKIP_HOOKS"))  # a bad value fails before the language toolchains are set up
         parts, elsewhere = leg_parts(parse_parts(gha.env("CIWF_PARTS")), gha.env("CIWF_GROUP", "all"))
         out = {p: str(p in parts).lower() for p in PARTS}
         out["parts"] = json.dumps(parts, separators=(",", ":"))
