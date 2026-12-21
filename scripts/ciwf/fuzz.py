@@ -4,8 +4,9 @@
     python -m ciwf.fuzz run      # fuzz one target (one matrix leg), minimise its corpus when the run saves
     python -m ciwf.fuzz report   # merge the legs' results into the verdict, `crashes` and `targets-run`
 
-A target is an `id` (root-relative) with an engine:
+A target is an `id` (root-relative) with an engine. `engine: rust` is bolero or cargo-fuzz, by `rust-harness`:
 
+    bolero         [<dir>:]<fn>     a #[test] fn that calls bolero's check! in the package at <dir>
     cargo-fuzz     [<dir>:]<name>   a [[bin]] of <dir>/fuzz/Cargo.toml
     go             [<dir>:]<Fuzz>   a func Fuzz*(*testing.F) in a _test.go file of package <dir>
     atheris        <path>           a Python file that calls atheris.Setup
@@ -32,9 +33,11 @@ from collections.abc import Callable
 from ciwf import gha, lint
 from ciwf.gha import CiwfError
 
-ENGINES = ("cargo-fuzz", "atheris", "go", "jazzer", "schemathesis")
+# The `engine` input. `rust` runs the harness that `rust-harness` names.
+INPUT_ENGINES = ("rust", "atheris", "go", "jazzer", "schemathesis")
+RUST_HARNESSES = ("bolero", "cargo-fuzz")
 FILE_ENGINES = ("atheris", "jazzer")
-LIBFUZZER_ENGINES = ("cargo-fuzz", "atheris", "jazzer")
+LIBFUZZER_ENGINES = ("bolero", "cargo-fuzz", "atheris", "jazzer")
 SANITIZERS = ("address", "leak", "memory", "thread", "none")
 CORPORA = ("cache", "none")
 # Fuzzing is for the nightly or the heavy tier. A PR check would run it on every push and, on a fork,
@@ -48,6 +51,9 @@ MAX_TARGETS = 256
 # and schemathesis has no corpus.
 CORPUS_ENGINES = LIBFUZZER_ENGINES
 SKIP_PARTS = {"node_modules", "vendor", "testdata", "target"}
+# A `#[test] fn` (other attributes may sit between), and bolero's check! macro in a test body.
+RUST_TEST_FN = re.compile(r"#\[test\](?:\s*#\[[^\]]*\])*\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)")
+BOLERO_CHECK = re.compile(r"\bcheck!\s*[(\[{]")
 GO_FUZZ = re.compile(r"^func\s+(Fuzz\w*)\s*\(\s*\w+\s+\*testing\.F\s*\)", re.MULTILINE)
 JAZZER_FILE = re.compile(r"\.fuzz\.[cm]?js$")
 # libFuzzer names the input it stops on <kind>-<sha1>. slow-unit-* is a note, not a failure.
@@ -128,9 +134,19 @@ def calls_atheris_setup(source: str) -> bool:
     return False
 
 
+def bolero_tests(source: str) -> list[str]:
+    """The `#[test] fn` names in Rust source whose body calls bolero's `check!`, up to the next `#[test]`."""
+    if "bolero" not in source:
+        return []
+    tests = list(RUST_TEST_FN.finditer(source))
+    ends = [m.start() for m in tests[1:]] + [len(source)]
+    return [m.group(1) for m, end in zip(tests, ends, strict=True) if BOLERO_CHECK.search(source, m.end(), end)]
+
+
 def discover(engine: str, files: list[str], read: Callable[[str], str]) -> list[dict]:
     """Every target the engine's conventions name, from root-relative tracked files, sorted by id."""
     found: list[dict] = []
+    tracked = set(files)
     for path in sorted(f for f in files if not _skipped(f)):
         base = os.path.basename(path)
         dir_ = os.path.dirname(path) or "."
@@ -143,11 +159,15 @@ def discover(engine: str, files: list[str], read: Callable[[str], str]) -> list[
             found += [_target(engine, b["name"], parent) for b in bins if isinstance(b, dict) and b.get("name")]
         elif engine == "go" and path.endswith("_test.go"):
             found += [_target(engine, name, dir_) for name in GO_FUZZ.findall(read(path))]
+        elif engine == "bolero" and path.endswith(".rs"):
+            package = os.path.dirname(nearest(tracked, dir_, "Cargo.toml")) or "."
+            found += [_target(engine, name, package) for name in bolero_tests(read(path))]
         elif (engine == "atheris" and path.endswith(".py") and calls_atheris_setup(read(path))) or (
             engine == "jazzer" and JAZZER_FILE.search(base)
         ):
             found.append(file_target(engine, path))
-    # A Go function defined in both foo_linux_test.go and foo_windows_test.go is one target.
+    # A Go function defined in both foo_linux_test.go and foo_windows_test.go is one target. So are two
+    # bolero tests of one package that share a name: the run reports the ambiguity.
     return sorted({t["id"]: t for t in found}.values(), key=lambda t: t["id"])
 
 
@@ -238,14 +258,17 @@ def build_plan(cfg: dict, files: list[str], read: Callable[[str], str], outer_go
     `outer_go_mods` are the tracked go.mod files above root (repository-relative): a package below the module
     root still builds, so root may sit inside its module.
     """
-    engine, root = cfg["engine"], cfg["root"]
+    root = cfg["root"]
     if cfg["event"] in REFUSED_EVENTS:
         raise CiwfError(
             f"fuzz.yml does not run on {cfg['event']}. Call it from a schedule or workflow_dispatch job "
             "(the nightly or the heavy tier), never from a pull request check."
         )
-    if engine not in ENGINES:
-        raise CiwfError(f"engine must be one of {', '.join(ENGINES)}, not '{engine}'")
+    if cfg["engine"] not in INPUT_ENGINES:
+        raise CiwfError(f"engine must be one of {', '.join(INPUT_ENGINES)}, not '{cfg['engine']}'")
+    if cfg["rust_harness"] not in RUST_HARNESSES:
+        raise CiwfError(f"rust-harness must be one of {', '.join(RUST_HARNESSES)}, not '{cfg['rust_harness']}'")
+    engine = cfg["rust_harness"] if cfg["engine"] == "rust" else cfg["engine"]
     if cfg["sanitizer"] not in SANITIZERS:
         raise CiwfError(f"sanitizer must be one of {', '.join(SANITIZERS)}, not '{cfg['sanitizer']}'")
     if cfg["corpus"] not in CORPORA:
@@ -297,7 +320,7 @@ def build_plan(cfg: dict, files: list[str], read: Callable[[str], str], outer_go
                 "result_artifact": result_artifact(cfg["invocation"], slug),
             }
         )
-    return {"legs": legs, "restore": restore, "save": save}
+    return {"engine": engine, "legs": legs, "restore": restore, "save": save}
 
 
 # --- command lines ----------------------------------------------------------------------------------
@@ -324,11 +347,29 @@ def libfuzzer_command(t: dict, tools: dict, flags: list[str], dirs: list[str]) -
     raise CiwfError(f"{t['engine']} is not a libFuzzer engine")
 
 
+def bolero_list_command() -> list[str]:
+    """Lists the package's bolero tests as JSON lines: {"package": ..., "test": <full test path>}."""
+    return ["cargo", "bolero", "list"]
+
+
+def bolero_command(t: dict, corpus: str, crashes: str, flags: list[str]) -> list[str]:
+    """`cargo bolero test` on libFuzzer. The first dir of libFuzzer's list, `corpus`, receives new inputs.
+
+    `t["test"]` is the full test path that bolero_test_name() picked. bolero takes `--sanitizer NONE` for none.
+    """
+    sanitizer = "NONE" if t["sanitizer"] == "none" else t["sanitizer"]
+    cmd = ["cargo", "bolero", "test", "--engine", "libfuzzer", "--sanitizer", sanitizer]
+    return [*cmd, *flags, "--corpus-dir", corpus, "--crashes-dir", crashes, t["test"]]
+
+
 def fuzz_command(t: dict, tools: dict, store: str, seed: str, crashes: str) -> tuple[list[str], str]:
     """(argv, cwd) that fuzzes the target for its time budget. `seed` is a directory or empty."""
     engine = t["engine"]
     if engine == "go":
         return ["go", "test", "-run=^$", f"-fuzz=^{t['name']}$", f"-fuzztime={t['seconds']}s", "."], t["dir"]
+    if engine == "bolero":
+        flags = ["-T", f"{t['seconds']}s"]
+        return bolero_command(t, store, crashes, flags), t["dir"]
     if engine == "schemathesis":
         cmd = ["uvx", f"schemathesis@{tools['schemathesis']}", "run", tools["schema"]]
         cmd += ["--max-time", str(t["seconds"]), "--wait-for-schema", "60", "--no-color"]
@@ -346,9 +387,38 @@ def minimise_command(t: dict, tools: dict, store: str, out: str, crashes: str) -
     libFuzzer `-merge=1` through the engine's own runner, so a failed merge is a failed command. (`cargo fuzz
     cmin` exits 0 when its merge fails.) None when the engine has no libFuzzer corpus.
     """
+    if t["engine"] == "bolero":
+        # The corpus is the one input directory after -merge=1, the merge output is bolero's corpus dir, and the
+        # crash dir is an empty scratch dir, so that no crash file becomes a merge input.
+        flags = ["--engine-args=-merge=1", f"--engine-args={store}"]
+        return bolero_command(t, out, f"{out}.crashes", flags), t["dir"]
     if t["engine"] in LIBFUZZER_ENGINES:
         return libfuzzer_command(t, tools, ["-merge=1", f"-artifact_prefix={crashes}/"], [out, store])
     return None
+
+
+def bolero_test_name(listing: str, name: str) -> str:
+    """The full test path of the one test in `cargo bolero list` output that is, or ends in `::`, `name`.
+
+    `cargo bolero test` selects an exact path (`tests::fuzz_add`), and discovery sees only the fn name.
+    """
+    found: set[str] = set()
+    all_tests: set[str] = set()
+    for line in listing.splitlines():
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        test = entry.get("test") if isinstance(entry, dict) else None
+        if isinstance(test, str):
+            all_tests.add(test)
+            if test == name or test.endswith(f"::{name}"):
+                found.add(test)
+    if len(found) > 1:
+        raise CiwfError(f"'{name}' matches several bolero tests ({', '.join(sorted(found))}); rename one")
+    if not found:
+        raise CiwfError(f"cargo bolero list has no test '{name}'; found: {', '.join(sorted(all_tests)) or 'none'}")
+    return found.pop()
 
 
 # --- crashes ----------------------------------------------------------------------------------------
@@ -473,6 +543,7 @@ def plan_step() -> int:
         root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
         cfg = {
             "engine": gha.env("CIWF_ENGINE"),
+            "rust_harness": gha.env("CIWF_RUST_HARNESS", "bolero"),
             "targets": gha.env("CIWF_TARGETS"),
             "seconds": gha.env("CIWF_SECONDS", "300"),
             "sanitizer": gha.env("CIWF_SANITIZER", "address"),
@@ -515,9 +586,9 @@ def plan_step() -> int:
         }
     )
     ids = ", ".join(t["id"] for t in plan["legs"]) or "none"
-    print(f"fuzz targets ({cfg['engine']}): {ids}; restore {plan['restore']}, save {plan['save']}")
+    print(f"fuzz targets ({plan['engine']}): {ids}; restore {plan['restore']}, save {plan['save']}")
     if not plan["legs"]:
-        gha.annotate("warning", f"no {cfg['engine']} fuzz targets found under {root}")
+        gha.annotate("warning", f"no {plan['engine']} fuzz targets found under {root}")
     return 0
 
 
@@ -664,7 +735,7 @@ def run_step() -> int:
         "jazzer": gha.env("CIWF_JAZZER"),
     }
     env = dict(os.environ)
-    if engine == "cargo-fuzz":
+    if engine in ("bolero", "cargo-fuzz"):
         env["RUSTUP_TOOLCHAIN"] = gha.env("FUZZ_NIGHTLY")
     if engine == "go":
         env["GOCACHE"] = os.path.join(work, "gocache")
@@ -676,6 +747,16 @@ def run_step() -> int:
         rc = _run_logged(["go", "test", "-list", f"^{t['name']}$", "."], t["dir"], env, listing)
         if rc != 0 or not go_registers(_read_log(listing), t["name"]):
             gha.annotate("error", f"{t['id']}: go test does not register {t['name']} in this build of package {t['dir']}")
+            return _finish(t, work, rc or 1, "error", [], False)
+    if engine == "bolero":
+        listing = os.path.join(work, "bolero-list.log")
+        rc = _run_logged(bolero_list_command(), t["dir"], env, listing)
+        try:
+            if rc != 0:
+                raise CiwfError(f"cargo bolero list failed (exit {rc})")
+            t = {**t, "test": bolero_test_name(_read_log(listing), t["name"])}
+        except CiwfError as exc:
+            gha.annotate("error", f"{t['id']}: {exc}")
             return _finish(t, work, rc or 1, "error", [], False)
     argv, cwd = fuzz_command(t, tools, store, seed, crashes)
     before = _snapshot(go_testdata) if engine == "go" else frozenset()

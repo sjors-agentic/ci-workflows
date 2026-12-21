@@ -13,6 +13,7 @@ from ciwf.gha import CiwfError
 
 CFG = {
     "engine": "go",
+    "rust_harness": "bolero",
     "targets": "auto",
     "seconds": "300",
     "sanitizer": "address",
@@ -88,8 +89,8 @@ def test_a_targets_cache_path_and_key_do_not_depend_on_the_other_selected_target
 
 def test_the_same_target_id_under_two_roots_has_two_cache_keys():
     files = {"svc/fuzz/Cargo.toml": FUZZ_TOML, "fuzz/Cargo.toml": FUZZ_TOML}
-    under_svc = plan(files, engine="cargo-fuzz", root="svc")["legs"][0]["restore_key"]
-    at_top = plan(files, engine="cargo-fuzz", root=".")["legs"][0]["restore_key"]
+    under_svc = plan(files, engine="rust", rust_harness="cargo-fuzz", root="svc")["legs"][0]["restore_key"]
+    at_top = plan(files, engine="rust", rust_harness="cargo-fuzz", root=".")["legs"][0]["restore_key"]
     assert under_svc != at_top
 
 
@@ -164,14 +165,80 @@ def test_a_go_target_without_a_go_mod_is_an_error():
 
 def test_cargo_fuzz_targets_come_from_the_bins_of_each_fuzz_manifest():
     files = {"fuzz/Cargo.toml": FUZZ_TOML, "crates/c/fuzz/Cargo.toml": '[[bin]]\nname = "z"\n', "Cargo.toml": ""}
-    p = plan(files, engine="cargo-fuzz", root=".")
+    p = plan(files, engine="rust", rust_harness="cargo-fuzz", root=".")
     assert [t["id"] for t in p["legs"]] == ["crates/c:z", "decode", "parse"]
     z = p["legs"][0]
     assert (z["dir"], z["seed"], z["store"]) == ("crates/c", "crates/c/fuzz/corpus/z", "corpus")
 
 
+BOLERO_SRC = """
+use bolero::check;
+#[test]
+fn fuzz_add() {
+    check!().with_type().for_each(|(a, b): &(u32, u32)| a.wrapping_add(*b) == b.wrapping_add(*a));
+}
+#[test]
+fn plain() { assert_eq!(1 + 1, 2); }
+#[test]
+#[cfg_attr(kani, kani::proof)]
+pub fn decode_roundtrip() {
+    bolero::check!().with_type::<u8>().for_each(|b| *b == *b);
+}
+"""
+
+
+def test_bolero_targets_are_the_tests_that_call_check_in_the_package_that_owns_them():
+    files = {
+        "Cargo.toml": "",
+        "crates/c/Cargo.toml": "",
+        "crates/c/src/lib.rs": BOLERO_SRC,
+        "src/lib.rs": "#[test]\nfn other() { bolero::check!().for_each(|_| true); }\n",
+        "src/helper.rs": "#[test]\nfn not_fuzz() { check!(1); }\n",
+        "target/debug/x.rs": BOLERO_SRC,
+    }
+    p = plan(files, engine="rust")
+    assert p["engine"] == "bolero"
+    assert [(t["id"], t["dir"]) for t in p["legs"]] == [
+        ("crates/c:decode_roundtrip", "crates/c"),
+        ("crates/c:fuzz_add", "crates/c"),
+        ("other", "."),
+    ]
+    assert {t["store"] for t in p["legs"]} == {"corpus"} and {t["seed"] for t in p["legs"]} == {""}
+
+
+def test_rust_runs_the_harness_that_rust_harness_names_and_refuses_another():
+    files = {"Cargo.toml": "", "src/lib.rs": BOLERO_SRC, "fuzz/Cargo.toml": FUZZ_TOML}
+    assert plan(files, engine="rust")["engine"] == "bolero"
+    assert [t["id"] for t in plan(files, engine="rust", rust_harness="cargo-fuzz")["legs"]] == ["decode", "parse"]
+    with pytest.raises(CiwfError, match="rust-harness must be"):
+        plan(files, engine="rust", rust_harness="afl")
+    with pytest.raises(CiwfError, match="engine must be"):
+        plan(files, engine="cargo-fuzz")
+
+
+def test_bolero_and_cargo_fuzz_targets_of_one_project_have_separate_cache_keys():
+    a = fuzz.cache_keys("bolero", "crates/c:fuzz_add", "1")[1]
+    assert a != fuzz.cache_keys("cargo-fuzz", "crates/c:fuzz_add", "1")[1]
+
+
+def test_a_bolero_test_is_found_by_its_name_in_the_cargo_bolero_list():
+    listing = (
+        "   Compiling x v0.1.0\n"
+        '{"package":"c","test":"parse::tests::fuzz_add"}\n'
+        '{"package":"c","test":"decode_roundtrip"}\n'
+        "not json\n"
+    )
+    assert fuzz.bolero_test_name(listing, "fuzz_add") == "parse::tests::fuzz_add"
+    assert fuzz.bolero_test_name(listing, "decode_roundtrip") == "decode_roundtrip"
+    with pytest.raises(CiwfError, match="no test 'add'"):
+        fuzz.bolero_test_name(listing, "add")
+    two = listing + '{"package":"c","test":"other::fuzz_add"}\n'
+    with pytest.raises(CiwfError, match="several bolero tests"):
+        fuzz.bolero_test_name(two, "fuzz_add")
+
+
 def test_a_root_below_the_repository_prefixes_dirs_and_seeds():
-    p = plan({"fuzz/Cargo.toml": FUZZ_TOML}, engine="cargo-fuzz", root="svc")
+    p = plan({"fuzz/Cargo.toml": FUZZ_TOML}, engine="rust", rust_harness="cargo-fuzz", root="svc")
     assert (p["legs"][0]["dir"], p["legs"][0]["seed"], p["legs"][0]["root"]) == ("svc", "svc/fuzz/corpus/decode", "svc")
 
 
@@ -274,6 +341,28 @@ def test_cargo_fuzz_writes_new_inputs_to_the_cache_dir_and_reads_the_seed_dir():
         "cargo", "fuzz", "run", "--sanitizer", "address", "parse", "/w/corpus", "/r/seed",
         "--", "-max_total_time=60", "-artifact_prefix=/w/crashes/",
     ]  # fmt: skip
+
+
+def test_bolero_fuzzes_on_libfuzzer_into_the_cache_dir_and_the_crash_dir():
+    t = leg("bolero", name="fuzz_add", test="tests::fuzz_add", sanitizer="none")
+    argv, cwd = fuzz.fuzz_command(t, TOOLS, "/w/corpus", "", "/w/crashes")
+    assert cwd == "d"
+    assert argv == [
+        *["cargo", "bolero", "test", "--engine", "libfuzzer", "--sanitizer", "NONE", "-T", "60s"],
+        *["--corpus-dir", "/w/corpus", "--crashes-dir", "/w/crashes", "tests::fuzz_add"],
+    ]
+    assert fuzz.fuzz_command({**t, "sanitizer": "address"}, TOOLS, "/w/corpus", "", "/w/crashes")[0][6] == "address"
+
+
+def test_bolero_minimises_by_merging_the_corpus_into_a_fresh_dir_without_the_crash_files():
+    t = leg("bolero", name="fuzz_add", test="tests::fuzz_add")
+    spec = fuzz.minimise_command(t, TOOLS, "/w/corpus", "/w/merged", "/w/crashes")
+    assert spec is not None
+    argv = spec[0]
+    assert argv[argv.index("--corpus-dir") + 1] == "/w/merged"
+    assert argv[argv.index("--crashes-dir") + 1] == "/w/merged.crashes"
+    assert "--engine-args=-merge=1" in argv and "--engine-args=/w/corpus" in argv
+    assert "/w/crashes" not in argv
 
 
 def test_go_fuzzes_one_function_in_its_package_for_the_time_budget():

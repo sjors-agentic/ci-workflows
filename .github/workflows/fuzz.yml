@@ -14,12 +14,13 @@
 #            dispatch runs only), upload crashes as fuzz-crashes-<invocation>-<target>.
 #   report   merge the legs into verdict, crashes and targets-run.
 #
-# Engines are standard tools: cargo-fuzz (libFuzzer, nightly Rust), atheris (libFuzzer for
-# Python), `go test -fuzz`, jazzer.js (libFuzzer for Node) and schemathesis (OpenAPI or GraphQL
-# against a service the caller starts). No secrets and no write grants. With enforce false a failed
+# Engines are standard tools: bolero (`cargo bolero test --engine libfuzzer`, nightly Rust) or
+# cargo-fuzz for Rust, atheris (libFuzzer for Python), `go test -fuzz`, jazzer.js (libFuzzer for
+# Node) and schemathesis (OpenAPI or GraphQL against a service the caller starts). The same bolero
+# harnesses run as property tests under `cargo test` on a pull request (docs/fuzz.md). No secrets and no write grants. With enforce false a failed
 # setup step or tool never fails the call: the job continues on error and the report says
 # verdict error, because it expects a result for every planned target. Routing is best-effort:
-# the cargo-fuzz binary and the atheris wheels exist for x86_64 Linux only, and jazzer.js's
+# the cargo-fuzz binary and the atheris wheels exist for x86_64 Linux only (cargo-bolero builds from source), and jazzer.js's
 # prebuilt addon needs glibc 2.38 or newer.
 #
 # ciwf.fuzz runs from a checkout of this repository at job.workflow_sha (.ci-workflows/), so it is
@@ -30,11 +31,15 @@ on:
   workflow_call:
     inputs:
       engine:
-        description: cargo-fuzz, atheris, go, jazzer or schemathesis.
+        description: rust, atheris, go, jazzer or schemathesis. rust runs the harness that rust-harness names.
         type: string
         required: true
+      rust-harness:
+        description: "engine rust only. bolero runs #[test] fns that call bolero::check!. cargo-fuzz runs the [[bin]] targets of a fuzz/Cargo.toml."
+        type: string
+        default: bolero
       targets:
-        description: 'auto, or a JSON array of target ids or names. cargo-fuzz and go: "<dir>:<name>" or a unique name. atheris and jazzer: a file path. schemathesis has one target.'
+        description: 'auto, or a JSON array of target ids or names. rust and go: "<dir>:<name>" or a unique name (a bolero dir is its Cargo package). atheris and jazzer: a file path. schemathesis has one target.'
         type: string
         default: auto
       seconds-per-target:
@@ -42,11 +47,11 @@ on:
         type: number
         default: 300
       sanitizer:
-        description: cargo-fuzz sanitizer (address, leak, memory, thread or none). The other engines ignore it.
+        description: Rust sanitizer (address, leak, memory, thread or none). The other engines ignore it.
         type: string
         default: address
       seed-dir:
-        description: Committed seed corpus, one directory per target. cargo-fuzz reads it under the project directory, atheris and jazzer under root. Go reads testdata/fuzz.
+        description: Committed seed corpus, one directory per target. cargo-fuzz reads it under the project directory, atheris and jazzer under root. Go reads testdata/fuzz. bolero reads none (cargo test replays its committed __fuzz__ corpus).
         type: string
         default: fuzz/corpus
       corpus:
@@ -111,6 +116,8 @@ env:
   # for the release, and matches a download. Bump both by hand.
   CARGO_FUZZ_VERSION: 0.13.2
   CARGO_FUZZ_SHA256_X64: b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c
+  # renovate: datasource=crate depName=cargo-bolero
+  CARGO_BOLERO_VERSION: 0.13.5
   # libFuzzer needs a nightly toolchain. A dated nightly keeps runs repeatable; bump it by hand.
   FUZZ_NIGHTLY: nightly-2026-12-15
   RUSTUP_VERSION: 1.29.4
@@ -170,6 +177,7 @@ jobs:
         id: plan
         env:
           CIWF_ENGINE: ${{ inputs.engine }}
+          CIWF_RUST_HARNESS: ${{ inputs.rust-harness }}
           CIWF_TARGETS: ${{ inputs.targets }}
           CIWF_SECONDS: ${{ inputs.seconds-per-target }}
           CIWF_SANITIZER: ${{ inputs.sanitizer }}
@@ -228,33 +236,43 @@ jobs:
 
       # uv runs atheris and schemathesis at the versions pinned above.
       - name: Install uv
-        if: ${{ inputs.engine == 'atheris' || inputs.engine == 'schemathesis' }}
+        if: ${{ matrix.target.engine == 'atheris' || matrix.target.engine == 'schemathesis' }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
 
-      # The nightly toolchain and cargo-fuzz. upstream ships cargo-fuzz for x86_64 Linux only, so
-      # an arm64 runner stops here. rustup-init is checked against its sha256 when the runner has
-      # no rustup.
-      - name: Install the nightly toolchain and cargo-fuzz
-        if: ${{ inputs.engine == 'cargo-fuzz' }}
+      # The dated nightly that libFuzzer needs. rustup-init is checked against its sha256 when the
+      # runner has no rustup.
+      - name: Install the nightly toolchain
+        if: ${{ matrix.target.engine == 'bolero' || matrix.target.engine == 'cargo-fuzz' }}
         run: |
           set -euo pipefail
-          if [ "$(uname -m)" != x86_64 ]; then
-            echo "::error::cargo-fuzz publishes a Linux binary for x86_64 only; route this call to an x86_64 runner"
-            exit 1
-          fi
           if ! command -v rustup >/dev/null; then
+            case "$(uname -m)" in
+              x86_64) triple=x86_64-unknown-linux-gnu; sum="$RUSTUP_INIT_SHA256_X64" ;;
+              aarch64 | arm64) triple=aarch64-unknown-linux-gnu; sum="$RUSTUP_INIT_SHA256_ARM64" ;;
+              *) echo "::error::no rustup-init for $(uname -m)"; exit 1 ;;
+            esac
             dir="$RUNNER_TEMP/rustup-init"; mkdir -p "$dir"; cd "$dir"
-            curl --proto '=https' --tlsv1.2 -fsSLo rustup-init "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"
-            echo "$RUSTUP_INIT_SHA256_X64  rustup-init" | sha256sum -c -
+            curl --proto '=https' --tlsv1.2 -fsSLo rustup-init "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$triple/rustup-init"
+            echo "$sum  rustup-init" | sha256sum -c -
             chmod +x rustup-init
             ./rustup-init -y --no-modify-path --profile minimal --default-toolchain none
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
             export PATH="$HOME/.cargo/bin:$PATH"
           fi
           rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal --no-self-update
+
+      # upstream ships cargo-fuzz for x86_64 Linux only, so an arm64 runner stops here.
+      - name: Install cargo-fuzz
+        if: ${{ matrix.target.engine == 'cargo-fuzz' }}
+        run: |
+          set -euo pipefail
+          if [ "$(uname -m)" != x86_64 ]; then
+            echo "::error::cargo-fuzz publishes a Linux binary for x86_64 only; route this call to an x86_64 runner"
+            exit 1
+          fi
           dir="$RUNNER_TEMP/cargo-fuzz"; mkdir -p "$dir"; cd "$dir"
           file="cargo-fuzz-${CARGO_FUZZ_VERSION}-x86_64-unknown-linux-musl.tar.gz"
           curl --proto '=https' --tlsv1.2 -fsSLo "$file" "https://github.com/rust-fuzz/cargo-fuzz/releases/download/${CARGO_FUZZ_VERSION}/$file"
@@ -262,15 +280,25 @@ jobs:
           tar -xzf "$file" cargo-fuzz
           echo "$dir" >> "$GITHUB_PATH"
 
+      # cargo-bolero has no prebuilt release asset to checksum. --locked builds it from its published
+      # Cargo.lock, and cargo checks each crate against the sha256 in the registry index.
+      - name: Install cargo-bolero
+        if: ${{ matrix.target.engine == 'bolero' }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/cargo-bolero"
+          rustup run "$FUZZ_NIGHTLY" cargo install --locked --no-default-features --features libfuzzer --root "$dir" --version "$CARGO_BOLERO_VERSION" cargo-bolero # adhoc-package: cargo-bolero at one exact version from the registry
+          echo "$dir/bin" >> "$GITHUB_PATH"
+
       - name: Set up Go
-        if: ${{ inputs.engine == 'go' }}
+        if: ${{ matrix.target.engine == 'go' }}
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: ${{ matrix.target.go_mod }}
           cache: false
 
       - name: Set up Node
-        if: ${{ inputs.engine == 'jazzer' }}
+        if: ${{ matrix.target.engine == 'jazzer' }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
@@ -279,7 +307,7 @@ jobs:
       # A jazzer in the project's own node_modules wins over this one (ciwf.fuzz). The prebuilt
       # addon ships in the package, so no install script runs.
       - name: Install jazzer.js
-        if: ${{ inputs.engine == 'jazzer' }}
+        if: ${{ matrix.target.engine == 'jazzer' }}
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/jazzer"; mkdir -p "$dir"

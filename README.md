@@ -23,7 +23,7 @@ against intentionally broken fixtures first (`self-test.yml` and its area shards
 | `nightly-since.yml` | skip the nightly heavy tier when the default branch has no commit since the last successful nightly | schedule | `contents: read, actions: read` | none | [doc](docs/nightly-since.md) |
 | `test.yml` | one test runner (nextest, pytest, vitest, bun, go, playwright, custom) over an `os` by shard matrix | any | `contents: read` | none | [doc](docs/test.md) |
 | `e2e.yml` | web (Playwright), desktop (Tauri WebDriver) or cli (golden) end-to-end tests against the built artifact | any | `contents: read` | none | [doc](docs/e2e.md) |
-| `fuzz.yml` | time-boxed fuzzing (cargo-fuzz, atheris, Go, jazzer.js, schemathesis) with a cached corpus; nightly or heavy tier only | schedule, dispatch (refuses pull_request and merge_group) | `contents: read` | none | [doc](docs/fuzz.md) |
+| `fuzz.yml` | time-boxed fuzzing (Rust with bolero or cargo-fuzz, atheris, Go, jazzer.js, schemathesis) with a cached corpus; nightly or heavy tier only | schedule, dispatch (refuses pull_request and merge_group) | `contents: read` | none | [doc](docs/fuzz.md) |
 | `codecov.yml` | send coverage artifacts to Codecov with OIDC from one hosted job | any | `contents: read, id-token: write` | none | [doc](docs/codecov.md) |
 | `pr-title.yml` | Conventional Commits title check | pull_request, merge_group | none | none | [doc](docs/pr-title.md) |
 | `release-please.yml` | release PR and releases | push | `contents, pull-requests: write` | `app-private-key` (with `app-client-id`) | [doc](docs/release-please.md) |
