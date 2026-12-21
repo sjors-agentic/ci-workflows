@@ -78,7 +78,11 @@ CI lint runs prek on a release pull request too. The release pull requests of be
 - `default_install_hook_types` lists `commit-msg`. The top-level `exclude` is compared by what it matches: it skips every generated file above and none of the owned sources. An equivalent pattern passes.
 - A hook's own `args`, `exclude` and `files` belong to the repository. Extra hooks pass.
 
-Renovate's `pre-commit` manager bumps each `rev`, except for hadolint and golangci-lint. Their `lint.yml` pins carry checksums and no Renovate annotation, so bump hook, pin and checksums by hand. `renovate.json` of this repository groups each other hook with the lint.yml pin it pairs with. `tests/test_prek_presets.py` fails when a pair disagrees. So one pull request moves both.
+Renovate's `pre-commit` manager bumps each `rev`, except for hadolint and golangci-lint.
+
+Their `lint.yml` pins carry checksums and no Renovate annotation. Bump hook, pin and checksums by hand.
+
+`renovate.json` of this repository groups every other hook with the lint.yml pin it pairs with. `tests/test_prek_presets.py` fails when a pair disagrees. So one pull request moves both.
 
 ## Use them
 
