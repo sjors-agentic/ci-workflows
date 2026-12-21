@@ -1,0 +1,212 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# mutation.yml: mutation testing, report-only by default (docs/mutation.md).
+#
+#   pr       the pull request's own changes (base...head): the changed lines, and the sources that a
+#            test the change touches or deletes covers. cargo-mutants --in-diff, mutmut over the
+#            mutants of the changed functions. Time-boxed, never a required check. A pull request
+#            is checked out at pull_request.head.sha, not at GitHub's merge with the target.
+#   release  the whole project, for the release-candidate gate: a caller's rc workflow calls this
+#            with mode: release. No state is kept between runs.
+#
+# The workflow reads one thing from the caller, the changed files, through actions/changed-files.
+# Python glue (scripts/ciwf/mutation.py) builds each tool's command and reads its structured result;
+# it comes from a checkout of this repository at job.workflow_sha, like test.yml's. Tools are pinned:
+# cargo-mutants through taiki-e/install-action (checksummed), mutmut through `uv run --with` at an
+# exact version.
+#
+# Mutation testing runs the test suite once per mutant. It needs a runner that can take that
+# load; `runs-on` routing is best-effort, as in lint.yml. The job holds no secrets and never
+# writes to the repository.
+name: mutation
+
+on:
+  workflow_call:
+    inputs:
+      tool:
+        description: cargo-mutants or mutmut.
+        type: string
+        required: true
+      mode:
+        description: "pr: the pull request's changes and the code its tests cover. release: the whole project. auto: pr on pull_request. Other events need pr or release. merge_group is refused."
+        type: string
+        default: auto
+      command:
+        description: "Replaces the tool's command, run with bash -c in root. The changed files are in $CIWF_MUTATION_FILES (JSON), the Rust diff in $CIWF_MUTATION_DIFF, and the cargo-mutants output directory in $CIWF_MUTATION_OUT. The command must leave the tool's usual result file (docs/mutation.md)."
+        type: string
+        default: ""
+      timeout-minutes:
+        description: Job timeout. The tool gets what is left of it at launch, less 5 minutes. 0 means 15 for pr and 180 for release.
+        type: number
+        default: 0
+      gate:
+        description: true fails the job when the verdict is fail or error. false (the default) only reports.
+        type: boolean
+        default: false
+      min-score:
+        description: With gate, the lowest accepted mutation score in percent. Ignored without gate.
+        type: number
+        default: 80
+      root:
+        description: Project directory, relative to the repository root. The tool runs there.
+        type: string
+        default: .
+      setup:
+        description: 'JSON object of actions/setup-ci inputs, for example {"tools": "node@24"}. Provide the toolchain the tool needs: Rust for cargo-mutants, uv for mutmut.'
+        type: string
+        default: "{}"
+      runs-on:
+        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners)."
+        type: string
+        default: ubuntu-latest
+    outputs:
+      score:
+        description: "Mutation score in percent: killed and timed-out mutants over those plus survivors. Empty when nothing has a score."
+        value: ${{ jobs.mutation.outputs.score }}
+      survived:
+        description: Number of surviving mutants.
+        value: ${{ jobs.mutation.outputs.survived }}
+      verdict:
+        description: "pass, fail (gate set and score under min-score), error (no usable result) or empty (nothing to mutate or score)."
+        value: ${{ jobs.mutation.outputs.verdict }}
+      results:
+        description: 'JSON: {"tool", "mode", "verdict", "score", "killed", "timeout", "survived", "truncated", "survivors": [{"path", "line", "text"}]}.'
+        value: ${{ jobs.mutation.outputs.results }}
+
+permissions: {}
+
+env:
+  # renovate: datasource=crate depName=cargo-mutants
+  CARGO_MUTANTS_VERSION: 27.1.0
+  # renovate: datasource=pypi depName=mutmut
+  MUTMUT_VERSION: 3.10.0
+
+jobs:
+  mutation:
+    name: mutation (${{ inputs.tool }})
+    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
+    # The defaults match DEFAULT_MINUTES in scripts/ciwf/mutation.py.
+    timeout-minutes: ${{ inputs.timeout-minutes > 0 && inputs.timeout-minutes || (inputs.mode == 'release' && 180 || 15) }}
+    permissions:
+      contents: read
+    outputs:
+      score: ${{ steps.run.outputs.score || steps.prepare.outputs.score }}
+      survived: ${{ steps.run.outputs.survived || steps.prepare.outputs.survived }}
+      verdict: ${{ steps.run.outputs.verdict || steps.prepare.outputs.verdict }}
+      results: ${{ steps.run.outputs.results || steps.prepare.outputs.results }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The job timeout counts from here; the run step spends what is left of it, not all of it.
+      - name: Start the clock
+        id: clock
+        run: echo "epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The head of the pull request, so that HEAD is the commit whose changes are mutated. The default is
+          # GitHub's synthetic merge with the target, whose merge base with the target is the target's tip.
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          # pr mode diffs against the base commit; a release run needs only the head.
+          fetch-depth: ${{ inputs.mode == 'release' && 1 || 0 }}
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            scripts
+      - name: Hide the ci-workflows checkout
+        run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
+
+      - name: Plan the run
+        id: plan
+        env:
+          CIWF_MODE: ${{ inputs.mode }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_TOOL: ${{ inputs.tool }}
+          CIWF_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+          CIWF_GATE: ${{ inputs.gate }}
+          CIWF_MIN_SCORE: ${{ inputs.min-score }}
+          CIWF_ROOT: ${{ inputs.root }}
+        run: bash .ci-workflows/scripts/ciwf-run mutation plan
+
+      # The one base of the file list and the patch: the merge base of the event's base commit and HEAD.
+      # A failure here, in changed-files, in setup-ci or in the tool is a verdict of error, not a red job: the gate decides.
+      - name: Resolve the base
+        id: base
+        if: ${{ steps.plan.outputs.mode == 'pr' }}
+        continue-on-error: true
+        env:
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          CIWF_PUSH_BEFORE: ${{ github.event.before }}
+        run: bash .ci-workflows/scripts/ciwf-run mutation base
+
+      - name: Changed files
+        id: changed
+        if: ${{ steps.plan.outputs.mode == 'pr' }}
+        continue-on-error: true
+        uses: ./.ci-workflows/actions/changed-files # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          base-sha: ${{ steps.base.outputs.sha }}
+
+      - name: Prepare the command
+        id: prepare
+        env:
+          CIWF_MODE: ${{ steps.plan.outputs.mode }}
+          CIWF_MINUTES: ${{ steps.plan.outputs.minutes }}
+          CIWF_GATE: ${{ inputs.gate }}
+          CIWF_CHANGED_OUTCOME: ${{ steps.changed.outcome }}
+          CIWF_TOOL: ${{ inputs.tool }}
+          CIWF_TOOL_VERSION: ${{ inputs.tool == 'cargo-mutants' && env.CARGO_MUTANTS_VERSION || env.MUTMUT_VERSION }}
+          CIWF_ROOT: ${{ inputs.root }}
+          CIWF_COMMAND: ${{ inputs.command }}
+          CIWF_CHANGED: ${{ steps.changed.outputs.files }}
+          CIWF_BASE: ${{ steps.base.outputs.sha }}
+          CIWF_SETUP_CARGO_TOOLS: ${{ fromJSON(inputs.setup)['cargo-tools'] || '' }}
+          CIWF_SETUP_INSTALL_DIRS: ${{ fromJSON(inputs.setup)['install-dirs'] && toJSON(fromJSON(inputs.setup)['install-dirs']) || '' }}
+        run: bash .ci-workflows/scripts/ciwf-run mutation prepare
+
+      # Skipped when the diff holds nothing this tool mutates: no toolchain install for an empty run.
+      - name: setup-ci
+        id: setup
+        if: ${{ steps.prepare.outputs.skip != 'true' }}
+        continue-on-error: true
+        uses: ./.ci-workflows/actions/setup-ci # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          tools: ${{ fromJSON(inputs.setup).tools || '' }}
+          mise-toml: ${{ fromJSON(inputs.setup)['mise-toml'] || '' }}
+          install: ${{ fromJSON(inputs.setup).install || 'auto' }}
+          install-args: ${{ fromJSON(inputs.setup)['install-args'] || '' }}
+          install-dirs: ${{ steps.prepare.outputs.install-dirs }}
+          cargo-tools: ${{ steps.prepare.outputs.cargo-tools }}
+          rust-cache: ${{ fromJSON(inputs.setup)['rust-cache'] || 'auto' }}
+          cache-key: ${{ fromJSON(inputs.setup)['cache-key'] || '' }}
+          cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}
+          system-packages: ${{ fromJSON(inputs.setup)['system-packages'] || '' }}
+
+      - name: Run the mutation tool
+        id: run
+        if: ${{ steps.prepare.outputs.skip != 'true' }}
+        env:
+          CIWF_GATE: ${{ inputs.gate }}
+          CIWF_MIN_SCORE: ${{ inputs.min-score }}
+          CIWF_SETUP_OUTCOME: ${{ steps.setup.outcome }}
+          CIWF_STARTED: ${{ steps.clock.outputs.epoch }}
+        run: bash .ci-workflows/scripts/ciwf-run mutation run
+
+      - name: Gate
+        if: ${{ !cancelled() }}
+        env:
+          CIWF_GATE: ${{ inputs.gate }}
+          CIWF_MIN_SCORE: ${{ inputs.min-score }}
+          CIWF_VERDICT: ${{ steps.run.outputs.verdict || steps.prepare.outputs.verdict }}
+        run: bash .ci-workflows/scripts/ciwf-run mutation gate

@@ -23,11 +23,13 @@ against intentionally broken fixtures first (`self-test.yml` and its area shards
 | `plan.yml` | lanes, test tiers, stages and the heavy-tier switch per event, capabilities, the contracts plan | any | `contents: read` | none | [doc](docs/plan.md) |
 | `nightly-since.yml` | skip the nightly heavy tier when the default branch has no commit since the last successful nightly | schedule | `contents: read, actions: read` | none | [doc](docs/nightly-since.md) |
 | `test.yml` | one test runner (nextest, pytest, vitest, bun, go, playwright, custom) over an `os` by shard matrix | any | `contents: read` | none | [doc](docs/test.md) |
+| `mutation.yml` | mutation testing (cargo-mutants, mutmut): the PR's changes and the code its tests cover, or the whole project in `mode: release` for the release-candidate gate; report-only unless `gate` is set | pull_request, schedule, dispatch | `contents: read` | none | [doc](docs/mutation.md) |
 | `test-report.yml` | one summary of a run's JUnit and coverage artifacts: failed, flaky and quarantined tests, test cost against the default branch, a budget, diff coverage | any | `contents: read, actions: read` | none | [doc](docs/test-report.md) |
 | `flake-hunt.yml` | nightly or weekly repeat runs of tests (nextest, pytest, go) that report flaky tests and never gate a change | schedule, dispatch | `contents: read` | none | [doc](docs/flake-hunt.md) |
 | `e2e.yml` | web (Playwright), desktop (Tauri WebDriver) or cli (golden) end-to-end tests against the built artifact | any | `contents: read` | none | [doc](docs/e2e.md) |
 | `bench.yml` | one benchmark tool (criterion, gungraun, pytest-benchmark, go, vitest, hyperfine) on the head and the base commit or a stored baseline; report-only, a gate only for instruction counts | any | `contents: read` | none | [doc](docs/bench.md) |
 | `codspeed.yml` | upload benchmarks to CodSpeed (simulation on hosted runners, walltime on macro runners); report-only, never required | push, pull_request, schedule, workflow_dispatch, rc-gate (not merge_group) | `contents: read, id-token: write` | none | [doc](docs/codspeed.md) |
+| `fuzz.yml` | time-boxed fuzzing (Rust with bolero or cargo-fuzz, atheris, Go, jazzer.js, schemathesis) with a cached corpus; nightly or heavy tier only | schedule, dispatch (refuses pull_request and merge_group) | `contents: read` | none | [doc](docs/fuzz.md) |
 | `codecov.yml` | send coverage artifacts, and with `test-results` the JUnit artifacts of a public repository, to Codecov with OIDC from one hosted job | any | `contents: read, id-token: write` | none | [doc](docs/codecov.md) |
 | `pr-title.yml` | Conventional Commits title check | pull_request, merge_group | none | none | [doc](docs/pr-title.md) |
 | `release-please.yml` | release PR and releases | push | `contents, pull-requests: write` | `app-private-key` (with `app-client-id`) | [doc](docs/release-please.md) |
@@ -44,6 +46,7 @@ Composite actions, for a caller's own job steps ([actions/README.md](actions/REA
 
 | Action | Purpose | Doc |
 |---|---|---|
+| `actions/plan` | the plan.yml planner as a step of the caller's own `changes` job | [README](actions/plan/README.md) |
 | `actions/setup-ci` | tools through mise, the project install from its lockfiles, and caches that only trusted runs save | [README](actions/setup-ci/README.md) |
 | `actions/contracts` | the contract gates per kind, with breaking checks against the base commit | [README](actions/contracts/README.md) |
 | `actions/validate-config` | yamllint, schema validation of YAML, JSON and TOML config, and the `CARGO_TARGET_DIR` rule | [README](actions/validate-config/README.md) |

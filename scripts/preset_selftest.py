@@ -47,6 +47,8 @@ TYPESCRIPT_VERSION = "7.1.2"
 PYRIGHT_VERSION = "1.1.414"
 # renovate: datasource=pypi depName=mypy
 MYPY_VERSION = "2.5.0"
+# renovate: datasource=npm depName=jscpd
+JSCPD_VERSION = "5.4.4"
 
 
 @dataclass
@@ -76,6 +78,13 @@ class Case:
 def _token() -> str:
     """A GitHub-token-shaped string, made at run time so the repository never holds one."""
     return "ghp_" + "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(36))
+
+
+def _check_jscpd(repo: Path, variant: str) -> str:
+    """The preset sets minTokens itself: jscpd's default is 50 too, so the control cannot catch its removal."""
+    del variant
+    cfg = json.loads((repo / ".jscpd.json").read_text(encoding="utf-8"))
+    return "" if cfg.get("minTokens") == 50 else f"the jscpd preset must set minTokens to 50, not {cfg.get('minTokens')!r}"
 
 
 def _plant_token(repo: Path, variant: str) -> None:
@@ -237,6 +246,39 @@ CASES = [
         ("S101",),
         sync={"ruff/ruff.toml": ".config/ciwf/ruff.toml"},
         controls=(Control("bad", True, drop=("ruff/ruff.toml",), base=""),),  # S is not a default rule set
+    ),
+    Case(
+        "ruff-hygiene",
+        ["ruff", "check", "--no-cache", "."],
+        ("PERF401", "RET505"),
+        sync={"ruff/ruff.toml": ".config/ciwf/ruff.toml", "ruff/ruff-hygiene.toml": ".config/ciwf/ruff-hygiene.toml"},
+        # PERF and RET are not in the base, so the bad fixture passes without the hygiene file.
+        controls=(Control("bad", True, drop=("ruff/ruff-hygiene.toml",), base='extend = "ruff.toml"\n'),),
+    ),
+    Case(
+        "ruff-hygiene-report",
+        ["ruff", "check", "--no-cache", "--config", ".config/ciwf/ruff-hygiene-report.toml", "."],
+        ("ERA001", "ARG001"),
+        sync={
+            "ruff/ruff.toml": ".config/ciwf/ruff.toml",
+            "ruff/ruff-hygiene.toml": ".config/ciwf/ruff-hygiene.toml",
+            "ruff/ruff-hygiene-report.toml": ".config/ciwf/ruff-hygiene-report.toml",
+        },
+        # ERA and ARG are in neither the base nor the hygiene file.
+        controls=(Control("bad", True, drop=("ruff/ruff-hygiene-report.toml",), base='extend = "ruff-hygiene.toml"\n'),),
+    ),
+    Case(
+        "jscpd",
+        ["npx", "--yes", f"jscpd@{JSCPD_VERSION}", "--config", ".jscpd.json", "--exit-code", "1", "."],
+        ("Clone found",),
+        sync={"jscpd/.jscpd.json": ".jscpd.json"},
+        check=_check_jscpd,
+        # bad: a 69-token clone passes once minTokens is 500. clean: clones under dist/ and in *_pb2.py
+        # files are generated code, which only the preset's ignore list skips.
+        controls=(
+            Control("bad", True, drop=("jscpd/.jscpd.json",), base='{"minTokens": 500}\n'),
+            Control("clean", False, drop=("jscpd/.jscpd.json",), base='{"minTokens": 50}\n', expect=("Clone found",)),
+        ),
     ),
     Case(
         "gitleaks",

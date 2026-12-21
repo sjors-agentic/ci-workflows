@@ -1,0 +1,9 @@
+# ci-workflows Ruff hygiene rules, opt-in. A repository extends this file instead of ruff.toml:
+#   [tool.ruff]
+#   extend = ".config/ciwf/ruff-hygiene.toml"
+# It extends the base next to it, then adds the rules that catch needless work and dead branches.
+extend = "ruff.toml"
+
+[lint]
+# PERF: perflint. FURB: refurb. C4: flake8-comprehensions. PIE: flake8-pie. RET: flake8-return.
+extend-select = ["PERF", "FURB", "C4", "PIE", "RET"]

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # yamllint disable rule:line-length
 #
-# self-test-blocks-e.yml: calls test.yml, e2e.yml, plan.yml, ci-gate.yml and actions/ci-gate against the fixtures
+# self-test-blocks-e.yml: calls test.yml, e2e.yml, plan.yml, ci-gate.yml, actions/plan and actions/ci-gate against the fixtures
 # under fixtures/test, fixtures/e2e and fixtures/plan, then asserts every result and output with
 # scripts/selftest_blocks_e.py (docs/README.md#self-test). `self-test-blocks-e` is the gate job.
 #
@@ -33,9 +33,11 @@ on:
       - "actions/e2e-cli/**"
       - "actions/e2e-desktop/**"
       - "actions/e2e-web/**"
+      - "actions/plan/**"
       - "actions/setup-ci/**"
       - "actions/test/**"
       - "scripts/ciwf/__init__.py"
+      - "scripts/ciwf/contracts_plan.py"
       - "scripts/ciwf/e2e.py"
       - "scripts/ciwf/gha.py"
       - "scripts/ciwf/ghapi.py"
@@ -605,6 +607,76 @@ jobs:
     steps:
       - run: echo "running on $RUNNER_NAME ($RUNNER_ENVIRONMENT)"
 
+  # actions/plan on the same fixture: every output must equal plan.yml's (scripts/selftest_blocks_e.py).
+  # A PR runs it only when a file the planner uses changes (plan-scope); merge_group and dispatch run it
+  # always, and the assert job expects it skipped exactly when plan-scope says no.
+  plan-scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      planner: ${{ steps.scope.outputs.planner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          planner=true
+          if [ "$EVENT" = pull_request ]; then
+            # Paths the planner reads or imports (python runs scripts/ciwf/__init__.py). The diff lists the old
+            # path of a rename as a deletion, so a file moved out of a planner directory still counts.
+            changed="$(git diff --name-only --no-renames HEAD^1 HEAD -- \
+              actions/plan fixtures/plan \
+              scripts/ciwf/__init__.py scripts/ciwf/plan.py scripts/ciwf/contracts_plan.py scripts/ciwf/gha.py scripts/ciwf/globs.py \
+              .github/workflows/plan.yml .github/workflows/self-test-blocks-e.yml scripts/selftest_blocks_e.py)"
+            printf '%s\n' "$changed"
+            planner=false
+            if [ -n "$changed" ]; then
+              planner=true
+            fi
+          fi
+          echo "planner=$planner" >> "$GITHUB_OUTPUT"
+
+  plan-action:
+    needs: plan-scope
+    if: ${{ needs.plan-scope.outputs.planner == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      lanes: ${{ steps.plan.outputs.lanes }}
+      lane-class: ${{ steps.plan.outputs.lane-class }}
+      stages: ${{ steps.plan.outputs.stages }}
+      staged: ${{ steps.plan.outputs.staged }}
+      heavy: ${{ steps.plan.outputs.heavy }}
+      heavy-reason: ${{ steps.plan.outputs.heavy-reason }}
+      tiers: ${{ steps.plan.outputs.tiers }}
+      release-pr: ${{ steps.plan.outputs.release-pr }}
+      profile: ${{ steps.plan.outputs.profile }}
+      capabilities: ${{ steps.plan.outputs.capabilities }}
+      base-sha: ${{ steps.plan.outputs.base-sha }}
+      head-sha: ${{ steps.plan.outputs.head-sha }}
+      contracts: ${{ steps.plan.outputs.contracts }}
+      contracts-present: ${{ steps.plan.outputs.contracts-present }}
+      contracts-required: ${{ steps.plan.outputs.contracts-required }}
+      contracts-skippable: ${{ steps.plan.outputs.contracts-skippable }}
+      contracts-plan-digest: ${{ steps.plan.outputs.contracts-plan-digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - id: plan
+        uses: ./actions/plan # zizmor: ignore[self-repository]
+        with:
+          lanes-file: fixtures/plan/ci-lanes-live.yml
+
   plan-events:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -735,7 +807,7 @@ jobs:
           dry-run: "true"
 
   assert-blocks-e:
-    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, st-fast, stage-gate-green, st-slow, stage-required-green, st-fast-red, stage-gate-red, st-slow-red, stage-required-red, g-stage-fast, g-stage-gate, g-stage-slow, g-stage-required, g-fail-fast, assert-fail-fast, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events, since-live, since-missing, since-event, tr-fixture, tr-report, gate-action-pass, gate-action-fail]
+    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, st-fast, stage-gate-green, st-slow, stage-required-green, st-fast-red, stage-gate-red, st-slow-red, stage-required-red, g-stage-fast, g-stage-gate, g-stage-slow, g-stage-required, g-fail-fast, assert-fail-fast, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-scope, plan-action, plan-events, since-live, since-missing, since-event, tr-fixture, tr-report, gate-action-pass, gate-action-fail]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
