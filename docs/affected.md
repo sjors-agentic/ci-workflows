@@ -49,30 +49,44 @@ missing base commit is an error, so the selection falls back to everything (see 
 
 Each path goes through these rules in order:
 
-1. **`ignore`** drops it. Default: `docs/**`, `**/*.md`, `.github/ISSUE_TEMPLATE/**`, `LICENSE*`.
-2. **`shared-inputs`** select everything when the mode is in `shared-inputs-on` (default
-   `["merge_group"]`). Shared inputs are global: a `Cargo.lock` change selects every language. Other
-   modes treat a shared path like any other path.
-3. **Mapping** gives the path to the package whose directory is the longest prefix of it (Go: the
-   package in its own directory). A deleted path maps like a live one while its directory exists.
+1. **`shared-inputs`** select everything when the mode is in `shared-inputs-on` (default
+   `["pr", "merge_group"]`). Shared inputs are global: a `Cargo.lock` change selects every
+   language. A mode outside `shared-inputs-on` treats a shared path like any other path. The shared
+   inputs come first, so an `ignore` glob never hides one.
+2. **Mapping** gives the path to the package whose directory is the longest prefix of it (Go: the
+   package in its own directory). A package at the repository root owns every path no other
+   package owns, so `ignore` drops none of them. A deleted path
+   maps like a live one while its directory exists.
    When the change deletes a path, the action checks the comparison base out into a temporary
    worktree, and the tool lists its packages there. A package that exists in the base but not at
    head makes the language select everything (`package removed: <name>`). The head layout cannot say
    who owned its files, and the dependents of a removed package are unknown. That language then owns
    the path. Without a deleted path, the base is never checked out.
-4. **`unmapped`** handles a path that no language entry owns. The default, `auto`, ignores it on a
-   pull request. In the merge queue it selects everything. `ignore` and `all` apply to both.
+3. **A non-source file** that a package owns selects its language in full: a fixture, a README or a
+   data file. Another package can embed it (`include_str!("../../x")`) or open it in a test, and the
+   package graph does not name those readers. Source is `*.rs` and `Cargo.toml` for Rust, `*.py`,
+   `*.pyi` and `pyproject.toml` for Python, and the script files and `package.json` for TypeScript.
+   Go is exempt: gta reports the packages that embed a file or read it as testdata.
+4. **`ignore`** drops a path that no package owns. Default: `LICENSE*`, `CODEOWNERS`,
+   `.gitignore`, `.editorconfig`, `.copier-answers.yml`. Docs and Markdown are not on the list, because a test can embed them. A
+   repository whose docs feed no test adds `docs/**` and `**/*.md`. Setting `ignore` replaces the
+   list.
+5. **`unmapped`** handles a path that no package owns and no `ignore` glob matches. The action
+   cannot tell what such a path feeds. The default, `auto`, therefore selects everything in every
+   mode, as `all` does. `ignore` drops it. To keep a pull request narrow, list the paths that feed
+   no test in `ignore`. Or give them to a package with `owns`.
 
 Default `shared-inputs`, anchored at the repository root. Setting `shared-inputs` replaces the list.
 
-- Rust: `Cargo.lock`, `Cargo.toml`, `rust-toolchain.toml`, `.cargo/**`.
+- Rust: `Cargo.lock`, `Cargo.toml`, `rust-toolchain.toml`, `rust-toolchain`, `.cargo/**`.
 - Python: `uv.lock`, `pyproject.toml`, `conftest.py`, `tests/conftest.py`.
 - TypeScript: `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `bun.lock`, `bun.lockb`,
   `package-lock.json`, `yarn.lock`, `turbo.json`.
 - Go: `go.mod`, `go.sum`, `go.work`, `go.work.sum`.
 - Tools: `mise.toml`, `mise.lock`, `.tool-versions`, `Taskfile.yml`, `Taskfile.yaml`, `taskfiles/**`.
 - Contracts: `contracts/**`, `schemas/**`, `**/*.schema.json`, `**/*.proto`, `**/*.tsp`.
-- CI: `.github/**`.
+- Repository: `.github/**` (a test can read an issue form, and a workflow can change any run) and
+  `.gitattributes` (line endings change the bytes a test reads).
 
 Globs use `*` and `?` within one directory and `**/` for any number of directories.
 
@@ -142,11 +156,11 @@ without it, as below.
 ## Fail closed
 
 A tool can exit non-zero, print something the code does not understand, or not exist. Each makes
-that language `all`, with the error as `reason` and an error annotation on the run. The other
-languages keep their selection.
+that language `all`, with the error as `reason` and an error annotation on the run.
 
-A failed language claims no path. A change that no other language owns is still unmapped, so the
-merge queue still selects everything. The failed language keeps its own reason and annotation.
+A failed selector makes every language `all`, whatever `unmapped` says. Its change can feed
+another language (a generated client, a shared fixture), and only the failed tool could say so.
+The failed language keeps its own reason and annotation.
 
 A missing base commit or a failed diff makes every language `all`.
 
@@ -266,8 +280,8 @@ with Renovate comments.
 | `mode` | string | `auto` | auto, pr, merge_group or full. auto maps the event. Each mode selects different packages (docs/affected.md). |
 | `base-ref` | string | `""` | Commit to compare against. Empty uses the pull request's base commit, or the merge group's base_sha. |
 | `shared-inputs` | string | `""` | Newline globs, anchored at the repository root. A match selects everything in the modes of shared-inputs-on. Empty uses the built-in list (docs/affected.md). |
-| `shared-inputs-on` | string | `["merge_group"]` | JSON array of the modes where a shared-inputs match selects everything. |
-| `ignore` | string | `""` | Newline globs. A match drops the path before any other rule. Empty uses docs/**, **/*.md, .github/ISSUE_TEMPLATE/** and LICENSE*. |
+| `shared-inputs-on` | string | `["pr","merge_group"]` | JSON array of the modes where a shared-inputs match selects everything. |
+| `ignore` | string | `""` | Newline globs. A match drops a changed path that no package owns. Empty uses the built-in list (docs/affected.md). |
 | `unmapped` | string | `auto` | auto, ignore or all: what a changed path that no package owns does (docs/affected.md). |
 | `lanes` | string | `""` | The plan's lanes output (JSON, one boolean per lane). When set, the lanes output switches off each lane that names an entry id and has an empty selection. |
 | `setup` | string | `{"install": "none"}` | JSON object of actions/setup-ci inputs (tools, mise-toml, install, install-args, install-dirs). The default installs no project dependencies; a python entry with collect needs {"install": "auto"}. |
@@ -277,7 +291,7 @@ with Renovate comments.
 
 | Output | Description |
 |---|---|
-| `all` | 'true' when everything is selected: a full run, a shared input or unmapped path in the queue, or an error. |
+| `all` | 'true' when everything is selected: a full run, a shared input, an unmapped path, or an error. |
 | `mode` | The resolved mode, pr, merge_group or full. |
 | `base` | The commit the diff started from. Empty in a full run. |
 | `head` | The checked-out commit the diff ended at. Empty in a full run. |

@@ -51,7 +51,12 @@ XDIST_MODES = ("off", "auto")
 XDIST_DIST = ("load", "loadgroup", "loadscope", "worksteal")
 RETRY_RUNNERS = ("nextest", "pytest", "vitest", "go", "playwright")
 QUARANTINE_RUNNERS = ("nextest", "pytest", "vitest", "playwright")
-AFFECTED_RUNNERS = ("vitest", "playwright")
+AFFECTED_RUNNERS = ("vitest", "playwright", "bun")
+# The files a JS module graph follows. --changed selects the tests whose imports reach a changed file, so any other
+# changed file (a fixture a test opens, a JSON a test reads with fs, a snapshot) has readers the graph does not know.
+GRAPH_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+# bun test --changed[=<ref>] arrived in Bun 1.3.13.
+BUN_CHANGED_SINCE = (1, 3, 13)
 BASE_SHA = re.compile(r"^[0-9a-f]{7,64}$")
 RETRY_TAGS = ("flakyFailure", "flakyError", "rerunFailure", "rerunError")
 QUARANTINE_TAG = "@quarantine"
@@ -260,7 +265,24 @@ def read_inputs() -> Inputs:
         raise CiwfError(
             f"quarantine only needs a runner with a quarantine filter ({', '.join(QUARANTINE_RUNNERS)}), not {runner}"
         )
+    for field_name, text in (("args", inp.args), ("command", inp.command)):
+        if inp.affected == "auto" and (own := own_changed_flag(runner, text)):
+            raise CiwfError(
+                f"affected: auto adds {own} itself; a second one in {field_name} would select tests the full-run fallback "
+                f"must run. Drop it from {field_name}, or set affected: off to choose the selection yourself"
+            )
     return inp
+
+
+def own_changed_flag(runner: str, args: str) -> str:
+    """The changed-only flag that `args` or `command` already holds for a runner affected: auto selects with."""
+    flag = {"vitest": "--changed", "bun": "--changed", "playwright": "--only-changed"}.get(runner)
+    if flag is None:
+        return ""
+    for word in shlex.split(args):
+        if word == flag or word.startswith(f"{flag}="):
+            return flag
+    return ""
 
 
 def apply_policy(inp: Inputs) -> tuple[Inputs, list[str]]:
@@ -446,7 +468,110 @@ def affected_flags(runner: str, base: str) -> list[str]:
         return [f"--changed={base}"]
     if runner == "playwright":
         return [f"--only-changed={base}"]
+    if runner == "bun":
+        return [f"--changed={base}"]
     return []
+
+
+def changed_paths(cwd: str, base: str) -> list[str] | None:
+    """The pull request's own changes, `git diff --name-only base...HEAD` (three dots), relative to the repository
+    root. `--no-relative` keeps a `diff.relative` setting from dropping the changes outside the working directory.
+    None when git fails: the caller then runs every test."""
+    done = subprocess.run(
+        ["git", "-c", "core.quotepath=off", "diff", "--no-relative", "--no-renames", "--name-only", "-z", f"{base}...HEAD"],
+        cwd=cwd,
+        capture_output=True,
+        check=False,
+    )
+    if done.returncode != 0:
+        return None
+    return [p.decode("utf-8", "replace") for p in done.stdout.split(b"\0") if p]
+
+
+def outside_the_graph(paths: list[str]) -> list[str]:
+    """Changed files a JS module graph does not follow, so --changed cannot know which tests read them."""
+    return [p for p in paths if not p.endswith(GRAPH_SUFFIXES)]
+
+
+SCRIPT_DIRS = frozenset({"bin", "scripts"})
+
+
+def repo_root(cwd: str) -> str | None:
+    done = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True, check=False)
+    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
+
+
+def entry_points(root: str, paths: list[str]) -> list[str]:
+    """Changed scripts a test can spawn (`bun x.ts`, `node x.js`) without importing them, so the module graph does
+    not map them to their tests: a path under a `bin/` or `scripts/` directory, a file with the executable bit, or a
+    file whose first line is a shebang."""
+    found = []
+    for path in paths:
+        if not path.endswith(GRAPH_SUFFIXES):
+            continue
+        if SCRIPT_DIRS.intersection(path.split("/")[:-1]):
+            found.append(path)
+            continue
+        full = os.path.join(root, path)
+        try:
+            with open(full, "rb") as f:
+                shebang = f.read(2) == b"#!"
+            executable = os.stat(full).st_mode & 0o111 != 0
+        except OSError:
+            continue  # deleted: a test that spawned it fails on its own, and one that imported it is in the graph
+        if shebang or executable:
+            found.append(path)
+    return found
+
+
+def bun_launcher(command: str) -> str:
+    """The Bun executable a command starts with: `bun`, or a path ending in `/bun`. Empty for any other launcher
+    (npx, bunx, a wrapper script), whose --version is not Bun's."""
+    first = (shlex.split(command) or ["bun"])[0]
+    return first if first == "bun" or first.endswith("/bun") else ""
+
+
+def bun_version(cwd: str, launcher: str) -> tuple[int, ...] | None:
+    try:
+        out = subprocess.run([launcher, "--version"], cwd=cwd, capture_output=True, text=True, check=False).stdout
+    except OSError:
+        return None
+    match = re.match(r"(\d+)\.(\d+)\.(\d+)", out.strip())
+    return tuple(int(x) for x in match.groups()) if match else None
+
+
+def affected_fallback(inp: Inputs, cwd: str) -> str:
+    """Why changed-only selection must run every test after all; empty when it may select. A missing base, a diff
+    git cannot give, a changed file outside the module graph, a changed entry-point script and a Bun without --changed
+    all run every test."""
+    if not base_commit_present(cwd, inp.affected_base):
+        return f"the base commit {inp.affected_base} is not in the checkout (fetch-depth: 0 fetches it)"
+    if inp.runner == "playwright":
+        return ""  # --only-changed reads the diff itself
+    paths = changed_paths(cwd, inp.affected_base)
+    if paths is None:
+        return f"git diff {inp.affected_base}...HEAD failed"
+    if inp.runner in ("vitest", "bun"):
+        outside = outside_the_graph(paths)
+        if outside:
+            more = f" and {len(outside) - 1} more" if len(outside) > 1 else ""
+            return f"{outside[0]}{more} changed, and the module graph does not say which tests read it"
+        root = repo_root(cwd)
+        spawned = entry_points(root, paths) if root else paths
+        if spawned:
+            more = f" and {len(spawned) - 1} more" if len(spawned) > 1 else ""
+            return f"{spawned[0]}{more} changed, a script a test can run without importing it"
+    if inp.runner == "bun":
+        if inp.shard[1] > 1:
+            return "a sharded bun run passes its own test files, which --changed would not narrow"
+        launcher = bun_launcher(inp.command)
+        if not launcher:
+            return f"the command starts with {shlex.split(inp.command)[0]}, not bun, so the Bun version is unknown"
+        version = bun_version(cwd, launcher)
+        if version is None or version < BUN_CHANGED_SINCE:
+            found = ".".join(map(str, version)) if version else "an unknown version"
+            return f"bun test --changed needs Bun 1.3.13 or later, not {found}"
+    return ""
 
 
 def empty_selection_flags(inp: Inputs) -> list[str]:
@@ -692,6 +817,9 @@ def plan_bun(inp: Inputs, cwd: str, tmp: str) -> list[Step]:
     if inp.shard[1] > 1:
         # bun test has no shard option (untested upstream); it takes paths, and ./ marks a path, not a filter.
         files = ["./" + f for f in shard_items(test_files(cwd, JS_TEST), inp.shard, "bun test files")]
+    if inp.affected == "auto":
+        # bun test --changed exits 0 when no test is affected, so it needs no pass-with-no-tests flag.
+        flags += affected_flags("bun", inp.affected_base)
     return [Step("bun", [*base, *flags, *shlex.split(inp.args), *files], junit=junit)]
 
 
@@ -1187,10 +1315,8 @@ def run() -> int:
     if inp.uv_compile_bytecode:
         os.environ.setdefault("UV_COMPILE_BYTECODE", "1")
     inp, policy_notes = apply_policy(inp)
-    if inp.affected == "auto" and not base_commit_present(cwd, inp.affected_base):
-        policy_notes.append(
-            f"affected: off, because the base commit {inp.affected_base} is not in the checkout (fetch-depth: 0 fetches it)"
-        )
+    if inp.affected == "auto" and (why := affected_fallback(inp, cwd)):
+        policy_notes.append(f"affected: off, because {why}; every test runs")
         inp = replace(inp, affected="off")
     tmp = os.path.join(os.environ.get("RUNNER_TEMP") or ws, "ciwf-test", artifact_id(inp))
     os.makedirs(tmp, exist_ok=True)
