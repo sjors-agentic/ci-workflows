@@ -48,5 +48,6 @@ jobs:
       python-version-file: fixtures/codspeed/.python-version
       command: uv run --frozen pytest --codspeed
       arch: '["x64","arm64"]'
-      macro: both
+      # Walltime spends credits: this self-test runs it only on a dispatch that asks (codspeed.yml lists the other triggers).
+      macro: ${{ (github.event_name == 'workflow_dispatch' && inputs.macro_test) && 'both' || 'none' }}
       macro-test: ${{ inputs.macro_test || false }}
