@@ -208,11 +208,11 @@ runs:
         CIWF_JSONSCHEMA_VERSION: 17.3.3
         # Bump only after the breaking-change mutations pass (toolchain-api).
         # renovate: datasource=github-releases depName=oasdiff/oasdiff extractVersion=^v(?<version>.+)$
-        CIWF_OASDIFF_VERSION: 1.40.0
+        CIWF_OASDIFF_VERSION: 1.46.0
         # renovate: datasource=github-releases depName=bufbuild/buf extractVersion=^v(?<version>.+)$
-        CIWF_BUF_VERSION: 1.75.0
+        CIWF_BUF_VERSION: 1.76.0
         # renovate: datasource=npm depName=@redocly/cli
-        CIWF_REDOCLY_VERSION: 2.83.0
+        CIWF_REDOCLY_VERSION: 2.95.1
         # renovate: datasource=npm depName=json-schema-diff
         CIWF_JSON_SCHEMA_DIFF_VERSION: 1.0.0
         # renovate: datasource=node-version depName=node
@@ -222,13 +222,13 @@ runs:
         # Remote Taskfile includes of the repository's CEL tasks run without a prompt.
         TASK_REMOTE_TRUSTED_HOSTS: github.com
         # renovate: datasource=github-releases depName=sigstore/cosign extractVersion=^v(?<version>.+)$
-        CIWF_COSIGN_VERSION: 3.1.6
+        CIWF_COSIGN_VERSION: 3.1.7
         # renovate: datasource=github-releases depName=slsa-framework/slsa-verifier extractVersion=^v(?<version>.+)$
         CIWF_SLSA_VERIFIER_VERSION: 2.7.1
         # renovate: datasource=pypi depName=uv
         CIWF_UV_VERSION: 0.13.16
         # renovate: datasource=pypi depName=pyyaml
-        CIWF_PYYAML_VERSION: 6.0.4
+        CIWF_PYYAML_VERSION: 6.0.5
         # The repository's mise.lock does not list these tools.
         MISE_LOCKED: "0"
         UV_NO_PROGRESS: "1"
