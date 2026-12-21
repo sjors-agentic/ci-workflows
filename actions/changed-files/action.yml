@@ -22,13 +22,13 @@ inputs:
 outputs:
   files:
     description: JSON array of the changed files, relative to the repository root. Deleted files are not in it.
-    value: ${{ steps.list.outputs.all_changed_files }}
+    value: ${{ steps.merge.outputs.files }}
   any-changed:
     description: "'true' when the list has at least one file, otherwise 'false'."
-    value: ${{ steps.list.outputs.any_changed }}
+    value: ${{ steps.merge.outputs.any-changed }}
   count:
     description: Number of files in the list.
-    value: ${{ steps.list.outputs.all_changed_files_count }}
+    value: ${{ steps.merge.outputs.count }}
 
 runs:
   using: composite
@@ -53,11 +53,15 @@ runs:
         src="${GIT_CONFIG_GLOBAL:-$HOME/.gitconfig}"
         if [ -f "$src" ]; then cp "$src" "$cfg"; fi
         echo "gitconfig=$cfg" >> "$GITHUB_OUTPUT"
+        echo "output-dir=$(mktemp -d "$RUNNER_TEMP/ciwf-changed-files-out.XXXXXX")" >> "$GITHUB_OUTPUT"
 
     # skip_initial_fetch: the tool's own fetch needs credentials left in the checkout, and callers check out
     # with persist-credentials: false. The caller supplies the history (README.md, "The checkout").
     # safe_output and quotepath: the defaults backslash-escape characters such as ( and ) after the JSON is
     # built, which makes the array invalid, and Git-quote non-ASCII names. Both are off, so the JSON holds names verbatim.
+    # write_output_files: the next step merges two of the tool's lists from files, because a long list does not
+    # fit in an environment variable. The tool unescapes the quotes in the file it writes, so escape_json is on:
+    # that is what keeps a name with a double quote valid JSON in the file.
     # fail_on_initial_diff_error: a base commit missing from the checkout fails the step, not an empty list.
     - name: changed-files / list
       id: list
@@ -69,9 +73,23 @@ runs:
         base_sha: ${{ steps.base.outputs.sha }}
         sha: ${{ inputs.head-sha }}
         json: true
-        escape_json: false
+        escape_json: true
         safe_output: false
         quotepath: false
         skip_initial_fetch: true
         skip_same_sha: true
         fail_on_initial_diff_error: true
+        write_output_files: true
+        output_dir: ${{ steps.base.outputs.output-dir }}
+
+    # The tool's all_changed_files leaves out a path whose type changed (a symlink replaced by a regular file),
+    # which it reports apart. Both exist in the head, so the output is their union.
+    - name: changed-files / merge
+      id: merge
+      shell: bash
+      env:
+        CIWF_OUTPUT_DIR: ${{ steps.base.outputs.output-dir }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: |
+        set -euo pipefail
+        bash "$CIWF_RUN" changed_list

@@ -62,7 +62,10 @@ parent. The action lists every file of `head`, a superset of what the push chang
 `base..head` diffs the two trees. After a push with diverged history, the list also holds
 changes that were on `before` only.
 
-The list leaves out deleted files, because the blocks that read it open each path.
+The list leaves out deleted files, because the blocks that read it open each path. It holds every
+file that exists in `head` and differs from `base`. That includes a file whose type changed, such
+as a symlink replaced by a regular file. The tool reports a type change apart, so the action merges
+two lists from files the tool writes into `RUNNER_TEMP`.
 
 ## Use the list safely
 
