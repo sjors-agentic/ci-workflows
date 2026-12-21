@@ -11,12 +11,14 @@
 #   plan     refuse a PR event, find the targets, decide the corpus cache (ciwf.fuzz plan).
 #   fuzz     one leg per target: install the engine, restore the corpus, fuzz for
 #            seconds-per-target, minimise and save the corpus (default-branch schedule and
-#            dispatch runs only), upload crashes as fuzz-crashes-<target>.
+#            dispatch runs only), upload crashes as fuzz-crashes-<invocation>-<target>.
 #   report   merge the legs into verdict, crashes and targets-run.
 #
 # Engines are standard tools: cargo-fuzz (libFuzzer, nightly Rust), atheris (libFuzzer for
 # Python), `go test -fuzz`, jazzer.js (libFuzzer for Node) and schemathesis (OpenAPI or GraphQL
-# against a service the caller starts). No secrets and no write grants. Routing is best-effort:
+# against a service the caller starts). No secrets and no write grants. With enforce false a failed
+# setup step or tool never fails the call: the job continues on error and the report says
+# verdict error, because it expects a result for every planned target. Routing is best-effort:
 # the cargo-fuzz binary and the atheris wheels exist for x86_64 Linux only, and jazzer.js's
 # prebuilt addon needs glibc 2.38 or newer.
 #
@@ -124,11 +126,14 @@ jobs:
     name: plan
     runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
     timeout-minutes: 10
+    continue-on-error: ${{ !inputs.enforce }}
     permissions:
       contents: read
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       count: ${{ steps.plan.outputs.count }}
+      expected: ${{ steps.plan.outputs.expected }}
+      invocation: ${{ steps.plan.outputs.invocation }}
       restore: ${{ steps.plan.outputs.restore }}
       save: ${{ steps.plan.outputs.save }}
       verdict: ${{ steps.plan.outputs.verdict }}
@@ -182,10 +187,11 @@ jobs:
 
   fuzz:
     needs: plan
-    if: ${{ needs.plan.outputs.count != '0' }}
+    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.count != '' && needs.plan.outputs.count != '0' }}
     name: fuzz (${{ matrix.target.id }})
     runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    continue-on-error: ${{ !inputs.enforce }}
     permissions:
       contents: read
     strategy:
@@ -313,7 +319,7 @@ jobs:
         if: ${{ !cancelled() && steps.fuzz.outputs.crashes != '' && steps.fuzz.outputs.crashes != '0' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-crashes-${{ matrix.target.slug }}
+          name: ${{ matrix.target.crash_artifact }}
           path: ${{ runner.temp }}/ciwf-fuzz/${{ matrix.target.slug }}/crashes/
           if-no-files-found: error
           retention-days: 30
@@ -322,7 +328,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-result-${{ matrix.target.slug }}
+          name: ${{ matrix.target.result_artifact }}
           path: ${{ runner.temp }}/ciwf-fuzz/${{ matrix.target.slug }}/result/
           if-no-files-found: warn
           retention-days: 1
@@ -333,6 +339,7 @@ jobs:
     name: report
     runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
     timeout-minutes: 10
+    continue-on-error: ${{ !inputs.enforce }}
     permissions:
       contents: read
     outputs:
@@ -362,10 +369,13 @@ jobs:
           if [ -z "$py" ]; then echo "::error::ci-workflows needs Python 3.11+ or uv on the runner"; exit 1; fi
           echo "CIWF_PYTHON=$py" >> "$GITHUB_ENV"
 
+      # Only this call's results: the invocation id is new for each call of this workflow, and
+      # two calls in one run share github.run_id.
       - name: Download the results
+        if: ${{ needs.plan.outputs.count != '0' && needs.plan.outputs.invocation != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: fuzz-result-*
+          pattern: fuzz-result-${{ needs.plan.outputs.invocation }}-*
           merge-multiple: true
           path: ${{ runner.temp }}/fuzz-results
 
@@ -375,6 +385,7 @@ jobs:
           CIWF_RESULTS_DIR: ${{ runner.temp }}/fuzz-results
           CIWF_PLAN_RESULT: ${{ needs.plan.result }}
           CIWF_PLAN_VERDICT: ${{ needs.plan.outputs.verdict }}
-          CIWF_COUNT: ${{ needs.plan.outputs.count }}
+          CIWF_EXPECTED: ${{ needs.plan.outputs.expected }}
+          CIWF_INVOCATION: ${{ needs.plan.outputs.invocation }}
           CIWF_ENFORCE: ${{ inputs.enforce }}
         run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.fuzz report

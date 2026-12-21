@@ -15,9 +15,12 @@ A target is an `id` (root-relative) with an engine:
 
 from __future__ import annotations
 
+import ast
+import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -57,9 +60,20 @@ def cache_plan(cache: bool, corpus: str, event: str, ref: str, default_branch: s
     return restore, save
 
 
-def cache_keys(engine: str, slug: str, run_id: str) -> tuple[str, str]:
-    """(key, restore prefix): fuzz-<engine>-<target>-<run_id> and fuzz-<engine>-<target>-."""
-    prefix = f"fuzz-{engine}-{slug}-"
+def target_path(t: dict, root: str) -> str:
+    """The repository-relative target, the same whatever else the call selects: the file, or <dir>:<name>."""
+    if t["engine"] in FILE_ENGINES:
+        return gha.from_root(t["id"], root)
+    return f"{os.path.normpath(gha.from_root(t['dir'], root))}:{t['name']}"
+
+
+def cache_keys(engine: str, target: str, run_id: str) -> tuple[str, str]:
+    """(key, restore prefix): fuzz-<engine>-<target>-<hash>-<run_id> and the same up to the run id.
+
+    `target` is target_path(). The hash keeps two targets whose names slug alike apart.
+    """
+    digest = hashlib.sha256(f"{engine}\0{target}".encode()).hexdigest()[:10]
+    prefix = f"fuzz-{engine}-{gha.slug(target)[:60].strip('-')}-{digest}-"
     return prefix + run_id, prefix
 
 
@@ -78,6 +92,31 @@ def file_target(engine: str, path: str) -> dict:
     return {"id": path, "engine": engine, "name": os.path.basename(path), "dir": os.path.dirname(path) or "."}
 
 
+def calls_atheris_setup(source: str) -> bool:
+    """True when the Python source calls atheris.Setup (or an imported Setup); a name in a string or comment does not count."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return False
+    modules: set[str] = set()
+    setups: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules |= {a.asname or a.name for a in node.names if a.name == "atheris"}
+        elif isinstance(node, ast.ImportFrom) and node.module == "atheris":
+            setups |= {a.asname or a.name for a in node.names if a.name == "Setup"}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr == "Setup" and isinstance(func.value, ast.Name):
+            if func.value.id in modules:
+                return True
+        elif isinstance(func, ast.Name) and func.id in setups:
+            return True
+    return False
+
+
 def discover(engine: str, files: list[str], read: Callable[[str], str]) -> list[dict]:
     """Every target the engine's conventions name, from root-relative tracked files, sorted by id."""
     found: list[dict] = []
@@ -93,7 +132,7 @@ def discover(engine: str, files: list[str], read: Callable[[str], str]) -> list[
             found += [_target(engine, b["name"], parent) for b in bins if isinstance(b, dict) and b.get("name")]
         elif engine == "go" and path.endswith("_test.go"):
             found += [_target(engine, name, dir_) for name in GO_FUZZ.findall(read(path))]
-        elif (engine == "atheris" and path.endswith(".py") and "atheris.Setup(" in read(path)) or (
+        elif (engine == "atheris" and path.endswith(".py") and calls_atheris_setup(read(path))) or (
             engine == "jazzer" and JAZZER_FILE.search(base)
         ):
             found.append(file_target(engine, path))
@@ -135,6 +174,15 @@ def resolve(engine: str, requested: list[str] | None, found: list[dict], exists:
         if target not in out:
             out.append(target)
     return out
+
+
+def crash_artifact(invocation: str, slug: str) -> str:
+    """Artifact names carry the invocation: two calls of fuzz.yml in one run share github.run_id."""
+    return f"fuzz-crashes-{invocation}-{slug}"
+
+
+def result_artifact(invocation: str, slug: str) -> str:
+    return f"fuzz-result-{invocation}-{slug}"
 
 
 def unique_slug(text: str, taken: set[str]) -> str:
@@ -210,7 +258,7 @@ def build_plan(cfg: dict, files: list[str], read: Callable[[str], str]) -> dict:
         go_mod = nearest(have, t["dir"], "go.mod") if engine == "go" else ""
         if engine == "go" and not go_mod:
             raise CiwfError(f"no go.mod at or above {t['dir']} for {t['id']}")
-        key, restore_key = cache_keys(engine, slug, cfg["run_id"])
+        key, restore_key = cache_keys(engine, target_path(t, root), cfg["run_id"])
         legs.append(
             {
                 **t,
@@ -224,6 +272,9 @@ def build_plan(cfg: dict, files: list[str], read: Callable[[str], str]) -> dict:
                 "go_mod": gha.from_root(go_mod, root) if go_mod else "",
                 "key": key,
                 "restore_key": restore_key,
+                "invocation": cfg["invocation"],
+                "crash_artifact": crash_artifact(cfg["invocation"], slug),
+                "result_artifact": result_artifact(cfg["invocation"], slug),
             }
         )
     return {"legs": legs, "restore": restore, "save": save}
@@ -269,13 +320,14 @@ def fuzz_command(t: dict, tools: dict, store: str, seed: str, crashes: str) -> t
     return libfuzzer_command(t, tools, flags, [store, *([seed] if seed else [])])
 
 
-def minimise_command(t: dict, tools: dict, store: str, out: str, crashes: str) -> tuple[list[str], str, bool] | None:
-    """(argv, cwd, in_place) that shrinks the evolving corpus to the inputs covering it; None when the engine cannot."""
-    if t["engine"] == "cargo-fuzz":
-        return ["cargo", "fuzz", "cmin", "--sanitizer", t["sanitizer"], t["name"], store], t["dir"], True
-    if t["engine"] in FILE_ENGINES:
-        argv, cwd = libfuzzer_command(t, tools, ["-merge=1", f"-artifact_prefix={crashes}/"], [out, store])
-        return argv, cwd, False
+def minimise_command(t: dict, tools: dict, store: str, out: str, crashes: str) -> tuple[list[str], str] | None:
+    """(argv, cwd) that merges the evolving corpus into the empty dir `out`, keeping the inputs that cover it.
+
+    libFuzzer `-merge=1` through the engine's own runner, so a failed merge is a failed command. (`cargo fuzz
+    cmin` exits 0 when its merge fails.) None when the engine has no libFuzzer corpus.
+    """
+    if t["engine"] in LIBFUZZER_ENGINES:
+        return libfuzzer_command(t, tools, ["-merge=1", f"-artifact_prefix={crashes}/"], [out, store])
     return None
 
 
@@ -295,36 +347,82 @@ def collect_crashes(engine: str, directory: str, before: frozenset[str] = frozen
 
 
 def status_of(engine: str, rc: int, crashes: list[str]) -> str:
-    """pass, fail (a crash) or error (the tool failed without one). schemathesis exits 1 on a failed check."""
+    """pass, fail (a crash) or error (the tool failed without one).
+
+    schemathesis decides by its exit code alone: 0 passed, 1 a failed check. It writes its reports into the
+    crash directory on a passing run too, so a file there is not a crash.
+    """
+    if engine == "schemathesis":
+        return {0: "pass", 1: "fail"}.get(rc, "error")
     if crashes:
         return "fail"
-    if engine == "schemathesis" and rc == 1:
-        return "fail"
     return "pass" if rc == 0 else "error"
+
+
+# --- go ---------------------------------------------------------------------------------------------
+
+GO_SEED_FAILURE = re.compile(r"^failure while testing seed corpus entry: (\w+)/(\S+)$", re.MULTILINE)
+
+
+def go_registers(listing: str, name: str) -> bool:
+    """True when `go test -list` output names the fuzz function: the active build of the package has it."""
+    return name in listing.splitlines()
+
+
+def collect_go_crashes(name: str, output: str, testdata: str, before: frozenset[str], crashes: str) -> list[str]:
+    """Copy Go's reproduction evidence into `crashes` and return the file names.
+
+    A new input fuzzing found is a new file in `testdata`. A committed seed that fails stops the run in its
+    warm-up before any file is written; Go names it in the output. A seed added with f.Add has no file, so
+    the output is kept instead.
+    """
+    names = collect_crashes("go", testdata, before)
+    for func, entry in GO_SEED_FAILURE.findall(output):
+        if func == name and entry not in names and os.path.isfile(os.path.join(testdata, entry)):
+            names.append(entry)
+    for entry in names:
+        shutil.copy(os.path.join(testdata, entry), os.path.join(crashes, entry))
+    if not names and GO_SEED_FAILURE.search(output):
+        with open(os.path.join(crashes, "go-test.log"), "w", encoding="utf-8") as f:
+            f.write(output)
+        names.append("go-test.log")
+    return names
 
 
 # --- the verdict ------------------------------------------------------------------------------------
 
 
-def merge(plan_result: str, plan_verdict: str, count: int, results: list[dict]) -> dict:
-    """The workflow outputs from the plan job and the legs' result files."""
+def merge(plan_result: str, plan_verdict: str, invocation: str, expected: list[str], results: list[dict]) -> dict:
+    """The workflow outputs from the plan job, the target ids the plan expects and the legs' result files.
+
+    A target without a result, a result nobody expects and a repeated result are each an error, and so is
+    a plan that never wrote its invocation id (a job that failed under continue-on-error reports success).
+    """
+    ids = [r["id"] for r in results]
+    missing = sorted(set(expected) - set(ids))
+    unexpected = sorted(set(ids) - set(expected)) + sorted({i for i in ids if ids.count(i) > 1})
     statuses = [r["status"] for r in results]
-    if plan_result != "success" or plan_verdict == "error":
+    if plan_result != "success" or plan_verdict == "error" or not invocation:
         verdict = "error"
-    elif count == 0:
+    elif not expected:
         verdict = "empty"
-    elif len(results) < count or "error" in statuses:
+    elif missing or unexpected or "error" in statuses:
         verdict = "error"
     elif "fail" in statuses:
         verdict = "fail"
     else:
         verdict = "pass"
     crashes = [
-        {"target": r["id"], "engine": r["engine"], "artifact": f"fuzz-crashes-{r['slug']}", "files": r["crashes"]}
+        {"target": r["id"], "engine": r["engine"], "artifact": r["artifact"], "files": r["crashes"]}
         for r in results
         if r["crashes"] or r["status"] == "fail"
     ]
-    return {"verdict": verdict, "crashes": crashes, "targets_run": [r["id"] for r in results if r["status"] != "error"]}
+    return {
+        "verdict": verdict,
+        "crashes": crashes,
+        "targets_run": [r["id"] for r in results if r["status"] != "error"],
+        "missing": missing,
+    }
 
 
 # --- the steps --------------------------------------------------------------------------------------
@@ -343,33 +441,47 @@ def _read_text(root: str) -> Callable[[str], str]:
 
 def plan_step() -> int:
     enforce = gha.env_bool("CIWF_ENFORCE", True)
-    root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
-    cfg = {
-        "engine": gha.env("CIWF_ENGINE"),
-        "targets": gha.env("CIWF_TARGETS"),
-        "seconds": gha.env("CIWF_SECONDS", "300"),
-        "sanitizer": gha.env("CIWF_SANITIZER", "address"),
-        "seed_dir": gha.env("CIWF_SEED_DIR", "fuzz/corpus"),
-        "corpus": gha.env("CIWF_CORPUS", "cache"),
-        "cache": gha.env_bool("CIWF_CACHE", True),
-        "schema": gha.env("CIWF_SCHEMA"),
-        "root": root,
-        "event": gha.env("CIWF_EVENT"),
-        "ref": gha.env("CIWF_REF"),
-        "default_branch": gha.env("CIWF_DEFAULT_BRANCH"),
-        "run_id": gha.env("CIWF_RUN_ID"),
-    }
+    invocation = secrets.token_hex(6)
     try:
+        root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
+        cfg = {
+            "engine": gha.env("CIWF_ENGINE"),
+            "targets": gha.env("CIWF_TARGETS"),
+            "seconds": gha.env("CIWF_SECONDS", "300"),
+            "sanitizer": gha.env("CIWF_SANITIZER", "address"),
+            "seed_dir": gha.env("CIWF_SEED_DIR", "fuzz/corpus"),
+            "corpus": gha.env("CIWF_CORPUS", "cache"),
+            "cache": gha.env_bool("CIWF_CACHE", True),
+            "schema": gha.env("CIWF_SCHEMA"),
+            "root": root,
+            "event": gha.env("CIWF_EVENT"),
+            "ref": gha.env("CIWF_REF"),
+            "default_branch": gha.env("CIWF_DEFAULT_BRANCH"),
+            "run_id": gha.env("CIWF_RUN_ID"),
+            "invocation": invocation,
+        }
         files = [rel for p in gha.tracked_files(root) if (rel := gha.to_root(p, root)) is not None]
         plan = build_plan(cfg, files, _read_text(root))
     except CiwfError as exc:
         gha.annotate("error", str(exc))
-        gha.write_outputs({"matrix": '{"target":[]}', "count": "0", "restore": "false", "save": "false", "verdict": "error"})
+        gha.write_outputs(
+            {
+                "matrix": '{"target":[]}',
+                "count": "0",
+                "expected": "[]",
+                "invocation": invocation,
+                "restore": "false",
+                "save": "false",
+                "verdict": "error",
+            }
+        )
         return 1 if enforce else 0
     gha.write_outputs(
         {
             "matrix": json.dumps({"target": plan["legs"]}, separators=(",", ":")),
             "count": str(len(plan["legs"])),
+            "expected": json.dumps([t["id"] for t in plan["legs"]], separators=(",", ":")),
+            "invocation": invocation,
             "restore": str(plan["restore"]).lower(),
             "save": str(plan["save"]).lower(),
             "verdict": "",
@@ -391,6 +503,50 @@ def _snapshot(path: str) -> frozenset[str]:
     return frozenset(os.listdir(path)) if os.path.isdir(path) else frozenset()
 
 
+def _run_logged(cmd: list[str], cwd: str, env: dict, log: str) -> int:
+    """gha.run that also keeps the combined output in `log`."""
+    print(f"::group::{' '.join(cmd)} (in {cwd})", flush=True)
+    with open(log, "w", encoding="utf-8") as out:
+        try:
+            proc = subprocess.Popen(
+                cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
+            )
+        except FileNotFoundError:
+            rc = 127
+        else:
+            for line in proc.stdout or ():
+                sys.stdout.write(line)
+                out.write(line)
+            rc = proc.wait()
+    print("::endgroup::", flush=True)
+    print(f"exit {rc}", flush=True)
+    return rc
+
+
+def _read_log(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def stop_service(server: subprocess.Popen, grace: float = 10.0) -> None:
+    """SIGTERM the service's process group; SIGKILL it when the leader outlives `grace` seconds; reap the leader."""
+    try:
+        os.killpg(server.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        server.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(server.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        server.wait()
+
+
 def _run_schemathesis(cmd: list[str], cwd: str, service: str, log: str) -> int:
     """Start the caller's service, run schemathesis against it, stop the service's process group."""
     server = None
@@ -403,26 +559,43 @@ def _run_schemathesis(cmd: list[str], cwd: str, service: str, log: str) -> int:
         return gha.run(cmd, cwd=cwd)
     finally:
         if server is not None:
-            try:
-                os.killpg(server.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            server.wait()
+            stop_service(server)
 
 
 def _minimise(t: dict, tools: dict, env: dict, store: str, crashes: str, work: str) -> bool:
-    """Shrink the corpus in `store`. False when the minimiser failed, so the caller must not save it."""
+    """Replace the corpus in `store` by its merge. False when the merge failed, so the caller must not save it."""
     out = os.path.join(work, "merged")
     spec = minimise_command(t, tools, store, out, crashes)
     if spec is None or not os.listdir(store):
         return True
-    argv, cwd, in_place = spec
+    argv, cwd = spec
     _empty_dir(out)
     if gha.run(argv, cwd=cwd, env=env) != 0:
         return False
-    if not in_place:
-        shutil.rmtree(store)
-        shutil.move(out, store)
+    shutil.rmtree(store)
+    shutil.move(out, store)
+    return True
+
+
+def project_jazzer(pkg_dir: str, root_abs: str) -> str:
+    """The jazzer in node_modules/.bin at pkg_dir or the nearest directory above it, up to root; else empty."""
+    d = os.path.abspath(pkg_dir)
+    while True:
+        candidate = os.path.join(d, "node_modules", ".bin", "jazzer")
+        if os.path.isfile(candidate):
+            return candidate
+        if d == root_abs or os.path.dirname(d) == d:
+            return ""
+        d = os.path.dirname(d)
+
+
+def use_project_jazzer(t: dict, tools: dict, run: Callable[..., int] = gha.run) -> bool:
+    """Install the project's dependencies, then prefer the jazzer they provide. False when the install failed."""
+    root_abs = os.path.abspath(t["root"])
+    install = lint.js_install(t["dir"], root_abs)
+    if install and run(install[0], cwd=install[1]) != 0:
+        return False
+    tools["jazzer"] = project_jazzer(t["dir"], root_abs) or tools["jazzer"]
     return True
 
 
@@ -450,30 +623,32 @@ def run_step() -> int:
         env["RUSTUP_TOOLCHAIN"] = gha.env("FUZZ_NIGHTLY")
     if engine == "go":
         env["GOCACHE"] = os.path.join(work, "gocache")
-    if engine == "jazzer":
-        project_bin = os.path.join(os.path.abspath(t["root"]), "node_modules", ".bin", "jazzer")
-        if os.path.isfile(project_bin):
-            tools["jazzer"] = project_bin
-        install = lint.js_install(t["dir"], os.path.abspath(t["root"]))
-        if install and gha.run(install[0], cwd=install[1]) != 0:
-            return _finish(t, work, 1, "error", [], False)
-    argv, cwd = fuzz_command(t, tools, store, seed, crashes)
+    if engine == "jazzer" and not use_project_jazzer(t, tools):
+        return _finish(t, work, 1, "error", [], False)
     go_testdata = os.path.join(t["dir"], "testdata", "fuzz", t["name"])
+    if engine == "go":
+        listing = os.path.join(work, "go-list.log")
+        rc = _run_logged(["go", "test", "-list", f"^{t['name']}$", "."], t["dir"], env, listing)
+        if rc != 0 or not go_registers(_read_log(listing), t["name"]):
+            gha.annotate("error", f"{t['id']}: go test does not register {t['name']} in this build of package {t['dir']}")
+            return _finish(t, work, rc or 1, "error", [], False)
+    argv, cwd = fuzz_command(t, tools, store, seed, crashes)
     before = _snapshot(go_testdata) if engine == "go" else frozenset()
+    go_log = os.path.join(work, "go-fuzz.log")
     if engine == "schemathesis":
         rc = _run_schemathesis(argv, cwd, gha.env("CIWF_COMMAND"), os.path.join(work, "service.log"))
+    elif engine == "go":
+        rc = _run_logged(argv, cwd, env, go_log)
     else:
         rc = gha.run(argv, cwd=cwd, env=env)
     if engine == "go":
-        new = collect_crashes(engine, go_testdata, before)
-        for name in new:
-            shutil.copy(os.path.join(go_testdata, name), os.path.join(crashes, name))
-        found = new
+        found = collect_go_crashes(t["name"], _read_log(go_log), go_testdata, before, crashes)
     else:
         found = collect_crashes(engine, crashes)
     status = status_of(engine, rc, found)
     if engine == "schemathesis" and status != "fail":
         _empty_dir(crashes)
+        found = []
     saved = False
     if status != "error" and gha.env_bool("CIWF_SAVE", False) and store:
         saved = _minimise(t, tools, env, store, crashes, work)
@@ -483,7 +658,15 @@ def run_step() -> int:
 
 
 def _finish(t: dict, work: str, rc: int, status: str, found: list[str], saved: bool) -> int:
-    result = {"id": t["id"], "engine": t["engine"], "slug": t["slug"], "status": status, "rc": rc, "crashes": found}
+    result = {
+        "id": t["id"],
+        "engine": t["engine"],
+        "slug": t["slug"],
+        "artifact": t["crash_artifact"],
+        "status": status,
+        "rc": rc,
+        "crashes": found,
+    }
     results = os.path.join(work, "result")
     _empty_dir(results)
     with open(os.path.join(results, f"{t['slug']}.json"), "w", encoding="utf-8") as f:
@@ -492,7 +675,7 @@ def _finish(t: dict, work: str, rc: int, status: str, found: list[str], saved: b
     if status == "fail":
         gha.annotate(
             "error",
-            f"{t['id']}: {len(found) or 'a'} crash(es). Add each input from the fuzz-crashes-{t['slug']} artifact as a regression test.",
+            f"{t['id']}: {len(found) or 'a'} crash(es). Add each input from the {t['crash_artifact']} artifact as a regression test.",
         )
     elif status == "error":
         gha.annotate("error", f"{t['id']}: the fuzzer failed without a crash (exit {rc})")
@@ -505,7 +688,8 @@ def report_step() -> int:
     for name in sorted(os.listdir(directory)) if os.path.isdir(directory) else []:
         with open(os.path.join(directory, name), encoding="utf-8") as f:
             results.append(json.load(f))
-    out = merge(gha.env("CIWF_PLAN_RESULT"), gha.env("CIWF_PLAN_VERDICT"), int(gha.env("CIWF_COUNT", "0") or 0), results)
+    expected = json.loads(gha.env("CIWF_EXPECTED", "[]") or "[]")
+    out = merge(gha.env("CIWF_PLAN_RESULT"), gha.env("CIWF_PLAN_VERDICT"), gha.env("CIWF_INVOCATION"), expected, results)
     gha.write_outputs(
         {
             "verdict": out["verdict"],
@@ -515,6 +699,7 @@ def report_step() -> int:
     )
     lines = [f"### fuzz: {out['verdict']}", "", "| Target | Status | Crashes |", "|---|---|---|"]
     lines += [f"| `{r['id']}` | {r['status']} | {len(r['crashes'])} |" for r in results]
+    lines += [f"| `{i}` | no result | 0 |" for i in out["missing"]]
     gha.write_summary("\n".join(lines))
     print("\n".join(lines))
     return 1 if out["verdict"] in ("fail", "error") and gha.env_bool("CIWF_ENFORCE", True) else 0

@@ -52,15 +52,17 @@ nothing is an `error`, not a skip. `auto` finds every target the table lists.
 
 You commit the seed corpus. The evolving corpus lives in `actions/cache`:
 
-- The key is `fuzz-<engine>-<target>-<run_id>`. The restore key is `fuzz-<engine>-<target>-`.
+- The key is `fuzz-<engine>-<target>-<hash>-<run_id>`. The restore key stops before the run id.
+- `<target>` and the hash come from the engine and the repository-relative target. A target keeps
+  its corpus whatever else the call selects, and two roots never share one.
 - New inputs go to the cache directory. The seed directory stays read-only.
   cargo-fuzz reads `<dir>/fuzz/corpus/<name>`, atheris and jazzer read `<root>/fuzz/corpus/<file stem>`,
   and `seed-dir` moves them. Go reads `testdata/fuzz/<Func>`.
 - Every run restores the corpus. Only a `schedule` or `workflow_dispatch` run on the default
   branch saves it. That rule is stricter than [caching.md](caching.md#who-saves): a `push` on the
   default branch does not save.
-- A saving run minimizes the corpus first, with `cargo fuzz cmin`, or with libFuzzer `-merge=1`
-  for atheris and jazzer.
+- A saving run merges the corpus first, with libFuzzer `-merge=1` through the engine's own runner
+  (`cargo fuzz run`, atheris, jazzer.js). A failed merge leaves the corpus unsaved.
 - Go has no corpus minimizer. It minimizes each input it finds. The Go cache holds `GOCACHE/fuzz`
   only, so the Go build cache starts cold on every run.
 - `corpus: none` or `cache: false` fuzzes from the seeds alone. Schemathesis has no corpus.
@@ -74,9 +76,12 @@ A crash is one of these:
 
 - a libFuzzer `crash-`, `oom-`, `timeout-` or `leak-` file
 - a new file in Go's `testdata/fuzz/<Func>`
-- a schemathesis failure
+- a committed Go seed that fails the warm-up (an `f.Add` seed has no file, so the artifact holds
+  Go's output)
+- a schemathesis failure (exit code 1), with its reports in the artifact. A passing run keeps none.
 
-Each target uploads its crashes as the `fuzz-crashes-<target>` artifact for 30 days. The
+Each target uploads its crashes as the `fuzz-crashes-<invocation>-<target>` artifact for 30 days.
+The invocation is a random id per call, so two calls in one run keep apart. The
 `crashes` output lists them. With `enforce`, the call fails on a crash, and on a fuzzer that
 fails without one.
 
@@ -93,11 +98,16 @@ reproduction `test_schemathesis_*.py` from the artifact. The fix and the test la
 - `error`, a failed tool, a bad input or a refused event
 - `empty`, no target found
 
-`crashes` is a JSON array of `{target, engine, artifact, files}`. `targets-run` lists the
-targets that ran to their budget or to a crash. The job summary lists each target.
+`crashes` is a JSON array of `{target, engine, artifact, files}`. `targets-run` lists the targets
+that ran to their budget or to a crash. The job summary lists each target.
+
+The report expects a result for every target the plan lists. A target without one (a failed setup step, a
+canceled job) makes the verdict `error`.
 
 ## Limits
 
+- With `enforce: false`, a failed setup step, a bad `root` and an unsupported runner give
+  `verdict: error`, and the call still passes.
 - **Routing is best-effort.** cargo-fuzz publishes a Linux binary for x86_64 only. atheris
   publishes x86_64 wheels for CPython 3.12 to 3.14. Both engines fail on an arm64 runner. The
   jazzer.js addon needs glibc 2.38 and later (Ubuntu 24.04). A runner without one of these gives an
@@ -107,8 +117,12 @@ targets that ran to their budget or to a crash. The job summary lists each targe
 - The time budget excludes the build. Set `timeout-minutes` above both.
 - atheris runs `uv run --with atheris==<version>` in the project's environment, with `--frozen`
   when `uv.lock` exists.
-- jazzer.js uses the project's `node_modules/.bin/jazzer` when it exists. Otherwise it installs the
-  pinned `@jazzer.js/core`. Either way, the project gets a frozen install first.
+- jazzer.js runs the project's frozen install first. It then uses the `node_modules/.bin/jazzer`
+  that install gives the target's package or workspace. Without one it uses the pinned
+  `@jazzer.js/core`.
+- Go targets are checked with `go test -list` in the target's package. A function that the build
+  excludes (a `_windows_test.go` file on Linux, a build tag) is an `error`, not a pass.
+- atheris targets are files that call `atheris.Setup`, found from the Python syntax tree.
 - TypeScript does not run directly. Fuzz compiled JavaScript. A repository that cannot use
   jazzer.js keeps its fast-check property tests as the fallback. jazzer.js has a Jest runner
   (`@jazzer.js/jest-runner`) and no Vitest integration.

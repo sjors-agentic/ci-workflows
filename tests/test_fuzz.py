@@ -1,4 +1,7 @@
 import json
+import os
+import signal
+import subprocess
 
 import pytest
 from ciwf import fuzz
@@ -18,6 +21,7 @@ CFG = {
     "ref": "refs/heads/main",
     "default_branch": "main",
     "run_id": "42",
+    "invocation": "abc123",
 }
 
 GO_TEST = "package p\nfunc FuzzA(f *testing.F) {}\nfunc FuzzB(t *testing.F) {}\nfunc TestX(t *testing.T) {}\n"
@@ -45,8 +49,35 @@ def test_the_corpus_is_saved_only_by_default_branch_schedule_and_dispatch_runs(c
 
 
 def test_cache_keys_end_in_the_run_id_and_restore_by_prefix():
-    key, prefix = fuzz.cache_keys("cargo-fuzz", "parse", "42")
-    assert (key, prefix) == ("fuzz-cargo-fuzz-parse-42", "fuzz-cargo-fuzz-parse-")
+    key, prefix = fuzz.cache_keys("cargo-fuzz", "fuzz:parse", "42")
+    assert key == prefix + "42"
+    assert prefix.startswith("fuzz-cargo-fuzz-fuzz-parse-") and prefix.endswith("-")
+
+
+def test_a_cache_key_depends_on_the_target_and_not_on_the_other_selected_targets():
+    files = {"a/b_test.go": "func FuzzX(f *testing.F) {}\n", "a-b_test.go": "func FuzzX(f *testing.F) {}\n", "go.mod": ""}
+    ids = [t["id"] for t in plan(files)["legs"]]
+    forward = {t["id"]: t["restore_key"] for t in plan(files, targets=json.dumps(ids))["legs"]}
+    backward = {t["id"]: t["restore_key"] for t in plan(files, targets=json.dumps(ids[::-1]))["legs"]}
+    alone = {t["id"]: t["restore_key"] for t in plan(files, targets=json.dumps(ids[1:]))["legs"]}
+    assert forward == backward
+    assert len(set(forward.values())) == 2
+    assert alone[ids[1]] == forward[ids[1]]
+
+
+def test_the_same_target_id_under_two_roots_has_two_cache_keys():
+    files = {"svc/fuzz/Cargo.toml": FUZZ_TOML, "fuzz/Cargo.toml": FUZZ_TOML}
+    under_svc = plan(files, engine="cargo-fuzz", root="svc")["legs"][0]["restore_key"]
+    at_top = plan(files, engine="cargo-fuzz", root=".")["legs"][0]["restore_key"]
+    assert under_svc != at_top
+
+
+def test_artifact_names_carry_the_invocation_so_two_calls_in_one_run_do_not_collide():
+    one = plan({"a_test.go": GO_TEST, "go.mod": ""}, invocation="aaa")["legs"][0]
+    two = plan({"a_test.go": GO_TEST, "go.mod": ""}, invocation="bbb")["legs"][0]
+    assert one["slug"] == two["slug"]
+    assert len({one["crash_artifact"], two["crash_artifact"], one["result_artifact"], two["result_artifact"]}) == 4
+    assert one["result_artifact"].startswith("fuzz-result-aaa-")
 
 
 @pytest.mark.parametrize("event", ["pull_request", "pull_request_target", "merge_group"])
@@ -60,7 +91,8 @@ def test_go_targets_are_the_fuzz_functions_with_a_testing_f():
     assert [t["id"] for t in p["legs"]] == ["pkg:FuzzA", "pkg:FuzzB"]
     leg = p["legs"][0]
     assert (leg["dir"], leg["go_mod"], leg["store"], leg["seed"]) == ("pkg", "go.mod", "gocache/fuzz", "")
-    assert (leg["key"], leg["restore_key"]) == ("fuzz-go-pkg-FuzzA-42", "fuzz-go-pkg-FuzzA-")
+    assert leg["key"] == leg["restore_key"] + "42"
+    assert leg["restore_key"].startswith("fuzz-go-pkg-FuzzA-")
 
 
 def test_a_go_target_without_a_go_mod_is_an_error():
@@ -79,6 +111,18 @@ def test_cargo_fuzz_targets_come_from_the_bins_of_each_fuzz_manifest():
 def test_a_root_below_the_repository_prefixes_dirs_and_seeds():
     p = plan({"fuzz/Cargo.toml": FUZZ_TOML}, engine="cargo-fuzz", root="svc")
     assert (p["legs"][0]["dir"], p["legs"][0]["seed"], p["legs"][0]["root"]) == ("svc", "svc/fuzz/corpus/decode", "svc")
+
+
+def test_atheris_targets_are_files_that_call_setup_not_files_that_mention_it():
+    files = {
+        "a.py": "import atheris\natheris.Setup(sys.argv, f)\n",
+        "b.py": "import atheris as at\nat.Setup(sys.argv, f)\n",
+        "c.py": "from atheris import Setup\nSetup(sys.argv, f)\n",
+        "d.py": 'EXAMPLE = "atheris.Setup(argv, f)"\n# atheris.Setup(argv, f)\n',
+        "e.py": "import other\nother.Setup(argv, f)\n",
+        "f.py": "atheris.Setup(argv\n",
+    }
+    assert [t["id"] for t in plan(files, engine="atheris")["legs"]] == ["a.py", "b.py", "c.py"]
 
 
 def test_atheris_and_jazzer_targets_are_files():
@@ -200,18 +244,39 @@ def test_schemathesis_is_time_boxed_and_reports_into_the_crash_dir():
     assert argv[argv.index("--url") + 1] == "http://svc"
 
 
-def test_minimising_merges_into_a_fresh_dir_except_cargo_fuzz_which_has_cmin():
+def test_minimising_merges_into_a_fresh_dir_with_the_engines_own_runner():
     spec = fuzz.minimise_command(leg("cargo-fuzz", name="p"), TOOLS, "/w/corpus", "/w/merged", "/w/crashes")
     assert spec is not None
-    argv, _, in_place = spec
-    assert (argv[:3], in_place) == (["cargo", "fuzz", "cmin"], True)
-    assert argv[-1] == "/w/corpus"
+    argv, _ = spec
+    assert argv == [
+        "cargo", "fuzz", "run", "--sanitizer", "address", "p", "/w/merged", "/w/corpus",
+        "--", "-merge=1", "-artifact_prefix=/w/crashes/",
+    ]  # fmt: skip
     spec = fuzz.minimise_command(leg("jazzer", id="a.fuzz.js"), TOOLS, "/w/corpus", "/w/merged", "/w/crashes")
     assert spec is not None
-    argv, _, in_place = spec
-    assert argv == ["/t/jazzer", "a.fuzz.js", "/w/merged", "/w/corpus", "--", "-merge=1", "-artifact_prefix=/w/crashes/"]
-    assert in_place is False
+    assert spec[0] == ["/t/jazzer", "a.fuzz.js", "/w/merged", "/w/corpus", "--", "-merge=1", "-artifact_prefix=/w/crashes/"]
     assert fuzz.minimise_command(leg("go"), TOOLS, "/w/c", "/w/m", "/w/x") is None
+
+
+def test_a_failed_merge_leaves_the_corpus_alone_and_is_not_saved(tmp_path, monkeypatch):
+    store = tmp_path / "corpus"
+    store.mkdir()
+    (store / "input").write_text("x")
+    t = leg("jazzer", id="a.fuzz.js")
+
+    def merge_that(rc):
+        def run(argv, **_):
+            (tmp_path / "merged" / "kept").write_text("y")
+            return rc
+
+        return run
+
+    monkeypatch.setattr(fuzz.gha, "run", merge_that(1))
+    assert fuzz._minimise(t, TOOLS, {}, str(store), "/c", str(tmp_path)) is False
+    assert os.listdir(store) == ["input"]
+    monkeypatch.setattr(fuzz.gha, "run", merge_that(0))
+    assert fuzz._minimise(t, TOOLS, {}, str(store), "/c", str(tmp_path)) is True
+    assert os.listdir(store) == ["kept"]
 
 
 def test_libfuzzer_crash_files_are_collected_but_not_slow_units_or_corpus_files(tmp_path):
@@ -244,8 +309,11 @@ def test_go_crashes_are_the_files_the_run_added(tmp_path):
         ("cargo-fuzz", 1, ["crash-x"], "fail"),
         ("cargo-fuzz", 101, [], "error"),
         ("go", 1, [], "error"),
-        ("schemathesis", 1, [], "fail"),
-        ("schemathesis", 2, [], "error"),
+        ("schemathesis", 0, [], "pass"),
+        ("schemathesis", 0, ["junit.xml"], "pass"),
+        ("schemathesis", 1, ["junit.xml"], "fail"),
+        ("schemathesis", 2, ["junit.xml"], "error"),
+        ("schemathesis", 127, [], "error"),
     ],
 )
 def test_status_separates_a_crash_from_a_tool_failure(engine, rc, crashes, status):
@@ -253,30 +321,41 @@ def test_status_separates_a_crash_from_a_tool_failure(engine, rc, crashes, statu
 
 
 def result(id_, status, crashes=()):
-    return {"id": id_, "engine": "go", "slug": id_, "status": status, "rc": 0, "crashes": list(crashes)}
+    return {
+        "id": id_, "engine": "go", "slug": id_, "artifact": f"fuzz-crashes-i-{id_}",
+        "status": status, "rc": 0, "crashes": list(crashes),
+    }  # fmt: skip
 
 
 @pytest.mark.parametrize(
-    ("plan_result", "plan_verdict", "count", "results", "verdict"),
+    ("plan_result", "plan_verdict", "invocation", "expected", "results", "verdict"),
     [
-        ("success", "", 2, [result("a", "pass"), result("b", "pass")], "pass"),
-        ("success", "", 2, [result("a", "pass"), result("b", "fail", ["c1"])], "fail"),
-        ("success", "", 2, [result("a", "error"), result("b", "fail", ["c1"])], "error"),
-        ("success", "", 2, [result("a", "pass")], "error"),
-        ("success", "", 0, [], "empty"),
-        ("success", "error", 0, [], "error"),
-        ("failure", "", 0, [], "error"),
+        ("success", "", "i", ["a", "b"], [result("a", "pass"), result("b", "pass")], "pass"),
+        ("success", "", "i", ["a", "b"], [result("a", "pass"), result("b", "fail", ["c1"])], "fail"),
+        ("success", "", "i", ["a", "b"], [result("a", "error"), result("b", "fail", ["c1"])], "error"),
+        ("success", "", "i", ["a", "b"], [result("a", "pass")], "error"),
+        ("success", "", "i", ["a", "b"], [result("a", "pass"), result("c", "pass")], "error"),
+        ("success", "", "i", ["a", "b"], [result("a", "pass"), result("a", "pass")], "error"),
+        ("success", "", "i", ["a"], [result("a", "pass"), result("b", "fail", ["c1"])], "error"),
+        ("success", "", "i", [], [], "empty"),
+        ("success", "error", "i", [], [], "error"),
+        ("failure", "", "", [], [], "error"),
+        ("success", "", "", [], [], "error"),
     ],
 )
-def test_the_verdict_covers_every_leg_and_the_plan(plan_result, plan_verdict, count, results, verdict):
-    assert fuzz.merge(plan_result, plan_verdict, count, results)["verdict"] == verdict
+def test_the_verdict_covers_every_expected_target_and_the_plan(plan_result, plan_verdict, invocation, expected, results, verdict):
+    assert fuzz.merge(plan_result, plan_verdict, invocation, expected, results)["verdict"] == verdict
 
 
 def test_crashes_name_the_artifact_and_targets_run_skips_errors():
-    out = fuzz.merge("success", "", 2, [result("a", "fail", ["crash-1"]), result("b", "error")])
-    assert out["crashes"] == [{"target": "a", "engine": "go", "artifact": "fuzz-crashes-a", "files": ["crash-1"]}]
+    out = fuzz.merge("success", "", "i", ["a", "b"], [result("a", "fail", ["crash-1"]), result("b", "error")])
+    assert out["crashes"] == [{"target": "a", "engine": "go", "artifact": "fuzz-crashes-i-a", "files": ["crash-1"]}]
     assert out["targets_run"] == ["a"]
     json.dumps(out)
+
+
+def test_a_target_with_no_result_is_listed_as_missing():
+    assert fuzz.merge("success", "", "i", ["a", "b"], [result("a", "pass")])["missing"] == ["b"]
 
 
 def test_plan_step_writes_an_error_verdict_and_fails_only_when_enforced(tmp_path, monkeypatch):
@@ -289,3 +368,124 @@ def test_plan_step_writes_an_error_verdict_and_fails_only_when_enforced(tmp_path
     assert "verdict=error" in out.read_text() and "count=0" in out.read_text()
     monkeypatch.setenv("CIWF_ENFORCE", "true")
     assert fuzz.plan_step() == 1
+
+
+@pytest.mark.parametrize("env", [{"CIWF_ROOT": "../outside"}, {"CIWF_CACHE": "maybe"}, {"CIWF_EVENT": "pull_request"}])
+def test_input_failures_are_a_report_only_error_verdict(tmp_path, monkeypatch, env):
+    out = tmp_path / "out"
+    for k, v in {"GITHUB_OUTPUT": str(out), "CIWF_ENGINE": "go", "CIWF_ENFORCE": "false", **env}.items():
+        monkeypatch.setenv(k, v)
+    assert fuzz.plan_step() == 0
+    assert "verdict=error" in out.read_text()
+    monkeypatch.setenv("CIWF_ENFORCE", "true")
+    assert fuzz.plan_step() == 1
+
+
+def test_each_plan_gets_its_own_invocation_id(tmp_path, monkeypatch):
+    ids = []
+    for n in range(2):
+        out = tmp_path / f"out{n}"
+        monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+        monkeypatch.setenv("CIWF_ENGINE", "schemathesis")
+        monkeypatch.setenv("CIWF_SCHEMA", "http://x/s.json")
+        monkeypatch.setenv("CIWF_EVENT", "schedule")
+        assert fuzz.plan_step() == 0
+        ids.append(next(line for line in out.read_text().splitlines() if line.startswith("invocation=")))
+    assert ids[0] != ids[1] and len(ids[0]) > len("invocation=")
+
+
+def test_go_registers_only_a_function_the_active_build_lists():
+    assert fuzz.go_registers("FuzzA\nok  \tex\t0.003s\n", "FuzzA")
+    assert not fuzz.go_registers("FuzzAB\nok  \tex\t0.003s\n", "FuzzA")
+    assert not fuzz.go_registers("ok  \tex\t0.003s\n", "FuzzW")
+
+
+def test_a_failing_committed_seed_is_collected_though_go_wrote_no_file(tmp_path):
+    testdata, crashes = tmp_path / "FuzzA", tmp_path / "crashes"
+    testdata.mkdir()
+    crashes.mkdir()
+    (testdata / "seedfile").write_text("go test fuzz v1\n")
+    out = "fuzz: elapsed: 0s\nfailure while testing seed corpus entry: FuzzA/seedfile\n--- FAIL: FuzzA\n"
+    got = fuzz.collect_go_crashes("FuzzA", out, str(testdata), frozenset({"seedfile"}), str(crashes))
+    assert got == ["seedfile"]
+    assert (crashes / "seedfile").read_text() == "go test fuzz v1\n"
+    assert fuzz.status_of("go", 1, got) == "fail"
+
+
+def test_a_failing_inline_seed_keeps_the_go_output(tmp_path):
+    testdata, crashes = tmp_path / "missing", tmp_path / "crashes"
+    crashes.mkdir()
+    out = "failure while testing seed corpus entry: FuzzA/seed#0\n--- FAIL: FuzzA\n"
+    got = fuzz.collect_go_crashes("FuzzA", out, str(testdata), frozenset(), str(crashes))
+    assert got == ["go-test.log"]
+    assert "seed#0" in (crashes / "go-test.log").read_text()
+
+
+def test_a_go_failure_with_no_seed_diagnostic_and_no_new_file_has_no_crash(tmp_path):
+    crashes = tmp_path / "crashes"
+    crashes.mkdir()
+    assert (
+        fuzz.collect_go_crashes("FuzzA", "FAIL\texample [build failed]\n", str(tmp_path / "t"), frozenset(), str(crashes)) == []
+    )
+
+
+def test_jazzer_comes_from_the_project_after_its_install_and_from_the_nested_package(tmp_path, monkeypatch):
+    (tmp_path / "pkgs" / "a").mkdir(parents=True)
+    (tmp_path / "package-lock.json").write_text("{}")
+    monkeypatch.chdir(tmp_path)
+    t = {"root": ".", "dir": "pkgs/a"}
+    installed = tmp_path / "node_modules" / ".bin"
+
+    def npm_ci(argv, cwd):
+        installed.mkdir(parents=True)
+        (installed / "jazzer").write_text("")
+        return 0
+
+    tools = {"jazzer": "/pinned/jazzer"}
+    assert fuzz.use_project_jazzer(t, tools, run=npm_ci) is True
+    assert tools["jazzer"] == str(installed / "jazzer")
+    nested = {"jazzer": "/pinned/jazzer"}
+    nested_bin = tmp_path / "pkgs" / "a" / "node_modules" / ".bin"
+    nested_bin.mkdir(parents=True)
+    (nested_bin / "jazzer").write_text("")
+    assert fuzz.use_project_jazzer(t, nested, run=lambda argv, cwd: 0) is True
+    assert nested["jazzer"] == str(nested_bin / "jazzer")
+
+
+def test_jazzer_falls_back_to_the_pinned_binary_when_the_project_has_none_or_the_install_fails(tmp_path, monkeypatch):
+    (tmp_path / "package-lock.json").write_text("{}")
+    monkeypatch.chdir(tmp_path)
+    t = {"root": ".", "dir": "."}
+    tools = {"jazzer": "/pinned/jazzer"}
+    assert fuzz.use_project_jazzer(t, tools, run=lambda argv, cwd: 0) is True
+    assert tools["jazzer"] == "/pinned/jazzer"
+    assert fuzz.use_project_jazzer(t, tools, run=lambda argv, cwd: 1) is False
+
+
+class StubbornService:
+    """A service whose leader ignores SIGTERM: wait() times out until it receives SIGKILL."""
+
+    pid = 4242
+
+    def __init__(self):
+        self.killed = False
+        self.reaped = False
+
+    def wait(self, timeout=None):
+        if timeout is not None and not self.killed:
+            raise subprocess.TimeoutExpired("svc", timeout)
+        self.reaped = True
+
+
+def test_a_service_that_ignores_sigterm_is_killed_after_the_grace_period(monkeypatch):
+    service = StubbornService()
+    sent = []
+
+    def killpg(pid, sig):
+        sent.append((pid, sig))
+        service.killed = service.killed or sig == signal.SIGKILL
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    fuzz.stop_service(service, grace=0.01)  # type: ignore[arg-type]
+    assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+    assert service.reaped
