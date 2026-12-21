@@ -188,11 +188,69 @@ def test_a_root_manifest_does_not_hide_a_nested_project_it_does_not_cover():
     assert hygiene.project_dirs(files, "go.mod") == [".", "svc"]
 
 
-def test_a_project_is_touched_when_a_changed_file_lies_under_it():
-    assert hygiene.touched("crates/a", None)
-    assert hygiene.touched(".", ["x.txt"])
-    assert hygiene.touched("crates/a", ["crates/a/src/lib.rs"])
-    assert not hygiene.touched("crates/a", ["crates/ab/src/lib.rs", "README.md"])
+def test_a_changed_file_touches_its_nearest_project_only():
+    dirs = [".", "tools/site"]
+    assert hygiene.touched_dirs(dirs, None) == {".", "tools/site"}
+    assert hygiene.touched_dirs(dirs, ["tools/site/src/a.rs"]) == {"tools/site"}
+    assert hygiene.touched_dirs(dirs, ["src/lib.rs", "tools/site/Cargo.toml"]) == {".", "tools/site"}
+    assert hygiene.touched_dirs(dirs, ["README.md"]) == {"."}
+    assert hygiene.touched_dirs(["crates/a"], ["crates/ab/x.rs", "README.md"]) == set()
+
+
+@pytest.mark.parametrize(
+    ("patterns", "rel", "want"),
+    [
+        (["crates/*"], "crates/a", True),
+        (["crates/*"], "crates/a/fuzz", False),
+        (["crates/**"], "crates/a/fuzz", True),
+        (["packages/*", "!packages/legacy"], "packages/legacy", False),
+        (["packages/*", "!packages/legacy"], "packages/app", True),
+        (["./apps/*/"], "apps/web", True),
+        (["packages/*"], "tools/site", False),
+    ],
+)
+def test_workspace_globs_keep_a_star_inside_one_segment(patterns, rel, want):
+    assert hygiene.workspace_match(patterns, rel) is want
+
+
+def test_an_npm_workspace_covers_only_the_packages_it_lists(hy, tmp_path):
+    (tmp_path / "package.json").write_text('{"workspaces": ["packages/*"]}', encoding="utf-8")
+    h = hy(files=[])
+    assert h.js_member(".", "packages/app") and not h.js_member(".", "tools/site")
+    (tmp_path / "package.json").write_text('{"workspaces": {"packages": ["apps/*"]}}', encoding="utf-8")
+    assert h.js_member(".", "apps/web")
+
+
+def test_a_pnpm_workspace_file_lists_its_packages(hy, tmp_path):
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "pnpm-workspace.yaml").write_text(
+        "packages:\n  - 'packages/*'\n  - \"!packages/old\" # skipped\ncatalog:\n  x: 1\n", encoding="utf-8"
+    )
+    h = hy(files=[])
+    assert h.js_member(".", "packages/app")
+    assert not h.js_member(".", "packages/old")
+    assert not h.js_member(".", "tools/site")
+
+
+def test_a_crate_under_a_member_is_its_own_project(hy, tmp_path):
+    (tmp_path / "Cargo.toml").write_text("[workspace]\nmembers = ['crates/*']\n", encoding="utf-8")
+    h = hy(files=[])
+    assert h.cargo_member(".", "crates/a") and not h.cargo_member(".", "crates/a/fuzz")
+
+
+def test_a_nested_crate_change_does_not_select_the_root_crate(hy, tmp_path):
+    hy.tools["cargo-shear"] = (1, json.dumps(SHEAR))
+    files = ["Cargo.toml", "tools/x/Cargo.toml"]
+    r = hy(changed=["tools/x/src/lib.rs"], files=files).shear()
+    assert r["count"] == 1, "only tools/x runs"
+
+
+def test_a_root_requirements_project_keeps_its_src_next_to_a_nested_pyproject(hy, tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "tools").mkdir()
+    hy.tools["vulture"] = (3, "src/a.py:2: unused variable 'x' (100% confidence)\n")
+    h = hy(files=["requirements.txt", "src/a.py", "tools/pyproject.toml"], vulture_paths="src")
+    assert h.vulture()["count"] == 1
 
 
 def f(file: str, also: str = "") -> dict:
@@ -535,7 +593,10 @@ def test_the_job_asks_for_no_permission_beyond_reading_and_installs_no_script(wo
     assert workflow["permissions"] == {}
     assert workflow["jobs"]["check"]["permissions"] == {"contents": "read"}
     text = WORKFLOW.read_text(encoding="utf-8")
-    assert "npm install" in text and "--ignore-scripts" in step(workflow, "Install knip and jscpd")["run"]
+    for name in ("Install knip", "Install jscpd"):
+        assert "npm install" in step(workflow, name)["run"] and "--ignore-scripts" in step(workflow, name)["run"]
+    for name in ("Install vulture", "Install lizard", "Install knip", "Install jscpd", "Install cargo-shear"):
+        assert step(workflow, name)["continue-on-error"] is True, "a failed install fails only its own check"
     assert "secrets" not in text.split("jobs:", 1)[1]
 
 

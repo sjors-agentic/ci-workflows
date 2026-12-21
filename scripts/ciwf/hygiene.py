@@ -20,7 +20,7 @@ code (knip's config, deadcode's build, deptry's environment sync) are skipped on
 from __future__ import annotations
 
 import csv
-import fnmatch
+import functools
 import json
 import os
 import pathlib
@@ -233,9 +233,49 @@ def project_dirs(files: list[str], marker: str, covers: Callable[[str, str], boo
     return out
 
 
-def touched(d: str, changed: list[str] | None) -> bool:
-    """A pull request touches project `d` when a changed file lies under it; a full run touches every project."""
-    return changed is None or d == "." or any(p.startswith(d + "/") for p in changed)
+def touched_dirs(dirs: list[str], changed: list[str] | None) -> set[str]:
+    """The projects a pull request touches: each changed file belongs to the nearest project above it.
+
+    A full run touches every project. A nested project that no workspace covers does not touch its parent."""
+    if changed is None:
+        return set(dirs)
+    hit = set()
+    for p in changed:
+        owners = [d for d in dirs if d == "." or p.startswith(d + "/")]
+        if owners:
+            hit.add(max(owners, key=lambda d: 0 if d == "." else d.count("/") + 1))
+    return hit
+
+
+@functools.cache
+def _segment_glob(pattern: str) -> re.Pattern[str]:
+    """A Cargo, npm or pnpm workspace glob: `*` stays inside one path segment, `**` crosses them."""
+    out, i = [], 0
+    while i < len(pattern):
+        if pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("".join(out) + r"\Z")
+
+
+def workspace_match(patterns: list[str], rel: str) -> bool:
+    """`rel` is selected by the globs; a leading `!` excludes (npm and pnpm style)."""
+    chosen = False
+    for g in patterns:
+        negate = g.startswith("!")
+        glob = g.removeprefix("!").removeprefix("./").rstrip("/")
+        if _segment_glob(glob).match(rel):
+            chosen = not negate
+    return chosen
 
 
 def join(*parts: str) -> str:
@@ -286,10 +326,30 @@ class Hygiene:
             return False
         rel = inner if outer == "." else inner[len(outer) + 1 :]
 
-        def match(globs: list[str] | None) -> bool:
-            return any(fnmatch.fnmatchcase(rel, g.rstrip("/")) for g in globs or [])
+        members, exclude = ws.get("members") or [], ws.get("exclude") or []
+        return workspace_match(members, rel) and not workspace_match(exclude, rel)
 
-        return match(ws.get("members")) and not match(ws.get("exclude"))
+    def js_member(self, outer: str, inner: str) -> bool:
+        """True when the npm, yarn or pnpm workspace at `outer` lists the package at `inner`."""
+        rel = inner if outer == "." else inner[len(outer) + 1 :]
+        patterns: list[str] = []
+        try:
+            ws = json.loads(self.read(outer, "package.json") or "{}").get("workspaces")
+        except ValueError:
+            ws = None
+        if isinstance(ws, dict):
+            ws = ws.get("packages")
+        if isinstance(ws, list):
+            patterns += [g for g in ws if isinstance(g, str)]
+        in_packages = False  # pnpm-workspace.yaml: the `packages:` list, read without a YAML parser
+        for line in self.read(outer, "pnpm-workspace.yaml").splitlines():
+            if re.match(r"^packages\s*:", line):
+                in_packages = True
+            elif in_packages and (m := re.match(r"^\s*-\s*['\"]?([^'\"#]+?)['\"]?\s*(?:#.*)?$", line)):
+                patterns.append(m.group(1))
+            elif in_packages and line.strip() and not line.startswith((" ", "-")):
+                in_packages = False
+        return workspace_match(patterns, rel)
 
     def read(self, d: str, name: str) -> str:
         try:
@@ -312,7 +372,8 @@ class Hygiene:
         dirs = project_dirs(self.files, "Cargo.toml", self.cargo_member)
         if not dirs:
             return result("empty", reason="no Cargo.toml")
-        dirs = [d for d in dirs if touched(d, self.changed)]
+        hit = touched_dirs(dirs, self.changed)
+        dirs = [d for d in dirs if d in hit]
         if not dirs:
             return result("empty", reason="no Rust project changed")
         if not shutil.which("cargo"):
@@ -339,8 +400,10 @@ class Hygiene:
 
     def vulture(self) -> dict:
         # Without a pyproject.toml (a requirements.txt project), the root is the project.
-        dirs = project_dirs(self.files, "pyproject.toml") or ["."]
+        dirs = project_dirs(self.files, "pyproject.toml")
         paths = words(self.cfg["vulture_paths"])
+        if "." not in dirs and any(os.path.exists(os.path.join(self.root, p)) for p in paths):
+            dirs = [".", *dirs]
         whitelist = self.cfg["vulture_whitelist"]
         if whitelist and not os.path.isfile(self.at_root(whitelist)):
             return result("error", reason=f"vulture-whitelist '{whitelist}' is not a file under root")
@@ -375,10 +438,10 @@ class Hygiene:
         newer = gha.env("UV_EXCLUDE_NEWER")
         # A project's lock does not hold exclude-newer: the sync runs without it, deptry's own install with it.
         sync_env = {k: v for k, v in os.environ.items() if k != "UV_EXCLUDE_NEWER"}
-        for d in project_dirs(self.files, "pyproject.toml"):
-            if not os.path.isfile(os.path.join(self.at(d), "uv.lock")):
-                continue
-            if not touched(d, self.changed):
+        locked = [d for d in project_dirs(self.files, "pyproject.toml") if os.path.isfile(os.path.join(self.at(d), "uv.lock"))]
+        hit = touched_dirs(locked, self.changed)
+        for d in locked:
+            if d not in hit:
                 continue
             ran += 1
             if run(["uv", "sync", "--locked"], cwd=self.at(d), env=sync_env) != 0:
@@ -405,13 +468,8 @@ class Hygiene:
         found: list[dict] = []
         ran = 0
 
-        # knip reads a workspace from its root, so a root with `workspaces` or a pnpm-workspace.yaml covers its members.
-        def workspace(outer: str, _inner: str) -> bool:
-            return '"workspaces"' in self.read(outer, "package.json") or os.path.isfile(
-                os.path.join(self.at(outer), "pnpm-workspace.yaml")
-            )
-
-        for d in project_dirs(self.files, "package.json", workspace):
+        # knip reads a workspace from its root, so a workspace root covers the packages it lists.
+        for d in project_dirs(self.files, "package.json", self.js_member):
             ran += 1
             install = js_install(self.at(d))
             if install:

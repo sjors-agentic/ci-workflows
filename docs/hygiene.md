@@ -67,7 +67,8 @@ A `pr` run with no diff to take (a push, or a missing merge-group base) is a `fu
 
 - **Which directories.** A check runs once in each project that holds its manifest
   (`Cargo.toml`, `pyproject.toml`, `package.json` or `go.mod`). A nested manifest is its own
-  project, except that a Cargo workspace root and an npm or pnpm workspace root cover their members.
+  project, except that a workspace root covers the members its `members` or `workspaces` globs list.
+  A `*` stays inside one path segment. Cargo members that only a path dependency implies are not seen.
   Without a `pyproject.toml`, the root is the Python project.
   `jscpd` and `lizard` run once over `root`, and need only a source file in any language.
 - **`pr` mode.** `shear` and `deptry` run in each project that has a changed file. They report every
@@ -101,6 +102,7 @@ A `pr` run with no diff to take (a push, or a missing merge-group base) is a `fu
   like). A `.jscpd.json` at `root` replaces both, and `jscpd-min-tokens` is then unused.
 - **lizard.** `lizard -Ecognitive --CogC 15`, filtered to functions over `lizard-cogc`.
 - **Install failures.** A tool that does not install fails only its own check, with status `error`.
+  A failed `setup-uv` still stops the job, and so does a failed checkout.
 - **Failing fast.** A tool that cannot start or exits with an unexpected code ends its check at once
   with status `error`; the other checks still run.
 
