@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.1.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.0.0...v3.1.0) (2026-12-21)
+
+
+### Features
+
+* **plan:** single-lane fast path, a lane job that is its own gate ([#161](https://github.com/sjors-agentic/ci-workflows/issues/161)) ([9d5f324](https://github.com/sjors-agentic/ci-workflows/commit/9d5f324a53a7b65b78b91559f93b423c2fcd9c1b))
+
 ## [3.0.0](https://github.com/sjors-agentic/ci-workflows/compare/v2.1.0...v3.0.0) (2026-12-21)
 
 
