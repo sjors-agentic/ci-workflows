@@ -1,9 +1,12 @@
 import json
 import os
-import signal
+import pathlib
 import subprocess
+import sys
+import time
 
 import pytest
+import yaml
 from ciwf import fuzz
 from ciwf.gha import CiwfError
 
@@ -28,8 +31,8 @@ GO_TEST = "package p\nfunc FuzzA(f *testing.F) {}\nfunc FuzzB(t *testing.F) {}\n
 FUZZ_TOML = '[package]\nname = "x-fuzz"\n[[bin]]\nname = "parse"\n[[bin]]\nname = "decode"\n'
 
 
-def plan(files: dict[str, str], **over) -> dict:
-    return fuzz.build_plan({**CFG, **over}, list(files), lambda p: files.get(p, ""))
+def plan(files: dict[str, str], outer_go_mods: frozenset[str] = frozenset(), **over) -> dict:
+    return fuzz.build_plan({**CFG, **over}, list(files), lambda p: files.get(p, ""), outer_go_mods)
 
 
 @pytest.mark.parametrize(
@@ -65,6 +68,23 @@ def test_a_cache_key_depends_on_the_target_and_not_on_the_other_selected_targets
     assert alone[ids[1]] == forward[ids[1]]
 
 
+def test_a_targets_cache_path_and_key_do_not_depend_on_the_other_selected_targets():
+    files = {"a/b.fuzz.js": "", "a-b.fuzz.js": ""}
+    ids = [t["id"] for t in plan(files, engine="jazzer")["legs"]]
+
+    def stored(order):
+        legs = plan(files, engine="jazzer", targets=json.dumps(order))["legs"]
+        return {t["id"]: (t["work"], t["store"], t["key"]) for t in legs}
+
+    assert stored(ids) == stored(ids[::-1]) == {**stored(ids[:1]), **stored(ids[1:])}
+    assert len({v[0] for v in stored(ids).values()}) == 2
+
+    def slugs(order):
+        return {t["id"]: t["slug"] for t in plan(files, engine="jazzer", targets=json.dumps(order))["legs"]}
+
+    assert slugs(ids) != slugs(ids[::-1])  # the slug still follows selection order, so the path must not use it
+
+
 def test_the_same_target_id_under_two_roots_has_two_cache_keys():
     files = {"svc/fuzz/Cargo.toml": FUZZ_TOML, "fuzz/Cargo.toml": FUZZ_TOML}
     under_svc = plan(files, engine="cargo-fuzz", root="svc")["legs"][0]["restore_key"]
@@ -90,9 +110,50 @@ def test_go_targets_are_the_fuzz_functions_with_a_testing_f():
     p = plan({"pkg/a_test.go": GO_TEST, "go.mod": "", "vendor/x/y_test.go": GO_TEST})
     assert [t["id"] for t in p["legs"]] == ["pkg:FuzzA", "pkg:FuzzB"]
     leg = p["legs"][0]
-    assert (leg["dir"], leg["go_mod"], leg["store"], leg["seed"]) == ("pkg", "go.mod", "gocache/fuzz", "")
+    assert (leg["dir"], leg["go_mod"], leg["store"], leg["seed"]) == ("pkg", "go.mod", "", "")
     assert leg["key"] == leg["restore_key"] + "42"
     assert leg["restore_key"].startswith("fuzz-go-pkg-FuzzA-")
+
+
+def test_a_go_function_defined_in_two_platform_files_is_one_target():
+    src = "func FuzzA(f *testing.F) {}\n"
+    p = plan({"pkg/a_linux_test.go": src, "pkg/a_windows_test.go": src, "go.mod": ""})
+    assert [t["id"] for t in p["legs"]] == ["pkg:FuzzA"]
+
+
+def test_go_has_no_minimiser_so_it_has_no_evolving_corpus_to_save():
+    p = plan({"a_test.go": GO_TEST, "go.mod": ""})
+    assert (p["restore"], p["save"]) == (False, False)
+    assert {t["store"] for t in p["legs"]} == {""}
+    t = leg("go", name="FuzzA")
+    assert fuzz._minimise(t, TOOLS, {}, "/nowhere", "/c", "/w") is False
+
+
+def test_a_go_root_inside_a_module_finds_the_go_mod_above_it():
+    p = plan({"parse_test.go": GO_TEST}, root="internal/parse", outer_go_mods=frozenset({"go.mod"}))
+    assert [(t["dir"], t["go_mod"]) for t in p["legs"]] == [("internal/parse", "go.mod")] * 2
+    nearer = plan({"parse_test.go": GO_TEST}, root="internal/parse", outer_go_mods=frozenset({"go.mod", "internal/go.mod"}))
+    assert nearer["legs"][0]["go_mod"] == "internal/go.mod"
+    with pytest.raises(CiwfError, match="no go.mod"):
+        plan({"parse_test.go": GO_TEST}, root="internal/parse")
+
+
+def test_the_plan_step_reads_a_tracked_go_mod_above_root(tmp_path, monkeypatch):
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    (tmp_path / "internal" / "parse").mkdir(parents=True)
+    (tmp_path / "go.mod").write_text("module x\n")
+    (tmp_path / "internal" / "parse" / "a_test.go").write_text(GO_TEST)
+    git("add", ".")
+    out = tmp_path / "out"
+    monkeypatch.chdir(tmp_path)
+    for k, v in {"GITHUB_OUTPUT": str(out), "CIWF_ENGINE": "go", "CIWF_EVENT": "schedule", "CIWF_ROOT": "internal/parse"}.items():
+        monkeypatch.setenv(k, v)
+    assert fuzz.plan_step() == 0
+    matrix = next(line for line in out.read_text().splitlines() if line.startswith("matrix="))
+    assert [t["go_mod"] for t in json.loads(matrix[len("matrix=") :])["target"]] == ["go.mod", "go.mod"]
 
 
 def test_a_go_target_without_a_go_mod_is_an_error():
@@ -462,30 +523,51 @@ def test_jazzer_falls_back_to_the_pinned_binary_when_the_project_has_none_or_the
     assert fuzz.use_project_jazzer(t, tools, run=lambda argv, cwd: 1) is False
 
 
-class StubbornService:
-    """A service whose leader ignores SIGTERM: wait() times out until it receives SIGKILL."""
-
-    pid = 4242
-
-    def __init__(self):
-        self.killed = False
-        self.reaped = False
-
-    def wait(self, timeout=None):
-        if timeout is not None and not self.killed:
-            raise subprocess.TimeoutExpired("svc", timeout)
-        self.reaped = True
+def _running(pid: int) -> bool:
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        return False
 
 
-def test_a_service_that_ignores_sigterm_is_killed_after_the_grace_period(monkeypatch):
-    service = StubbornService()
-    sent = []
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_a_service_child_that_ignores_sigterm_is_killed_after_the_leader_exits(tmp_path):
+    script = 'trap "exit 0" TERM; (trap "" TERM; exec sleep 60) & echo $! > "$1"; wait'
+    pidfile = tmp_path / "child.pid"
+    server = subprocess.Popen(["bash", "-c", script, "bash", str(pidfile)], start_new_session=True)
+    deadline = time.monotonic() + 10
+    while not (pidfile.exists() and pidfile.read_text().strip()):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    child = int(pidfile.read_text())
+    try:
+        fuzz.stop_service(server, grace=0.5)
+        assert server.returncode is not None
+        assert not _running(child)
+    finally:
+        if _running(child):
+            os.kill(child, 9)
 
-    def killpg(pid, sig):
-        sent.append((pid, sig))
-        service.killed = service.killed or sig == signal.SIGKILL
 
-    monkeypatch.setattr(os, "killpg", killpg)
-    fuzz.stop_service(service, grace=0.01)  # type: ignore[arg-type]
-    assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
-    assert service.reaped
+def test_a_service_that_exits_on_sigterm_is_stopped_without_waiting_out_the_grace_period():
+    server = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    started = time.monotonic()
+    fuzz.stop_service(server, grace=30)
+    assert server.returncode is not None
+    assert time.monotonic() - started < 25
+
+
+def test_the_report_job_returns_an_error_verdict_and_no_crashes_when_the_report_step_never_ran():
+    workflow = yaml.safe_load(
+        pathlib.Path(__file__).parent.parent.joinpath(".github/workflows/fuzz.yml").read_text(encoding="utf-8")
+    )
+    outputs = workflow["jobs"]["report"]["outputs"]
+    nothing_ran = fuzz.merge("failure", "", "", [], [])
+
+    def fallback(name):
+        return outputs[name].rsplit("||", 1)[1].strip(" }'")
+
+    assert fallback("verdict") == nothing_ran["verdict"] == "error"
+    assert json.loads(fallback("crashes")) == nothing_ran["crashes"]
+    assert json.loads(fallback("targets-run")) == nothing_ran["targets_run"]

@@ -286,13 +286,14 @@ jobs:
           npm install --prefix "$dir" --ignore-scripts --no-audit --no-fund "@jazzer.js/core@$JAZZER_VERSION" # adhoc-package: jazzer.js at one exact version; the registry checks its integrity
           echo "CIWF_JAZZER=$dir/node_modules/.bin/jazzer" >> "$GITHUB_ENV"
 
-      # The evolving corpus. A pull request cannot reach this workflow, and only a trusted run
-      # saves (below). Go keeps its corpus in GOCACHE/fuzz, so the cache holds that directory.
+      # The evolving corpus (the libFuzzer engines). A pull request cannot reach this workflow, and
+      # only a trusted run saves (below). The path is named by the target, not by its slug, because
+      # actions/cache versions an entry by its path.
       - name: Restore the corpus
         if: ${{ needs.plan.outputs.restore == 'true' && matrix.target.store != '' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/ciwf-fuzz/${{ matrix.target.slug }}/${{ matrix.target.store }}
+          path: ${{ runner.temp }}/ciwf-fuzz/${{ matrix.target.work }}/${{ matrix.target.store }}
           key: ${{ matrix.target.key }}
           restore-keys: ${{ matrix.target.restore_key }}
 
@@ -312,7 +313,7 @@ jobs:
         if: ${{ !cancelled() && needs.plan.outputs.save == 'true' && steps.fuzz.outputs.save == 'true' && matrix.target.store != '' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/ciwf-fuzz/${{ matrix.target.slug }}/${{ matrix.target.store }}
+          path: ${{ runner.temp }}/ciwf-fuzz/${{ matrix.target.work }}/${{ matrix.target.store }}
           key: ${{ matrix.target.key }}
 
       - name: Save crashes
@@ -320,7 +321,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target.crash_artifact }}
-          path: ${{ runner.temp }}/ciwf-fuzz/${{ matrix.target.slug }}/crashes/
+          path: ${{ runner.temp }}/ciwf-fuzz/${{ matrix.target.work }}/crashes/
           if-no-files-found: error
           retention-days: 30
 
@@ -329,7 +330,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target.result_artifact }}
-          path: ${{ runner.temp }}/ciwf-fuzz/${{ matrix.target.slug }}/result/
+          path: ${{ runner.temp }}/ciwf-fuzz/${{ matrix.target.work }}/result/
           if-no-files-found: warn
           retention-days: 1
 
@@ -343,9 +344,10 @@ jobs:
     permissions:
       contents: read
     outputs:
-      verdict: ${{ steps.report.outputs.verdict }}
-      crashes: ${{ steps.report.outputs.crashes }}
-      targets-run: ${{ steps.report.outputs.targets-run }}
+      # A setup step that fails under enforce false skips Report. The call still returns error and no crashes.
+      verdict: ${{ steps.report.outputs.verdict || 'error' }}
+      crashes: ${{ steps.report.outputs.crashes || '[]' }}
+      targets-run: ${{ steps.report.outputs.targets-run || '[]' }}
     steps:
       - name: Check out ci-workflows
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

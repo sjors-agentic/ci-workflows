@@ -25,6 +25,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 import tomllib
 from collections.abc import Callable
 
@@ -43,6 +44,9 @@ REFUSED_EVENTS = ("pull_request", "pull_request_target", "merge_group")
 SAVE_EVENTS = ("schedule", "workflow_dispatch")
 # GitHub's limit on the legs of one matrix.
 MAX_TARGETS = 256
+# The engines whose evolving corpus is cached. Saving needs a minimiser (libFuzzer -merge=1). Go has none,
+# and schemathesis has no corpus.
+CORPUS_ENGINES = LIBFUZZER_ENGINES
 SKIP_PARTS = {"node_modules", "vendor", "testdata", "target"}
 GO_FUZZ = re.compile(r"^func\s+(Fuzz\w*)\s*\(\s*\w+\s+\*testing\.F\s*\)", re.MULTILINE)
 JAZZER_FILE = re.compile(r"\.fuzz\.[cm]?js$")
@@ -67,13 +71,20 @@ def target_path(t: dict, root: str) -> str:
     return f"{os.path.normpath(gha.from_root(t['dir'], root))}:{t['name']}"
 
 
-def cache_keys(engine: str, target: str, run_id: str) -> tuple[str, str]:
-    """(key, restore prefix): fuzz-<engine>-<target>-<hash>-<run_id> and the same up to the run id.
+def work_name(engine: str, target: str) -> str:
+    """fuzz-<engine>-<target>-<hash>: names a target's cache key and its work directory, whatever else the call selects.
 
-    `target` is target_path(). The hash keeps two targets whose names slug alike apart.
+    `target` is target_path(). The hash keeps two targets whose names slug alike apart. The work directory is
+    part of the cache path, and actions/cache versions an entry by its path, so it cannot come from the
+    selection-order slug.
     """
     digest = hashlib.sha256(f"{engine}\0{target}".encode()).hexdigest()[:10]
-    prefix = f"fuzz-{engine}-{gha.slug(target)[:60].strip('-')}-{digest}-"
+    return f"fuzz-{engine}-{gha.slug(target)[:60].strip('-')}-{digest}"
+
+
+def cache_keys(engine: str, target: str, run_id: str) -> tuple[str, str]:
+    """(key, restore prefix): work_name()-<run_id> and the same up to the run id."""
+    prefix = f"{work_name(engine, target)}-"
     return prefix + run_id, prefix
 
 
@@ -136,7 +147,8 @@ def discover(engine: str, files: list[str], read: Callable[[str], str]) -> list[
             engine == "jazzer" and JAZZER_FILE.search(base)
         ):
             found.append(file_target(engine, path))
-    return sorted(found, key=lambda t: t["id"])
+    # A Go function defined in both foo_linux_test.go and foo_windows_test.go is one target.
+    return sorted({t["id"]: t for t in found}.values(), key=lambda t: t["id"])
 
 
 def parse_targets(text: str) -> list[str] | None:
@@ -220,8 +232,12 @@ def seed_dir(engine: str, root: str, dir_: str, seed: str, name: str) -> str:
     return ""
 
 
-def build_plan(cfg: dict, files: list[str], read: Callable[[str], str]) -> dict:
-    """The matrix and the cache decision. `files` are tracked and root-relative; `read` takes such a path."""
+def build_plan(cfg: dict, files: list[str], read: Callable[[str], str], outer_go_mods: frozenset[str] = frozenset()) -> dict:
+    """The matrix and the cache decision. `files` are tracked and root-relative; `read` takes such a path.
+
+    `outer_go_mods` are the tracked go.mod files above root (repository-relative): a package below the module
+    root still builds, so root may sit inside its module.
+    """
     engine, root = cfg["engine"], cfg["root"]
     if cfg["event"] in REFUSED_EVENTS:
         raise CiwfError(
@@ -249,27 +265,31 @@ def build_plan(cfg: dict, files: list[str], read: Callable[[str], str]) -> dict:
         chosen = resolve(engine, requested, discover(engine, files, read), lambda p: p in have)
     if len(chosen) > MAX_TARGETS:
         raise CiwfError(f"{len(chosen)} targets exceed GitHub's limit of {MAX_TARGETS} matrix legs; list fewer in `targets`")
-    has_corpus = engine != "schemathesis"
+    has_corpus = engine in CORPUS_ENGINES
+    go_mods = {gha.from_root(f, root) for f in have if os.path.basename(f) == "go.mod"} | outer_go_mods
     restore, save = cache_plan(cfg["cache"] and has_corpus, cfg["corpus"], cfg["event"], cfg["ref"], cfg["default_branch"])
     taken: set[str] = set()
     legs = []
     for t in chosen:
         slug = unique_slug(t["id"], taken)
-        go_mod = nearest(have, t["dir"], "go.mod") if engine == "go" else ""
+        dir_ = os.path.normpath(gha.from_root(t["dir"], root))
+        go_mod = nearest(go_mods, dir_, "go.mod") if engine == "go" else ""
         if engine == "go" and not go_mod:
-            raise CiwfError(f"no go.mod at or above {t['dir']} for {t['id']}")
-        key, restore_key = cache_keys(engine, target_path(t, root), cfg["run_id"])
+            raise CiwfError(f"no go.mod at or above {dir_} for {t['id']}")
+        target = target_path(t, root)
+        key, restore_key = cache_keys(engine, target, cfg["run_id"])
         legs.append(
             {
                 **t,
                 "root": root,
-                "dir": os.path.normpath(gha.from_root(t["dir"], root)),
+                "dir": dir_,
                 "slug": slug,
-                "store": {"go": "gocache/fuzz", "schemathesis": ""}.get(engine, "corpus"),
+                "work": work_name(engine, target),
+                "store": "corpus" if has_corpus else "",
                 "seed": seed_dir(engine, root, t["dir"], cfg["seed_dir"], t["name"]),
                 "seconds": seconds,
                 "sanitizer": cfg["sanitizer"],
-                "go_mod": gha.from_root(go_mod, root) if go_mod else "",
+                "go_mod": go_mod,
                 "key": key,
                 "restore_key": restore_key,
                 "invocation": cfg["invocation"],
@@ -439,6 +459,13 @@ def _read_text(root: str) -> Callable[[str], str]:
     return read
 
 
+def _outer_go_mods(root: str) -> frozenset[str]:
+    """The tracked go.mod files in the directories above root, repository-relative."""
+    parts = [] if root == "." else root.split("/")[:-1]
+    candidates = ["go.mod", *(f"{'/'.join(parts[: i + 1])}/go.mod" for i in range(len(parts)))]
+    return frozenset(p for p in gha.git("ls-files", "-z", "--", *candidates).split("\0") if p)
+
+
 def plan_step() -> int:
     enforce = gha.env_bool("CIWF_ENFORCE", True)
     invocation = secrets.token_hex(6)
@@ -461,7 +488,7 @@ def plan_step() -> int:
             "invocation": invocation,
         }
         files = [rel for p in gha.tracked_files(root) if (rel := gha.to_root(p, root)) is not None]
-        plan = build_plan(cfg, files, _read_text(root))
+        plan = build_plan(cfg, files, _read_text(root), _outer_go_mods(root))
     except CiwfError as exc:
         gha.annotate("error", str(exc))
         gha.write_outputs(
@@ -531,20 +558,36 @@ def _read_log(path: str) -> str:
         return ""
 
 
-def stop_service(server: subprocess.Popen, grace: float = 10.0) -> None:
-    """SIGTERM the service's process group; SIGKILL it when the leader outlives `grace` seconds; reap the leader."""
+def _group_alive(pgid: int) -> bool:
     try:
-        os.killpg(server.pid, signal.SIGTERM)
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def stop_service(server: subprocess.Popen, grace: float = 10.0) -> None:
+    """SIGTERM the service's process group; SIGKILL what is left of it after `grace` seconds; reap the leader.
+
+    The shell that runs the caller's command may exit on SIGTERM while a service child ignores it, so the
+    grace period waits for the whole group, not for the leader.
+    """
+    pgid = server.pid
+    try:
+        os.killpg(pgid, signal.SIGTERM)
     except ProcessLookupError:
         pass
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline:
+        server.poll()  # reaps the leader, which would otherwise stay a zombie member of the group
+        if not _group_alive(pgid):
+            return
+        time.sleep(0.05)
     try:
-        server.wait(timeout=grace)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(server.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        server.wait()
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    server.wait()
 
 
 def _run_schemathesis(cmd: list[str], cwd: str, service: str, log: str) -> int:
@@ -563,10 +606,12 @@ def _run_schemathesis(cmd: list[str], cwd: str, service: str, log: str) -> int:
 
 
 def _minimise(t: dict, tools: dict, env: dict, store: str, crashes: str, work: str) -> bool:
-    """Replace the corpus in `store` by its merge. False when the merge failed, so the caller must not save it."""
+    """Replace the corpus in `store` by its merge. False when it cannot be merged, so the caller must not save it."""
     out = os.path.join(work, "merged")
     spec = minimise_command(t, tools, store, out, crashes)
-    if spec is None or not os.listdir(store):
+    if spec is None:
+        return False
+    if not os.listdir(store):
         return True
     argv, cwd = spec
     _empty_dir(out)
@@ -602,7 +647,7 @@ def use_project_jazzer(t: dict, tools: dict, run: Callable[..., int] = gha.run) 
 def run_step() -> int:
     t = json.loads(gha.env("CIWF_TARGET"))
     engine = t["engine"]
-    work = os.path.join(gha.env("RUNNER_TEMP", "."), "ciwf-fuzz", t["slug"])
+    work = os.path.join(gha.env("RUNNER_TEMP", "."), "ciwf-fuzz", t["work"])
     store = os.path.join(work, t["store"]) if t["store"] else ""
     crashes = os.path.join(work, "crashes")
     _empty_dir(crashes)

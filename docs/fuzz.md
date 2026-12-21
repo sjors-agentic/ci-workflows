@@ -58,13 +58,14 @@ You commit the seed corpus. The evolving corpus lives in `actions/cache`:
 - New inputs go to the cache directory. The seed directory stays read-only.
   cargo-fuzz reads `<dir>/fuzz/corpus/<name>`, atheris and jazzer read `<root>/fuzz/corpus/<file stem>`,
   and `seed-dir` moves them. Go reads `testdata/fuzz/<Func>`.
-- Every run restores the corpus. Only a `schedule` or `workflow_dispatch` run on the default
+- Every libFuzzer run restores the corpus from a cache path that carries the engine and target,
+  so a different selection leaves it in place. Only a `schedule` or `workflow_dispatch` run on the default
   branch saves it. That rule is stricter than [caching.md](caching.md#who-saves): a `push` on the
   default branch does not save.
 - A saving run merges the corpus first, with libFuzzer `-merge=1` through the engine's own runner
   (`cargo fuzz run`, atheris, jazzer.js). A failed merge leaves the corpus unsaved.
-- Go has no corpus minimizer. It minimizes each input it finds. The Go cache holds `GOCACHE/fuzz`
-  only, so the Go build cache starts cold on every run.
+- Go has no corpus minimizer, so a Go run never saves a corpus. Go fuzzes from `testdata/fuzz`
+  and its own cache for the run. Commit an input worth keeping under `testdata/fuzz/<Func>`.
 - `corpus: none` or `cache: false` fuzzes from the seeds alone. Schemathesis has no corpus.
 
 GitHub evicts a cache after 7 days without a read, and above 10 GB per repository. A nightly
@@ -120,6 +121,10 @@ canceled job) makes the verdict `error`.
 - jazzer.js runs the project's frozen install first. It then uses the `node_modules/.bin/jazzer`
   that install gives the target's package or workspace. Without one it uses the pinned
   `@jazzer.js/core`.
+- A Go package under `root` may sit in a module whose `go.mod` is above `root`. The nearest
+  tracked `go.mod` up to the repository root sets the Go version.
+- A report job that fails before it reports returns `verdict: error` and empty lists, even with
+  `enforce: false`.
 - Go targets are checked with `go test -list` in the target's package. A function that the build
   excludes (a `_windows_test.go` file on Linux, a build tag) is an `error`, not a pass.
 - atheris targets are files that call `atheris.Setup`, found from the Python syntax tree.
