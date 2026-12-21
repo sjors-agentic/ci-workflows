@@ -135,7 +135,25 @@ def prek_check(cfg: dict) -> dict | None:
         cmd = ["prek", "run", "--show-diff-on-failure", "--from-ref", cfg["base_sha"], "--to-ref", "HEAD"]
     else:
         cmd = ["prek", "run", "--show-diff-on-failure", "--all-files"]
-    return {"name": "prek", "cmd": cmd, "cwd": root}
+    check: dict = {"name": "prek", "cmd": cmd, "cwd": root}
+    skip = skip_hooks(cfg.get("skip_hooks", ""))
+    if skip:
+        # prek, like pre-commit, skips the hook ids that SKIP names.
+        gha.annotate("notice", f"prek skips the hooks {', '.join(skip)} (skip-hooks)")
+        check["env"] = {**os.environ, "SKIP": ",".join(skip)}
+    return check
+
+
+HOOK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
+
+
+def skip_hooks(text: str) -> list[str]:
+    """The `skip-hooks` input: hook ids separated by commas or whitespace."""
+    ids = [i for i in re.split(r"[,\s]+", text.strip()) if i]
+    bad = [i for i in ids if not HOOK_ID.match(i)]
+    if bad:
+        raise CiwfError(f"skip-hooks must name prek hook ids, not {', '.join(repr(b) for b in bad)}")
+    return ids
 
 
 def plan_v1_checks(
@@ -299,6 +317,7 @@ def main() -> int:
         "parts": parse_parts(gha.env("CIWF_PARTS")),
         "typecheck_elsewhere": gha.env("CIWF_TYPECHECK_ELSEWHERE") == "true",
         "clippy_features": gha.env("CIWF_CLIPPY_FEATURES"),
+        "skip_hooks": gha.env("CIWF_SKIP_HOOKS"),
     }
     files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
     results: dict[str, dict] = {}
@@ -320,7 +339,7 @@ def main() -> int:
                 cfg["clippy_skip"] = True
         checks = plan_checks(cfg, files)
     for c in checks:
-        rc = run(c["cmd"], cwd=c["cwd"])
+        rc = run(c["cmd"], cwd=c["cwd"], **({"env": c["env"]} if "env" in c else {}))
         status = "pass" if rc == 0 else ("error" if rc == 127 else "fail")
         # One entry per tool: the worst status over every directory it ran in.
         prev = results.get(c["name"])

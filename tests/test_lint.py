@@ -138,6 +138,28 @@ def test_the_typecheck_part_takes_tsc_pyright_and_go_vet_out_of_lang(tmp_path):
     assert names == ["biome", "ruff-check", "ruff-format", "golangci-lint"]
 
 
+def test_skip_hooks_passes_skip_to_prek_only(tmp_path):
+    (tmp_path / ".pre-commit-config.yaml").write_text("repos: []\n")
+    checks = lint.plan_checks(
+        cfg(tmp_path, ["js"], parts=["prek", "lang"], skip_hooks="cargo-deny, typos  lychee"), ["package.json"]
+    )
+    prek = next(c for c in checks if c["name"] == "prek")
+    assert prek["env"]["SKIP"] == "cargo-deny,typos,lychee"
+    assert all("env" not in c for c in checks if c["name"] != "prek")
+
+
+def test_no_skip_hooks_leaves_the_environment_alone(tmp_path):
+    (tmp_path / ".pre-commit-config.yaml").write_text("repos: []\n")
+    prek = lint.prek_check(cfg(tmp_path, [], skip_hooks=""))
+    assert prek is not None and "env" not in prek
+
+
+@pytest.mark.parametrize("bad", ["a;b", "$(x)", "-x"])
+def test_skip_hooks_refuses_what_is_not_a_hook_id(bad):
+    with pytest.raises(CiwfError, match="skip-hooks"):
+        lint.skip_hooks(bad)
+
+
 def test_without_the_lang_part_only_prek_runs(tmp_path):
     (tmp_path / ".pre-commit-config.yaml").write_text("repos: []\n")
     checks = lint.plan_checks(cfg(tmp_path, ["js"], parts=["prek", "typecheck"]), ["package.json"])

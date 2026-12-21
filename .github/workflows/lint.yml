@@ -56,6 +56,10 @@ on:
         description: false reports the verdict but never fails the job.
         type: boolean
         default: true
+      skip-hooks:
+        description: 'prek hook ids to skip, separated by commas or spaces (prek reads them as SKIP). For a hook that another job of the caller runs, or that cannot run on the CI runner.'
+        type: string
+        default: ""
       runs-on:
         description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners)."
         type: string
@@ -776,7 +780,20 @@ jobs:
             cmd = ["prek", "run", "--show-diff-on-failure", "--from-ref", cfg["base_sha"], "--to-ref", "HEAD"]
            else:
             cmd = ["prek", "run", "--show-diff-on-failure", "--all-files"]
-           return {"name": "prek", "cmd": cmd, "cwd": root}
+           check: dict = {"name": "prek", "cmd": cmd, "cwd": root}
+           skip = skip_hooks(cfg.get("skip_hooks", ""))
+           if skip:
+            gha.annotate("notice", f"prek skips the hooks {', '.join(skip)} (skip-hooks)")
+            check["env"] = {**os.environ, "SKIP": ",".join(skip)}
+           return check
+          HOOK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
+          def skip_hooks(text: str) -> list[str]:
+           """The `skip-hooks` input: hook ids separated by commas or whitespace."""
+           ids = [i for i in re.split(r"[,\s]+", text.strip()) if i]
+           bad = [i for i in ids if not HOOK_ID.match(i)]
+           if bad:
+            raise CiwfError(f"skip-hooks must name prek hook ids, not {', '.join(repr(b) for b in bad)}")
+           return ids
           def plan_v1_checks(
               cfg: dict, files: list[str], metadata: Callable[[str], dict], *, prek: bool = True, lang: bool = True
           ) -> list[dict]:
@@ -918,6 +935,7 @@ jobs:
                "parts": parse_parts(gha.env("CIWF_PARTS")),
                "typecheck_elsewhere": gha.env("CIWF_TYPECHECK_ELSEWHERE") == "true",
                "clippy_features": gha.env("CIWF_CLIPPY_FEATURES"),
+               "skip_hooks": gha.env("CIWF_SKIP_HOOKS"),
            }
            files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
            results: dict[str, dict] = {}
@@ -935,7 +953,7 @@ jobs:
               cfg["clippy_skip"] = True
             checks = plan_checks(cfg, files)
            for c in checks:
-            rc = run(c["cmd"], cwd=c["cwd"])
+            rc = run(c["cmd"], cwd=c["cwd"], **({"env": c["env"]} if "env" in c else {}))
             status = "pass" if rc == 0 else ("error" if rc == 127 else "fail")
             prev = results.get(c["name"])
             if prev is None or RANK[status] > RANK[prev["status"]]:
@@ -1361,6 +1379,7 @@ jobs:
           CIWF_TYPECHECK_ELSEWHERE: ${{ steps.parts.outputs.typecheck-elsewhere }}
           CIWF_RUST_BLOCKED: ${{ steps.guard.outputs.blocked }}
           CIWF_CLIPPY_FEATURES: ${{ inputs.clippy-features }}
+          CIWF_SKIP_HOOKS: ${{ inputs.skip-hooks }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint
 
       - name: typecheck / ts
