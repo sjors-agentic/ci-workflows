@@ -1,6 +1,7 @@
 import json
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 import time
@@ -531,8 +532,23 @@ def _running(pid: int) -> bool:
         return False
 
 
+@pytest.fixture
+def sent_signals(monkeypatch):
+    """Record the signals `stop_service` sends to a process group (signal 0 probes are not recorded)."""
+    sent = []
+    real_killpg = os.killpg
+
+    def killpg(pgid, sig):
+        if sig:
+            sent.append(signal.Signals(sig))
+        return real_killpg(pgid, sig)
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    return sent
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
-def test_a_service_child_that_ignores_sigterm_is_killed_after_the_leader_exits(tmp_path):
+def test_a_service_child_that_ignores_sigterm_is_killed_after_the_leader_exits(tmp_path, sent_signals):
     script = 'trap "exit 0" TERM; (trap "" TERM; exec sleep 60) & echo $! > "$1"; wait'
     pidfile = tmp_path / "child.pid"
     server = subprocess.Popen(["bash", "-c", script, "bash", str(pidfile)], start_new_session=True)
@@ -544,18 +560,22 @@ def test_a_service_child_that_ignores_sigterm_is_killed_after_the_leader_exits(t
     try:
         fuzz.stop_service(server, grace=0.5)
         assert server.returncode is not None
-        assert not _running(child)
+        assert sent_signals == [signal.SIGTERM, signal.SIGKILL]
+        # SIGKILL is delivered asynchronously: wait for the kernel to finish it, not for a fixed time.
+        deadline = time.monotonic() + 10
+        while _running(child):
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
     finally:
         if _running(child):
             os.kill(child, 9)
 
 
-def test_a_service_that_exits_on_sigterm_is_stopped_without_waiting_out_the_grace_period():
+def test_a_service_that_exits_on_sigterm_is_stopped_without_escalating_to_sigkill(sent_signals):
     server = subprocess.Popen(["sleep", "60"], start_new_session=True)
-    started = time.monotonic()
     fuzz.stop_service(server, grace=30)
     assert server.returncode is not None
-    assert time.monotonic() - started < 25
+    assert sent_signals == [signal.SIGTERM]
 
 
 def test_the_report_job_returns_an_error_verdict_and_no_crashes_when_the_report_step_never_ran():
