@@ -265,7 +265,23 @@ def read_inputs() -> Inputs:
         raise CiwfError(
             f"quarantine only needs a runner with a quarantine filter ({', '.join(QUARANTINE_RUNNERS)}), not {runner}"
         )
+    if inp.affected == "auto" and (own := own_changed_flag(runner, inp.args)):
+        raise CiwfError(
+            f"affected: auto adds {own} itself; a second one in args would select tests the full-run fallback must run. "
+            "Drop it from args, or set affected: off to choose the selection yourself"
+        )
     return inp
+
+
+def own_changed_flag(runner: str, args: str) -> str:
+    """The changed-only flag `args` already holds for a runner affected: auto selects with; empty when none."""
+    flag = {"vitest": "--changed", "bun": "--changed", "playwright": "--only-changed"}.get(runner)
+    if flag is None:
+        return ""
+    for word in shlex.split(args):
+        if word == flag or word.startswith(f"{flag}="):
+            return flag
+    return ""
 
 
 def apply_policy(inp: Inputs) -> tuple[Inputs, list[str]]:
@@ -458,9 +474,10 @@ def affected_flags(runner: str, base: str) -> list[str]:
 
 def changed_paths(cwd: str, base: str) -> list[str] | None:
     """The pull request's own changes, `git diff --name-only base...HEAD` (three dots), relative to the repository
-    root. None when git fails: the caller then runs every test."""
+    root. `--no-relative` keeps a `diff.relative` setting from dropping the changes outside the working directory.
+    None when git fails: the caller then runs every test."""
     done = subprocess.run(
-        ["git", "-c", "core.quotepath=off", "diff", "--no-renames", "--name-only", "-z", f"{base}...HEAD"],
+        ["git", "-c", "core.quotepath=off", "diff", "--no-relative", "--no-renames", "--name-only", "-z", f"{base}...HEAD"],
         cwd=cwd,
         capture_output=True,
         check=False,
@@ -475,10 +492,16 @@ def outside_the_graph(paths: list[str]) -> list[str]:
     return [p for p in paths if not p.endswith(GRAPH_SUFFIXES)]
 
 
-def bun_version(cwd: str, command: str) -> tuple[int, ...] | None:
-    argv = shlex.split(command)[:1] if command else ["bun"]
+def bun_launcher(command: str) -> str:
+    """The Bun executable a command starts with: `bun`, or a path ending in `/bun`. Empty for any other launcher
+    (npx, bunx, a wrapper script), whose --version is not Bun's."""
+    first = (shlex.split(command) or ["bun"])[0]
+    return first if first == "bun" or first.endswith("/bun") else ""
+
+
+def bun_version(cwd: str, launcher: str) -> tuple[int, ...] | None:
     try:
-        out = subprocess.run([*argv, "--version"], cwd=cwd, capture_output=True, text=True, check=False).stdout
+        out = subprocess.run([launcher, "--version"], cwd=cwd, capture_output=True, text=True, check=False).stdout
     except OSError:
         return None
     match = re.match(r"(\d+)\.(\d+)\.(\d+)", out.strip())
@@ -490,6 +513,8 @@ def affected_fallback(inp: Inputs, cwd: str) -> str:
     git cannot give, a changed file outside the module graph and a Bun without --changed all run every test."""
     if not base_commit_present(cwd, inp.affected_base):
         return f"the base commit {inp.affected_base} is not in the checkout (fetch-depth: 0 fetches it)"
+    if inp.runner == "playwright":
+        return ""  # --only-changed reads the diff itself
     paths = changed_paths(cwd, inp.affected_base)
     if paths is None:
         return f"git diff {inp.affected_base}...HEAD failed"
@@ -501,7 +526,10 @@ def affected_fallback(inp: Inputs, cwd: str) -> str:
     if inp.runner == "bun":
         if inp.shard[1] > 1:
             return "a sharded bun run passes its own test files, which --changed would not narrow"
-        version = bun_version(cwd, inp.command)
+        launcher = bun_launcher(inp.command)
+        if not launcher:
+            return f"the command starts with {shlex.split(inp.command)[0]}, not bun, so the Bun version is unknown"
+        version = bun_version(cwd, launcher)
         if version is None or version < BUN_CHANGED_SINCE:
             found = ".".join(map(str, version)) if version else "an unknown version"
             return f"bun test --changed needs Bun 1.3.13 or later, not {found}"
