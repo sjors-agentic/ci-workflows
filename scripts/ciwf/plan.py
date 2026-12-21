@@ -37,7 +37,11 @@ from ciwf.globs import glob_match
 CLASSES = ("light", "heavy", "hosted")
 LANE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 ZERO_SHA = "0" * 40
+# The implicit force (docs/plan.md#which-lanes-run): without a diff to filter, or in the queue, every lane
+# its tiers and events allow runs. A lane file's `force` replaces the push, schedule and dispatch entries;
+# the merge_group entry stays unless the lane file names merge_group itself.
 DEFAULT_FORCE = {"push": "all", "schedule": "all", "workflow_dispatch": "all"}
+DEFAULT_QUEUE_FORCE = {"merge_group": "all"}
 # T3 runs on these events (docs/test-tiers.md). The merge queue runs T2 only, so merge_group is not
 # listed; a caller that lists it restores heavy lanes in the queue.
 DEFAULT_HEAVY_EVENTS = ["schedule", "workflow_dispatch"]
@@ -173,17 +177,28 @@ def parse_lanes(doc) -> dict[str, Lane]:
     return lanes
 
 
-def parse_force(doc, lanes: dict[str, Lane]) -> dict[str, list[str]]:
-    raw = doc.get("force", DEFAULT_FORCE) if isinstance(doc, dict) else DEFAULT_FORCE
-    if not isinstance(raw, dict):
+@dataclass(frozen=True)
+class Forced:
+    """The lanes forced on one event. explicit: the lane file names the event under `force`, so the lanes
+    run whatever their paths, tiers and events say. An implicit default overrides paths only."""
+
+    names: frozenset[str]
+    explicit: bool
+
+
+def parse_force(doc, lanes: dict[str, Lane]) -> dict[str, Forced]:
+    given = doc.get("force") if isinstance(doc, dict) else None
+    if given is not None and not isinstance(given, dict):
         raise CiwfError("force must map an event to 'all' or a list of lanes")
-    out: dict[str, list[str]] = {}
-    for event, value in raw.items():
-        names = list(lanes) if value == "all" else str_list(value, f"force.{event}")
-        unknown = [n for n in names if n not in lanes]
-        if unknown:
-            raise CiwfError(f"force.{event}: unknown lanes {', '.join(unknown)}")
-        out[event] = names
+    implicit = {**(DEFAULT_FORCE if given is None else {}), **DEFAULT_QUEUE_FORCE}
+    out: dict[str, Forced] = {}
+    for explicit, raw in ((False, implicit), (True, given or {})):
+        for event, value in raw.items():
+            names = list(lanes) if value == "all" else str_list(value, f"force.{event}")
+            unknown = [n for n in names if n not in lanes]
+            if unknown:
+                raise CiwfError(f"force.{event}: unknown lanes {', '.join(unknown)}")
+            out[event] = Forced(frozenset(names), explicit)
     return out
 
 
@@ -540,7 +555,7 @@ class Selection:
 
 def select(
     lanes: dict[str, Lane],
-    force: dict[str, list[str]],
+    force: dict[str, Forced],
     *,
     event: str,
     tiers: set[str],
@@ -553,12 +568,18 @@ def select(
     hits maps each lane with `paths` to whether a changed path matches them (lane_hits).
     tiers is the set of active tiers (active_tiers). release_lanes is set on a release-please PR
     that changed only release files; a heavy-tier lane still joins it when the heavy tier is on.
-    `force` overrides paths, never tiers. A legacy `heavy: true` lane keeps the rules from before
-    tiers: release lanes, then force, then event_heavy (the event is a heavy event), then paths."""
+    A lane the lane file's `force` names for this event runs first of all: it overrides paths, tiers,
+    events and the release-PR lanes. Only an unchanged nightly still skips a heavy lane. An implicit
+    force (DEFAULT_FORCE, DEFAULT_QUEUE_FORCE) overrides paths, never tiers or events. A legacy
+    `heavy: true` lane keeps the rules from before tiers: release lanes, then force, then event_heavy
+    (the event is a heavy event), then paths."""
     sel = Selection({})
-    forced = set(force.get(event, []))
+    entry = force.get(event, Forced(frozenset(), False))
+    forced = set(entry.names)
     for name, lane in lanes.items():
-        if lane.events is not None and event not in lane.events:
+        if entry.explicit and name in forced and not (nightly_skip and lane.heavy):
+            sel.lanes[name], sel.why[name] = True, f"force.{event} in the lane file"
+        elif lane.events is not None and event not in lane.events:
             sel.lanes[name], sel.why[name] = False, f"not on {event}"
         elif lane.legacy:
             on, why = legacy_heavy(
@@ -764,7 +785,7 @@ class Setup:
     head_doc: dict
     base_doc: dict
     lanes: dict[str, Lane]
-    force: dict[str, list[str]]
+    force: dict[str, Forced]
 
 
 def load_setup() -> Setup:

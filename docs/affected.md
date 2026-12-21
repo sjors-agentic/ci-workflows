@@ -27,10 +27,11 @@ jobs:
 | Mode | Event | Selects |
 |---|---|---|
 | `pr` | `pull_request` | the modified packages only |
-| `merge_group` | `merge_group` | the modified packages and every transitive dependent |
-| `full` | `schedule`, `push`, `workflow_dispatch`, `pull_request_target`, anything else | everything |
+| `full` | `merge_group`, `schedule`, `push`, `workflow_dispatch`, `pull_request_target`, anything else | everything |
+| `merge_group` | none: set `mode: merge_group` | the modified packages and every transitive dependent |
 
-`mode: auto` (the default) maps the event. Set `mode` to force one. `pull_request_target` stays in
+`mode: auto` (the default) maps the event. The merge queue, the nightly run and a release candidate
+run the full suite, so the test command they run is unfiltered. Set `mode` to force one. `pull_request_target` stays in
 `full`. Its default checkout is the base branch, so the diff to `HEAD` would be empty.
 
 The diff is `git diff --no-renames --name-status -z BASE...HEAD`. `--no-renames` turns a rename into

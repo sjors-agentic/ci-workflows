@@ -56,8 +56,16 @@ lane file or with the outputs.
 - **With the outputs:** gate a job on `needs.plan.outputs.heavy == 'true'`, or on
   `contains(fromJSON(needs.plan.outputs.tiers), 'queue')`.
 
-`force` in the lane file overrides path filters, never tiers. A forced schedule therefore skips a
-heavy lane when the nightly found no new commits. The skip also applies to a `heavy: true` lane.
+`force` in the lane file overrides path filters, tiers and `events` for the lanes it names
+([plan.md](plan.md#which-lanes-run)). One rule still applies: a schedule skips a heavy lane when
+the nightly found no new commits. The skip also applies to a `heavy: true` lane.
+
+The merge queue runs the full suite of its tiers:
+
+- plan selects every `pr` and `queue` lane in the queue, whatever the diff touched;
+- `actions/affected` with `mode: auto` selects every package there ([affected.md](affected.md#modes)).
+
+The nightly run and a release candidate run the full suite too.
 
 ## Stages
 

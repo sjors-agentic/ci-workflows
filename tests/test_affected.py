@@ -90,7 +90,8 @@ def test_classify_orders_ignore_before_shared_and_keeps_shared_paths_when_not_fo
     ("event", "requested", "mode"),
     [
         ("pull_request", "auto", "pr"),
-        ("merge_group", "auto", "merge_group"),
+        ("merge_group", "auto", "full"),  # the queue runs the full suite
+        ("merge_group", "merge_group", "merge_group"),
         ("schedule", "auto", "full"),
         ("push", "", "full"),
         ("workflow_dispatch", "auto", "full"),
@@ -1016,6 +1017,7 @@ def test_main_logs_fixed_text_only_and_keeps_names_in_the_summary(git_repo, tmp_
     out, summary = tmp_path / "output.txt", tmp_path / "summary.md"
     for key, value in {
         "CIWF_EVENT_NAME": "merge_group",
+        "CIWF_MODE": "merge_group",  # auto would select everything without reading the diff
         "CIWF_LANGUAGES": '["rust"]',
         "CIWF_MERGE_GROUP_BASE": base,
         "CIWF_REPO_ROOT": str(git_repo.path),
