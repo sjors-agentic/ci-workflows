@@ -330,7 +330,9 @@ jobs:
     permissions: {contents: read}
     with:
       root: fixtures/supply/ts/clean
-      mode: full
+      # The PR head has no test merge commit to diff, so exact-head must turn the audit to full. The case runs on
+      # pull_request only; the expression keeps actionlint (string input) and zizmor (no constant expression) apart.
+      exact-head: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
       enforce: false
       sarif: false
       report-only: all
