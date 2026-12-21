@@ -58,7 +58,7 @@ inputs:
     description: free, team or enterprise. GITHUB_TOKEN cannot read the account plan.
     default: free
   lane:
-    description: "Single-lane fast path: the lane whose job runs this step and is its own required gate. The step then fails on a draft PR and on a lane the lane file lacks, and writes run."
+    description: "Single-lane fast path: the lane whose job runs this step and is its own required gate. The step then fails on a draft PR, on a lane the lane file lacks and on a second lane, and writes run."
     default: ""
 
 outputs:

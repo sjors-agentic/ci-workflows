@@ -172,6 +172,8 @@ jobs:
           lanes: '{"lanes":{"rust":{"paths":["src/**","tests/**","Cargo.*"]}}}'
           lane: rust
           bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+          # The default, ["lint"], names a lane this file lacks: a release PR would fail the plan.
+          release-pr-lanes: '["rust"]'
       - name: Test
         if: ${{ steps.plan.outputs.run == 'true' }}
         run: cargo test --locked
@@ -183,6 +185,8 @@ With `lane`, the plan step does the checks that the gate job did for this one jo
   in the caller's `pull_request` types, so the ready PR runs again.
 - A `lane` that the lane file lacks fails the step, so a misspelt name fails the check instead of
   skipping the work.
+- A lane file with a second lane fails the step. No job gates that lane, so a selected second lane
+  would pass without running.
 - `run` is `true` when the lane runs this event and `false` when it does not (a docs-only change, an
   event or tier outside the lane's). On `false` the job skips its work and passes, as ci-gate passes
   a lane the plan did not select.
@@ -440,7 +444,7 @@ Every scenario also checks that plan writes none of the routing outputs that v2 
 | `bot-login` | string | `""` | The release App's login; a release PR must be authored by it. Callers pass vars.RELEASE_APP_BOT_LOGIN. |
 | `contracts` | string | `auto` | auto: the lane file's contracts section, or the default kind globs. none: no contracts. |
 | `github-plan` | string | `free` | free, team or enterprise. GITHUB_TOKEN cannot read the account plan. |
-| `lane` | string | `""` | Single-lane fast path: the lane whose job runs the planner and is its own required gate. The planner then fails on a draft PR and on a lane the lane file lacks, and writes run. A caller usually runs actions/plan as a step for this instead. |
+| `lane` | string | `""` | Single-lane fast path: the lane whose job runs the planner and is its own required gate. The planner then fails on a draft PR, on a lane the lane file lacks and on a second lane, and writes run. A caller usually runs actions/plan as a step for this instead. |
 
 #### Outputs
 

@@ -73,7 +73,7 @@ on:
         type: string
         default: free
       lane:
-        description: "Single-lane fast path: the lane whose job runs the planner and is its own required gate. The planner then fails on a draft PR and on a lane the lane file lacks, and writes run. A caller usually runs actions/plan as a step for this instead."
+        description: "Single-lane fast path: the lane whose job runs the planner and is its own required gate. The planner then fails on a draft PR, on a lane the lane file lacks and on a second lane, and writes run. A caller usually runs actions/plan as a step for this instead."
         type: string
         default: ""
     outputs:

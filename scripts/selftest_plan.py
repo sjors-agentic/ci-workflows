@@ -823,6 +823,15 @@ SCENARIOS = [
         fails_with="lane 'unit' is not in the lane file (lanes: rust)",
     ),
     Scenario(
+        "single-lane-with-a-second-lane-fails",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {},
+        payload=pr(),
+        env={"CIWF_LANES": json.dumps({"lanes": {"rust": {"paths": ["src/**"]}, "lint": {}}}), "CIWF_LANE": "rust"},
+        fails_with="lane 'rust' must be the only lane in the lane file, which also has lint",
+    ),
+    Scenario(
         "single-lane-draft-fails",
         "pull_request",
         {"src/lib.rs": "pub fn g() {}\n"},

@@ -48,7 +48,7 @@ dorny/paths-filter matches the changed files with `git diff`. The action gives i
 | `bot-login` | string | `""` | The release App's login; a release PR must be authored by it. Callers pass vars.RELEASE_APP_BOT_LOGIN. |
 | `contracts` | string | `auto` | auto: the lane file's contracts section, or the default kind globs. none: no contracts. |
 | `github-plan` | string | `free` | free, team or enterprise. GITHUB_TOKEN cannot read the account plan. |
-| `lane` | string | `""` | Single-lane fast path: the lane whose job runs this step and is its own required gate. The step then fails on a draft PR and on a lane the lane file lacks, and writes run. |
+| `lane` | string | `""` | Single-lane fast path: the lane whose job runs this step and is its own required gate. The step then fails on a draft PR, on a lane the lane file lacks and on a second lane, and writes run. |
 
 #### Outputs
 

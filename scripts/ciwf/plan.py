@@ -816,12 +816,19 @@ def render() -> int:
 def single_lane(ev: Event, lanes: dict, lane: str) -> str:
     """The `lane` input (docs/plan.md#single-lane-fast-path): the job that runs the planner is that lane's
     job and its own required gate. So, as ci-gate does, a draft PR fails it, and a name the lane file lacks
-    fails it instead of reading as a lane that is off."""
+    fails it instead of reading as a lane that is off. No other lane may exist: no job would gate it, so a
+    selected second lane would pass unrun."""
     lane = lane.strip()
     if not lane:
         return ""
     if lane not in lanes:
         raise CiwfError(f"lane '{lane}' is not in the lane file (lanes: {', '.join(sorted(lanes)) or 'none'})")
+    others = sorted(n for n in lanes if n != lane)
+    if others:
+        raise CiwfError(
+            f"lane '{lane}' must be the only lane in the lane file, which also has {', '.join(others)}; "
+            "use a gate job for two or more lanes (docs/plan.md#single-lane-fast-path)"
+        )
     if ev.pr.get("draft") is True:
         raise CiwfError("draft PR: CI did not run. Mark the PR ready for review.")
     return lane
