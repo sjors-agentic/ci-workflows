@@ -6,8 +6,8 @@
 #
 # Owner decision 4 (amended): CodeQL runs nightly (schedule), on workflow_dispatch and on a published
 # non-prerelease release; any other event fails at once (never pull_request or merge_group). Callers
-# keep the cron (stagger it per repository), gate the release job on `!github.event.release.prerelease`
-# and grant the permissions:
+# keep the cron (stagger it per repository), trigger on `release: {types: [published]}`, gate the
+# job on `!github.event.release.prerelease` and grant the permissions:
 #   codeql:
 #     if: github.event_name != 'release' || !github.event.release.prerelease
 #     uses: sjors-agentic/ci-workflows/.github/workflows/codeql.yml@<sha> # vX.Y.Z
@@ -68,18 +68,20 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BUILD_MODE: ${{ inputs.build-mode }}
+          ACTION: ${{ github.event.action }}
           PRERELEASE: ${{ github.event.release.prerelease }}
           PRIVATE: ${{ github.event.repository.private }}
         run: |
           set -euo pipefail
           case "$EVENT" in
-            schedule | workflow_dispatch | release) ;;
+            schedule | workflow_dispatch) ;;
+            release)
+              if [ "$ACTION" != published ]; then
+                echo "::error::codeql runs on a published release only, not release $ACTION; trigger the caller on release: {types: [published]}"
+                exit 1
+              fi ;;
             *) echo "::error::codeql runs on schedule, workflow_dispatch and a published release only, not $EVENT; move the call to a nightly or release workflow"; exit 1 ;;
           esac
-          if jq -e 'to_entries | map(select(.value == "manual")) | length > 0' <<<"$BUILD_MODE" >/dev/null; then
-            echo "::error::build-mode manual needs build steps between init and analyze; keep that language in a local CodeQL workflow"
-            exit 1
-          fi
           skip=false
           if [ "$EVENT" = release ] && [ "$PRERELEASE" = true ]; then
             echo "::notice::codeql skipped: release candidates and other prereleases are not scanned"
@@ -87,6 +89,9 @@ jobs:
           elif [ "$PRIVATE" = true ]; then
             echo "::notice::codeql skipped: a private repository on GitHub Free has no code scanning"
             skip=true
+          elif jq -e 'to_entries | map(select(.value == "manual")) | length > 0' <<<"$BUILD_MODE" >/dev/null; then
+            echo "::error::build-mode manual needs build steps between init and analyze; keep that language in a local CodeQL workflow"
+            exit 1
           fi
           echo "skip=$skip" >>"$GITHUB_OUTPUT"
       - name: Checkout, to detect languages
@@ -102,15 +107,19 @@ jobs:
         run: |
           set -euo pipefail
           if [ -n "$LANGUAGES" ]; then
+            if ! jq -e 'type == "array" and all(type == "string")' <<<"$LANGUAGES" >/dev/null; then
+              echo "::error::languages must be a JSON array of strings, for example [\"actions\", \"rust\"]"
+              exit 1
+            fi
             LANGUAGES=$(jq -c . <<<"$LANGUAGES")
           else
-            LANGUAGES=$(git ls-files | awk '
+            LANGUAGES=$(git ls-files -z | tr '\0' '\n' | awk '
               /^\.github\/workflows\/.*\.ya?ml$/ { l["actions"] = 1 }
               /\.(c|cc|cpp|cxx|h|hh|hpp)$/ { l["c-cpp"] = 1 }
               /\.cs$/ { l["csharp"] = 1 }
               /\.go$/ { l["go"] = 1 }
               /\.(java|kt)$/ { l["java-kotlin"] = 1 }
-              /\.(js|jsx|mjs|cjs|ts|tsx)$/ { l["javascript-typescript"] = 1 }
+              /\.(js|jsx|mjs|cjs|ts|tsx|mts|cts)$/ { l["javascript-typescript"] = 1 }
               /\.py$/ { l["python"] = 1 }
               /\.rb$/ { l["ruby"] = 1 }
               /\.rs$/ { l["rust"] = 1 }

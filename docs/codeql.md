@@ -1,7 +1,8 @@
 # codeql.yml
 
 CodeQL advanced setup, one matrix leg per language. It runs on `schedule`,
-`workflow_dispatch` and a published `release`: any other event (never `pull_request` or
+`workflow_dispatch` and a published `release` (the caller triggers on `release: {types: [published]}`, and the guard
+refuses `edited` and the other actions): any other event (never `pull_request` or
 `merge_group`) fails with a message that names the fix. The caller keeps the cron, staggered per
 repository, and grants `contents: read, security-events: write, actions: read`. Turn GitHub's
 default setup off first.
@@ -13,7 +14,8 @@ scanning there) and when no language is found.
 
 `languages` is optional. Empty detects them from the tracked file extensions: actions (a workflow
 file), c-cpp, csharp, go, java-kotlin, javascript-typescript, python, ruby, rust and swift. Pass
-the list to leave out fixtures or vendored code.
+the list to scan fewer languages. A language is scanned whole: to leave out fixtures or vendored
+directories, set `config-file` to a CodeQL config with `paths-ignore`.
 
 No ruleset requires CodeQL. A nightly run can't gate a pull request, so its results land in
 code scanning and its failures show on the nightly run. Don't add a code-scanning merge

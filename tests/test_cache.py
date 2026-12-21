@@ -164,7 +164,8 @@ def test_codeql_dependency_caching_follows_the_plan():
         "github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}"
     )
     guard = next(s for s in doc["jobs"]["guard"]["steps"] if s["name"] == "Check event and build modes")["run"]
-    assert "schedule | workflow_dispatch | release) ;;" in guard
+    assert "schedule | workflow_dispatch) ;;" in guard
+    assert '"$ACTION" != published' in guard
     assert doc["jobs"]["analyze"]["if"] == "needs.guard.outputs.skip != 'true'"
     assert 'PRIVATE" = true' in guard and 'PRERELEASE" = true' in guard
 
