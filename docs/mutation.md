@@ -90,7 +90,8 @@ touches or deletes, the source it covers.
   its branch, or else the parent of `HEAD`), reduced to its merge base with `HEAD`. That base goes
   to [actions/changed-files](../actions/changed-files/README.md) as `base-sha` and to every `git
   diff` of the run. The file list and the patch therefore describe the same three-dot change,
-  also after a force push. What the target branch did since the fork is not in it.
+  also after a force push. What the target branch did since the fork is not in it. A force push of
+  unrelated history leaves no merge base, and the run stops with an `error` verdict.
 - **Tests** the change adds, edits, renames or deletes cover the sources they import. An edited
   test covers what its base and its head import, so dropping a test and its import keeps the module
   under mutation. A deleted test is read from the base. Only direct imports count.
