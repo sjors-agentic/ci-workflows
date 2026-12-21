@@ -1,0 +1,14 @@
+# Docs-site tasks (mkdocs-material through uvx, no project venv): sjors-agentic/ci-workflows
+# taskfiles/docs.yml. Include it flattened; see ci.yml.
+version: '3.55'
+
+tasks:
+  docs-build:
+    desc: Build the site into site/.
+    cmds:
+      - uvx --from mkdocs-material==9.8.3 mkdocs build --strict
+
+  docs-serve:
+    desc: Serve the site locally with live reload.
+    cmds:
+      - uvx --from mkdocs-material==9.8.3 mkdocs serve

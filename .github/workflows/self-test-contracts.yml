@@ -35,7 +35,7 @@ on:
       - "scripts/ciwf/setup_ci.py"
       - "scripts/selftest_contracts.py"
       - "fixtures/contracts/**"
-      - "justfile"
+      - "Taskfile.yml"
       - "presets/contracts/**"
       - "presets/schemas/openrpc-meta-schema.json"
       - "presets/schemas/json-schema-tools-meta-schema.json"
@@ -132,7 +132,7 @@ jobs:
           openrpc-paths: ${{ fromJSON(steps.build.outputs.inputs)['openrpc-paths'] || '' }}
           mcp-snapshots: ${{ fromJSON(steps.build.outputs.inputs)['mcp-snapshots'] || '' }}
           jsonrpc-test-command: ${{ fromJSON(steps.build.outputs.inputs)['jsonrpc-test-command'] || '' }}
-          cel-recipes: ${{ fromJSON(steps.build.outputs.inputs)['cel-recipes'] || '' }}
+          cel-tasks: ${{ fromJSON(steps.build.outputs.inputs)['cel-tasks'] || '' }}
           cel-engines: ${{ fromJSON(steps.build.outputs.inputs)['cel-engines'] || '' }}
           cel-engine: ${{ fromJSON(steps.build.outputs.inputs)['cel-engine'] || '' }}
           cel-expr-version: ${{ fromJSON(steps.build.outputs.inputs)['cel-expr-version'] || '' }}

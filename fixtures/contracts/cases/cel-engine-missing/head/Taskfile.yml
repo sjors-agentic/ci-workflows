@@ -1,0 +1,23 @@
+# Stand-ins for the repository's business-rules-ci tasks.
+version: '3.55'
+
+tasks:
+  rules-drift:
+    cmds:
+      - test -f rules/generated/env.json
+  rules-check:
+    cmds:
+      - '! grep -rn BAD rules/*.cel'
+  rules-bundle:
+    cmds:
+      - test -f rules/generated/env.json
+  rules-conformance:
+    cmds:
+      - "true"
+  rules-suite:
+    cmds:
+      - |
+        case "{{.CLI_ARGS}}" in python|go) echo "suite on {{.CLI_ARGS}}" ;; *) echo "unknown engine {{.CLI_ARGS}}"; exit 2 ;; esac
+  rules-cli-tests:
+    cmds:
+      - cel-expr --help >/dev/null 2>&1 || cel-expr help >/dev/null 2>&1 || command -v cel-expr

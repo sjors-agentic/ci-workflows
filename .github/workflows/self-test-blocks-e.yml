@@ -505,7 +505,7 @@ jobs:
       type: cli
       build-artifact: st-e2e-cli-wheel
       setup: '{"tools": "uv@0.13.16 python@3.12.16", "install": "none"}'
-      config: '{"install": "wheel", "artifact": "*.whl", "golden-dir": "fixtures/e2e/cli/golden-bad", "update-command": "just golden-update"}'
+      config: '{"install": "wheel", "artifact": "*.whl", "golden-dir": "fixtures/e2e/cli/golden-bad", "update-command": "task golden-update"}'
       dry-run: true
 
   e-cli-archive:
