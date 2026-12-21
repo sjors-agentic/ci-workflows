@@ -1,6 +1,6 @@
 # ci-workflows lychee base (docs/presets/lychee.md). lint.yml's links part passes it first, then the
 # repository's lychee.toml; lychee merges repeated --config and the later one wins. An array in the
-# repository's file replaces the array here.
+# repository's file is appended to the array here.
 
 # 429 means the host throttled the request, not that the link is dead.
 accept = ["200..=299", "429"]

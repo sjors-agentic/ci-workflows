@@ -180,7 +180,7 @@ jobs:
       languages: ${{ steps.lint.outputs.languages }}
       results: ${{ steps.verdict.outputs.results || steps.lint.outputs.results }}
       cache: ${{ steps.cache-report.outputs.cache }}
-      sarif: ${{ steps.checks.outputs.sarif }}
+      sarif: ${{ steps.save-sarif.outcome == 'success' }}
       # Per-leg outputs for the verdict job. A leg leaves the other leg's names empty, and an empty
       # output does not replace a set one.
       verdict-lint: ${{ matrix.group == 'lint' && (steps.verdict.outputs.verdict || steps.lint.outputs.verdict) || '' }}
@@ -1020,6 +1020,8 @@ jobs:
             echo "go-mod=${gomod:+$ROOT/$gomod}"
             echo "toolchain=$t"
             command -v node >/dev/null && echo "has-node=true" || echo "has-node=false"
+            # markdownlint-cli2 needs Node 22 or newer.
+            if command -v node >/dev/null && node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then echo "has-node-22=true"; else echo "has-node-22=false"; fi
             command -v cargo >/dev/null && echo "has-cargo=true" || echo "has-cargo=false"
           } >> "$GITHUB_OUTPUT"
 
@@ -1114,7 +1116,7 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
 
       - name: Set up Node
-        if: ${{ steps.langs.outputs.toolchain == 'builtin' && steps.langs.outputs.js == 'true' && steps.langs.outputs.has-node != 'true' }}
+        if: ${{ steps.langs.outputs.toolchain == 'builtin' && ((steps.langs.outputs.js == 'true' && steps.langs.outputs.has-node != 'true') || (steps.parts.outputs.markdown == 'true' && steps.langs.outputs.has-node-22 != 'true')) }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
@@ -1411,6 +1413,7 @@ jobs:
         if: ${{ !cancelled() && steps.guard.outputs.blocked != 'true' && steps.parts.outputs.spell == 'true' }}
         env:
           CIWF_ROOT: ${{ inputs.root }}
+          CIWF_PARTS_CONFIG: ${{ inputs.parts-config }}
         run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.checks spell
 
       - name: docker
@@ -1426,18 +1429,21 @@ jobs:
         if: ${{ !cancelled() && steps.guard.outputs.blocked != 'true' && steps.parts.outputs.patterns == 'true' }}
         env:
           CIWF_ROOT: ${{ inputs.root }}
+          CIWF_PARTS_CONFIG: ${{ inputs.parts-config }}
         run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.checks patterns
 
       - name: imports
         if: ${{ !cancelled() && steps.guard.outputs.blocked != 'true' && steps.parts.outputs.imports == 'true' }}
         env:
           CIWF_ROOT: ${{ inputs.root }}
+          CIWF_PARTS_CONFIG: ${{ inputs.parts-config }}
         run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.checks imports
 
       - name: markdown
         if: ${{ !cancelled() && steps.guard.outputs.blocked != 'true' && steps.parts.outputs.markdown == 'true' }}
         env:
           CIWF_ROOT: ${{ inputs.root }}
+          CIWF_PARTS_CONFIG: ${{ inputs.parts-config }}
         run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.checks markdown
 
       - name: links
@@ -1452,11 +1458,15 @@ jobs:
         id: checks
         if: ${{ !cancelled() && steps.parts.outputs.checks == 'true' }}
         env:
+          CIWF_PARTS: ${{ steps.parts.outputs.parts }}
+          CIWF_RUST_BLOCKED: ${{ steps.guard.outputs.blocked }}
           CIWF_SARIF_DIR: ${{ runner.temp }}/ciwf-sarif
         run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.checks merge
 
-      # Hadolint's findings on a schedule run, for sarif-upload.yml. Paths in it are relative to root.
+      # Hadolint's findings on a schedule run, for sarif-upload.yml. Paths in it are repository-relative.
+      # The `sarif` output is true only when this upload succeeded.
       - name: Save SARIF
+        id: save-sarif
         if: ${{ !cancelled() && steps.checks.outputs.sarif == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

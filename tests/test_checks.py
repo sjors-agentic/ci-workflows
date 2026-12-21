@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from ciwf import checks
+from ciwf import checks, lint
 from ciwf.gha import CiwfError
 
 
@@ -56,17 +56,39 @@ def test_a_script_is_found_by_shebang_or_extension(path, head, want):
     assert checks.script_shell(path, head) == want
 
 
-def test_shell_runs_shellcheck_and_shfmt_on_the_same_scripts():
+def test_shell_runs_shellcheck_and_shfmt_on_the_same_scripts(tmp_path):
     heads = {"ci/run": "#!/bin/bash\n", "a.sh": "", "x.py": "#!/usr/bin/python\n"}
-    planned = checks.plan_shell(".", ["ci/run", "a.sh", "x.py"], {"shfmt-args": "-i 2 -ci"}, lambda p: heads[p])
+    for name, head in heads.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(head)
+    planned = checks.plan_shell(str(tmp_path), list(heads), {"shfmt-args": "-i 2 -ci"}, lambda p: heads[p])
     assert cmds(planned) == {
         "shellcheck": ["shellcheck", "--", "ci/run", "a.sh"],
         "shfmt": ["shfmt", "-d", "-i", "2", "-ci", "--", "ci/run", "a.sh"],
     }
 
 
+def test_shell_skips_a_symlink_to_a_file_outside_root(tmp_path):
+    outside = tmp_path / "outside.sh"
+    outside.write_text("#!/bin/sh\n")
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "own.sh").write_text("#!/bin/sh\n")
+    (root / "link.sh").symlink_to(outside)
+    (root / "dirlink").symlink_to(tmp_path)
+    reads = []
+
+    def read(path):
+        reads.append(path)
+        return ""
+
+    planned = checks.plan_shell(str(root), ["own.sh", "link.sh", "dirlink/outside.sh"], {}, read)
+    assert cmds(planned)["shellcheck"] == ["shellcheck", "--", "own.sh"]
+    assert reads == ["own.sh"]
+
+
 def test_shell_without_scripts_is_not_run():
-    assert checks.plan_shell(".", ["README.md"], {}, lambda p: "") == ([], "no shell scripts")
+    assert checks.plan_shell(".", ["README.md"], {}, lambda p: "") == ([], "no shell scripts")  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -111,8 +133,11 @@ def test_patterns_need_an_sgconfig(tmp_path):
     [
         (".importlinter", "[importlinter]\n", True),
         ("pyproject.toml", "[tool.importlinter]\nroot_package = 'a'\n", True),
-        ("setup.cfg", "[importlinter]\nroot_package = a\n", True),
+        ("pyproject.toml", "[tool.importlinter]  # contracts below\nroot_package = 'a'\n", True),
+        ("pyproject.toml", "[[tool.importlinter.contracts]]\nname = 'a'\n", True),
+        ("setup.cfg", "[importlinter]\nroot_package = a\n", False),
         ("pyproject.toml", "[tool.ruff]\n", False),
+        ("pyproject.toml", "[tool.importlinter\n", False),
     ],
 )
 def test_import_linter_configuration_is_found(tmp_path, name, text, want):
@@ -124,20 +149,21 @@ def test_imports_without_configuration_are_not_run(tmp_path):
     assert checks.plan_imports(str(tmp_path), "2.18")[0] == []
 
 
-def test_imports_run_in_the_project_environment(tmp_path):
+def test_imports_run_in_the_project_environment_with_the_pinned_tool(tmp_path):
     (tmp_path / ".importlinter").write_text("[importlinter]\n")
     root = str(tmp_path)
     assert cmds(checks.plan_imports(root, "2.18"))["lint-imports"] == [
         "uv", "run", "--with", "import-linter==2.18", "lint-imports",
     ]  # fmt: skip
-    (tmp_path / "uv.lock").write_text('[[package]]\nname = "pytest"\n')
+    # import-linter in uv.lock, but only in a group a plain `uv run` does not install
+    (tmp_path / "uv.lock").write_text('[[package]]\nname = "import-linter"\n')
+    (tmp_path / "pyproject.toml").write_text("[dependency-groups]\nlint = ['import-linter']\n[tool.importlinter]\n")
     assert cmds(checks.plan_imports(root, "2.18"))["lint-imports"] == [
         "uv", "run", "--locked", "--with", "import-linter==2.18", "lint-imports",
     ]  # fmt: skip
-    (tmp_path / "uv.lock").write_text('[[package]]\nname = "import-linter"\n')
-    (tmp_path / "pyproject.toml").write_text("[tool.uv.workspace]\nmembers = ['a']\n")
+    (tmp_path / "pyproject.toml").write_text("[tool.uv.workspace]\nmembers = ['a']\n[tool.importlinter]\n")
     assert cmds(checks.plan_imports(root, "2.18"))["lint-imports"] == [
-        "uv", "run", "--locked", "--all-packages", "lint-imports",
+        "uv", "run", "--locked", "--all-packages", "--with", "import-linter==2.18", "lint-imports",
     ]  # fmt: skip
 
 
@@ -208,7 +234,50 @@ def test_a_sarif_run_writes_its_output_to_the_named_file():
 
 def test_merge_orders_the_parts_and_reports_sarif(tmp_path):
     store = {"links": {"status": "pass"}, "shell": {"status": "fail"}}
-    assert list(checks.merge(store, str(tmp_path / "none"))[0]) == ["shell", "links"]
-    assert checks.merge(store, str(tmp_path))[1] is False
+    expected = ["shell", "links"]
+    assert list(checks.merge(store, str(tmp_path / "none"), expected)[0]) == ["shell", "links"]
+    assert checks.merge(store, str(tmp_path), expected)[1] is False
     (tmp_path / "h.sarif").write_text("{}")
-    assert checks.merge(store, str(tmp_path))[1] is True
+    assert checks.merge(store, str(tmp_path), expected)[1] is True
+
+
+def test_merge_reports_a_selected_part_that_left_no_result_as_an_error():
+    store = {"spell": {"status": "pass", "reason": "", "checks": {}}}
+    parts, _ = checks.merge(store, "none", ["shell", "spell"])
+    assert {k: v["status"] for k, v in parts.items()} == {"shell": "error", "spell": "pass"}
+    assert lint.combine("pass", {k: v["status"] for k, v in parts.items()}) == "error"
+
+
+def test_merge_leaves_out_parts_the_cargo_guard_skipped():
+    assert checks.merge({}, "none", ["shell", "spell"], blocked=True)[0] == {}
+
+
+def test_sarif_uris_become_repository_relative_under_a_nested_root():
+    def report():
+        return {"runs": [{"results": [{"locations": [{"physicalLocation": {"artifactLocation": {"uri": "svc/Dockerfile"}}}]}]}]}
+
+    def uri(r):
+        return r["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+
+    assert uri(checks.localize_sarif(report(), "fixtures/lint/parts/bad")) == "fixtures/lint/parts/bad/svc/Dockerfile"
+    assert uri(checks.localize_sarif(report(), ".")) == "svc/Dockerfile"
+
+
+def finished(tmp_path, content, status):
+    path = tmp_path / "h.sarif"
+    path.write_text(content)
+    checks.finish_sarif(str(path), "sub", {"checks": {"hadolint-sarif": {"status": status}}})
+    return path
+
+
+def test_a_sarif_file_is_kept_only_for_a_passing_run_with_a_report(tmp_path):
+    report = json.dumps(
+        {"runs": [{"results": [{"locations": [{"physicalLocation": {"artifactLocation": {"uri": "Dockerfile"}}}]}]}]}
+    )
+    kept = finished(tmp_path, report, "pass")
+    assert json.loads(kept.read_text())["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"][
+        "uri"
+    ] == ("sub/Dockerfile")
+    assert not finished(tmp_path, "", "pass").exists()  # the runner opened the file; hadolint never wrote it
+    assert not finished(tmp_path, "[]", "pass").exists()
+    assert not finished(tmp_path, report, "error").exists()

@@ -12,15 +12,17 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import shlex
 import sys
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
 from ciwf import gha, languages
 from ciwf.gha import CiwfError
-from ciwf.lint import CHECK_PARTS
-from ciwf.typecheck import check, locked_package, run_checks, section, worst
+from ciwf.lint import CHECK_PARTS, parse_parts
+from ciwf.typecheck import check, run_checks, worst
 
 PRESETS = Path(__file__).resolve().parents[2] / "presets"
 SHELLS = frozenset({"sh", "bash", "dash", "ksh"})
@@ -67,6 +69,23 @@ def parse_config(text: str) -> dict[str, dict[str, str]]:
     return data
 
 
+def plain_files(root: str, files: list[str]) -> list[str]:
+    """The files that are regular files inside root. A tracked symlink can point out of the checkout or at
+    a non-regular file, and reading it would leave root or block, so symlinks are skipped. The file a
+    symlink points to is still checked under its own name when it lies inside root."""
+    base = Path(root).resolve()
+    keep = []
+    for rel in files:
+        path = Path(root, rel)
+        try:
+            if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(base):
+                continue
+        except OSError:
+            continue
+        keep.append(rel)
+    return keep
+
+
 def read_head(root: str, rel: str) -> str:
     try:
         with open(os.path.join(root, rel), "rb") as f:
@@ -92,7 +111,7 @@ def script_shell(path: str, head: str) -> str | None:
 
 
 def plan_shell(root: str, files: list[str], options: dict[str, str], read: Callable[[str], str]) -> tuple[list[dict], str]:
-    scripts = [p for p in files if script_shell(p, read(p))]
+    scripts = [p for p in plain_files(root, files) if script_shell(p, read(p))]
     if not scripts:
         return [], "no shell scripts"
     # shfmt reads .editorconfig unless the shfmt-args set the style.
@@ -126,7 +145,8 @@ def is_dockerfile(path: str) -> bool:
 
 def plan_docker(root: str, files: list[str], options: dict[str, str], sarif: str | None) -> tuple[list[dict], str]:
     """hadolint reads .hadolint.yaml from root. A failure-threshold option overrides the file's. With
-    `sarif`, a second run writes the findings there and never fails (the first run gates)."""
+    `sarif`, a second run writes the findings there and never fails (the first run gates). Both
+    runs start in root, so SARIF paths are relative to it; `finish_sarif` makes them repository-relative."""
     dockerfiles = [p for p in files if is_dockerfile(p)]
     if not dockerfiles:
         return [], "no Dockerfile or Containerfile"
@@ -152,36 +172,35 @@ def plan_patterns(root: str, version: str) -> tuple[list[dict], str]:
 
 
 def importlinter_configured(root: str) -> bool:
-    def text(name: str) -> str:
-        return read_text(os.path.join(root, name))
-
-    return (
-        os.path.isfile(os.path.join(root, ".importlinter"))
-        or section(text("pyproject.toml"), "tool.importlinter") is not None
-        or section(text("setup.cfg"), "importlinter") is not None
-    )
-
-
-def read_text(path: str) -> str:
+    """import-linter reads `.importlinter` and `[tool.importlinter]` in pyproject.toml; a `setup.cfg`
+    `[importlinter]` section alone does not select the part."""
+    if os.path.isfile(os.path.join(root, ".importlinter")):
+        return True
     try:
-        with open(path, encoding="utf-8") as f:
-            return f.read()
-    except (OSError, UnicodeDecodeError):
-        return ""
+        with open(os.path.join(root, "pyproject.toml"), "rb") as f:
+            return "importlinter" in tomllib.load(f).get("tool", {})
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+
+
+def uses_uv_workspace(root: str) -> bool:
+    try:
+        with open(os.path.join(root, "pyproject.toml"), "rb") as f:
+            return "workspace" in tomllib.load(f).get("tool", {}).get("uv", {})
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
 
 
 def plan_imports(root: str, version: str) -> tuple[list[dict], str]:
-    """lint-imports must import the package, so it runs in the project's environment (uv run)."""
+    """lint-imports must import the package, so it runs in the project's environment (uv run). The pinned
+    import-linter is always added with --with: a `uv.lock` entry for it may sit in an optional group or
+    extra that a plain `uv run` does not install."""
     if not importlinter_configured(root):
         return [], "no .importlinter and no [tool.importlinter]"
-    locked = os.path.isfile(os.path.join(root, "uv.lock"))
-    workspace = section(read_text(os.path.join(root, "pyproject.toml")), "tool.uv.workspace") is not None
     cmd = ["uv", "run"]
-    if locked:
-        cmd += ["--locked", *(["--all-packages"] if workspace else [])]
-    if not (locked and locked_package(root, "import-linter")):
-        cmd += ["--with", f"import-linter=={version}"]
-    return [check("lint-imports", [*cmd, "lint-imports"], root)], ""
+    if os.path.isfile(os.path.join(root, "uv.lock")):
+        cmd += ["--locked", *(["--all-packages"] if uses_uv_workspace(root) else [])]
+    return [check("lint-imports", [*cmd, "--with", f"import-linter=={version}", "lint-imports"], root)], ""
 
 
 def plan_markdown(root: str, files: list[str], version: str) -> tuple[list[dict], str]:
@@ -236,9 +255,40 @@ def load(path: str) -> dict[str, dict]:
         return {}
 
 
-def merge(store: dict[str, dict], sarif_dir: str) -> tuple[dict[str, dict], bool]:
-    """The parts that ran, in CHECK_PARTS order, and whether a SARIF file was written."""
-    parts = {p: store[p] for p in CHECK_PARTS if p in store}
+def localize_sarif(report: dict, root: str) -> dict:
+    """Prefix each artifact URI with root, so the paths are repository-relative as the uploader needs."""
+    for run in report["runs"]:
+        for result in run.get("results", []):
+            for location in result.get("locations", []):
+                artifact = location.get("physicalLocation", {}).get("artifactLocation", {})
+                if "uri" in artifact:
+                    artifact["uri"] = posixpath.normpath(posixpath.join(root, artifact["uri"]))
+    return report
+
+
+def finish_sarif(path: str, root: str, result: dict) -> None:
+    """Keep the SARIF file only when its hadolint run passed and it holds a SARIF report: the runner opens
+    the file before it starts hadolint, so a launch failure leaves an empty one. Else delete it."""
+    report = load(path) if result["checks"].get("hadolint-sarif", {}).get("status") == "pass" else None
+    if not isinstance(report, dict) or not isinstance(report.get("runs"), list):
+        if os.path.exists(path):
+            os.remove(path)
+        gha.annotate("warning", "docker: hadolint wrote no valid SARIF report; none is saved")
+        return
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(localize_sarif(report, root), f)
+
+
+def merge(store: dict[str, dict], sarif_dir: str, expected: list[str], blocked: bool = False) -> tuple[dict[str, dict], bool]:
+    """The result of each part this run selected, in CHECK_PARTS order, and whether a SARIF file was
+    written. A selected part that left no result died before it could write one: that is an error. When
+    the Cargo target guard blocked the run, its steps were skipped on purpose and are left out."""
+    parts = {}
+    for p in CHECK_PARTS:
+        if p in store:
+            parts[p] = store[p]
+        elif p in expected and not blocked:
+            parts[p] = {"status": "error", "reason": "the step ended without a result", "checks": {}}
     return parts, os.path.isdir(sarif_dir) and bool(os.listdir(sarif_dir))
 
 
@@ -247,7 +297,8 @@ def main() -> int:
     sarif_dir = gha.env("CIWF_SARIF_DIR") or os.path.join(os.environ.get("RUNNER_TEMP", "."), "ciwf-sarif")
     arg = sys.argv[1] if len(sys.argv) == 2 else ""
     if arg == "merge":
-        parts, sarif = merge(load(store_path), sarif_dir)
+        expected = parse_parts(gha.env("CIWF_PARTS"))
+        parts, sarif = merge(load(store_path), sarif_dir, expected, gha.env("CIWF_RUST_BLOCKED") == "true")
         gha.write_outputs({"checks": json.dumps(parts, separators=(",", ":")), "sarif": str(sarif).lower()})
         lines = ["### checks", "", "| Part | Status | Note |", "|---|---|---|"]
         lines += [f"| {k} | {v['status']} | {v['reason']} |" for k, v in parts.items()]
@@ -275,6 +326,8 @@ def main() -> int:
     }
     checks, reason = planners[arg]()
     result = entry(checks, reason)
+    if sarif and result["checks"]:
+        finish_sarif(sarif, root, result)
     if result["status"] == "not-run":
         gha.annotate("notice", f"{arg}: not run ({reason})")
     data = load(store_path)

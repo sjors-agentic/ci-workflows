@@ -73,11 +73,11 @@ parts has the verdict `empty`.
 | `spell` | typos | every file under `root`, hidden directories included | the shared base, then the repository's `typos.toml`, `_typos.toml`, `.typos.toml` or `pyproject.toml` |
 | `docker` | hadolint | each `Dockerfile*`, `Containerfile*` and `*.Dockerfile` | `.hadolint.yaml` |
 | `patterns` | ast-grep scan | the repository's rules; `not-run` without `sgconfig.yml` | `sgconfig.yml` |
-| `imports` | import-linter | Python import contracts; `not-run` without `.importlinter`, `[tool.importlinter]` or a `setup.cfg` `[importlinter]` section | that file |
+| `imports` | import-linter | Python import contracts; `not-run` without `.importlinter` or `[tool.importlinter]` in `pyproject.toml` (a `setup.cfg` section alone does not select it) | that file |
 | `markdown` | markdownlint-cli2 | every tracked `*.md` and `*.markdown` | the repository's markdownlint-cli2 config |
 | `links` | lychee | every tracked Markdown and HTML file | the shared base, then `lychee.toml` |
 
-`parts-config` is a JSON object of options per part. An unknown part, option or value fails the step:
+`parts-config` is a JSON object of options per part. An unknown part, option or value fails each tool-part step:
 
 ```yaml
 parts: '["prek","lang","shell","spell","links"]'
@@ -92,20 +92,24 @@ parts-config: '{"shell": {"shfmt-args": "-i 2 -ci"}, "links": {"online": "schedu
 
 Notes per part:
 
-- `shell` passes shellcheck and shfmt the same files. Workflow `run:` blocks stay with actionlint.
+- `shell` passes shellcheck and shfmt the same files. It skips symlinks, so a link can't send
+  the job outside the checkout. Workflow `run:` blocks stay with actionlint.
 - `spell` runs `typos --hidden --config <ci-workflows>/presets/typos/typos.toml`. typos merges that
   file with the repository's own config ([typos.md](presets/typos.md)).
 - `docker` runs hadolint once over every Dockerfile. On a `schedule` run it runs again with
   `-f sarif`, which never fails, and saves the result as the `sarif-lint` artifact. The workflow
-  output `sarif` is `true` then, and `sarif-upload.yml` uploads the file. Paths in it are relative to
-  `root`. A workflow run can hold one artifact of that name, so call the docker part once per run.
+  output `sarif` is `true` only when that run passed and the artifact upload succeeded. Then
+  `sarif-upload.yml` uploads the file. Paths in it are relative to the repository root, also when
+  `root` is a subdirectory. A workflow run can hold one artifact of that name, so call the docker part once per run.
 - `patterns` runs `ast-grep scan --format github` through `uvx` at a pinned version. Only rules with
   `severity: error` fail. A rule directory that does not exist is an error in ast-grep itself.
 - `imports` runs `lint-imports` inside the project's environment, because it must import the
-  package: `uv run --locked` with `uv.lock`, plain `uv run` without one. It adds the pinned
-  import-linter unless `uv.lock` already lists it.
+  package: `uv run --locked` with `uv.lock`, plain `uv run` without one. It always adds the pinned
+  import-linter with `--with`, because a lock entry can sit in an optional group that `uv run` does
+  not install.
 - `markdown` runs `npx markdownlint-cli2@<pinned>` on the tracked files, so the repository's
-  `ignores` and rule settings apply. It needs `node` and `npx` on the runner.
+  `ignores` and rule settings apply. It needs Node 22 and later. On the built-in toolchain, the job
+  installs Node 24 when the runner has no Node 22 or later.
 - `links` runs `lychee --config <ci-workflows>/presets/lychee/lychee.toml`, then `--config
   lychee.toml` if `root` contains one. It is offline (`--offline`: file links and nothing else) on every
   event except `schedule` and `workflow_dispatch`. Those run fully online with `--cache`, restore
