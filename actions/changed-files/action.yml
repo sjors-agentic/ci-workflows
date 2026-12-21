@@ -22,13 +22,13 @@ inputs:
 outputs:
   files:
     description: JSON array of the changed files, relative to the repository root. Deleted files are not in it.
-    value: ${{ steps.result.outputs.files }}
+    value: ${{ steps.list.outputs.all_changed_files }}
   any-changed:
     description: "'true' when the list has at least one file, otherwise 'false'."
-    value: ${{ steps.result.outputs.any-changed }}
+    value: ${{ steps.list.outputs.any_changed }}
   count:
     description: Number of files in the list.
-    value: ${{ steps.result.outputs.count }}
+    value: ${{ steps.list.outputs.all_changed_files_count }}
 
 runs:
   using: composite
@@ -39,6 +39,7 @@ runs:
       env:
         CIWF_EVENT_NAME: ${{ github.event_name }}
         CIWF_INPUT_BASE: ${{ inputs.base-sha }}
+        CIWF_HEAD: ${{ inputs.head-sha }}
         CIWF_PR_BASE: ${{ github.event.pull_request.base.sha }}
         CIWF_MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
         CIWF_PUSH_BEFORE: ${{ github.event.before }}
@@ -56,42 +57,39 @@ runs:
             push) base="$CIWF_PUSH_BEFORE" ;;
           esac
         fi
-        # An empty or all-zero sha (a new branch) leaves the choice to the tool.
+        # An empty or all-zero sha (a new branch) leaves the choice to the tool: the previous commit.
         case "$base" in *[!0]*) ;; *) base="" ;; esac
+        if [ -z "$base" ] && ! git rev-parse --verify --quiet "$CIWF_HEAD^" >/dev/null; then
+          # The tool would stop here without any output, and an empty list would read as "nothing changed".
+          echo "::error::changed-files has no commit to compare $CIWF_HEAD with: it is the first commit, or the checkout is shallow. Use fetch-depth: 0 or pass base-sha."
+          exit 1
+        fi
         echo "sha=$base" >> "$GITHUB_OUTPUT"
+        # The tool writes core.quotepath (and diff.relative) with git config --global. A copy of the
+        # global config keeps those writes out of the runner's ~/.gitconfig, which later jobs may share.
+        cfg="$(mktemp "$RUNNER_TEMP/ciwf-changed-files.XXXXXX")"
+        src="${GIT_CONFIG_GLOBAL:-$HOME/.gitconfig}"
+        if [ -f "$src" ]; then cp "$src" "$cfg"; fi
+        echo "gitconfig=$cfg" >> "$GITHUB_OUTPUT"
 
     # skip_initial_fetch: the tool's own fetch needs credentials left in the checkout, and callers check out
     # with persist-credentials: false. The caller supplies the history (README.md, "The checkout").
+    # safe_output and quotepath: the defaults backslash-escape characters such as ( and ) after the JSON is
+    # built, which makes the array invalid, and Git-quote non-ASCII names. Both are off, so the JSON holds names verbatim.
+    # fail_on_initial_diff_error: a base commit missing from the checkout fails the step, not an empty list.
     - name: changed-files / list
       id: list
       uses: tj-actions/changed-files@9426d40962ed5378910ee2e21d5f8c6fcbf2dd96 # v47.0.6
+      env:
+        GIT_CONFIG_GLOBAL: ${{ steps.base.outputs.gitconfig }}
       with:
         files: ${{ inputs.files }}
         base_sha: ${{ steps.base.outputs.sha }}
         sha: ${{ inputs.head-sha }}
         json: true
         escape_json: false
+        safe_output: false
+        quotepath: false
         skip_initial_fetch: true
         skip_same_sha: true
-
-    - name: changed-files / result
-      id: result
-      shell: bash
-      env:
-        CIWF_FILES: ${{ steps.list.outputs.all_changed_files }}
-        CIWF_COUNT: ${{ steps.list.outputs.all_changed_files_count }}
-      run: |
-        set -euo pipefail
-        files="${CIWF_FILES:-[]}"
-        count="${CIWF_COUNT:-0}"
-        any=false
-        if [ "$count" -gt 0 ]; then any=true; fi
-        # The list can hold any file name, so it goes to the output file with a random delimiter.
-        delim="ciwf_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
-        {
-          echo "files<<$delim"
-          echo "$files"
-          echo "$delim"
-          echo "any-changed=$any"
-          echo "count=$count"
-        } >> "$GITHUB_OUTPUT"
+        fail_on_initial_diff_error: true

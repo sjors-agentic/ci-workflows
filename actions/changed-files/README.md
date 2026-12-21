@@ -24,28 +24,39 @@ steps:
       printf '%s' "$CHANGED_FILES" | jq -r '.[]' > changed.txt  # one path per line, for the next step
 ```
 
-The job needs `permissions: contents: read`. The action takes no secrets and writes nothing.
+The job needs `permissions: contents: read`. The action takes no secrets. The tool writes
+`git config --global`, so the action points it at a copy of the global config in `RUNNER_TEMP`.
+A persistent runner's `~/.gitconfig` stays as it was.
 
 ## The checkout
 
 Run `actions/checkout` first, with `fetch-depth: 0`. The tool can fetch more history itself, but
 only with credentials left in the checkout, and callers check out with `persist-credentials: false`.
-So the action sets `skip_initial_fetch` and compares what is already there. A shallow checkout
-that lacks the base commit fails with a message from the tool. Without a checkout the action
-fails at once instead of falling back to the REST API.
+So the action sets `skip_initial_fetch` and compares what is already there. A base commit that
+the checkout lacks, such as the `before` commit of a force-push, fails the
+step, not an empty list. Without a checkout the action fails at once instead of
+falling back to the REST API.
+
+The action fails when it finds no base commit: `base-sha` is empty, the event has no base, and
+`head-sha` has no parent. That holds for the first commit of a repository and for a shallow
+checkout. Fetch the history or pass `base-sha`.
 
 ## What it compares
 
-| Event | Base | Head |
-|---|---|---|
-| `pull_request` | the pull request's base commit | `HEAD`, the merge commit |
-| `merge_group` | the group's `base_sha` | `HEAD` |
-| `push` | `github.event.before` | `HEAD` |
-| anything else, or a push to a new branch | the previous commit | `HEAD` |
+| Event | Base | Head | Comparison |
+|---|---|---|---|
+| `pull_request` | the pull request's base commit | `HEAD`, the merge commit | `base...head` |
+| `merge_group` | the group's `base_sha` | `HEAD` | `base..head` |
+| `push` | `github.event.before` | `HEAD` | `base..head` |
+| anything else, or a push to a new branch | the previous commit | `HEAD` | `base..head` |
 
-`base-sha` and `head-sha` override the table. The comparison is `base...head`, so a pull request
-lists only its own changes. The list leaves out deleted files, because the blocks that read
-it open each path.
+`base-sha` and `head-sha` override the table.
+
+`base...head` diffs from the merge base, so a pull request lists only its own changes.
+`base..head` diffs the two trees. After a push with diverged history, the list also holds
+changes that were on `before` only.
+
+The list leaves out deleted files, because the blocks that read it open each path.
 
 ## Use the list safely
 
@@ -58,8 +69,10 @@ runner secrets (CVE-2025-30066). Two rules follow:
   Never write `${{ steps.x.outputs.files }}` into a shell line: a name such as `$(touch pwned).py`
   would run.
 
-The JSON keeps names as they are, except that the tool backslash-escapes shell metacharacters.
-A file with such a name can go missing from the list.
+The JSON holds names verbatim, such as `report(1).py` or a name with accents. The action turns off the
+tool's `safe_output` and `quotepath` for that. Git sets one limit. Git quotes a name that
+holds a double quote, a backslash or a control character, such as `"a\"b.py"`. Such a name does
+not open as is.
 
 ## Never
 
