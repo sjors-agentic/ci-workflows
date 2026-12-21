@@ -1,0 +1,27 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
+# Probe for the single-lane fast path (never merged): one job, its lane selected by this PR.
+name: probe-sl-fast
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions: {}
+jobs:
+  ci-gate:
+    name: ci-gate / verdict
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - id: plan
+        uses: ./actions/plan # zizmor: ignore[self-repository]
+        with:
+          lanes: '{"lanes":{"probe":{"paths":[".github/workflows/probe-sl-*.yml"]}}}'
+          lane: probe
+      - name: Work
+        if: ${{ steps.plan.outputs.run == 'true' }}
+        run: echo "the lane runs"
