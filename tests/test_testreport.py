@@ -1,6 +1,7 @@
 import json
 import re
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -452,6 +453,26 @@ def test_unreadable_diff_cover_output_is_an_error(tmp_path, monkeypatch):
     assert out["status"] == "error"
 
 
+def test_tool_output_and_artifact_paths_never_reach_the_log_as_runner_commands(tmp_path, monkeypatch, capsys):
+    hostile = tmp_path / "x.info\n::error::from-a-path\x1b"
+    script = (
+        "import sys, json; print(sys.argv[2]); print('::warning::from-the-tool\\r::error::x'); "
+        "open(sys.argv[1], 'w').write(json.dumps({'src_stats': {}}))"
+    )
+    monkeypatch.setenv("CIWF_DIFF_COVER_VERSION", "12.0.0")
+    monkeypatch.setattr(
+        testreport,
+        "diff_cover_command",
+        lambda _v, files, _b, out: [sys.executable, "-c", script, out.removeprefix("json:"), *files],
+    )
+    result = testreport.run_diff_cover({"base": "b", "lcov": [str(hostile)], "xml": []}, str(tmp_path))
+    assert result["status"] == "measured"
+    lines = capsys.readouterr().out.splitlines()
+    commands = [line for line in lines if line.lstrip().startswith("::")]
+    assert commands == ["::group::diff-cover on the lcov coverage files", "::endgroup::"]
+    assert not any("\x1b" in line or "\r" in line for line in lines)
+
+
 # --- the baseline ----------------------------------------------------------------------------------
 
 
@@ -532,6 +553,22 @@ def test_a_failing_run_list_is_no_baseline(tmp_path):
     assert got is None
 
 
+def test_a_failed_lookup_means_no_baseline_even_when_the_other_lookup_has_runs(tmp_path):
+    calls: list = []
+
+    def gh(args: list[str]) -> tuple[int, str]:
+        calls.append(args)
+        if args[args.index("--event") + 1] == "push":
+            return 1, ""
+        return 0, json.dumps([run(4, "schedule", "2026-01-03T00:00:00Z")])
+
+    got = testreport.fetch_baseline(
+        gh, workflow="ci.yml", branch="main", current_run_id=1, pattern="junit-*", dest=str(tmp_path / "base")
+    )
+    assert got is None
+    assert all(c[:2] == ["run", "list"] for c in calls)
+
+
 # --- the report step end to end ---------------------------------------------------------------------
 
 
@@ -593,6 +630,15 @@ def test_a_failed_junit_download_is_an_error_that_blocks_only_the_budget_gate(tm
     (tmp_path / "again").mkdir()
     out = run_report(tmp_path / "again", monkeypatch, CIWF_JUNIT_DOWNLOAD="failure", CIWF_FAIL_ON="coverage")
     assert (out["verdict"], out["rc"]) == ("error", "0")
+
+
+def test_a_failed_junit_download_is_not_compared_with_the_baseline(tmp_path, monkeypatch):
+    out = run_report(tmp_path, monkeypatch, baseline=True, CIWF_JUNIT_DOWNLOAD="failure")
+    assert out["verdict"] == "error"
+    assert out["delta-pct"] == "" and out["new-tests"] == ""
+    results = json.loads(out["results"])
+    assert results["delta_pct"] is None and results["new_tests"] is None
+    assert "not compared with the baseline" in (tmp_path / "summary.md").read_text()
 
 
 def test_report_publishes_no_percentage_for_an_incomplete_measurement(tmp_path, monkeypatch):

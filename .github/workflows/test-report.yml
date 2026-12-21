@@ -640,6 +640,26 @@ jobs:
            lines = sum(len(covered[name] | missing[name]) for name in covered)
            missed = sum(len(nums) for nums in files.values())
            return {"lines": lines, "missing": missed, "percent": percent(lines, missed), "files": files}
+          def safe_log(text: str, limit: int = 20000) -> str:
+           """Tool output as log lines that no runner command can start: control characters become spaces and
+              every line gets a prefix, so data from an artifact never opens a `::` command."""
+           clean = re.sub(r"[\x00-\x09\x0b-\x1f\x7f]", " ", text[-limit:])
+           return "\n".join(f"| {line}" for line in clean.splitlines())
+          def run_tool(cmd: list[str], label: str) -> int:
+           """Run a tool whose arguments come from artifacts. The log shows a fixed label, never the arguments, and the
+              captured output goes through `safe_log`. 127 when the tool is not found."""
+           print(f"::group::{label}", flush=True)
+           try:
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", check=False)
+           except FileNotFoundError:
+            rc, out = 127, ""
+           else:
+            rc, out = proc.returncode, proc.stdout
+           if out:
+            print(safe_log(out))
+           print("::endgroup::", flush=True)
+           print(f"exit {rc}", flush=True)
+           return rc
           def run_diff_cover(plan: dict, out_dir: str, run: Callable[[list[str]], int] | None = None) -> dict:
            """Run diff-cover once per coverage format over the plan's files and combine the results."""
            parts: list[dict] = []
@@ -648,7 +668,7 @@ jobs:
              continue
             out = os.path.join(out_dir, f"diff-cover-{kind}.json")
             cmd = diff_cover_command(gha.env("CIWF_DIFF_COVER_VERSION"), plan[kind], plan["base"], out)
-            rc = run(cmd) if run else gha.run(cmd)
+            rc = run(cmd) if run else run_tool(cmd, f"diff-cover on the {kind} coverage files")
             if rc != 0:
              return {**plan, "status": "error", "reason": f"diff-cover on {kind} files exited {rc}"}
             try:
@@ -666,7 +686,8 @@ jobs:
            """The newest successful push or schedule run by creation time, never this run."""
            keep = [r for r in runs if r.get("event") in BASELINE_EVENTS and r.get("databaseId") != current_run_id]
            return max(keep, key=lambda r: str(r.get("createdAt", "")), default=None)
-          def list_runs(gh: Gh, *, workflow: str, branch: str, event: str) -> list[dict]:
+          def list_runs(gh: Gh, *, workflow: str, branch: str, event: str) -> list[dict] | None:
+           """The successful runs of one event. None when the lookup failed: that is not the same as no runs."""
            rc, out = gh(
                [
                    "run",
@@ -686,21 +707,24 @@ jobs:
                ]
            )
            if rc != 0:
-            return []
+            return None
            try:
             runs = json.loads(out)
            except ValueError:
-            return []
-           return [r for r in runs if isinstance(r, dict)] if isinstance(runs, list) else []
+            return None
+           return [r for r in runs if isinstance(r, dict)] if isinstance(runs, list) else None
           def fetch_baseline(gh: Gh, *, workflow: str, branch: str, current_run_id: int, pattern: str, dest: str) -> dict | None:
            """Download the junit artifacts of the last successful default-branch push or schedule run of this workflow.
 
               One `gh run list` per event (push, schedule: a manual run cannot hide either), then one `gh run download`
               of the newest run. A newest run without junit artifacts means no baseline: an older run is not
-              substituted. None when there is no usable run: a missing baseline is a notice, never a failure.
+              substituted. None when there is no usable run, or when either lookup failed (the newest run could be in the
+              one that failed): a missing baseline is a notice, never a failure.
               """
-           runs = [r for event in BASELINE_EVENTS for r in list_runs(gh, workflow=workflow, branch=branch, event=event)]
-           run = newest_baseline_run(runs, current_run_id)
+           lookups = [list_runs(gh, workflow=workflow, branch=branch, event=event) for event in BASELINE_EVENTS]
+           if any(found is None for found in lookups):
+            return None
+           run = newest_baseline_run([r for found in lookups for r in found or []], current_run_id)
            if run is None:
             return None
            rc, _ = gh(["run", "download", str(run["databaseId"]), "--pattern", pattern, "--dir", dest])
@@ -716,7 +740,7 @@ jobs:
             rc, out = 127, ""
            else:
             rc, out = proc.returncode, proc.stdout
-            print(proc.stderr.strip()[-2000:] if rc else "ok")
+            print(safe_log(proc.stderr.strip(), 2000) if rc else "ok")
            print("::endgroup::", flush=True)
            return rc, out
           def code(text: str, limit: int = MAX_NAME) -> str:
@@ -733,7 +757,16 @@ jobs:
            if len(names) > LIST_CAP:
             lines.append(f"- and {len(names) - LIST_CAP} more")
            return lines
-          def render(report: dict, decision: dict, diff: dict, baseline_meta: dict | None, run_url: str, fail_under: float) -> str:
+          def render(
+              report: dict,
+              decision: dict,
+              diff: dict,
+              baseline_meta: dict | None,
+              run_url: str,
+              fail_under: float,
+              *,
+              current_incomplete: bool = False,
+          ) -> str:
            cmp = report["compare"]
            lines = [
                f"### test-report: {decision['verdict']}",
@@ -761,7 +794,9 @@ jobs:
                "Quarantined tests stay visible here. Each carries a bead or issue ID in its marker.",
            )
            lines += ["", "#### Test cost"]
-           if not cmp["baseline"] and baseline_meta:
+           if current_incomplete:
+            lines += ["", "The JUnit results are incomplete, so they are not compared with the baseline."]
+           elif not cmp["baseline"] and baseline_meta:
             lines += ["", f"The baseline run {baseline_meta['run']} could not be read, so there is no delta."]
            elif not cmp["baseline"]:
             lines += [
@@ -903,7 +938,10 @@ jobs:
             current.errors.append("the JUnit artifacts could not be downloaded")
            meta = read_json(gha.env("CIWF_BASELINE_META"))
            baseline = load_dir(gha.env("CIWF_BASELINE_DIR")) if meta else None
-           if baseline is not None and (baseline.errors or not baseline.files):
+           current_incomplete = bool(current.errors)
+           if current_incomplete:
+            baseline = None  # a subset of the tests against the whole baseline would read as a drop in cost
+           elif baseline is not None and (baseline.errors or not baseline.files):
             gha.annotate("notice", "baseline unreadable: no comparison")
             baseline = None
            report = build(current.tests, baseline.tests if baseline else None, quarantine, warn_total, warn_new)
@@ -946,7 +984,7 @@ jobs:
            }
            server = gha.env("GITHUB_SERVER_URL", "https://github.com")
            run_url = f"{server}/{gha.env('GITHUB_REPOSITORY')}/actions/runs"
-           summary = render(report, decision, diff, meta, run_url, fail_under)
+           summary = render(report, decision, diff, meta, run_url, fail_under, current_incomplete=current_incomplete)
            gha.write_summary(summary)
            print(summary)
            gha.write_outputs(
