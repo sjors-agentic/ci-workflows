@@ -21,7 +21,7 @@ jobs:
       head-sha: ${{ needs.plan.outputs.head-sha }}
       plan-digest: ${{ needs.plan.outputs.contracts-plan-digest }}
       openapi-docs: docs/api/{stem}.html
-      conformance-command: just contracts-conformance
+      conformance-command: task contracts-conformance
 
   ci-gate:
     needs: [plan, contracts]
@@ -108,7 +108,7 @@ commits, so a change in a referenced file alone is compared too.
   list. A removed tool fails. So does a narrowed input or output schema;
 - stdio: `jsonrpc-test-command`.
 
-`cel` runs the `business-rules-ci` recipes through `just`. Every step needs a recipe:
+`cel` runs the `business-rules-ci` tasks through `task`. Every step needs a task. The `suite` task gets the engine as its CLI argument (`task <suite-task> -- <engine>`):
 
 - drift, check, bundle and conformance;
 - `cli-tests`, with `cel-expr` 0.4.0 (`cel-expr-version`), verified before use;
@@ -197,17 +197,17 @@ mutation can change. Bump oasdiff only after these mutations pass.
       jsonschema:
         paths: ["**/*.schema.json", "packages/schemas/events.json"]
         inputs: ["scripts/gen-schemas.py"]
-        generate: just check-contracts-ts
+        generate: task check-contracts-ts
         generated: ["packages/contracts/src/generated"]
         lint-exclude: ["empty_object_as_true"]
       typespec:
         emits: ["jsonschema", "openapi"]
         generated: ["contracts/generated"]
-        conformance: just contracts-conformance
+        conformance: task contracts-conformance
       cel:
         paths: ["rules/**"]
         engines: ["go", "python"]
-        recipes: {drift: cel-drift}
+        tasks: {drift: cel-drift}
   ```
 
 - The action recomputes the plan's path pairs from both manifests and both trees with
@@ -312,7 +312,7 @@ Not exercised:
 | `openrpc-paths` | string | `""` | JSON list of OpenRPC document globs. |
 | `mcp-snapshots` | string | `""` | JSON list of committed MCP tools/list snapshot globs. |
 | `jsonrpc-test-command` | string | `""` | The scripted-peer test over the committed frame corpus. |
-| `cel-recipes` | string | `""` | JSON map from CEL step to just recipe (business-rules-ci names by default). |
+| `cel-tasks` | string | `""` | JSON map from CEL step to task name (business-rules-ci names by default). |
 | `cel-engines` | string | `""` | JSON list of CEL engines. Empty uses the manifest's engines. |
 | `cel-expr-version` | string | `0.4.0` | The cel-expr release for the cli-tests step. The action verifies it first. |
 | `cel-bundle` | string | `""` | The CEL bundle directory. Empty uses the manifest's bundle. Each cel-engines cell gets the verified bundle. |

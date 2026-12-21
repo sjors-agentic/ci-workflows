@@ -1,0 +1,13 @@
+# Shell tasks: sjors-agentic/ci-workflows taskfiles/shell.yml. Include it flattened; see ci.yml.
+version: '3.55'
+
+tasks:
+  check-shell:
+    desc: Shell has no project-wide check; the hooks cover every file.
+    cmds:
+      - echo "no project-wide shell checks"
+
+  test-shell:
+    desc: Shell tests (bats).
+    cmds:
+      - bats tests/shell

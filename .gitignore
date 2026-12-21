@@ -7,3 +7,4 @@ fixtures/docs/out/
 target/
 node_modules/
 .ciwf-cel-bundle/
+.task/

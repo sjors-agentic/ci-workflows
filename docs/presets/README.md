@@ -102,8 +102,8 @@ Run it locally:
 mise install -C fixtures/presets
 eval "$(mise -C fixtures/presets env -s bash)"
 git commit   # the hook cases install the hooks from HEAD
-just presets            # every case
-just presets ruff deny  # some cases
+task presets               # every case
+task presets -- ruff deny  # some cases
 ```
 
 `fixtures/presets/mise.toml` pins the tools. The script pins the tools that run through `npx`

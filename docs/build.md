@@ -62,7 +62,7 @@ the `kind`. The input tables are in `actions/build-rust`, `actions/build-python`
 | `kind` | string | required | rust, python or js. tauri is refused: a Tauri app builds in its own caller jobs (design §6.5). |
 | `targets` | string | `""` | JSON list of {"target", "os"}, or the preset rust-5 (five triples, design §6.5). Empty means one leg, target any, for python and js. |
 | `version` | string | `""` | Release version, X.Y.Z or X.Y.Z-rc.N. Empty means no stamp. Set, version-stamp runs in every leg before the build. |
-| `stamp-command` | string | `""` | Passed to version-stamp. A repo recipe that replaces the built-in writers. |
+| `stamp-command` | string | `""` | Passed to version-stamp. A repo task that replaces the built-in writers. |
 | `extra` | string | `""` | Passed to version-stamp as `extra` (release-please extra-files entries, one per line). |
 | `setup` | string | `{}` | JSON object of setup-ci inputs: tools, mise-toml, install, install-args, install-dirs, cargo-tools, rust-cache, cache-key, cache-save, system-packages. |
 | `build` | string | `{}` | JSON object of inputs for the build action of this kind (build-rust, build-python or build-js). The keys are the action's input names. |
