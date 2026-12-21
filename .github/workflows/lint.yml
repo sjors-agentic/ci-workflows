@@ -1261,11 +1261,20 @@ jobs:
           key: ciwf-go-lint-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.go }}-${{ env.GOLANGCI_LINT_VERSION }}-${{ hashFiles(format('{0}**/go.mod', steps.cache.outputs.glob), format('{0}**/go.sum', steps.cache.outputs.glob)) }}
           restore-keys: ciwf-go-lint-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.go }}-${{ env.GOLANGCI_LINT_VERSION }}-
 
-      # lychee's request cache, for the online run (schedule and workflow_dispatch) only. The key holds the
-      # day; restore-keys take the newest earlier day. The save step after the checks runs on trusted runs only.
+      # lychee's request cache, for an online run only: schedule or workflow_dispatch, and not
+      # `links.online: never`. The links step decides with the same rule. The key holds the day;
+      # restore-keys take the newest earlier day. The save step after the checks runs on trusted runs only.
+      - name: Decide the link check mode
+        id: links-mode
+        if: ${{ steps.cache.outputs.enabled == 'true' && steps.parts.outputs.links == 'true' }}
+        env:
+          CIWF_PARTS_CONFIG: ${{ inputs.parts-config }}
+          CIWF_EVENT: ${{ github.event_name }}
+        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.checks links-online
+
       - name: Restore lychee cache
         id: lychee-cache
-        if: ${{ steps.cache.outputs.enabled == 'true' && steps.parts.outputs.links == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ steps.links-mode.outputs.online == 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ inputs.root }}/.lycheecache

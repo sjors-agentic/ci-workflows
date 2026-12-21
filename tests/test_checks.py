@@ -174,6 +174,11 @@ def test_imports_run_in_the_project_environment_with_the_pinned_tool(tmp_path):
     assert cmds(checks.plan_imports(root, "2.18"))["lint-imports"] == [
         "uv", "run", "--locked", "--all-packages", "--with", "import-linter==2.18", "lint-imports",
     ]  # fmt: skip
+    # a workspace without a lockfile still installs every member
+    (tmp_path / "uv.lock").unlink()
+    assert cmds(checks.plan_imports(root, "2.18"))["lint-imports"] == [
+        "uv", "run", "--all-packages", "--with", "import-linter==2.18", "lint-imports",
+    ]  # fmt: skip
 
 
 def test_markdown_passes_each_file_as_a_literal_and_ignores_the_globs_setting():
@@ -321,3 +326,23 @@ def test_a_spell_only_call_with_an_unknown_option_errors_and_merges_as_error(tmp
     parts, _ = checks.merge(checks.load(str(store)), str(tmp_path / "none"), ["spell"])
     assert parts["spell"]["status"] == "error"
     assert lint.combine("empty", {k: v["status"] for k, v in parts.items()}) == "error"
+
+
+@pytest.mark.parametrize(
+    ("event", "config", "want"),
+    [
+        ("schedule", "", "true"),
+        ("workflow_dispatch", '{"links": {"online": "schedule"}}', "true"),
+        ("schedule", '{"links": {"online": "never"}}', "false"),
+        ("pull_request", "", "false"),
+        ("schedule", '{"links": {"nonsense": "x"}}', "false"),
+    ],
+)
+def test_the_lychee_cache_is_restored_only_when_the_links_part_runs_online(tmp_path, monkeypatch, event, config, want):
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("CIWF_EVENT", event)
+    monkeypatch.setenv("CIWF_PARTS_CONFIG", config)
+    monkeypatch.setattr("sys.argv", ["checks", "links-online"])
+    assert checks.main() == 0
+    assert output.read_text().strip() == f"online={want}"

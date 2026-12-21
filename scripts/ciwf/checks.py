@@ -195,12 +195,15 @@ def uses_uv_workspace(root: str) -> bool:
 def plan_imports(root: str, version: str) -> tuple[list[dict], str]:
     """lint-imports must import the package, so it runs in the project's environment (uv run). The pinned
     import-linter is always added with --with: a `uv.lock` entry for it may sit in an optional group or
-    extra that a plain `uv run` does not install."""
+    extra that a plain `uv run` does not install. --all-packages follows the workspace declaration and
+    --locked the lockfile, independently: a workspace without a lockfile still needs its members."""
     if not importlinter_configured(root):
         return [], "no .importlinter and no [tool.importlinter]"
     cmd = ["uv", "run"]
     if os.path.isfile(os.path.join(root, "uv.lock")):
-        cmd += ["--locked", *(["--all-packages"] if uses_uv_workspace(root) else [])]
+        cmd.append("--locked")
+    if uses_uv_workspace(root):
+        cmd.append("--all-packages")
     return [check("lint-imports", [*cmd, "--with", f"import-linter=={version}", "lint-imports"], root)], ""
 
 
@@ -312,8 +315,17 @@ def main() -> int:
         gha.write_summary("\n".join(lines))
         print("\n".join(lines))
         return 0
+    if arg == "links-online":
+        # Decides the lychee cache restore with the rule the links part uses. A bad parts-config is the
+        # links step's error to report, so here it only means no cache.
+        try:
+            options = parse_config(gha.env("CIWF_PARTS_CONFIG")).get("links", {})
+        except CiwfError:
+            options = {"online": "never"}
+        gha.write_outputs({"online": str(links_online(gha.env("CIWF_EVENT"), options)).lower()})
+        return 0
     if arg not in CHECK_PARTS:
-        raise CiwfError(f"usage: python -m ciwf.checks {{{','.join(CHECK_PARTS)},merge}}")
+        raise CiwfError(f"usage: python -m ciwf.checks {{{','.join(CHECK_PARTS)},links-online,merge}}")
     root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
     files = languages.list_files(root, [])
     options = parse_config(gha.env("CIWF_PARTS_CONFIG")).get(arg, {})

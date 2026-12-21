@@ -2,9 +2,19 @@ id: rust-coverage-off-reason
 language: rust
 severity: error
 message: "`coverage(off)` needs a comment on the line above that gives the reason."
+# The attribute's tokens are matched, not its text: `coverage(off)` as a bare attribute or inside
+# `cfg_attr(...)`, with any spacing, but not the same words in a string such as a doc attribute.
 rule:
   kind: attribute_item
-  regex: 'coverage\(off\)'
+  has:
+    stopBy: end
+    kind: identifier
+    regex: '^coverage$'
+    precedes:
+      kind: token_tree
+      has:
+        kind: identifier
+        regex: '^off$'
   not:
     follows:
       kind: line_comment
