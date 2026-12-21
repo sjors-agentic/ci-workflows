@@ -27,6 +27,7 @@ on:
       - ".github/workflows/nightly-since.yml"
       - ".github/workflows/plan.yml"
       - ".github/workflows/self-test-blocks-e.yml"
+      - ".github/workflows/test-report.yml"
       - ".github/workflows/test.yml"
       - "actions/ci-gate/**"
       - "actions/e2e-cli/**"
@@ -42,12 +43,14 @@ on:
       - "scripts/ciwf/plan.py"
       - "scripts/ciwf/setup_ci.py"
       - "scripts/ciwf/since.py"
+      - "scripts/ciwf/testreport.py"
       - "scripts/ciwf/testrun.py"
       - "scripts/selftest_blocks_e.py"
       - "scripts/selftest_plan.py"
       - "scripts/snippets/ci-gate.sh"
       - "fixtures/e2e/**"
       - "fixtures/plan/**"
+      - "fixtures/test-report/**"
       - "fixtures/test/**"
       - "pyproject.toml"
       - "uv.lock"
@@ -642,6 +645,46 @@ jobs:
       contents: read
       actions: read
 
+  # --- test-report.yml: fixture JUnit and coverage artifacts (nextest and vitest shapes) through the
+  # real workflow. The lcov file names no file of this repository, so diff-cover runs on pull_request
+  # and merge_group and finds no covered line; other events have no base commit and skip it. No push
+  # run of this workflow exists, so there is no baseline (a notice, never a failure).
+  tr-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: fixtures/test-report
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-tr-rust
+          path: fixtures/test-report/nextest.xml
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-tr-js
+          path: fixtures/test-report/vitest.xml
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-tr-js
+          path: fixtures/test-report/lcov.info
+          retention-days: 1
+
+  tr-report:
+    needs: tr-fixture
+    uses: ./.github/workflows/test-report.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+      actions: read
+    with:
+      pattern: junit-tr-*
+      coverage-pattern: coverage-tr-*
+
   # --- assertions and the gate.
   # actions/ci-gate, the composite the ci-gate.yml jobs above share their script with: a retry
   # that passed counts as passed, and a failed fast lane fails the gate. Both run in dry-run mode.
@@ -692,7 +735,7 @@ jobs:
           dry-run: "true"
 
   assert-blocks-e:
-    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, st-fast, stage-gate-green, st-slow, stage-required-green, st-fast-red, stage-gate-red, st-slow-red, stage-required-red, g-stage-fast, g-stage-gate, g-stage-slow, g-stage-required, g-fail-fast, assert-fail-fast, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events, since-live, since-missing, since-event, gate-action-pass, gate-action-fail]
+    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, st-fast, stage-gate-green, st-slow, stage-required-green, st-fast-red, stage-gate-red, st-slow-red, stage-required-red, g-stage-fast, g-stage-gate, g-stage-slow, g-stage-required, g-fail-fast, assert-fail-fast, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-events, since-live, since-missing, since-event, tr-fixture, tr-report, gate-action-pass, gate-action-fail]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

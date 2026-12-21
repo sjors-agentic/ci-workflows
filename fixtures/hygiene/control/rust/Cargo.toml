@@ -1,0 +1,11 @@
+[package]
+name = "hygiene-rust-control"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+itoa = "1"
+
+[package.metadata.cargo-shear]
+ignored = ["itoa"]

@@ -1,0 +1,19 @@
+# ci-workflows hadolint baseline (docs/presets/hadolint.md). hadolint reads only the first config it
+# finds and merges nothing, so copy this file to .hadolint.yaml in the repository and edit it there.
+
+# Rules below this level print but do not fail the check. The default is info.
+failure-threshold: warning
+
+# DL3026: a FROM image must come from one of these registries. docker.io also covers an image written
+# without a registry, such as `alpine:3.20`.
+trustedRegistries:
+  - docker.io
+  - ghcr.io
+  - mcr.microsoft.com
+  - quay.io
+  - gcr.io
+  - public.ecr.aws
+
+# Rule codes the repository accepts go here, each with the reason:
+# ignored:
+#   - DL3008 # apt packages are pinned by the base image's snapshot

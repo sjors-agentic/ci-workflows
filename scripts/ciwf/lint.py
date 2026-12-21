@@ -76,14 +76,19 @@ def clippy_feature_args(text: str) -> list[str]:
     return ["--features", ",".join(names)]
 
 
-PARTS = ("prek", "lang", "typecheck", "config")
+# The opt-in parts that wrap one tool each (ciwf.checks).
+CHECK_PARTS = ("shell", "spell", "docker", "patterns", "imports", "markdown", "links")
+PARTS = ("prek", "lang", "typecheck", "config", *CHECK_PARTS)
 V1_PARTS = ["prek", "lang"]
+# Every part that is not v1: it runs this repository's scripts from the ci-workflows checkout, and the
+# verdict step decides the exit code.
+V2_PARTS = frozenset(PARTS) - frozenset(V1_PARTS)
 # With the typecheck part on, these lang checks move to its per-language steps (ciwf.typecheck).
 TYPECHECK_MOVES = frozenset({"js-install", "tsc", "uv-sync", "pyright", "go-vet"})
 
 
 def parse_parts(text: str) -> list[str]:
-    """The `parts` input: a JSON array of prek, lang, typecheck and config. Empty means v1's prek and lang."""
+    """The `parts` input: a JSON array of part names (PARTS). Empty means v1's prek and lang."""
     text = (text or "").strip()
     if not text:
         return list(V1_PARTS)
@@ -255,7 +260,8 @@ def main() -> int:
         parts, elsewhere = leg_parts(parse_parts(gha.env("CIWF_PARTS")), gha.env("CIWF_GROUP", "all"))
         out = {p: str(p in parts).lower() for p in PARTS}
         out["parts"] = json.dumps(parts, separators=(",", ":"))
-        out["v2"] = str(bool({"typecheck", "config"} & set(parts)) or elsewhere).lower()
+        out["v2"] = str(bool(V2_PARTS & set(parts)) or elsewhere).lower()
+        out["checks"] = str(bool(set(CHECK_PARTS) & set(parts))).lower()
         out["typecheck-elsewhere"] = str(elsewhere).lower()
         gha.write_outputs(out)
         return 0
@@ -323,8 +329,8 @@ def main() -> int:
         if status != "pass":
             gha.annotate("error", f"{c['name']} {'failed' if status == 'fail' else 'could not run'} in {c['cwd']} (exit {rc})")
     verdict = outcome(results)
-    # With the typecheck or config part on, the verdict step after them decides the exit code.
-    v2 = {"typecheck", "config"} & set(cfg["parts"]) or cfg["typecheck_elsewhere"]
+    # With any v2 part on, the verdict step after them decides the exit code.
+    v2 = V2_PARTS & set(cfg["parts"]) or cfg["typecheck_elsewhere"]
     enforce = gha.env_bool("CIWF_ENFORCE", True) and not v2
     gha.write_outputs(
         {
@@ -350,6 +356,11 @@ def main() -> int:
 PART_RANK = {"pass": 1, "fail": 2, "error": 3}
 
 
+def absent_part_result() -> dict:
+    """The result of a selected check part whose step died before it wrote one."""
+    return {"status": "error", "reason": "the step ended without a result", "checks": {}}
+
+
 def combine(lint_verdict: str, parts: dict[str, str]) -> str:
     """The job verdict over lint's own verdict and each part's status. not-run and empty never pass."""
     statuses = [lint_verdict, *parts.values()]
@@ -358,7 +369,7 @@ def combine(lint_verdict: str, parts: dict[str, str]) -> str:
 
 
 def final_verdict() -> int:
-    """lint.yml's verdict step: lint results plus results.typecheck and results.config."""
+    """lint.yml's verdict step: lint results plus results.typecheck, results.config and results.<part> for each check part."""
     results = json.loads(gha.env("CIWF_LINT_RESULTS") or "{}")
     parts: dict[str, str] = {}
     typecheck = gha.env("CIWF_TYPECHECK")
@@ -370,6 +381,17 @@ def final_verdict() -> int:
         status = gha.env("CIWF_CONFIG_VERDICT") or "error"
         results["config"] = {"status": status, "checks": config}
         parts["config"] = status
+    # ciwf.checks merge reports the parts that left no result. When it did not run (the helper checkout
+    # failed), a selected part with no result here is an error too. The Cargo guard skips parts on purpose.
+    checks = json.loads(gha.env("CIWF_CHECKS") or "{}")
+    if gha.env("CIWF_RUST_BLOCKED") != "true":
+        selected = parse_parts(gha.env("CIWF_PARTS"))
+        for name in CHECK_PARTS:
+            if name in selected and name not in checks:
+                checks[name] = absent_part_result()
+    for name, result in checks.items():
+        results[name] = result
+        parts[name] = result["status"]
     verdict = combine(gha.env("CIWF_LINT_VERDICT") or "empty", parts)
     gha.write_outputs({"verdict": verdict, "results": json.dumps(results, separators=(",", ":"))})
     print(f"lint verdict: {verdict} ({', '.join(f'{k} {v}' for k, v in parts.items())})")

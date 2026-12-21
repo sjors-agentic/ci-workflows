@@ -31,6 +31,8 @@ PASS = [
     "since-live",
     "since-missing",
     "since-event",
+    "tr-fixture",
+    "tr-report",
 ]
 # Red cases run with dry-run: the job succeeds and its `failed` output must be true.
 RED = [
@@ -169,6 +171,7 @@ def main() -> int:
             f"plan-live: heavy is {out.get('heavy')!r}, expected {want_heavy!r} on {event} ({out.get('heavy-reason')})"
         )
     problems += check_since(needs, event)
+    problems += check_test_report(needs)
     problems += check_shards(Path(os.environ.get("ARTIFACTS", ".")))
     for p in problems:
         print(f"::error::{p}")
@@ -222,6 +225,23 @@ def check_since(needs: dict, event: str) -> list[str]:
     ev = needs.get("since-event", {}).get("outputs", {})
     if ev.get("changed") != "true" or f"{event} is not a schedule" not in (ev.get("reason") or ""):
         problems.append(f"since-event: expected changed true on {event} without a read, got {ev}")
+    return problems
+
+
+def check_test_report(needs: dict) -> list[str]:
+    """test-report.yml over fixtures/test-report/{nextest,vitest}.xml: 8 tests, one flaky, two quarantined,
+    two failed, nothing gated, and no covered line in the diff."""
+    out = needs.get("tr-report", {}).get("outputs", {})
+    problems = []
+    want = {"tests": "8", "flaky": "1", "quarantined": "2", "verdict": "pass", "diff-coverage": ""}
+    for key, value in want.items():
+        if out.get(key) != value:
+            problems.append(f"tr-report: output {key} is {out.get(key)!r}, expected {value!r}")
+    if (out.get("delta-pct") == "") != (out.get("new-tests") == ""):
+        problems.append(f"tr-report: delta-pct {out.get('delta-pct')!r} and new-tests {out.get('new-tests')!r} disagree")
+    results = json.loads(out.get("results") or "{}")
+    if len(results.get("failed", [])) != 2:
+        problems.append(f"tr-report: failed tests {results.get('failed')}, expected 2")
     return problems
 
 

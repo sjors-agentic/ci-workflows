@@ -3,7 +3,7 @@
 # yamllint disable rule:line-length
 #
 # self-test-lint.yml: the lint shard of the self-test (docs/README.md#self-test). It calls lint.yml
-# against the fixtures in fixtures/lint/, the typecheck and config parts, and runs the direct
+# against the fixtures in fixtures/lint/, the typecheck, config and tool parts, and runs the direct
 # typecheck and validate-config cases. `self-test-lint` is the gate job; list it as a required check
 # next to `self-test` (docs/README.md#self-test-shards).
 #
@@ -252,6 +252,28 @@ jobs:
       parts: '["config"]'
       config: '{"extra": [{"glob": "multi/*.yml", "schema": "fixtures/config/doc-schema.json"}]}'
 
+  # The tool parts (docs/lint.md#tool-parts) on a passing and a failing fixture. Each part must pass
+  # on parts/ok and fail on parts/bad; links stays offline on a pull request. parts/ok leaves out docker:
+  # on a schedule run the part saves the sarif-lint artifact, and a run can hold only one with that name.
+  parts-ok:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/parts/ok
+      enforce: false
+      toolchain: builtin
+      parts: '["shell","spell","patterns","imports","markdown","links"]'
+
+  parts-bad:
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/parts/bad
+      enforce: false
+      toolchain: builtin
+      parts: '["shell","spell","docker","patterns","imports","markdown","links"]'
+      parts-config: '{"shell": {"shfmt-args": "-i 2"}}'
+
   # The typecheck module on its own, for the cases that need no lint.yml wiring: the solution
   # configs, the not-run and required paths, the Rust target guard and shell. Tools come from
   # setup-ci, which this job also exercises. (One lint.yml call per case would push self-test past
@@ -356,6 +378,22 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 scripts/selftest_assert.py typecheck
 
+  assert-parts:
+    needs: [parts-ok, parts-bad]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py parts
+
   assert-config:
     needs: [cfg-lint-ok, cfg-lint-bad-yml, cfg-lint-bad-yaml, config-direct]
     if: ${{ !cancelled() }}
@@ -375,7 +413,7 @@ jobs:
   # The pull_request cache audit (docs/caching.md#self-test), after every job of this shard: a cache
   # written by any workflow it calls fails the shard. scripts/selftest_pr_caches.sh is shared by all shards.
   assert-pr-caches:
-    needs: [typecheck-direct, assert-typecheck, assert-config, assert-lint]
+    needs: [typecheck-direct, assert-typecheck, assert-config, assert-lint, assert-parts]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -398,7 +436,7 @@ jobs:
         run: bash scripts/selftest_pr_caches.sh
 
   self-test-lint:
-    needs: [typecheck-direct, assert-typecheck, assert-config, assert-lint, assert-pr-caches]
+    needs: [typecheck-direct, assert-typecheck, assert-config, assert-lint, assert-parts, assert-pr-caches]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

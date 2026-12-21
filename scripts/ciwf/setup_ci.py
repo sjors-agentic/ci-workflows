@@ -182,6 +182,10 @@ def plan() -> int:
         env["CARGO_INCREMENTAL"] = "0"
     if pool:
         env["UV_LINK_MODE"] = "copy"
+    # Byte-compile on install (opt-in; test.yml asks for it): a test run then skips compiling every import.
+    # A caller's own value wins.
+    if gha.env_bool("CIWF_UV_COMPILE_BYTECODE", False) and "UV_COMPILE_BYTECODE" not in os.environ:
+        env["UV_COMPILE_BYTECODE"] = "1"
     env.update(pool_sccache_env(pool=pool, rust="rust" in fams and rust_cache != "none", save=save))
     write_env(env)
     outputs = {

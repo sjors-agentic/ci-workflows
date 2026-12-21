@@ -13,16 +13,18 @@ against intentionally broken fixtures first (`self-test.yml` and its area shards
 |---|---|---|---|---|---|
 | `supply-chain.yml` | osv-scanner plus cargo-deny, pip-audit, govulncheck, bundler-audit, zizmor and dependency-review | pull_request, merge_group (diff-filtered), schedule, dispatch | `contents: read` | none | [doc](docs/supply-chain.md) |
 | `security.yml` | actionlint, SHA-pin check, Trivy, Checkov, Scorecard (nightly, public repositories) | any | `contents: read, actions: read` | none | [doc](docs/security.md) |
+| `hygiene.yml` | opt-in dead code, unused dependencies, duplication and complexity: cargo-shear, vulture, deptry, knip, deadcode, jscpd, lizard (report-only until enforced) | any | `contents: read` | none | [doc](docs/hygiene.md) |
 | `secrets-scan.yml` | gitleaks over the PR range or the full history | any | `contents: read` | none | [doc](docs/secrets-scan.md) |
 | `sarif-upload.yml` | upload a scanner's SARIF artifact to code scanning | nightly only | `contents: read, security-events: write, actions: read` | none | [doc](docs/sarif-upload.md) |
 | `codeql.yml` | CodeQL per language | schedule, dispatch, published release | `contents: read, security-events: write, actions: read` | none | [doc](docs/codeql.md) |
 | `ci-gate.yml` | the single required check, and the fast gate of a staged caller | any | none | none | [doc](docs/ci-gate.md) |
-| `lint.yml` | prek, then a Task task or built-in checks per language (Biome and tsc for JS and TS); opt-in `typecheck` and `config` parts | any | `contents: read` | none | [doc](docs/lint.md) |
+| `lint.yml` | prek, then a Task task or built-in checks per language (Biome and tsc for JS and TS); opt-in `typecheck`, `config`, `shell`, `spell`, `docker`, `patterns`, `imports`, `markdown` and `links` parts | any | `contents: read` | none | [doc](docs/lint.md) |
 | `contracts.yml` | contract gates per kind (TypeSpec, JSON Schema, OpenAPI, protobuf, JSON-RPC, CEL) against the base commit | pull_request, merge_group, schedule, dispatch | `contents: read` | none | [doc](docs/contracts.md) |
 | `plan.yml` | lanes, test tiers, stages and the heavy-tier switch per event, capabilities, the contracts plan | any | `contents: read` | none | [doc](docs/plan.md) |
 | `nightly-since.yml` | skip the nightly heavy tier when the default branch has no commit since the last successful nightly | schedule | `contents: read, actions: read` | none | [doc](docs/nightly-since.md) |
 | `test.yml` | one test runner (nextest, pytest, vitest, bun, go, playwright, custom) over an `os` by shard matrix | any | `contents: read` | none | [doc](docs/test.md) |
 | `mutation.yml` | mutation testing (cargo-mutants, mutmut): the PR's changes and the code its tests cover, or the whole project in `mode: release` for the release-candidate gate; report-only unless `gate` is set | pull_request, schedule, dispatch | `contents: read` | none | [doc](docs/mutation.md) |
+| `test-report.yml` | one summary of a run's JUnit and coverage artifacts: failed, flaky and quarantined tests, test cost against the default branch, a budget, diff coverage | any | `contents: read, actions: read` | none | [doc](docs/test-report.md) |
 | `flake-hunt.yml` | nightly or weekly repeat runs of tests (nextest, pytest, go) that report flaky tests and never gate a change | schedule, dispatch | `contents: read` | none | [doc](docs/flake-hunt.md) |
 | `e2e.yml` | web (Playwright), desktop (Tauri WebDriver) or cli (golden) end-to-end tests against the built artifact | any | `contents: read` | none | [doc](docs/e2e.md) |
 | `codecov.yml` | send coverage artifacts, and with `test-results` the JUnit artifacts of a public repository, to Codecov with OIDC from one hosted job | any | `contents: read, id-token: write` | none | [doc](docs/codecov.md) |
