@@ -6,7 +6,7 @@
 # (cargo metadata, uv tree, pnpm or turbo, gta). A tool error makes that language select everything.
 # The tools themselves are installed by the caller (.github/workflows/affected.yml does it).
 name: affected
-description: Select the packages a pull request or merge group changed, and the packages that depend on them, per language.
+description: Select the packages a pull request changed, per language; every package in the merge queue and on other events (mode merge_group walks the dependents).
 
 inputs:
   languages:
