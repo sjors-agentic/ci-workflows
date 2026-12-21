@@ -137,7 +137,7 @@ def test_drift_passes_a_newer_tag_and_a_commit_sha():
     assert drift.check_prek("c.yaml", cfg, BASE, "v2.1.0") == []
 
 
-@pytest.mark.parametrize("rev", ["main", "v1.53.0-rc.1", "v1.52.9", "stable"])
+@pytest.mark.parametrize("rev", ["main", "v1.53.0-rc.1", "v1.53.0-preview.1", "v1.53.0-nightly", "v1.52.9", "stable"])
 def test_drift_rejects_a_branch_a_prerelease_and_an_older_tag(rev):
     cfg = config()
     cfg["repos"][1]["rev"] = rev
@@ -155,6 +155,8 @@ def test_drift_orders_packaging_suffixes_like_shfmt_tags():
     assert key("v3.15.1-1") > key("v3.15.0-1")
     assert key("v3.15.0-rc.1") < key("v3.15.0-1")
     assert key("v3.15.0") > key("v3.15.0-rc.1")
+    assert key("v3.15.0-preview.1") < key("v3.15.0-1") and key("v3.15.0-nightly") < key("v3.15.0")
+    assert key("v3.15.0-1") > key("v3.15.0")
     assert drift._version("main") is None
 
 
@@ -206,3 +208,38 @@ def test_drift_compares_the_exclude_by_what_it_matches():
     assert check(None)[0].startswith("c.yaml: lacks the top-level exclude")
     assert check("(")[0].startswith("c.yaml: top-level exclude does not compile")
     assert check(r".*")[0].endswith("which stay in scope")
+
+
+def test_drift_needs_the_commit_only_default_stage_and_the_stages_the_fragment_sets():
+    assert BASE["default_stages"] == ["pre-commit"]
+    cfg = config(default_stages=["pre-commit", "pre-push"])
+    assert any("default_stages must be" in e for e in drift.check_prek("c.yaml", cfg, BASE, "v2.1.0"))
+    # typos declares pre-push upstream, so the baseline overrides its stages.
+    cfg = config()
+    del cfg["repos"][1]["hooks"][0]["stages"]
+    assert any("hook typos must have stages ['pre-commit']" in e for e in drift.check_prek("c.yaml", cfg, BASE, "v2.1.0"))
+
+
+def test_no_baseline_hook_runs_on_a_push_except_the_pre_push_fragment():
+    # Remote hooks that declare pre-push upstream must override their stages here.
+    declared = {
+        "https://github.com/crate-ci/typos": {"typos"},
+        "https://github.com/scop/pre-commit-shfmt": {"shfmt"},
+        "builtin": {"trailing-whitespace", "end-of-file-fixer"},
+    }
+    seen = set()
+    for name, repo in repos():
+        for hook in repo["hooks"]:
+            if hook["id"] in declared.get(repo["repo"], ()):
+                assert hook["stages"] == ["pre-commit"], (name, hook)
+                seen.add(hook["id"])
+    assert seen == {"typos", "shfmt", "trailing-whitespace", "end-of-file-fixer"}
+
+
+def test_the_pre_push_hook_must_stay_on_pre_push():
+    base = load("pre-push")
+    cfg = {"repos": [{"repo": "local", "hooks": [{"id": "generated-drift", "entry": "just x", "stages": ["pre-commit"]}]}]}
+    errors = drift.check_prek("c.yaml", cfg, base, "v2.1.0")
+    assert errors == ["c.yaml: local hook generated-drift must have stages ['pre-push']"]
+    cfg["repos"][0]["hooks"][0]["stages"] = ["pre-push"]
+    assert drift.check_prek("c.yaml", cfg, base, "v2.1.0") == []

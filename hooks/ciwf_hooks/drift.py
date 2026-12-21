@@ -177,38 +177,44 @@ def _repo_key(url) -> str:
     return str(url).strip().removesuffix("/").removesuffix(".git").lower()
 
 
-PRERELEASE = re.compile(r"-(?:rc|alpha|beta|pre|dev)(?:[.-]?\d+)?$", re.IGNORECASE)
-
 # Release-please and Renovate output; the baseline `exclude` must skip every one of these.
 GENERATED = (
-    "CHANGELOG.md",
-    "packages/a/CHANGELOG.md",
-    ".release-please-manifest.json",
-    "packages/a/.release-please-manifest.json",
-    "package-lock.json",
-    "web/package-lock.json",
-    "pnpm-lock.yaml",
-    "yarn.lock",
-    "bun.lock",
-    "uv.lock",
-    "poetry.lock",
-    "Cargo.lock",
-    "go.sum",
+    *(
+        f"{d}{n}"
+        for d in ("", "packages/a/", "crates/a/b/")
+        for n in (
+            "CHANGELOG.md",
+            ".release-please-manifest.json",
+            "package-lock.json",
+            "pnpm-lock.yaml",
+            "yarn.lock",
+            "bun.lock",
+            "bun.lockb",
+            "uv.lock",
+            "poetry.lock",
+            "Cargo.lock",
+            "go.sum",
+        )
+    ),
 )
 # Source that the exclude must keep in scope.
 OWNED = ("README.md", "docs/CHANGELOG-policy.md", "package.json", "Cargo.toml", "go.mod", "release-please-config.json")
 
 
 def _version(rev) -> tuple | None:
-    """A sortable key for a release tag such as v1.53.0, 0.40.0 or v3.15.0-1. A prerelease tag
-    (-rc.1, -beta) sorts below its release. None for a commit SHA, a branch or any other ref."""
-    text = str(rev)
-    m = re.fullmatch(r"v?(\d+(?:\.\d+)*)(-.+)?", text)
+    """A sortable key for a release tag such as v1.53.0, 0.40.0 or v3.15.0-1. A numeric `-N` suffix is a packaging
+    revision of the release (shfmt's `-1`) and sorts above it. Any other suffix (-rc.1, -preview.1, -nightly) is a
+    prerelease and sorts below the release. None for a commit SHA, a branch or any other ref."""
+    m = re.fullmatch(r"v?(\d+(?:\.\d+)*)(?:-(.+))?", str(rev))
     if not m:
         return None
     nums = tuple(int(n) for n in m.group(1).split("."))
-    suffix = m.group(2) or ""
-    return (nums, 0 if PRERELEASE.search(text) else 1, suffix)
+    suffix = m.group(2)
+    if suffix is None:
+        return (nums, 1, 0)
+    if suffix.isdigit():
+        return (nums, 1, int(suffix))
+    return (nums, 0, 0)
 
 
 def _is_sha(rev) -> bool:
@@ -259,6 +265,8 @@ def check_prek(rel: str, repo_cfg: dict, baseline: dict, version: str) -> list[s
     types = baseline.get("default_install_hook_types", [])
     got_types = repo_cfg.get("default_install_hook_types", [])
     errors = [f"{rel}: default_install_hook_types lacks {t!r}" for t in types if t not in got_types]
+    if baseline.get("default_stages") and repo_cfg.get("default_stages") != baseline["default_stages"]:
+        errors.append(f"{rel}: default_stages must be {baseline['default_stages']}")
     if baseline.get("exclude") and (err := _exclude_error(rel, baseline["exclude"], repo_cfg.get("exclude"))):
         errors.append(err)
     for want in baseline.get("repos", []):
@@ -271,7 +279,13 @@ def check_prek(rel: str, repo_cfg: dict, baseline: dict, version: str) -> list[s
             holders = [r for r in matches if any(isinstance(x, dict) and x.get("id") == h["id"] for x in r.get("hooks", []))]
             if not holders:
                 errors.append(f"{rel}: {url} lacks the hook {h['id']}")
-            elif "rev" in want:
+            else:
+                got_stages = [
+                    x.get("stages") for r in holders for x in r.get("hooks", []) if isinstance(x, dict) and x.get("id") == h["id"]
+                ]
+                if "stages" in h and any(g != h["stages"] for g in got_stages):
+                    errors.append(f"{rel}: {url} hook {h['id']} must have stages {h['stages']}")
+            if holders and "rev" in want:
                 found = [_rev_error(rel, url, r.get("rev"), want["rev"], version) for r in holders]
                 err = found[0]
                 if err and all(found) and err not in errors:

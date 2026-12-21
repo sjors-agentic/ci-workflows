@@ -10,3 +10,4 @@ repos:
     rev: v3.15.0-1
     hooks:
       - id: shfmt
+        stages: [pre-commit]

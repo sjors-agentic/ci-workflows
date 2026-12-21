@@ -16,6 +16,9 @@
 # `rev` pins carry the tool version that lint.yml's parts use (test_prek_presets.py checks the pairs). The
 # pre-commit manager of Renovate bumps them; renovate.json groups each pair into one pull request.
 default_install_hook_types: [pre-commit, commit-msg]
+# Hooks without their own `stages` run on a commit only. The pre-push fragment adds the one hook for a push. A
+# remote hook that declares its own stages (typos, shfmt) gets `stages: [pre-commit]` where it is configured.
+default_stages: [pre-commit]
 exclude: (^|/)(CHANGELOG\.md|\.release-please-manifest\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|uv\.lock|poetry\.lock|Cargo\.lock|go\.sum)$
 repos:
   - repo: builtin
@@ -23,12 +26,15 @@ repos:
       - id: trailing-whitespace
         # Two trailing spaces are a hard line break in Markdown.
         args: [--markdown-linebreak-ext=md]
+        stages: [pre-commit]
       - id: end-of-file-fixer
+        stages: [pre-commit]
   # renovate: pairs with TYPOS_VERSION in lint.yml
   - repo: https://github.com/crate-ci/typos
     rev: v1.53.0
     hooks:
       - id: typos
+        stages: [pre-commit]
         # Check only: the hook's default rewrites files. The exclude mirrors presets/typos/typos.toml.
         args: [--force-exclude]
         exclude: (^|/)(testdata|vendor)/|\.(svg|map)$|\.min\.(js|css)$
