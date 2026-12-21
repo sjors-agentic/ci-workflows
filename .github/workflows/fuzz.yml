@@ -10,8 +10,8 @@
 #
 #   plan     refuse a PR event, find the targets, decide the corpus cache (ciwf.fuzz plan).
 #   fuzz     one leg per target: install the engine, restore the corpus, fuzz for
-#            seconds-per-target, minimise and save the corpus (default-branch schedule and
-#            dispatch runs only), upload crashes as fuzz-crashes-<invocation>-<target>.
+#            seconds-per-target, minimise and save the corpus (default-branch schedule
+#            runs only), upload crashes as fuzz-crashes-<invocation>-<target>.
 #   report   merge the legs into verdict, crashes and targets-run.
 #
 # Engines are standard tools: bolero (`cargo bolero test --engine libfuzzer`, nightly Rust) or
@@ -87,7 +87,7 @@ on:
         type: number
         default: 30
       cache:
-        description: Restore the evolving corpus. Only a schedule or dispatch run on the default branch saves it (docs/caching.md). false disables the corpus cache.
+        description: Restore the evolving corpus of this ref. Only a default-branch schedule run saves it (docs/caching.md). false turns it off.
         type: boolean
         default: true
     outputs:
@@ -336,7 +336,7 @@ jobs:
           CIWF_BASE_URL: ${{ inputs.base-url }}
         run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.fuzz run
 
-      # Minimised by the Fuzz step. Saved by a default-branch schedule or dispatch run only.
+      # Minimised by the Fuzz step. Saved by a default-branch schedule run only. A run restores only what its own ref saved.
       - name: Save the corpus
         if: ${{ !cancelled() && needs.plan.outputs.save == 'true' && steps.fuzz.outputs.save == 'true' && matrix.target.store != '' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

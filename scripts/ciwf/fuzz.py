@@ -29,6 +29,7 @@ import sys
 import time
 import tomllib
 from collections.abc import Callable
+from typing import Protocol
 
 from ciwf import gha, lint
 from ciwf.gha import CiwfError
@@ -43,15 +44,16 @@ CORPORA = ("cache", "none")
 # Fuzzing is for the nightly or the heavy tier. A PR check would run it on every push and, on a fork,
 # on code the repository's owner has not read.
 REFUSED_EVENTS = ("pull_request", "pull_request_target", "merge_group")
-# The corpus cache is saved only by these events, and only on the default branch.
-SAVE_EVENTS = ("schedule", "workflow_dispatch")
+# The corpus cache is saved only by these events, and only on the default branch. A dispatch run restores.
+SAVE_EVENTS = ("schedule",)
 # GitHub's limit on the legs of one matrix.
 MAX_TARGETS = 256
 # The engines whose evolving corpus is cached. Saving needs a minimiser (libFuzzer -merge=1). Go has none,
 # and schemathesis has no corpus.
 CORPUS_ENGINES = LIBFUZZER_ENGINES
 SKIP_PARTS = {"node_modules", "vendor", "testdata", "target"}
-# A `#[test] fn` (other attributes may sit between), and bolero's check! macro in a test body.
+# A `#[test] fn` (other attributes may sit between), and bolero's check! macro in a test body. Both are
+# matched in source whose comments and literals are blanked.
 RUST_TEST_FN = re.compile(r"#\[test\](?:\s*#\[[^\]]*\])*\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)")
 BOLERO_CHECK = re.compile(r"\bcheck!\s*[(\[{]")
 GO_FUZZ = re.compile(r"^func\s+(Fuzz\w*)\s*\(\s*\w+\s+\*testing\.F\s*\)", re.MULTILINE)
@@ -64,7 +66,7 @@ LIBFUZZER_CRASH = re.compile(r"^(crash|oom|timeout|leak)-[0-9a-f]{8,}$")
 
 
 def cache_plan(cache: bool, corpus: str, event: str, ref: str, default_branch: str) -> tuple[bool, bool]:
-    """(restore, save). Only schedule and dispatch runs on the default branch save the evolving corpus."""
+    """(restore, save). Only a schedule run on the default branch saves the evolving corpus."""
     restore = cache and corpus == "cache"
     save = restore and event in SAVE_EVENTS and ref == f"refs/heads/{default_branch}"
     return restore, save
@@ -88,9 +90,13 @@ def work_name(engine: str, target: str) -> str:
     return f"fuzz-{engine}-{gha.slug(target)[:60].strip('-')}-{digest}"
 
 
-def cache_keys(engine: str, target: str, run_id: str) -> tuple[str, str]:
-    """(key, restore prefix): work_name()-<run_id> and the same up to the run id."""
-    prefix = f"{work_name(engine, target)}-"
+def cache_keys(engine: str, target: str, ref: str, run_id: str) -> tuple[str, str]:
+    """(key, restore prefix): work_name()-<ref hash>-<run_id> and the same up to the run id.
+
+    Actions lets a run on any ref fall back to a cache the default branch saved. The ref hash in the prefix
+    makes a ref restore only what its own ref saved.
+    """
+    prefix = f"{work_name(engine, target)}-{hashlib.sha256(ref.encode()).hexdigest()[:8]}-"
     return prefix + run_id, prefix
 
 
@@ -134,13 +140,68 @@ def calls_atheris_setup(source: str) -> bool:
     return False
 
 
-def bolero_tests(source: str) -> list[str]:
-    """The `#[test] fn` names in Rust source whose body calls bolero's `check!`, up to the next `#[test]`."""
-    if "bolero" not in source:
+RUST_NOT_CODE = re.compile(r"""//[^\n]*|/\*|(?<!\w)b?r(#*)"|b?"|'(?:\\(?:u\{[^}]*\}|x..|.)|[^\\'\n])'""", re.DOTALL)
+RUST_BLOCK_COMMENT_EDGE = re.compile(r"/\*|\*/")
+RUST_STRING_END = re.compile(r'(?:\\.|[^"\\])*"', re.DOTALL)
+RUST_BRACE = re.compile(r"[{}]")
+
+
+def blank_rust_non_code(source: str) -> str:
+    """The source with comments, string literals and char literals replaced by spaces, so offsets are unchanged."""
+    out: list[str] = []
+    pos = 0
+    while m := RUST_NOT_CODE.search(source, pos):
+        out.append(source[pos : m.start()])
+        end = m.end()
+        if m.group(0) == "/*":
+            depth = 1
+            while depth and (edge := RUST_BLOCK_COMMENT_EDGE.search(source, end)):
+                depth += 1 if edge.group(0) == "/*" else -1
+                end = edge.end()
+            if depth:
+                end = len(source)
+        elif m.group(0)[0] not in "/'":  # a string: raw, byte or plain
+            if m.group(1) is not None:
+                close = source.find('"' + m.group(1), end)
+                end = len(source) if close < 0 else close + 1 + len(m.group(1))
+            else:
+                closed = RUST_STRING_END.match(source, end)
+                end = closed.end() if closed else len(source)
+        out.append(" " * (end - m.start()))
+        pos = end
+    out.append(source[pos:])
+    return "".join(out)
+
+
+def _block_end(code: str, start: int) -> int:
+    """The offset after the `}` that closes the `{` at or after `start`, or -1 for a fn without a body."""
+    opening = code.find("{", start)
+    if opening < 0 or ";" in code[start:opening]:
+        return -1
+    depth = 0
+    for m in RUST_BRACE.finditer(code, opening):
+        depth += 1 if m.group(0) == "{" else -1
+        if not depth:
+            return m.end()
+    return len(code)
+
+
+def bolero_tests(source: str, manifest: str = "") -> list[str]:
+    """The `#[test] fn` names in Rust source whose body calls `check!`.
+
+    A comment or a string never counts, and neither does a `check!` outside the fn's own braces. The macro
+    counts when the source or the package's Cargo.toml (`manifest`) names bolero: a module may get `check!`
+    through `use super::*`.
+    """
+    code = blank_rust_non_code(source)
+    if "bolero" not in code and "bolero" not in manifest:
         return []
-    tests = list(RUST_TEST_FN.finditer(source))
-    ends = [m.start() for m in tests[1:]] + [len(source)]
-    return [m.group(1) for m, end in zip(tests, ends, strict=True) if BOLERO_CHECK.search(source, m.end(), end)]
+    found = []
+    for m in RUST_TEST_FN.finditer(code):
+        end = _block_end(code, m.end())
+        if end >= 0 and BOLERO_CHECK.search(code, m.end(), end):
+            found.append(m.group(1))
+    return found
 
 
 def discover(engine: str, files: list[str], read: Callable[[str], str]) -> list[dict]:
@@ -160,8 +221,9 @@ def discover(engine: str, files: list[str], read: Callable[[str], str]) -> list[
         elif engine == "go" and path.endswith("_test.go"):
             found += [_target(engine, name, dir_) for name in GO_FUZZ.findall(read(path))]
         elif engine == "bolero" and path.endswith(".rs"):
-            package = os.path.dirname(nearest(tracked, dir_, "Cargo.toml")) or "."
-            found += [_target(engine, name, package) for name in bolero_tests(read(path))]
+            manifest = nearest(tracked, dir_, "Cargo.toml")
+            package = os.path.dirname(manifest) or "."
+            found += [_target(engine, name, package) for name in bolero_tests(read(path), read(manifest) if manifest else "")]
         elif (engine == "atheris" and path.endswith(".py") and calls_atheris_setup(read(path))) or (
             engine == "jazzer" and JAZZER_FILE.search(base)
         ):
@@ -300,7 +362,7 @@ def build_plan(cfg: dict, files: list[str], read: Callable[[str], str], outer_go
         if engine == "go" and not go_mod:
             raise CiwfError(f"no go.mod at or above {dir_} for {t['id']}")
         target = target_path(t, root)
-        key, restore_key = cache_keys(engine, target, cfg["run_id"])
+        key, restore_key = cache_keys(engine, target, cfg["ref"], cfg["run_id"])
         legs.append(
             {
                 **t,
@@ -629,33 +691,51 @@ def _read_log(path: str) -> str:
         return ""
 
 
-def _group_alive(pgid: int) -> bool:
-    try:
-        os.killpg(pgid, 0)
-    except ProcessLookupError:
-        return False
-    return True
+class _Leader(Protocol):
+    """What stop_service needs of the group leader: a subprocess.Popen."""
+
+    pid: int
+
+    def poll(self) -> object: ...
+
+    def wait(self) -> object: ...
 
 
-def stop_service(server: subprocess.Popen, grace: float = 10.0) -> None:
+def stop_service(
+    server: _Leader,
+    grace: float = 10.0,
+    *,
+    killpg: Callable[[int, int], None] = os.killpg,
+    monotonic: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
     """SIGTERM the service's process group; SIGKILL what is left of it after `grace` seconds; reap the leader.
 
     The shell that runs the caller's command may exit on SIGTERM while a service child ignores it, so the
-    grace period waits for the whole group, not for the leader.
+    grace period waits for the whole group, not for the leader. The signal and the clock are parameters so
+    a test controls them.
     """
     pgid = server.pid
+
+    def group_alive() -> bool:
+        try:
+            killpg(pgid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
     try:
-        os.killpg(pgid, signal.SIGTERM)
+        killpg(pgid, signal.SIGTERM)
     except ProcessLookupError:
         pass
-    deadline = time.monotonic() + grace
-    while time.monotonic() < deadline:
+    deadline = monotonic() + grace
+    while monotonic() < deadline:
         server.poll()  # reaps the leader, which would otherwise stay a zombie member of the group
-        if not _group_alive(pgid):
+        if not group_alive():
             return
-        time.sleep(0.05)
+        sleep(0.05)
     try:
-        os.killpg(pgid, signal.SIGKILL)
+        killpg(pgid, signal.SIGKILL)
     except ProcessLookupError:
         pass
     server.wait()

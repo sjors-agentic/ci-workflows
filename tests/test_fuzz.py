@@ -3,8 +3,6 @@ import os
 import pathlib
 import signal
 import subprocess
-import sys
-import time
 
 import pytest
 import yaml
@@ -41,7 +39,7 @@ def plan(files: dict[str, str], outer_go_mods: frozenset[str] = frozenset(), **o
     ("cache", "corpus", "event", "ref", "expected"),
     [
         (True, "cache", "schedule", "refs/heads/main", (True, True)),
-        (True, "cache", "workflow_dispatch", "refs/heads/main", (True, True)),
+        (True, "cache", "workflow_dispatch", "refs/heads/main", (True, False)),
         (True, "cache", "workflow_dispatch", "refs/heads/topic", (True, False)),
         (True, "cache", "push", "refs/heads/main", (True, False)),
         (True, "cache", "schedule", "refs/heads/other", (True, False)),
@@ -49,14 +47,28 @@ def plan(files: dict[str, str], outer_go_mods: frozenset[str] = frozenset(), **o
         (True, "none", "schedule", "refs/heads/main", (False, False)),
     ],
 )
-def test_the_corpus_is_saved_only_by_default_branch_schedule_and_dispatch_runs(cache, corpus, event, ref, expected):
+def test_the_corpus_is_saved_only_by_a_default_branch_schedule_run(cache, corpus, event, ref, expected):
     assert fuzz.cache_plan(cache, corpus, event, ref, "main") == expected
 
 
 def test_cache_keys_end_in_the_run_id_and_restore_by_prefix():
-    key, prefix = fuzz.cache_keys("cargo-fuzz", "fuzz:parse", "42")
+    key, prefix = fuzz.cache_keys("cargo-fuzz", "fuzz:parse", "refs/heads/main", "42")
     assert key == prefix + "42"
     assert prefix.startswith("fuzz-cargo-fuzz-fuzz-parse-") and prefix.endswith("-")
+
+
+def test_the_same_target_has_a_cache_prefix_per_ref_so_a_ref_never_restores_another_refs_corpus():
+    main = fuzz.cache_keys("bolero", "c:fuzz_add", "refs/heads/main", "1")
+    topic = fuzz.cache_keys("bolero", "c:fuzz_add", "refs/heads/topic", "1")
+    assert not main[0].startswith(topic[1]) and not topic[0].startswith(main[1])
+
+
+def test_a_leg_restores_only_the_corpus_its_own_ref_saved():
+    files = {"a_test.go": GO_TEST, "go.mod": ""}
+    main = plan(files, ref="refs/heads/main")["legs"][0]
+    topic = plan(files, ref="refs/heads/topic", event="workflow_dispatch")["legs"][0]
+    assert main["restore_key"] != topic["restore_key"]
+    assert main["work"] == topic["work"]
 
 
 def test_a_cache_key_depends_on_the_target_and_not_on_the_other_selected_targets():
@@ -206,6 +218,39 @@ def test_bolero_targets_are_the_tests_that_call_check_in_the_package_that_owns_t
     assert {t["store"] for t in p["legs"]} == {"corpus"} and {t["seed"] for t in p["legs"]} == {""}
 
 
+def test_a_package_with_an_ordinary_module_and_a_harness_plans_the_harness_only():
+    files = {
+        "Cargo.toml": "",
+        "src/lib.rs": BOLERO_SRC,
+        "src/note.rs": "// bolero harnesses are in tests/\n",
+        "src/plain.rs": "#[test]\nfn only_plain() { assert!(true); }\n",
+    }
+    assert [t["id"] for t in plan(files, engine="rust")["legs"]] == ["decode_roundtrip", "fuzz_add"]
+
+
+def test_a_bolero_macro_in_a_comment_or_a_string_or_a_helper_does_not_make_the_preceding_test_a_target():
+    src = """
+use bolero::check;
+#[test]
+fn ordinary() { assert!(true); }
+// check!().for_each(|_| true);
+/* nested /* bolero::check!() */ still a comment */
+#[test]
+fn quoted() { let _ = "check!(  }"; let _ = r#"{ check!() "#; let _ = '"'; }
+fn helper() { check!().for_each(|_| true); }
+#[test]
+fn real() { check!().for_each(|_| true); }
+"""
+    assert fuzz.bolero_tests(src) == ["real"]
+
+
+def test_a_test_that_gets_check_through_super_is_found_when_the_package_depends_on_bolero():
+    child = "use super::*;\n#[test]\nfn fuzz_inner() { check!().for_each(|_| true); }\n"
+    with_dep = {"Cargo.toml": '[dev-dependencies]\nbolero = "0.13"\n', "src/m.rs": child}
+    assert [t["id"] for t in plan(with_dep, engine="rust")["legs"]] == ["fuzz_inner"]
+    assert plan({"Cargo.toml": "", "src/m.rs": child}, engine="rust")["legs"] == []
+
+
 def test_rust_runs_the_harness_that_rust_harness_names_and_refuses_another():
     files = {"Cargo.toml": "", "src/lib.rs": BOLERO_SRC, "fuzz/Cargo.toml": FUZZ_TOML}
     assert plan(files, engine="rust")["engine"] == "bolero"
@@ -217,8 +262,8 @@ def test_rust_runs_the_harness_that_rust_harness_names_and_refuses_another():
 
 
 def test_bolero_and_cargo_fuzz_targets_of_one_project_have_separate_cache_keys():
-    a = fuzz.cache_keys("bolero", "crates/c:fuzz_add", "1")[1]
-    assert a != fuzz.cache_keys("cargo-fuzz", "crates/c:fuzz_add", "1")[1]
+    a = fuzz.cache_keys("bolero", "crates/c:fuzz_add", "refs/heads/main", "1")[1]
+    assert a != fuzz.cache_keys("cargo-fuzz", "crates/c:fuzz_add", "refs/heads/main", "1")[1]
 
 
 def test_a_bolero_test_is_found_by_its_name_in_the_cargo_bolero_list():
@@ -613,58 +658,60 @@ def test_jazzer_falls_back_to_the_pinned_binary_when_the_project_has_none_or_the
     assert fuzz.use_project_jazzer(t, tools, run=lambda argv, cwd: 1) is False
 
 
-def _running(pid: int) -> bool:
-    try:
-        with open(f"/proc/{pid}/stat", encoding="ascii") as f:
-            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except (FileNotFoundError, ProcessLookupError):
-        return False
+class FakeServiceGroup:
+    """A process group and a clock the test controls: `sleep` advances the clock, signals change the group."""
 
+    def __init__(self, ignores_term: bool):
+        self.ignores_term = ignores_term
+        self.now = 0.0
+        self.alive = True
+        self.sent: list[tuple[signal.Signals, float]] = []
+        self.polls = 0
+        self.waited = False
+        self.pid = 4242
 
-@pytest.fixture
-def sent_signals(monkeypatch):
-    """Record the signals `stop_service` sends to a process group (signal 0 probes are not recorded)."""
-    sent = []
-    real_killpg = os.killpg
-
-    def killpg(pgid, sig):
+    def killpg(self, pgid: int, sig: int) -> None:
+        assert pgid == self.pid
+        if not self.alive:
+            raise ProcessLookupError
         if sig:
-            sent.append(signal.Signals(sig))
-        return real_killpg(pgid, sig)
+            self.sent.append((signal.Signals(sig), self.now))
+        if sig == signal.SIGKILL or (sig == signal.SIGTERM and not self.ignores_term):
+            self.alive = False
 
-    monkeypatch.setattr(os, "killpg", killpg)
-    return sent
+    def poll(self) -> None:
+        self.polls += 1
 
+    def wait(self) -> None:
+        self.waited = True
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
-def test_a_service_child_that_ignores_sigterm_is_killed_after_the_leader_exits(tmp_path, sent_signals):
-    script = 'trap "exit 0" TERM; (trap "" TERM; exec sleep 60) & echo $! > "$1"; wait'
-    pidfile = tmp_path / "child.pid"
-    server = subprocess.Popen(["bash", "-c", script, "bash", str(pidfile)], start_new_session=True)
-    deadline = time.monotonic() + 10
-    while not (pidfile.exists() and pidfile.read_text().strip()):
-        assert time.monotonic() < deadline
-        time.sleep(0.02)
-    child = int(pidfile.read_text())
-    try:
-        fuzz.stop_service(server, grace=0.5)
-        assert server.returncode is not None
-        assert sent_signals == [signal.SIGTERM, signal.SIGKILL]
-        # SIGKILL is delivered asynchronously: wait for the kernel to finish it, not for a fixed time.
-        deadline = time.monotonic() + 10
-        while _running(child):
-            assert time.monotonic() < deadline
-            time.sleep(0.02)
-    finally:
-        if _running(child):
-            os.kill(child, 9)
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    def stop(self, grace: float) -> list[signal.Signals]:
+        fuzz.stop_service(self, grace, killpg=self.killpg, monotonic=lambda: self.now, sleep=self.sleep)
+        return [sig for sig, _ in self.sent]
 
 
-def test_a_service_that_exits_on_sigterm_is_stopped_without_escalating_to_sigkill(sent_signals):
-    server = subprocess.Popen(["sleep", "60"], start_new_session=True)
-    fuzz.stop_service(server, grace=30)
-    assert server.returncode is not None
-    assert sent_signals == [signal.SIGTERM]
+def test_a_service_child_that_ignores_sigterm_is_killed_only_after_the_grace_period():
+    group = FakeServiceGroup(ignores_term=True)
+    assert group.stop(grace=10) == [signal.SIGTERM, signal.SIGKILL]
+    assert group.sent[1][1] >= 10
+    assert group.polls > 0 and group.waited
+
+
+def test_a_service_that_exits_on_sigterm_is_stopped_without_escalating_to_sigkill():
+    group = FakeServiceGroup(ignores_term=False)
+    assert group.stop(grace=10) == [signal.SIGTERM]
+    assert group.sent[0][1] == 0
+    assert group.polls > 0 and not group.waited
+
+
+def test_a_service_group_that_is_already_gone_is_not_signalled_twice():
+    group = FakeServiceGroup(ignores_term=False)
+    group.alive = False
+    assert group.stop(grace=10) == []
+    assert not group.waited
 
 
 def test_the_report_job_returns_an_error_verdict_and_no_crashes_when_the_report_step_never_ran():

@@ -85,14 +85,21 @@ fn fuzz_parse() {
   with the corpus in `actions/cache` ([Corpus](#corpus)).
 - **Names.** `cargo bolero test` needs the full test path, and fuzz.yml reads `cargo bolero list` for it.
   Two tests of one package with the same fn name are an `error`: rename one.
-  fuzz.yml finds tests in the source text of `#[test]` fns. A `harness = false` target is not found.
+  fuzz.yml finds tests in the source text: a `#[test]` fn whose braces hold a `check!` call, in a file or
+  a package manifest that names bolero. Comments and strings do not count. A `harness = false` target
+  is not found.
 - **Install.** cargo-bolero has no release asset to checksum. The workflow runs
   `cargo install --locked --version 0.13.5` on the pinned nightly. Cargo checks each crate against the
   sha256 in the registry index.
 - **Crash to regression test.** The artifact holds `crash-<sha1>` files. Copy each one into
-  `<source dir>/__fuzz__/<test>/crashes/`. The job log names the directory in its
-  `files found in .../crashes` line. `cargo test` replays that directory on every run. Keep a corpus
-  input worth keeping in `__fuzz__/<test>/corpus/`.
+  `<source dir>/__fuzz__/<name>/crashes/`. `<source dir>` holds the file with the `check!` call.
+  bolero builds `<name>` from the test path. It drops a leading `test_` or `fuzz_` and a trailing
+  `_test` or `_fuzz` from the fn name, and joins the module path with `__`. A `fuzz_parse` at the top
+  of `src/lib.rs` gives `src/__fuzz__/parse/crashes/`. The same fn in `mod tests` gives
+  `src/__fuzz__/tests__parse/crashes/`. `check!(name = "parse")` sets `<name>` yourself.
+  The `files found in .../crashes` line of the job log names a temporary directory, not this one.
+  `cargo test` replays the directory on every run. Put a corpus input worth keeping in
+  `__fuzz__/<name>/corpus/`.
 - **Kani.** Not run. bolero can drive `cargo kani` on a harness marked `#[kani::proof]`. That needs
   Kani's own installer and toolchain bundle, so it is a follow-up ([Later](#later)).
 
@@ -100,7 +107,7 @@ fn fuzz_parse() {
 
 You commit the seed corpus. The evolving corpus lives in `actions/cache`:
 
-- The key is `fuzz-<engine>-<target>-<hash>-<run_id>`. The restore key stops before the run id.
+- The key is `fuzz-<engine>-<target>-<hash>-<ref hash>-<run_id>`. The restore key stops before the run id.
 - `<target>` and the hash come from the engine and the repository-relative target. A target keeps
   its corpus whatever else the call selects, and two roots never share one.
 - New inputs go to the cache directory. The seed directory stays read-only.
@@ -108,9 +115,12 @@ You commit the seed corpus. The evolving corpus lives in `actions/cache`:
   starts from the cache. cargo-fuzz reads `<dir>/fuzz/corpus/<name>`, atheris and jazzer read `<root>/fuzz/corpus/<file stem>`,
   and `seed-dir` moves them. Go reads `testdata/fuzz/<Func>`.
 - Every libFuzzer run restores the corpus from a cache path that carries the engine and target,
-  so a different selection leaves it in place. Only a `schedule` or `workflow_dispatch` run on the default
-  branch saves it. That rule is stricter than [caching.md](caching.md#who-saves): a `push` on the
-  default branch does not save.
+  so a different selection leaves it in place. Only a `schedule` run on the default branch saves it.
+  That rule is stricter than [caching.md](caching.md#who-saves): a `push` on the default branch does
+  not save. A `workflow_dispatch` run restores and never saves.
+- The ref hash keeps one ref from restoring another ref's corpus, which Actions would otherwise allow
+  as a fallback to the default branch's cache. A dispatch from a topic branch starts from an empty
+  corpus, because only the default branch's schedule saves.
 - A saving run merges the corpus first, with libFuzzer `-merge=1` through the engine's own runner
   (`cargo fuzz run`, `cargo bolero test`, atheris, jazzer.js). A failed merge leaves the corpus unsaved.
 - Go has no corpus minimizer, so a Go run never saves a corpus. Go fuzzes from `testdata/fuzz`
@@ -216,7 +226,7 @@ canceled job) makes the verdict `error`.
 | `enforce` | boolean | `true` | false reports the verdict but never fails the job. |
 | `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). Routing is best-effort. A private repository passes vars.CI_RUNNER (docs/plan.md#runners). |
 | `timeout-minutes` | number | `30` | Timeout of each target's job. It must cover the build and seconds-per-target. |
-| `cache` | boolean | `true` | Restore the evolving corpus. Only a schedule or dispatch run on the default branch saves it (docs/caching.md). false disables the corpus cache. |
+| `cache` | boolean | `true` | Restore the evolving corpus of this ref. Only a default-branch schedule run saves it (docs/caching.md). false turns it off. |
 
 #### Outputs
 
