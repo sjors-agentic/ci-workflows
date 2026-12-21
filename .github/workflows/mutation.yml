@@ -36,7 +36,7 @@ on:
         type: string
         default: ""
       timeout-minutes:
-        description: Job timeout. The tool gets this less 5 minutes and then stops with the results so far. 0 means 15 for pr and 180 for nightly.
+        description: Job timeout. The tool gets what is left of it at launch, less 5 minutes. 0 means 15 for pr and 180 for nightly.
         type: number
         default: 0
       gate:
@@ -104,6 +104,11 @@ jobs:
       run:
         shell: bash
     steps:
+      # The job timeout counts from here; the run step spends what is left of it, not all of it.
+      - name: Start the clock
+        id: clock
+        run: echo "epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -134,9 +139,11 @@ jobs:
           CIWF_ROOT: ${{ inputs.root }}
         run: bash .ci-workflows/scripts/ciwf-run mutation plan
 
+      # A failure here, in setup-ci or in the tool is a verdict of error, not a red job: the gate decides.
       - name: Changed files
         id: changed
         if: ${{ steps.plan.outputs.mode == 'pr' }}
+        continue-on-error: true
         uses: ./.ci-workflows/actions/changed-files # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
 
       - name: Prepare the command
@@ -144,6 +151,8 @@ jobs:
         env:
           CIWF_MODE: ${{ steps.plan.outputs.mode }}
           CIWF_MINUTES: ${{ steps.plan.outputs.minutes }}
+          CIWF_GATE: ${{ inputs.gate }}
+          CIWF_CHANGED_OUTCOME: ${{ steps.changed.outcome }}
           CIWF_TOOL: ${{ inputs.tool }}
           CIWF_TOOL_VERSION: ${{ inputs.tool == 'cargo-mutants' && env.CARGO_MUTANTS_VERSION || inputs.tool == 'stryker' && env.STRYKER_VERSION || env.MUTMUT_VERSION }}
           CIWF_ROOT: ${{ inputs.root }}
@@ -158,6 +167,7 @@ jobs:
       - name: setup-ci
         id: setup
         if: ${{ steps.prepare.outputs.skip != 'true' }}
+        continue-on-error: true
         uses: ./.ci-workflows/actions/setup-ci # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
         with:
           tools: ${{ fromJSON(inputs.setup).tools || '' }}
@@ -187,6 +197,8 @@ jobs:
         env:
           CIWF_GATE: ${{ inputs.gate }}
           CIWF_MIN_SCORE: ${{ inputs.min-score }}
+          CIWF_SETUP_OUTCOME: ${{ steps.setup.outcome }}
+          CIWF_STARTED: ${{ steps.clock.outputs.epoch }}
         run: bash .ci-workflows/scripts/ciwf-run mutation run
 
       # Saved after the run even when the gate fails it: the state is the work done. Not after an error.
@@ -198,9 +210,9 @@ jobs:
           key: ciwf-mutation-v1-${{ steps.prepare.outputs.state-key }}-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
 
       - name: Gate
-        if: ${{ !cancelled() && steps.run.outcome != 'skipped' }}
+        if: ${{ !cancelled() }}
         env:
           CIWF_GATE: ${{ inputs.gate }}
           CIWF_MIN_SCORE: ${{ inputs.min-score }}
-          CIWF_VERDICT: ${{ steps.run.outputs.verdict }}
+          CIWF_VERDICT: ${{ steps.run.outputs.verdict || steps.prepare.outputs.verdict }}
         run: bash .ci-workflows/scripts/ciwf-run mutation gate

@@ -41,7 +41,16 @@ enforce.
 
 The changed files come from [actions/changed-files](../actions/changed-files/README.md). A pull
 request with no changed source for the tool skips the toolchain setup and the run. Its verdict is
-`empty`.
+`empty`. Two more cases give `empty`:
+
+- The diff matches no cargo-mutants mutant, such as a comment-only change.
+- The tool cannot name any changed file: a Stryker file name with a comma, or a mutmut module
+  name with `*`, `?` or `[`. The summary lists those files.
+
+- **Cargo workspaces.** With `root` set to a workspace member, the diff names files relative to the
+  workspace root, as cargo-mutants does. The survivors' locations use the same base.
+- **mutmut.** A changed `pkg/__init__.py` selects the package's own mutants, not those of its
+  submodules.
 
 - **Versions.** cargo-mutants comes through taiki-e/install-action, which checks the release
   checksum. Stryker runs through `npx` at an exact version, with every `@stryker-mutator/*`
@@ -51,18 +60,29 @@ request with no changed source for the tool skips the toolchain setup and the ru
 - **Project setup.** The project configures its own tool: `stryker.config.json` with a test
   runner, or `[tool.mutmut]` in `pyproject.toml`. `setup` goes to setup-ci. Give it the toolchain
   (Rust, node or uv) and the directories to install.
-- **Time box.** `timeout-minutes` sets the job timeout: 15 for `pr`, 180 for `nightly`. The tool
-  gets that time less 5 minutes, then receives SIGINT. The run scores what finished and the
-  summary says so. cargo-mutants writes its partial results on SIGINT. A tool that leaves no
-  result file gives the verdict `error`. Each tool also has its own per-mutant time limit.
+- **Time box.** `timeout-minutes` sets the job timeout: 15 for `pr`, 180 for `nightly`. Checkout,
+  setup and cache restore run first. The tool gets what is left of the timeout, less 5 minutes,
+  then receives SIGINT. The run scores what finished and the summary says so. cargo-mutants writes
+  its partial results on SIGINT. With under a minute left, the tool does not start and the verdict
+  is `error`. A tool that leaves no result file also gives `error`. Each tool has its own
+  per-mutant time limit.
+- **Stryker config.** Stryker runs with a generated copy of the project's config. It is the
+  `stryker.config.*` file Stryker would find, with two changes. The JSON report goes to a path the
+  workflow chooses, so a `jsonReporter.fileName` in the project does not matter. `thresholds.break`
+  is unset. Otherwise Stryker exits 1 after writing its report when the score is under it.
+  `gate` and `min-score` decide instead.
 - **Nightly state.** Stryker's incremental file and mutmut's `mutants/` directory restore from the
-  newest cache. Only a trusted run saves them: `schedule` or `push` on the default branch. cargo-mutants keeps no state. `cache: false` turns the state cache
-  off and stops setup-ci saving.
+  newest cache. The cache key holds the project `root` and the tool version. Two roots, or two
+  versions, never share state. Only a trusted run saves it: `schedule`, or `push` to the default
+  branch. cargo-mutants keeps no state. `cache: false` turns the state cache off. It also stops
+  setup-ci saving. mutmut scores only modules that exist in the checkout. A deleted module's
+  restored results do not count.
 - **`command`.** It replaces the tool's command and runs with `bash -c` in `root`. The changed
   files arrive in `$CIWF_MUTATION_FILES` (JSON), the Rust diff in `$CIWF_MUTATION_DIFF`, and
   the cargo-mutants output directory in `$CIWF_MUTATION_OUT`. Leave the tool's usual result behind:
   `mutants.out/outcomes.json` (cargo-mutants), `reports/mutation/mutation.json` (Stryker) or
-  `mutants/` (mutmut). Read file names from the variable and never write them into the command.
+  `mutants/` (mutmut). The Stryker report is read from `reports/mutation/mutation.json`. Read file
+  names from the variable and never write them into the command.
 
 ## The score
 
@@ -79,7 +99,9 @@ source span. Run `mutmut show <name>` for the diff.
 
 - `pass`: the run scored, and the gate (if set) accepts the score.
 - `fail`: `gate` is true and the score is under `min-score` (default 80).
-- `error`: the tool exited with an unexpected code or left no result.
+- `error`: no usable run. The tool exited with an unexpected code, left no result, or left a file
+  that is not its report. A step before it can also fail (changed-files, setup-ci). That does not
+  turn the job red: with `gate` unset the job stays green and the verdict is `error`.
 - `empty`: the run had nothing to mutate or score.
 
 Without `gate`, the job stays green on all four.
@@ -104,7 +126,7 @@ runner.
 | `tool` | string | required | cargo-mutants, stryker or mutmut. |
 | `mode` | string | `auto` | pr: the diff. nightly: the whole project. auto: pr on pull_request and nightly on schedule. Other events need pr or nightly. merge_group is not allowed. |
 | `command` | string | `""` | Replaces the tool's command, run with bash -c in root. The changed files are in $CIWF_MUTATION_FILES (JSON), the Rust diff in $CIWF_MUTATION_DIFF, and the cargo-mutants output directory in $CIWF_MUTATION_OUT. The command must leave the tool's usual result file (docs/mutation.md). |
-| `timeout-minutes` | number | `0` | Job timeout. The tool gets this less 5 minutes and then stops with the results so far. 0 means 15 for pr and 180 for nightly. |
+| `timeout-minutes` | number | `0` | Job timeout. The tool gets what is left of it at launch, less 5 minutes. 0 means 15 for pr and 180 for nightly. |
 | `gate` | boolean | `false` | true fails the job when the verdict is fail or error. false (the default) only reports. |
 | `min-score` | number | `80` | With gate, the lowest accepted mutation score in percent. Ignored without gate. |
 | `root` | string | `.` | Project directory, relative to the repository root. The tool runs there. |
