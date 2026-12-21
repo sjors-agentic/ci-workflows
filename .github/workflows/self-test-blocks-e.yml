@@ -19,8 +19,9 @@ name: self-test-blocks-e
 on:
   pull_request:
     # Best-effort path filter (docs/README.md#self-test-path-filters): only this block's files, or a release PR
-    # (CHANGELOG.md and the manifest change), run it. The full matrix runs on merge_group and
-    # dispatch. tests/test_selftest_paths.py keeps this list covering everything the block uses.
+    # (CHANGELOG.md and the manifest change), run it. The full matrix runs on
+    # dispatch. No check requires a block self-test, so the merge queue does not run it
+    # (docs/README.md#self-test-path-filters). tests/test_selftest_paths.py keeps this list covering everything the block uses.
     paths:
       - ".github/workflows/ci-gate.yml"
       - ".github/workflows/e2e.yml"
@@ -72,7 +73,6 @@ on:
       - "bun.lockb"
       - "CHANGELOG.md"
       - ".release-please-manifest.json"
-  merge_group:
   workflow_dispatch:
 
 permissions: {}
@@ -608,7 +608,7 @@ jobs:
       - run: echo "running on $RUNNER_NAME ($RUNNER_ENVIRONMENT)"
 
   # actions/plan on the same fixture: every output must equal plan.yml's (scripts/selftest_blocks_e.py).
-  # A PR runs it only when a file the planner uses changes (plan-scope); merge_group and dispatch run it
+  # A PR runs it only when a file the planner uses changes (plan-scope); a dispatch runs it
   # always, and the assert job expects it skipped exactly when plan-scope says no.
   plan-scope:
     runs-on: ubuntu-latest
@@ -719,7 +719,7 @@ jobs:
 
   # --- test-report.yml: fixture JUnit and coverage artifacts (nextest and vitest shapes) through the
   # real workflow. The lcov file names no file of this repository, so diff-cover runs on pull_request
-  # and merge_group and finds no covered line; other events have no base commit and skip it. No push
+  # and finds no covered line; other events have no base commit and skip it. No push
   # run of this workflow exists, so there is no baseline (a notice, never a failure).
   tr-fixture:
     runs-on: ubuntu-latest

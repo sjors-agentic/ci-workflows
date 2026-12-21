@@ -7,7 +7,7 @@
 # is the gate job; list it as a required check next to `self-test` (docs/README.md#self-test-shards).
 #
 # The cache rule for this file's own steps (docs/caching.md): self-test has no push trigger,
-# so merge_group and the weekly schedule save, and pull_request restores only.
+# so merge_group and the nightly schedule save, and pull_request restores only.
 
 name: self-test-cache
 
@@ -15,7 +15,7 @@ on:
   pull_request:
   merge_group:
   schedule:
-    - cron: "23 5 * * 2"
+    - cron: "23 5 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -25,11 +25,94 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Case selection (docs/README.md#self-test-selection): a pull request and a merge group run the lanes
+  # whose files changed, from one dorny/paths-filter filter per lane; a schedule and a dispatch run every
+  # lane. tests/test_selftest_paths.py keeps each filter covering every file its cases use.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      cache: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.cache }}
+      setup-ci: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.setup-ci }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      # A pull request diffs its merge commit against the first parent, the base branch as it merged; the
+      # payload's base.sha may be older. A merge group diffs merge_group.base_sha..head_sha, which
+      # paths-filter reads from the event. Other events have no diff and run every lane.
+      - id: base
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            pull_request) echo "base=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT" ;;
+            merge_group) ;;
+            *) echo "full=true" >> "$GITHUB_OUTPUT" ;;
+          esac
+      - id: filter
+        if: ${{ steps.base.outputs.full != 'true' }}
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          # No token: paths-filter diffs with git and calls no API.
+          token: ""
+          base: ${{ steps.base.outputs.base }}
+          filters: |
+            shared: &shared
+              - ".github/workflows/self-test-cache.yml"
+              - scripts/selftest_assert.py
+              - scripts/selftest_gate.py
+              - scripts/selftest_pr_caches.sh
+              - CHANGELOG.md
+              - ".release-please-manifest.json"
+            cache:
+              - *shared
+              - ".github/workflows/lint.yml"
+              - ".github/workflows/supply-chain.yml"
+              - Taskfile.yml
+              - "actions/validate-config/**"
+              - scripts/ciwf/__init__.py
+              - scripts/ciwf/cache.py
+              - scripts/ciwf/cargo.py
+              - scripts/ciwf/checks.py
+              - scripts/ciwf/ecosystems.py
+              - scripts/ciwf/gha.py
+              - scripts/ciwf/languages.py
+              - scripts/ciwf/lint.py
+              - scripts/ciwf/results.py
+              - scripts/ciwf/setup_ci.py
+              - scripts/ciwf/supply_plan.py
+              - scripts/ciwf/supply_run.py
+              - scripts/ciwf/supply_verdict.py
+              - scripts/ciwf/typecheck.py
+              - scripts/ciwf/validate_config.py
+              - "fixtures/cache/**"
+            setup-ci:
+              - *shared
+              - "actions/setup-ci/**"
+              - Taskfile.yml
+              - scripts/ciwf/__init__.py
+              - scripts/ciwf/cargo.py
+              - scripts/ciwf/ecosystems.py
+              - scripts/ciwf/gha.py
+              - scripts/ciwf/languages.py
+              - scripts/ciwf/lint.py
+              - scripts/ciwf/setup_ci.py
+              - scripts/ciwf/typecheck.py
+              - "fixtures/setup/**"
+              - "fixtures/config/**"
+              - "fixtures/typecheck/**"
 
   # Caching (docs/caching.md): the same call twice, the second after the first. On merge_group and
-  # schedule the first saves and the second must hit; on pull_request neither saves, which
-  # assert-cache also checks against the cache list. cache-off is the uncached baseline.
+  # schedule the first saves and the second must hit; on pull_request neither saves, which the
+  # gate's Assert cache step also checks against the cache list. cache-off is the uncached baseline.
   cache-off:
+    needs: changes
+    if: ${{ needs.changes.outputs.cache == 'true' }}
     uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -39,6 +122,8 @@ jobs:
       cache: false
 
   cache-lint-cold:
+    needs: changes
+    if: ${{ needs.changes.outputs.cache == 'true' }}
     uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -47,7 +132,8 @@ jobs:
       toolchain: builtin
 
   cache-lint-warm:
-    needs: cache-lint-cold
+    needs: [changes, cache-lint-cold]
+    if: ${{ needs.changes.outputs.cache == 'true' }}
     uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -56,6 +142,8 @@ jobs:
       toolchain: builtin
 
   cache-supply-cold:
+    needs: changes
+    if: ${{ needs.changes.outputs.cache == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -66,7 +154,8 @@ jobs:
       sarif: false
 
   cache-supply-warm:
-    needs: cache-supply-cold
+    needs: [changes, cache-supply-cold]
+    if: ${{ needs.changes.outputs.cache == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -79,6 +168,8 @@ jobs:
   # setup-ci (actions/setup-ci): one leg per language set, then the CARGO_TARGET_DIR guard and an
   # input check, which must fail. Each leg uses the tools it installed and asserts its outputs.
   setup-ci:
+    needs: changes
+    if: ${{ needs.changes.outputs.setup-ci == 'true' }}
     name: setup-ci (${{ matrix.case }})
     runs-on: ${{ matrix.os || 'ubuntu-latest' }}
     timeout-minutes: 20
@@ -194,12 +285,14 @@ jobs:
           py=python3; command -v python3 >/dev/null && python3 -c '' 2>/dev/null || py=python
           "$py" scripts/selftest_assert.py setup-ci
 
-  # Needs every job of this shard, so the cache list is final. The other shards run the same audit (assert-pr-caches).
-  assert-cache:
-    needs: [cache-off, cache-lint-cold, cache-lint-warm, cache-supply-cold, cache-supply-warm, setup-ci]
-    if: ${{ !cancelled() }}
+  # The required check. It waits for every case, runs the assertions of the lanes that ran, audits the
+  # pull request's caches, and judges the selection: a selected case must pass and any other must be
+  # skipped (scripts/selftest_gate.py).
+  self-test-cache:
+    needs: [changes, cache-off, cache-lint-cold, cache-lint-warm, cache-supply-cold, cache-supply-warm, setup-ci]
+    if: ${{ always() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read # list this pull request's caches
@@ -208,12 +301,14 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts
-      - env:
+      - name: Assert cache
+        if: ${{ !cancelled() && needs.changes.outputs.cache == 'true' }}
+        env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
         run: python3 scripts/selftest_assert.py cache
       - name: A pull_request run saves no cache
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -221,18 +316,12 @@ jobs:
           ATTEMPT: ${{ github.run_attempt }}
           PR: ${{ github.event.pull_request.number }}
         run: bash scripts/selftest_pr_caches.sh
-
-  self-test-cache:
-    needs: [setup-ci, assert-cache]
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - env:
+      - name: Verdict
+        if: ${{ always() }}
+        env:
           NEEDS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          bad=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key): \(.value.result)"' <<<"$NEEDS")
-          if [ -n "$bad" ]; then while IFS= read -r l; do echo "::error::$l"; done <<<"$bad"; exit 1; fi
-          echo "every self-test-cache job passed"
+          LANES: ${{ toJSON(needs.changes.outputs) }}
+          EVENT: ${{ github.event_name }}
+          LANE_OF: >-
+            {"cache-off": "cache", "cache-lint-cold": "cache", "cache-lint-warm": "cache", "cache-supply-cold": "cache", "cache-supply-warm": "cache", "setup-ci": "setup-ci"}
+        run: python3 scripts/selftest_gate.py

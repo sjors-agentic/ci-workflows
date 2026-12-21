@@ -17,7 +17,7 @@ on:
   pull_request:
   merge_group:
   schedule:
-    - cron: "21 5 * * 2"
+    - cron: "21 5 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -27,8 +27,68 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Case selection (docs/README.md#self-test-selection): a pull request and a merge group run the lanes
+  # whose files changed, from one dorny/paths-filter filter per lane; a schedule and a dispatch run every
+  # lane. tests/test_selftest_paths.py keeps each filter covering every file its cases use.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      supply: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.supply }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      # A pull request diffs its merge commit against the first parent, the base branch as it merged; the
+      # payload's base.sha may be older. A merge group diffs merge_group.base_sha..head_sha, which
+      # paths-filter reads from the event. Other events have no diff and run every lane.
+      - id: base
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            pull_request) echo "base=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT" ;;
+            merge_group) ;;
+            *) echo "full=true" >> "$GITHUB_OUTPUT" ;;
+          esac
+      - id: filter
+        if: ${{ steps.base.outputs.full != 'true' }}
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          # No token: paths-filter diffs with git and calls no API.
+          token: ""
+          base: ${{ steps.base.outputs.base }}
+          filters: |
+            shared: &shared
+              - ".github/workflows/self-test-supply.yml"
+              - scripts/selftest_assert.py
+              - scripts/selftest_gate.py
+              - scripts/selftest_pr_caches.sh
+              - CHANGELOG.md
+              - ".release-please-manifest.json"
+            supply:
+              - *shared
+              - ".github/workflows/supply-chain.yml"
+              - scripts/ciwf/__init__.py
+              - scripts/ciwf/cache.py
+              - scripts/ciwf/cargo.py
+              - scripts/ciwf/ecosystems.py
+              - scripts/ciwf/gha.py
+              - scripts/ciwf/languages.py
+              - scripts/ciwf/results.py
+              - scripts/ciwf/supply_plan.py
+              - scripts/ciwf/supply_run.py
+              - scripts/ciwf/supply_verdict.py
+              - scripts/selftest_merge_group.py
+              - "fixtures/supply/**"
 
   supply-rust-vulnerable:
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -39,6 +99,8 @@ jobs:
       sarif: false
 
   supply-rust-clean:
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -49,6 +111,8 @@ jobs:
       sarif: false
 
   supply-python-vulnerable:
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -59,6 +123,8 @@ jobs:
       sarif: false
 
   supply-python-clean:
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -69,6 +135,8 @@ jobs:
       sarif: false
 
   supply-ts-vulnerable:
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -79,6 +147,8 @@ jobs:
       sarif: false
 
   supply-ts-clean:
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -89,6 +159,8 @@ jobs:
       sarif: false
 
   supply-go-vulnerable:
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -99,6 +171,8 @@ jobs:
       sarif: false
 
   supply-go-clean:
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -109,6 +183,8 @@ jobs:
       sarif: false
 
   supply-ruby-vulnerable:
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -119,6 +195,8 @@ jobs:
       sarif: false
 
   supply-waiver-expired:
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -129,6 +207,8 @@ jobs:
       sarif: false
 
   supply-waiver-scoped:
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -139,6 +219,8 @@ jobs:
       sarif: false
 
   supply-mixed-rust:
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -149,6 +231,8 @@ jobs:
       sarif: false
 
   supply-forced-empty:
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -161,6 +245,8 @@ jobs:
 
   # zizmor offline (the default) must not fail on an empty GH_TOKEN; online mode keeps the token.
   supply-actions-vulnerable:
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -171,6 +257,8 @@ jobs:
       sarif: false
 
   supply-actions-clean:
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -181,6 +269,8 @@ jobs:
       sarif: false
 
   supply-actions-online-vulnerable:
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -192,6 +282,8 @@ jobs:
       zizmor-online: true
 
   supply-actions-online-clean:
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -203,6 +295,8 @@ jobs:
       zizmor-online: true
 
   supply-exclude:
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -213,23 +307,11 @@ jobs:
       dependency-review: off
       sarif: false
 
-  # merge_group planning against real git history: a README-only head is a no-op (verdict
-  # skipped), a Cargo.lock head audits rust. Runs on every event.
-  supply-merge-group:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: python3 scripts/selftest_merge_group.py
-
   # In this repository's own merge queue: the workflow finds merge_group.base_sha and plans a diff
   # or a no-op (a full scan only when the group changes a workflow).
   supply-merge-group-live:
-    if: ${{ github.event_name == 'merge_group' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' && github.event_name == 'merge_group' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -239,7 +321,8 @@ jobs:
       sarif: false
 
   supply-dep-review:
-    if: ${{ github.event_name == 'pull_request' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.supply == 'true' && github.event_name == 'pull_request' }}
     uses: ./.github/workflows/supply-chain.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -249,61 +332,14 @@ jobs:
       sarif: false
       report-only: all
 
-  assert-supply:
-    needs: [supply-rust-vulnerable, supply-rust-clean, supply-python-vulnerable, supply-python-clean, supply-ts-vulnerable, supply-ts-clean, supply-go-vulnerable, supply-go-clean, supply-ruby-vulnerable, supply-waiver-expired, supply-waiver-scoped, supply-mixed-rust, supply-forced-empty, supply-exclude, supply-actions-vulnerable, supply-actions-clean, supply-actions-online-vulnerable, supply-actions-online-clean]
-    if: ${{ !cancelled() }}
+  # The required check. It waits for every case, runs the assertions of the lanes that ran, audits the
+  # pull request's caches, and judges the selection: a selected case must pass and any other must be
+  # skipped (scripts/selftest_gate.py).
+  self-test-supply:
+    needs: [changes, supply-rust-vulnerable, supply-rust-clean, supply-python-vulnerable, supply-python-clean, supply-ts-vulnerable, supply-ts-clean, supply-go-vulnerable, supply-go-clean, supply-ruby-vulnerable, supply-waiver-expired, supply-waiver-scoped, supply-mixed-rust, supply-forced-empty, supply-actions-vulnerable, supply-actions-clean, supply-actions-online-vulnerable, supply-actions-online-clean, supply-exclude, supply-merge-group-live, supply-dep-review]
+    if: ${{ always() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts
-      - env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/selftest_assert.py supply
-
-  assert-merge-group:
-    needs: [supply-merge-group-live]
-    if: ${{ !cancelled() && github.event_name == 'merge_group' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts
-      - env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/selftest_assert.py merge-group
-
-  assert-dep-review:
-    needs: [supply-dep-review]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts
-      - env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/selftest_assert.py dep-review
-
-  # The pull_request cache audit (docs/caching.md#self-test), after every job of this shard: a cache
-  # written by any workflow it calls fails the shard. scripts/selftest_pr_caches.sh is shared by all shards.
-  assert-pr-caches:
-    needs: [supply-merge-group, assert-merge-group, assert-supply, assert-dep-review]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read # list this pull request's caches
@@ -311,9 +347,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: scripts
+          sparse-checkout: |
+            scripts
+            fixtures/supply/rust/clean
+      - name: Plan a merge group against real git history
+        if: ${{ !cancelled() && needs.changes.outputs.supply == 'true' }}
+        run: python3 scripts/selftest_merge_group.py
+      - name: Assert supply
+        if: ${{ !cancelled() && needs.changes.outputs.supply == 'true' }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py supply
+      - name: Assert merge-group
+        if: ${{ !cancelled() && needs.changes.outputs.supply == 'true' && github.event_name == 'merge_group' }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py merge-group
+      - name: Assert dep-review
+        if: ${{ !cancelled() && needs.changes.outputs.supply == 'true' && github.event_name == 'pull_request' }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py dep-review
       - name: A pull_request run saves no cache
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -321,27 +377,14 @@ jobs:
           ATTEMPT: ${{ github.run_attempt }}
           PR: ${{ github.event.pull_request.number }}
         run: bash scripts/selftest_pr_caches.sh
-
-  self-test-supply:
-    needs: [supply-merge-group, assert-merge-group, assert-supply, assert-dep-review, assert-pr-caches]
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - env:
+      - name: Verdict
+        if: ${{ always() }}
+        env:
           NEEDS: ${{ toJSON(needs) }}
+          LANES: ${{ toJSON(needs.changes.outputs) }}
           EVENT: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          # assert-dep-review runs on pull_request; assert-merge-group on merge_group. Otherwise skipped is a failure.
-          bad=$(jq -r --arg event "$EVENT" '
-            to_entries[]
-            | select(.value.result != "success")
-            | select(.value.result != "skipped"
-                or (.key == "assert-dep-review" and $event == "pull_request")
-                or (.key == "assert-merge-group" and $event == "merge_group")
-                or (.key | IN("assert-dep-review", "assert-merge-group") | not))
-            | "\(.key): \(.value.result)"' <<<"$NEEDS")
-          if [ -n "$bad" ]; then while IFS= read -r l; do echo "::error::$l"; done <<<"$bad"; exit 1; fi
-          echo "every self-test-supply job passed"
+          LANE_OF: >-
+            {"supply-rust-vulnerable": "supply", "supply-rust-clean": "supply", "supply-python-vulnerable": "supply", "supply-python-clean": "supply", "supply-ts-vulnerable": "supply", "supply-ts-clean": "supply", "supply-go-vulnerable": "supply", "supply-go-clean": "supply", "supply-ruby-vulnerable": "supply", "supply-waiver-expired": "supply", "supply-waiver-scoped": "supply", "supply-mixed-rust": "supply", "supply-forced-empty": "supply", "supply-actions-vulnerable": "supply", "supply-actions-clean": "supply", "supply-actions-online-vulnerable": "supply", "supply-actions-online-clean": "supply", "supply-exclude": "supply", "supply-merge-group-live": "supply", "supply-dep-review": "supply"}
+          ONLY_ON: >-
+            {"supply-merge-group-live": ["merge_group"], "supply-dep-review": ["pull_request"]}
+        run: python3 scripts/selftest_gate.py
