@@ -24,11 +24,11 @@ repos:
         args: [--markdown-linebreak-ext=md]
       - id: end-of-file-fixer
   # renovate: pairs with TYPOS_VERSION in lint.yml
-  - repo: https://github.com/adhtruong/mirrors-typos
+  - repo: https://github.com/crate-ci/typos
     rev: v1.53.0
     hooks:
       - id: typos
-        # Check only: the mirror's default rewrites files. The exclude mirrors presets/typos/typos.toml.
+        # Check only: the hook's default rewrites files. The exclude mirrors presets/typos/typos.toml.
         args: [--force-exclude]
         exclude: (^|/)(testdata|vendor)/|\.(svg|map)$|\.min\.(js|css)$
   # renovate: pairs with MARKDOWNLINT_CLI2_VERSION in lint.yml
@@ -42,8 +42,9 @@ repos:
       - id: check-github-workflows
       - id: check-github-actions
       - id: check-renovate
-  - repo: https://github.com/rhysd/actionlint
-    rev: v1.7.12
+  # The wheel ships the actionlint binary, so the hook needs no Go toolchain.
+  - repo: https://github.com/Mateusz-Grzelinski/actionlint-py
+    rev: v1.7.12.25
     hooks:
       - id: actionlint
         # actionlint starts shellcheck for each run: block; shell.yaml checks the scripts.
@@ -52,10 +53,23 @@ repos:
     rev: v1.33.1
     hooks:
       - id: zizmor
-  - repo: https://github.com/gitleaks/gitleaks
-    rev: v8.30.1
+        # No network audits: they need a token.
+        args: [--offline]
+  - repo: local
     hooks:
-      - id: gitleaks
+      # Local, because the remote gitleaks hook compiles Go. The version is the repository's mise.toml pin.
+      # The scan covers the staged diff, so it has nothing to check in CI, where secrets-scan.yml scans
+      # the commit range. lint.yml runs every hook of the pre-commit stage, hence the CI guard. A machine
+      # without gitleaks gets a warning, not a failed commit.
+      - id: gitleaks-staged
+        name: gitleaks (staged diff)
+        entry: >-
+          bash -c '[ -n "${CI:-}" ] && exit 0;
+          gitleaks version >/dev/null 2>&1 || { echo "gitleaks is not installed: staged diff not scanned" >&2; exit 0; };
+          exec gitleaks git --staged --redact --no-banner'
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]
   - repo: https://github.com/sjors-agentic/ci-workflows
     # CIWF_VERSION stands for the template's ciwf version (the manifest's "ciwf"); repo-template renders it.
     rev: CIWF_VERSION

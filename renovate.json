@@ -25,7 +25,6 @@
     {
       "description": "The typos hook rev of presets/prek and its pin in lint.yml move together (tests/test_prek_presets.py)",
       "matchDepNames": [
-        "adhtruong/mirrors-typos",
         "crate-ci/typos"
       ],
       "groupName": "typos (hook and lint.yml)"

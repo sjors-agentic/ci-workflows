@@ -26,7 +26,7 @@ on the template copies the fragments by hand.
 
 | Fragment | Hooks | Pinned to |
 | --- | --- | --- |
-| `base.yaml` | trailing-whitespace and end-of-file-fixer (prek built-ins), typos, markdownlint-cli2, check-jsonschema (workflows, actions, renovate), actionlint, zizmor, gitleaks, the four ciwf hooks | `TYPOS_VERSION` and `MARKDOWNLINT_CLI2_VERSION` of lint.yml |
+| `base.yaml` | trailing-whitespace and end-of-file-fixer (prek built-ins), typos, markdownlint-cli2, check-jsonschema (workflows, actions, renovate), actionlint, zizmor, gitleaks-staged, the four ciwf hooks | `TYPOS_VERSION` and `MARKDOWNLINT_CLI2_VERSION` of lint.yml |
 | `shell.yaml` | shellcheck, shfmt | `SHELLCHECK_VERSION`, `SHFMT_VERSION` |
 | `docker.yaml` | hadolint | `HADOLINT_VERSION` |
 | `python.yaml` | ruff check and format | `RUFF_VERSION` |
@@ -48,6 +48,8 @@ A hook is a static check of the changed files that takes about 5 s or less. Thes
 A warm `prek run --all-files` over a small repository takes about one second.
 
 Some hooks fix the files they check: whitespace, end of file, ruff, biome, shfmt, cargo fmt and golangci-lint fmt. In CI, a rewrite fails the job, as it does in a local run. typos and markdownlint only report.
+
+gitleaks is a local hook, `gitleaks-staged`, that scans the staged diff. It does nothing in CI, where `secrets-scan.yml` scans the commit range, and warns on a machine without the binary. The repository's `mise.toml` pins the version.
 
 actionlint runs without shellcheck (`-shellcheck=`), because it starts shellcheck once per `run:` block. `shell.yaml` checks the script files.
 

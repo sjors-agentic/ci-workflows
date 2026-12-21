@@ -15,7 +15,7 @@ LINT = yaml.safe_load((ROOT / ".github/workflows/lint.yml").read_text(encoding="
 
 # hook repository -> the lint.yml pin it pairs with, and how the hook's tag spells that version
 PAIRS = {
-    "https://github.com/adhtruong/mirrors-typos": ("TYPOS_VERSION", "v{}"),
+    "https://github.com/crate-ci/typos": ("TYPOS_VERSION", "v{}"),
     "https://github.com/DavidAnson/markdownlint-cli2": ("MARKDOWNLINT_CLI2_VERSION", "v{}"),
     "https://github.com/shellcheck-py/shellcheck-py": ("SHELLCHECK_VERSION", "v{}.1"),
     "https://github.com/scop/pre-commit-shfmt": ("SHFMT_VERSION", "v{}-1"),
@@ -125,11 +125,11 @@ def test_drift_names_an_older_tag_a_missing_hook_and_a_missing_repo():
     cfg = config()
     cfg["repos"][1]["rev"] = "v1.2.0"
     cfg["repos"][2]["hooks"] = []
-    cfg["repos"] = [r for r in cfg["repos"] if "gitleaks" not in r["repo"]]
+    cfg["repos"] = [r for r in cfg["repos"] if "zizmor" not in r["repo"]]
     errors = drift.check_prek("c.yaml", cfg, BASE, "v2.1.0")
-    assert any("mirrors-typos is at 'v1.2.0', older than the baseline 'v1.53.0'" in e for e in errors)
+    assert any("crate-ci/typos is at 'v1.2.0', older than the baseline 'v1.53.0'" in e for e in errors)
     assert any("markdownlint-cli2 lacks the hook markdownlint-cli2" in e for e in errors)
-    assert any("lacks the repo https://github.com/gitleaks/gitleaks" in e for e in errors)
+    assert any("lacks the repo https://github.com/zizmorcore/zizmor-pre-commit" in e for e in errors)
 
 
 def test_drift_ties_the_ciwf_rev_to_the_manifest_version():
