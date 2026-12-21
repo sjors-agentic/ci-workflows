@@ -4,7 +4,9 @@
 default branch and compares its head commit with the run's head commit. It writes:
 
 - `changed`: `false` only when that run's head equals this run's head, so the heavy tier would
-  test the same commit again; `true` otherwise. Every read failure is `true` (fail closed to run);
+  test the same commit again, and that run started less than `max-age-hours` ago; `true` otherwise.
+  So a daily nightly runs the full suite every day even on an unchanged branch, and only a schedule
+  more frequent than daily skips. Every read failure is `true` (fail closed to run);
 - `since-sha`: the head of the last successful scheduled run, or empty when there is none;
 - `head-sha`: this run's head;
 - `range`: `<since>..<head>`, or empty;
@@ -19,6 +21,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from ciwf import gha
@@ -26,6 +29,7 @@ from ciwf.gha import CiwfError
 from ciwf.ghapi import Api, ApiError
 
 MAX_LISTED = 50
+DEFAULT_MAX_AGE_HOURS = 20
 
 
 @dataclass
@@ -61,8 +65,21 @@ def last_scheduled_success(api: Api, workflow: str, branch: str) -> dict[str, An
     return runs[0] if runs else None
 
 
-def evaluate(api: Api, *, workflow: str, branch: str, head: str) -> Since:
-    """The pure part: every API failure becomes changed=true with the error as the reason."""
+def age_hours(run: dict[str, Any], now: datetime) -> float | None:
+    """Hours since the run started, or None when the run carries no readable start time."""
+    stamp = str(run.get("run_started_at") or run.get("created_at") or "")
+    try:
+        started = datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
+    return (now - started).total_seconds() / 3600 if started.tzinfo else None
+
+
+def evaluate(
+    api: Api, *, workflow: str, branch: str, head: str, max_age_hours: float = DEFAULT_MAX_AGE_HOURS, now: datetime
+) -> Since:
+    """The pure part: every API failure becomes changed=true with the error as the reason. max_age_hours 0 turns
+    the age rule off."""
     try:
         last = last_scheduled_success(api, workflow, branch)
     except ApiError as exc:
@@ -71,9 +88,18 @@ def evaluate(api: Api, *, workflow: str, branch: str, head: str) -> Since:
         return Since(True, "", head, f"no successful scheduled run of {workflow} on {branch} yet; the heavy tier runs", [])
     since = str(last.get("head_sha") or "")
     if since == head:
-        return Since(
-            False, since, head, f"no commit on {branch} since run {last.get('id')} ({since[:12]}); the heavy tier is skipped", []
-        )
+        age = age_hours(last, now)
+        unchanged = f"no commit on {branch} since run {last.get('id')} ({since[:12]})"
+        if max_age_hours and (age is None or age >= max_age_hours):
+            started = "has no readable start time" if age is None else f"started {age:.1f} h ago"
+            return Since(
+                True,
+                since,
+                head,
+                f"{unchanged}, but that run {started} (max-age-hours {max_age_hours:g}); the heavy tier runs",
+                [],
+            )
+        return Since(False, since, head, f"{unchanged}; the heavy tier is skipped", [])
     try:
         cmp = api.get(f"/repos/{{repo}}/compare/{since}...{head}")
     except ApiError as exc:
@@ -101,11 +127,23 @@ def summary(s: Since, repo: str, server: str) -> str:
     return "\n".join(lines)
 
 
+def max_age() -> float:
+    raw = gha.env("CIWF_MAX_AGE_HOURS").strip() or str(DEFAULT_MAX_AGE_HOURS)
+    try:
+        hours = float(raw)
+    except ValueError:
+        hours = -1
+    if hours < 0:
+        raise CiwfError(f"max-age-hours must be a number of hours, 0 or more, not '{raw}'")
+    return hours
+
+
 def main() -> int:
     repo = gha.env("GITHUB_REPOSITORY")
     event = gha.env("GITHUB_EVENT_NAME")
     head = gha.env("CIWF_HEAD_SHA") or gha.env("GITHUB_SHA")
     always = gha.env_bool("CIWF_ALWAYS_CHECK")
+    hours = max_age()  # a typo fails the job instead of hiding behind the fail-closed fallback
     if event != "schedule" and not always:
         s = Since(True, "", head, f"{event} is not a schedule; the heavy tier runs", [])
     else:
@@ -115,7 +153,7 @@ def main() -> int:
             branch = gha.env("CIWF_BRANCH") or gha.env("CIWF_DEFAULT_BRANCH")
             if not branch:
                 branch = api.get("/repos/{repo}")["default_branch"]
-            s = evaluate(api, workflow=workflow, branch=branch, head=head)
+            s = evaluate(api, workflow=workflow, branch=branch, head=head, max_age_hours=hours, now=datetime.now(UTC))
         except (ApiError, CiwfError) as exc:
             s = Since(True, "", head, f"could not check the last nightly ({exc}); the heavy tier runs", [])
     gha.write_outputs(

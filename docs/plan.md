@@ -358,7 +358,7 @@ For each lane, in this order:
 
 1. A lane that the lane file's `force` names for this event runs. Its `events`, tiers and paths
    do not apply, and neither do the release-PR lanes. `all` names every lane. One case still skips it: a heavy
-   lane on a schedule whose nightly found no new commits (`nightly-changed: false`).
+   lane on a schedule whose nightly found no new commits within `max-age-hours` (`nightly-changed: false`).
 2. A lane with `events` that does not list this event is off.
 3. A lane outside this run's tiers is off. `merge-queue: auto` assumes a
    merge queue in public organization repositories only. `false` or `true` states it.

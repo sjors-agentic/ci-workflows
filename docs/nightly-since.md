@@ -28,12 +28,17 @@ the default branch: `GET /repos/{owner}/{repo}/actions/workflows/<file>/runs` wi
 
 | Case | `changed` | `reason` |
 |---|---|---|
-| that run's head commit equals this run's head | `false` | no commit since the run |
+| that run's head commit equals this run's head, and it started less than `max-age-hours` ago | `false` | no commit since the run |
+| the heads are equal, but that run started `max-age-hours` ago or more | `true` | the run's age |
 | the heads differ | `true` | the number of commits since the run |
 | no successful scheduled run exists yet | `true` | no successful scheduled run yet |
 | a read fails | `true` | the failed read |
 | the event is not `schedule` | `true` | the event, with no read |
 
+- `max-age-hours` (default 20) keeps the full suite running at least once a day. A daily
+  schedule finds the last nightly about 24 hours old, so it runs even on an unchanged branch. A
+  schedule more frequent than daily skips an unchanged head until the window ends. `0` skips every
+  unchanged head. The reason, in the outputs and the step summary, records why a run skipped.
 - The job fails closed to run: every unknown is `true`. When the job itself fails or is
   skipped, `changed` is empty, and plan.yml reads empty as "run".
 - A manual run never counts, because it can skip the heavy tier.
@@ -65,13 +70,14 @@ must not stand in for a nightly.
 |---|---|---|---|
 | `workflow` | string | `""` | Workflow file whose scheduled runs count. Empty takes the caller's workflow from github.workflow_ref. |
 | `branch` | string | `""` | Branch whose runs count. Empty is the default branch. |
+| `max-age-hours` | number | `20` | An unchanged head still runs when the last successful nightly started this many hours ago or more, so a daily nightly runs every day. 0 skips every unchanged head. |
 | `always-check` | boolean | `false` | Read the runs on every event, not only on schedule. Self-tests set it. |
 
 #### Outputs
 
 | Output | Description |
 |---|---|
-| `changed` | false when the head equals the last successful scheduled run's head; true otherwise, and on any read failure. |
+| `changed` | false when the head equals the last successful scheduled run's head and that run started less than max-age-hours ago; true otherwise, and on any read failure. |
 | `since-sha` | Head commit of the last successful scheduled run; empty when there is none. |
 | `head-sha` | This run's head commit. |
 | `range` | <since-sha>..<head-sha>, or empty. |
