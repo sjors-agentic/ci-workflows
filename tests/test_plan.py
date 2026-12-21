@@ -14,31 +14,85 @@ import selftest_plan
 @pytest.mark.skipif(shutil.which("yq") is None, reason="the lane file is YAML; plan converts it with yq")
 @pytest.mark.parametrize("scenario", selftest_plan.SCENARIOS, ids=lambda s: s.name)
 def test_scenario(scenario):
-    assert selftest_plan.run(scenario) == []
+    """Runs render, the real dorny/paths-filter and plan on a built history (needs node and a fetch of paths-filter)."""
+    try:
+        assert selftest_plan.run(scenario) == []
+    except selftest_plan.PathsFilterUnavailable as exc:
+        pytest.skip(str(exc))
 
 
 @pytest.mark.parametrize(
-    ("glob", "path", "want"),
+    ("glob", "want"),
     [
-        ("src/**", "src/a/b.rs", True),
-        ("src/**", "srcx/a.rs", False),
-        ("**/CHANGELOG.md", "CHANGELOG.md", True),
-        ("**/CHANGELOG.md", "crates/a/CHANGELOG.md", True),
-        ("Cargo.*", "Cargo.lock", True),
-        ("Cargo.*", "crates/a/Cargo.toml", False),
-        ("*.md", "docs/a.md", False),
-        ("**/openapi.{yaml,json}", "api/openapi.json", True),
-        ("**/openapi.{yaml,json}", "api/openapi.yml", False),
-        ("docs/?.md", "docs/ab.md", False),
+        ("src/**", "src/**/*"),
+        ("a/**/b/**", "a/**/b/**/*"),
+        ("**/CHANGELOG.md", "**/CHANGELOG.md"),
+        ("Cargo.*", "Cargo.*"),
+        ("**", "**"),
+        ("**/*.{rs,toml}", "**/*.{rs,toml}"),
     ],
 )
-def test_glob(glob, path, want):
-    assert plan.matches(path, [glob]) is want
+def test_picomatch_glob_reads_a_trailing_globstar_as_the_contents(glob, want):
+    assert plan.picomatch_glob(glob) == want
 
 
-def test_negated_glob():
-    assert plan.matches("docs/a.md", ["docs/**", "!docs/a.md"]) is False
-    assert plan.matches("docs/b.md", ["docs/**", "!docs/a.md"]) is True
+def test_match_filters_one_per_glob_with_the_later_excludes():
+    assert plan.match_filters(["src/**", "Cargo.*"]) == [["src/**/*"], ["Cargo.*"]]
+    assert plan.match_filters(["docs/**", "!docs/a.md"]) == [["docs/**/*", "!docs/a.md"]]
+    # A later glob includes the path again: it is not held back by the exclude before it.
+    assert plan.match_filters(["docs/**", "!docs/a.md", "docs/a.md"]) == [["docs/**/*", "!docs/a.md"], ["docs/a.md"]]
+    assert plan.match_filters(["!docs/**"]) == []
+    assert plan.match_filters([]) == []
+
+
+def test_outside_filters_hold_for_a_path_no_glob_matches_or_a_last_exclude_takes():
+    assert plan.outside_filters([]) == [["**"]]
+    assert plan.outside_filters(["CHANGELOG.md", "**/CHANGELOG.md"]) == [["**", "!CHANGELOG.md", "!**/CHANGELOG.md"]]
+    assert plan.outside_filters(["docs/**", "!docs/a.md"]) == [["**", "!docs/**/*", "!docs/a.md"], ["docs/a.md"]]
+
+
+def test_render_filters_names_one_filter_per_lane_glob():
+    lanes = plan.parse_lanes(
+        {"lanes": {"lint": {}, "rust": {"paths": ["src/**", "!src/gen/**", "Cargo.*"]}, "docs": {"paths": ["docs/**"]}}}
+    )
+    assert plan.render_filters(lanes, ["CHANGELOG.md"]) == {
+        "lane.rust.0": ["src/**/*", "!src/gen/**/*"],
+        "lane.rust.1": ["Cargo.*"],
+        "lane.docs.0": ["docs/**/*"],
+        "release-outside.0": ["**", "!CHANGELOG.md"],
+    }
+
+
+def test_lane_hits_reads_the_paths_filter_outputs():
+    lanes = plan.parse_lanes({"lanes": {"lint": {}, "rust": {"paths": ["src/**", "Cargo.*"]}, "docs": {"paths": ["docs/**"]}}})
+    results = {"lane.rust.0": "false", "lane.rust.1": "true", "lane.docs.0": "false"}
+    assert plan.lane_hits(lanes, results) == {"rust": True, "docs": False}
+    with pytest.raises(CiwfError, match="paths-filter did not report lane.docs.0"):
+        plan.lane_hits(lanes, {"lane.rust.0": "false", "lane.rust.1": "false"})
+
+
+def test_only_release_files_needs_every_outside_filter_false():
+    assert plan.only_release_files({"release-outside.0": "false"}, ["CHANGELOG.md"])
+    assert not plan.only_release_files({"release-outside.0": "true"}, ["CHANGELOG.md"])
+    # A `!glob` adds a filter for the paths it takes back out.
+    both = ["docs/**", "!docs/a.md"]
+    assert not plan.only_release_files({"release-outside.0": "false", "release-outside.1": "true"}, both)
+
+
+def test_select_runs_a_lane_on_its_hit_and_every_lane_without_a_diff():
+    lanes = plan.parse_lanes({"lanes": {"lint": {}, "rust": {"paths": ["src/**"]}}})
+    kwargs = {"event": "pull_request", "tiers": {"pr"}, "release_lanes": None}
+    miss = plan.select(lanes, {}, hits={"rust": False}, **kwargs)
+    assert miss.lanes == {"lint": True, "rust": False}
+    assert plan.select(lanes, {}, hits={"rust": True}, **kwargs).lanes == {"lint": True, "rust": True}
+    assert plan.select(lanes, {}, hits=None, **kwargs).lanes == {"lint": True, "rust": True}
+
+
+def test_a_heavy_tag_matches_its_glob():
+    heavy = plan.HeavyInputs(["schedule"], "ci:heavy", ["**-rc.*"], False, True, "")
+    push = plan.Event("push", {"ref": "refs/tags/v1.2.0-rc.1"})
+    assert plan.heavy_run(push, heavy)[0] is True
+    assert plan.heavy_run(plan.Event("push", {"ref": "refs/tags/v1.2.0"}), heavy)[0] is False
 
 
 @pytest.mark.parametrize(

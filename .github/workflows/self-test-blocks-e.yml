@@ -35,6 +35,7 @@ on:
       - "actions/setup-ci/**"
       - "actions/test/**"
       - "scripts/ciwf/__init__.py"
+      - "scripts/ciwf/contracts_plan.py"
       - "scripts/ciwf/e2e.py"
       - "scripts/ciwf/gha.py"
       - "scripts/ciwf/ghapi.py"

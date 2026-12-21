@@ -5,8 +5,9 @@
 #
 # plan.yml: what runs this event (docs/plan.md, docs/test-tiers.md, design §2.2, §15.3, table T6).
 #
-# One job. `plan` (hosted, contents: read) reads the lane file at the head and the base, diffs
-# them, and outputs the lanes, stages, tiers and the contracts plan. It does not pick runners: a
+# One job. `plan` (hosted, contents: read) reads the lane file at the head and the base, has
+# dorny/paths-filter match the changed files against the lane globs, and outputs the lanes,
+# stages, tiers and the contracts plan. It does not pick runners: a
 # public repository runs on ubuntu-latest, and a private one passes its CI_RUNNER variable
 # (docs/plan.md#runners). Consumers keep their own conditions behind `!cancelled() &&`. The
 # required gate needs the planner and the gated jobs (and the fast gate when staged), no selector.
@@ -174,6 +175,26 @@ jobs:
           sparse-checkout: scripts
       - name: Hide the checkouts
         run: printf '/.ci-workflows/\n/.ciwf-base/\n' >> "$(git rev-parse --git-path info/exclude)"
+      # render resolves the base and head commits and writes the paths-filter `filters` for the lane globs
+      # and the release files (docs/plan.md#base-and-head). paths-filter then diffs those two commits with
+      # git, never the API: token is empty, and base and ref are explicit.
+      - name: Render the path filters
+        id: render
+        env:
+          CIWF_LANES_FILE: ${{ inputs.lanes-file }}
+          CIWF_LANES: ${{ inputs.lanes }}
+          CIWF_RELEASE_PR_FILES: ${{ inputs.release-pr-files }}
+        run: PYTHONPATH=.ci-workflows/scripts python3 -P -m ciwf.plan render
+      - name: Match the changed files
+        id: filter
+        if: ${{ steps.render.outputs.diff == 'true' }}
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: ${{ steps.render.outputs.filters }}
+          base: ${{ steps.render.outputs.base }}
+          ref: ${{ steps.render.outputs.ref }}
+          token: ""
+          predicate-quantifier: every
       - name: plan
         id: plan
         env:
@@ -191,4 +212,5 @@ jobs:
           CIWF_RELEASE_PR_HEAD_REF: ${{ inputs.release-pr-head-ref }}
           CIWF_CONTRACTS: ${{ inputs.contracts }}
           CIWF_GITHUB_PLAN: ${{ inputs.github-plan }}
+          CIWF_FILTER_OUTPUTS: ${{ toJSON(steps.filter.outputs) }}
         run: PYTHONPATH=.ci-workflows/scripts python3 -P -m ciwf.plan
