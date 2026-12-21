@@ -5,10 +5,11 @@
 #
 # self-test-contracts.yml: the contracts check (v2 block B, docs/contracts.md#self-test).
 #
-#   case       one cell per fixtures/contracts/cases/<case>: scripts/selftest_contracts.py builds a
-#              two-commit repository (base and head trees), actions/contracts runs on it with the
-#              case's inputs, and the case's `expect` is asserted. Every kind has a case that
-#              passes and one that fails; breaking checks compare with the base commit.
+#   cases      one job per group of fixtures/contracts/cases/<case>: for each case,
+#              scripts/selftest_contracts.py builds a two-commit repository (base and head trees),
+#              runs the check step of actions/contracts on it with the case's inputs, and asserts the
+#              case's `expect`. Every kind has a case that passes and one that fails; breaking
+#              checks compare with the base commit.
 #   workflow-* contracts.yml called on this repository: a passing run, and a required kind that
 #              did not run (required-not-run), asserted from the workflow outputs.
 #
@@ -57,93 +58,35 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  cases-list:
+  # One job per group of cases (scripts/selftest_contracts.py GROUPS): the tools install once per
+  # group, not once per case.
+  cases:
+    name: cases (${{ matrix.group }})
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      cases: ${{ steps.list.outputs.cases }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: list
-        run: echo "cases=$(python3 scripts/selftest_contracts.py list)" >> "$GITHUB_OUTPUT"
-
-  case:
-    needs: [cases-list]
-    name: case (${{ matrix.case }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        case: ${{ fromJSON(needs.cases-list.outputs.cases) }}
+        group: [cel, jsonrpc, jsonschema, openapi, other]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # mise for the case setup (npm ci with a pinned Node, the corpus harness); the composite
-      # would install it too. Tool downloads only, no cache (docs/caching.md).
+      # mise for the case setup (npm ci with a pinned Node, the corpus harness) and for the check
+      # step of actions/contracts. Tool downloads only, no cache (docs/caching.md).
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           # renovate: datasource=github-releases depName=jdx/mise extractVersion=^v(?<version>.+)$
           version: 2026.12.12
           install: false
           cache: false
-      - name: Build the case repository
-        id: build
+      - name: Build each case repository, run the check and assert
         env:
-          CASE: ${{ matrix.case }}
+          GROUP: ${{ matrix.group }}
           MISE_LOCKED: "0"
-        run: mise exec uv@0.13.16 -- uv run --no-project --python ">=3.11" --with pyyaml==6.0.4 python scripts/selftest_contracts.py build "$CASE"
-      - name: contracts
-        id: contracts
-        uses: ./actions/contracts # zizmor: ignore[self-repository]
-        with:
-          working-directory: ${{ steps.build.outputs.dir }}
-          enforce: "false"
-          kinds: ${{ fromJSON(steps.build.outputs.inputs)['kinds'] || 'auto' }}
-          required: ${{ fromJSON(steps.build.outputs.inputs)['required'] || '[]' }}
-          base-sha: ${{ fromJSON(steps.build.outputs.inputs)['base-sha'] || 'auto' }}
-          head-sha: ${{ fromJSON(steps.build.outputs.inputs)['head-sha'] || '' }}
-          plan-digest: ${{ fromJSON(steps.build.outputs.inputs)['plan-digest'] || '' }}
-          lanes-file: ${{ fromJSON(steps.build.outputs.inputs)['lanes-file'] || '.github/ci-lanes.yml' }}
-          exclude: ${{ fromJSON(steps.build.outputs.inputs)['exclude'] || '' }}
-          allow-file: ${{ fromJSON(steps.build.outputs.inputs)['allow-file'] || 'contracts/breaking-allow.yml' }}
-          typespec-projects: ${{ fromJSON(steps.build.outputs.inputs)['typespec-projects'] || '' }}
-          generated-dirs: ${{ fromJSON(steps.build.outputs.inputs)['generated-dirs'] || '' }}
-          generate-command: ${{ fromJSON(steps.build.outputs.inputs)['generate-command'] || '' }}
-          conformance-command: ${{ fromJSON(steps.build.outputs.inputs)['conformance-command'] || '' }}
-          docs-output: ${{ fromJSON(steps.build.outputs.inputs)['docs-output'] || '' }}
-          typespec-version: ${{ fromJSON(steps.build.outputs.inputs)['typespec-version'] || '1.18.0' }}
-          jsonschema-paths: ${{ fromJSON(steps.build.outputs.inputs)['jsonschema-paths'] || '' }}
-          jsonschema-meta-only: ${{ fromJSON(steps.build.outputs.inputs)['jsonschema-meta-only'] || '' }}
-          jsonschema-lint-exclude: ${{ fromJSON(steps.build.outputs.inputs)['jsonschema-lint-exclude'] || '' }}
-          openapi-paths: ${{ fromJSON(steps.build.outputs.inputs)['openapi-paths'] || '' }}
-          redocly-config: ${{ fromJSON(steps.build.outputs.inputs)['redocly-config'] || '' }}
-          oasdiff-severity: ${{ fromJSON(steps.build.outputs.inputs)['oasdiff-severity'] || '' }}
-          openapi-docs: ${{ fromJSON(steps.build.outputs.inputs)['openapi-docs'] || '' }}
-          buf-modules: ${{ fromJSON(steps.build.outputs.inputs)['buf-modules'] || '' }}
-          buf-generated-dirs: ${{ fromJSON(steps.build.outputs.inputs)['buf-generated-dirs'] || '' }}
-          openrpc-paths: ${{ fromJSON(steps.build.outputs.inputs)['openrpc-paths'] || '' }}
-          mcp-snapshots: ${{ fromJSON(steps.build.outputs.inputs)['mcp-snapshots'] || '' }}
-          jsonrpc-test-command: ${{ fromJSON(steps.build.outputs.inputs)['jsonrpc-test-command'] || '' }}
-          cel-tasks: ${{ fromJSON(steps.build.outputs.inputs)['cel-tasks'] || '' }}
-          cel-engines: ${{ fromJSON(steps.build.outputs.inputs)['cel-engines'] || '' }}
-          cel-engine: ${{ fromJSON(steps.build.outputs.inputs)['cel-engine'] || '' }}
-          cel-expr-version: ${{ fromJSON(steps.build.outputs.inputs)['cel-expr-version'] || '' }}
-          mutations: ${{ fromJSON(steps.build.outputs.inputs)['mutations'] || 'true' }}
-      - name: Assert
-        env:
-          CASE: ${{ matrix.case }}
-          VERDICT: ${{ steps.contracts.outputs.verdict }}
-          RESULTS: ${{ steps.contracts.outputs.results }}
-          PROBLEMS: ${{ steps.contracts.outputs.problems }}
-        run: python3 scripts/selftest_contracts.py assert "$CASE"
+        run: mise exec uv@0.13.16 -- uv run --no-project --python ">=3.11" --with pyyaml==6.0.4 python scripts/selftest_contracts.py run-group "$GROUP"
 
   workflow-pass:
     uses: ./.github/workflows/contracts.yml # zizmor: ignore[self-repository]
@@ -235,18 +178,18 @@ jobs:
           exit "$fail"
 
   self-test-contracts:
-    needs: [case, workflow-assert]
+    needs: [cases, workflow-assert]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
       - env:
-          CASES: ${{ needs.case.result }}
+          CASES: ${{ needs.cases.result }}
           WORKFLOW: ${{ needs.workflow-assert.result }}
         run: |
           fail=0
-          if [ "$CASES" != success ]; then echo "::error::case: $CASES"; fail=1; fi
+          if [ "$CASES" != success ]; then echo "::error::cases: $CASES"; fail=1; fi
           if [ "$WORKFLOW" != success ]; then echo "::error::workflow-assert: $WORKFLOW"; fail=1; fi
           [ "$fail" = 0 ] && echo "contracts self-test passed"
           exit "$fail"
