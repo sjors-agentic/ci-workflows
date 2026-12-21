@@ -247,6 +247,17 @@ def touched_dirs(dirs: list[str], changed: list[str] | None) -> set[str]:
     return hit
 
 
+def own_files(changed: list[str] | None, suffixes: tuple[str, ...], names: tuple[str, ...]) -> list[str] | None:
+    """The changed files a check reads: a changelog beside a crate must not pull the crate's project into scope."""
+    if changed is None:
+        return None
+    return [p for p in changed if p.endswith(suffixes) or os.path.basename(p) in names]
+
+
+SHEAR_SUFFIXES, SHEAR_NAMES = (".rs",), ("Cargo.toml", "Cargo.lock")
+DEPTRY_SUFFIXES, DEPTRY_NAMES = (".py",), ("pyproject.toml", "uv.lock", "requirements.txt")
+
+
 @functools.cache
 def _segment_glob(pattern: str) -> re.Pattern[str]:
     """A Cargo, npm or pnpm workspace glob: `*` stays inside one path segment, `**` crosses them."""
@@ -372,7 +383,7 @@ class Hygiene:
         dirs = project_dirs(self.files, "Cargo.toml", self.cargo_member)
         if not dirs:
             return result("empty", reason="no Cargo.toml")
-        hit = touched_dirs(dirs, self.changed)
+        hit = touched_dirs(dirs, own_files(self.changed, SHEAR_SUFFIXES, SHEAR_NAMES))
         dirs = [d for d in dirs if d in hit]
         if not dirs:
             return result("empty", reason="no Rust project changed")
@@ -439,7 +450,7 @@ class Hygiene:
         # A project's lock does not hold exclude-newer: the sync runs without it, deptry's own install with it.
         sync_env = {k: v for k, v in os.environ.items() if k != "UV_EXCLUDE_NEWER"}
         locked = [d for d in project_dirs(self.files, "pyproject.toml") if os.path.isfile(os.path.join(self.at(d), "uv.lock"))]
-        hit = touched_dirs(locked, self.changed)
+        hit = touched_dirs(locked, own_files(self.changed, DEPTRY_SUFFIXES, DEPTRY_NAMES))
         for d in locked:
             if d not in hit:
                 continue

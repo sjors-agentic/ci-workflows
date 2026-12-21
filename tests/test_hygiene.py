@@ -193,7 +193,7 @@ def test_a_changed_file_touches_its_nearest_project_only():
     assert hygiene.touched_dirs(dirs, None) == {".", "tools/site"}
     assert hygiene.touched_dirs(dirs, ["tools/site/src/a.rs"]) == {"tools/site"}
     assert hygiene.touched_dirs(dirs, ["src/lib.rs", "tools/site/Cargo.toml"]) == {".", "tools/site"}
-    assert hygiene.touched_dirs(dirs, ["README.md"]) == {"."}
+    assert hygiene.touched_dirs(dirs, ["README.md"]) == {"."}  # the raw mapping; each check filters first
     assert hygiene.touched_dirs(["crates/a"], ["crates/ab/x.rs", "README.md"]) == set()
 
 
@@ -665,3 +665,15 @@ def test_shear_runs_a_crate_outside_the_workspace_next_to_the_root(hy, tmp_path)
     assert [h.cargo_member(".", d) for d in ("rs", "crates/a", "crates/old", "other")] == [True, True, False, False]
     r = h.shear()
     assert (r["status"], r["count"]) == ("ran", 3), "the workspace root, the excluded crate and the loose crate each run once"
+
+
+def test_a_root_changelog_does_not_touch_a_nested_crate_or_project():
+    """Only a check's own files select its projects, so a CHANGELOG.md beside the crate never pulls the root in."""
+    dirs = [".", "tools/x"]
+    changed = ["tools/x/src/lib.rs", "CHANGELOG.md"]
+    shear = hygiene.own_files(changed, hygiene.SHEAR_SUFFIXES, hygiene.SHEAR_NAMES)
+    assert hygiene.touched_dirs(dirs, shear) == {"tools/x"}
+    deptry = hygiene.own_files(["tools/x/a.py", "README.md", "uv.lock"], hygiene.DEPTRY_SUFFIXES, hygiene.DEPTRY_NAMES)
+    assert hygiene.touched_dirs(dirs, deptry) == {".", "tools/x"}
+    assert hygiene.own_files(None, hygiene.SHEAR_SUFFIXES, hygiene.SHEAR_NAMES) is None
+    assert hygiene.touched_dirs(dirs, hygiene.own_files(["README.md"], hygiene.SHEAR_SUFFIXES, hygiene.SHEAR_NAMES)) == set()
