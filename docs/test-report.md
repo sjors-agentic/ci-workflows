@@ -130,7 +130,7 @@ rejected.
 - `empty`: no tests.
 
 The job fails only for a gate that `fail-on` names. An error fails it only for the gate it blocks.
-An unreadable JUnit file or a failed JUnit download blocks the budget gate. An unreadable coverage
+An unreadable JUnit file, a failed JUnit download or no JUnit file at all blocks the budget gate. An unreadable coverage
 file, a failed coverage download, a failed diff-cover or missing coverage blocks the coverage gate.
 An event with no base commit does not download coverage.
 `results` is compact JSON, described in the interface below.

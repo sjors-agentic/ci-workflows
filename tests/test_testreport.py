@@ -71,6 +71,22 @@ def test_a_last_attempt_that_failed_is_a_failure():
     assert (test.outcome, test.flaky) == ("fail", False)
 
 
+def test_a_failed_attempt_followed_by_a_skip_is_a_failure_not_a_flaky_pass():
+    xml = b'<testsuite><testcase name="t"><failure/></testcase><testcase name="t"><skipped/></testcase></testsuite>'
+    (test,) = testreport.merge(testreport.parse_junit(xml, "leg"))
+    assert (test.outcome, test.flaky) == ("fail", False)
+    xml = b'<testsuite><testcase name="t"><failure/></testcase><testcase name="t"/></testsuite>'
+    (test,) = testreport.merge(testreport.parse_junit(xml, "leg"))
+    assert (test.outcome, test.flaky) == ("pass", True)
+
+
+def test_names_that_share_a_long_prefix_are_distinct_tests():
+    prefix = "case[" + "x" * (testreport.MAX_NAME + 20)
+    xml = (f'<testsuite><testcase name="{prefix}a]"><failure/></testcase><testcase name="{prefix}b]"/></testsuite>').encode()
+    tests = testreport.merge(testreport.parse_junit(xml, "leg"))
+    assert sorted((t.name[-2:], t.outcome, t.flaky) for t in tests) == [("a]", "fail", False), ("b]", "pass", False)]
+
+
 def test_the_same_name_in_two_artifacts_is_two_tests():
     a = testreport.parse_junit(b'<testsuite><testcase name="t"/></testsuite>', "linux")
     b = testreport.parse_junit(b'<testsuite><testcase name="t"><failure/></testcase></testsuite>', "macos")
@@ -603,11 +619,14 @@ def test_a_failed_lookup_means_no_baseline_even_when_the_other_lookup_has_runs(t
 # --- the report step end to end ---------------------------------------------------------------------
 
 
-def run_report(tmp_path, monkeypatch, *, baseline=False, baseline_xml=None, junit_xml=None, **env) -> dict[str, str]:
+def run_report(
+    tmp_path, monkeypatch, *, baseline=False, baseline_xml=None, junit_xml=None, only_junit_xml=False, **env
+) -> dict[str, str]:
     junit = tmp_path / "junit"
     for leg, fixture in [("junit-rust", "nextest.xml"), ("junit-js", "vitest.xml")]:
         (junit / leg).mkdir(parents=True)
-        shutil.copy(FIXTURES / fixture, junit / leg / "junit.xml")
+        if not only_junit_xml:
+            shutil.copy(FIXTURES / fixture, junit / leg / "junit.xml")
     if junit_xml is not None:
         (junit / "junit-js" / "junit.xml").write_text(junit_xml)
     base_dir = tmp_path / "base"
@@ -697,8 +716,35 @@ def test_no_matching_junit_artifacts_are_not_compared_with_the_baseline(tmp_path
 
 
 def test_a_real_junit_file_with_no_tests_is_still_compared_with_the_baseline(tmp_path, monkeypatch):
-    out = run_report(tmp_path, monkeypatch, baseline=True, junit_xml="<testsuites></testsuites>")
-    assert out["delta-pct"] != "" and out["new-tests"] != ""
+    out = run_report(tmp_path, monkeypatch, baseline=True, junit_xml="<testsuites></testsuites>", only_junit_xml=True)
+    assert (out["tests"], out["delta-pct"], out["new-tests"]) == ("0", "-100.0", "0")
+    assert out["verdict"] == "empty"
+
+
+def test_a_budget_gate_with_no_junit_files_is_an_error_that_fails(tmp_path, monkeypatch):
+    (tmp_path / "junit").mkdir()
+    for key, value in {
+        "CIWF_JUNIT_DIR": str(tmp_path / "junit"),
+        "CIWF_DIFF_FILE": str(tmp_path / "none.json"),
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
+        "CIWF_BUDGET_MINUTES": "1",
+        "CIWF_FAIL_ON": "budget",
+    }.items():
+        monkeypatch.setenv(key, value)
+    assert testreport.cmd_report() == 1
+    assert "verdict=error" in (tmp_path / "out").read_text()
+    monkeypatch.setenv("CIWF_FAIL_ON", "coverage")
+    assert testreport.cmd_report() == 0
+
+
+def test_the_outputs_cut_long_names_but_the_failure_is_kept(tmp_path, monkeypatch):
+    name = "case[" + "x" * (testreport.MAX_NAME + 50)
+    xml = f'<testsuites><testsuite><testcase name="{name}a"><failure/></testcase><testcase name="{name}b"/></testsuite></testsuites>'
+    out = run_report(tmp_path, monkeypatch, junit_xml=xml)
+    results = json.loads(out["results"])
+    assert out["flaky"] == "1"  # only the nextest fixture's flaky test
+    assert any(n.startswith("case[") and len(n) == testreport.MAX_NAME for n in results["failed"])
 
 
 def test_report_publishes_no_percentage_for_an_incomplete_measurement(tmp_path, monkeypatch):

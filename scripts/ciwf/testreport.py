@@ -127,9 +127,7 @@ def parse_junit(data: bytes, source: str, max_cases: int | None = None) -> list[
         if tag == "testcase" and not open_case:
             if len(cases) >= limit:
                 raise ReportError(f"more than {MAX_CASES} test cases")
-            case = Case(
-                source, attrs.get("classname", "")[:MAX_NAME], attrs.get("name", "")[:MAX_NAME], _seconds(attrs.get("time"))
-            )
+            case = Case(source, attrs.get("classname", ""), attrs.get("name", ""), _seconds(attrs.get("time")))
             open_case.append((case, depth))
         elif open_case and depth == open_case[0][1] + 1 and tag in CASE_TAGS:
             case = open_case[0][0]
@@ -193,7 +191,8 @@ def merge(cases: list[Case]) -> list[Test]:
     """Group attempts of one test (same artifact, class and name) and settle its outcome.
 
     A flaky test passed after a failed attempt, or carries a flaky marker (nextest, surefire, Playwright). A
-    last attempt that failed is a failure, whatever came before. The time of a test adds the time of the
+    last attempt that failed is a failure, whatever came before; so is a failed attempt followed by a skip,
+    since no attempt passed. Names are the identity, whole: only the display and the outputs cut them. The time of a test adds the time of the
     failed attempts its markers record: those reporters put only one attempt in the testcase time. A parent that has subtests (gotestsum
     reports `TestA` and `TestA/b`) keeps only the time its subtests did not use.
     """
@@ -205,7 +204,7 @@ def merge(cases: list[Case]) -> list[Test]:
         failed_before = any(a.failed for a in attempts[:-1])
         marked = any(a.flaky_marker for a in attempts)
         rerun = any(a.rerun_marker for a in attempts)
-        if attempts[-1].failed:
+        if attempts[-1].failed or (failed_before and attempts[-1].skipped):
             outcome, flaky = "fail", False
         elif failed_before or marked or rerun:
             outcome, flaky = "pass", True
@@ -649,6 +648,11 @@ def code(text: str, limit: int = MAX_NAME) -> str:
     return f"`{clean}`"
 
 
+def shown(names: list[str]) -> list[str]:
+    """The names a machine-readable output carries: the first LIST_CAP, each cut to MAX_NAME."""
+    return [n[:MAX_NAME] for n in names[:LIST_CAP]]
+
+
 def listing(title: str, names: list[str], note: str = "") -> list[str]:
     if not names:
         return []
@@ -870,6 +874,9 @@ def cmd_report() -> int:
     elif current.files == 0:
         # a download that matched no artifact succeeds: zero tests against the baseline would read as -100%
         no_comparison = "No JUnit files were found, so the tests are not compared with the baseline."
+    if budget is not None and current.files == 0 and not current.errors:
+        # a gate that has nothing to measure must not pass
+        current.errors.append("no JUnit files were found, so the time budget could not be checked")
     if no_comparison:
         baseline = None
     elif baseline is not None and (baseline.errors or not baseline.files):
@@ -899,10 +906,10 @@ def cmd_report() -> int:
     pct = diff.get("percent") if diff.get("status") == "measured" else None
     results = {
         "tests": report["tests"],
-        "failed": report["failed"][:LIST_CAP],
+        "failed": shown(report["failed"]),
         "skipped": report["skipped"],
-        "flaky": report["flaky"][:LIST_CAP],
-        "quarantined": report["quarantined"][:LIST_CAP],
+        "flaky": shown(report["flaky"]),
+        "quarantined": shown(report["quarantined"]),
         "seconds": round(report["seconds"], 3),
         "delta_pct": cmp["delta_pct"],
         "new_tests": None if cmp["new_tests"] is None else len(cmp["new_tests"]),
