@@ -4,9 +4,10 @@
 # yamllint disable rule:line-length
 #
 # self-test-codspeed.yml: calls codspeed.yml on fixtures/codspeed, a tiny pytest-codspeed project,
-# and uploads it to CodSpeed on x64 and arm64 (simulation). A workflow_dispatch with `macro_test`
-# also runs the walltime job on both CodSpeed macro generations. Report-only: this self-test is
-# not a required check, and merge_group is not supported by CodSpeed.
+# and uploads it to CodSpeed on x64 and arm64 (simulation and memory). A second call builds
+# fixtures/codspeed-rust with the pinned cargo-codspeed binary (`-m simulation -m memory`). A
+# workflow_dispatch with `macro_test` also runs the Python walltime job on a Gen 1 macro runner.
+# Report-only: this self-test is not a required check, and merge_group is not supported by CodSpeed.
 name: self-test-codspeed
 
 on:
@@ -18,15 +19,17 @@ on:
       - "actions/setup-ci/**"
       - "scripts/ciwf/setup_ci.py"
       - "fixtures/codspeed/**"
+      - "fixtures/codspeed-rust/**"
   push:
     branches: [main]
     paths:
       - ".github/workflows/codspeed.yml"
       - "fixtures/codspeed/**"
+      - "fixtures/codspeed-rust/**"
   workflow_dispatch:
     inputs:
       macro_test:
-        description: Also run the walltime job on the CodSpeed macro runners (spends credits).
+        description: Also run the walltime job on a CodSpeed Gen 1 macro runner.
         type: boolean
         default: false
 
@@ -48,6 +51,19 @@ jobs:
       python-version-file: fixtures/codspeed/.python-version
       command: uv run --frozen pytest --codspeed
       arch: '["x64","arm64"]'
-      # Walltime spends credits: this self-test runs it only on a dispatch that asks (codspeed.yml lists the other triggers).
-      macro: ${{ (github.event_name == 'workflow_dispatch' && inputs.macro_test) && 'both' || 'none' }}
+      # This self-test runs walltime only on a dispatch that asks (codspeed.yml lists the other triggers).
+      macro: ${{ (github.event_name == 'workflow_dispatch' && inputs.macro_test) && 'gen1' || 'none' }}
       macro-test: ${{ inputs.macro_test || false }}
+
+  rust:
+    uses: ./.github/workflows/codspeed.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      root: fixtures/codspeed-rust
+      setup: '{"tools": "rust@1.100.1", "install": "none"}'
+      cargo-codspeed: 6.2.0
+      build: cargo codspeed build -m simulation -m memory
+      command: cargo codspeed run
+      macro: none

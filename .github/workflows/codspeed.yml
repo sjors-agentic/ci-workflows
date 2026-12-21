@@ -12,10 +12,10 @@
 #   simulation  hosted runners (ubuntu-24.04, ubuntu-24.04-arm), free of CodSpeed credits. One job
 #               per `arch`. Triggers: push to main (the baseline), pull_request (the report),
 #               schedule, workflow_dispatch (CodSpeed backtests) and a call from the rc-gate.
-#   macro       CodSpeed bare-metal runners (Gen 1 arm64, Gen 2 x64), walltime mode. They cost
-#               credits, so they run only on schedule, on workflow_dispatch with `macro-test: true`,
-#               on a pull request carrying the label `bench:macro`, or when the caller passes
-#               `release: true`.
+#   macro       CodSpeed bare-metal runners (Gen 1 arm64, Gen 2 x64), walltime mode. They are
+#               billed from CodSpeed credits, so they run only on the schedule named by
+#               `macro-schedule`, on workflow_dispatch with `macro-test: true`, on a pull request
+#               carrying the label `bench:macro`, or when the caller passes `release: true`.
 #
 # merge_group is not supported by the CodSpeed runner (CodSpeedHQ/action#126): both jobs skip it.
 # Routing is best-effort and does not apply here: simulation runs on fixed GitHub-hosted
@@ -46,7 +46,7 @@ on:
         type: string
         default: "{}"
       cargo-codspeed:
-        description: 'Version of cargo-codspeed to install with the CI cargo tools, for example 6.2.0. Keep it equal to the codspeed-*-compat crate in Cargo.lock. Empty for none.'
+        description: 'Version of cargo-codspeed to install, as the release binary from CodSpeedHQ/codspeed-rust checked against a pinned sha256 (6.2.0 is known). Keep it equal to the codspeed-*-compat crate in Cargo.lock. Empty for none.'
         type: string
         default: ""
       python-version-file:
@@ -54,9 +54,9 @@ on:
         type: string
         default: ""
       mode:
-        description: 'CodSpeed mode of the hosted jobs: simulation, memory or simulation,memory.'
+        description: 'CodSpeed mode of the hosted jobs: simulation, memory or simulation,memory. Memory costs no credits, so both are the default. A Rust build needs the same modes: `cargo codspeed build -m simulation -m memory`.'
         type: string
-        default: simulation
+        default: simulation,memory
       arch:
         description: 'JSON list of architectures for the simulation jobs: ["x64"] or ["x64","arm64"]. Arm runs on ubuntu-24.04-arm (free on public repositories, billed on private ones).'
         type: string
@@ -65,6 +65,10 @@ on:
         description: 'Walltime jobs on CodSpeed macro runners: none, gen1 (arm64 Graviton, $0.032/min), gen2 (x64 Ryzen 9950X, $0.064/min) or both. Run only when a trigger below allows it.'
         type: string
         default: none
+      macro-schedule:
+        description: 'The cron expression (the exact string in the caller''s on.schedule) on which the macro jobs run. Another cron of the caller runs simulation only. Empty lets every schedule event run them.'
+        type: string
+        default: ""
       macro-command:
         description: Benchmark command for the macro jobs. Empty uses `command`.
         type: string
@@ -74,7 +78,7 @@ on:
         type: string
         default: ""
       macro-test:
-        description: 'The caller passes its workflow_dispatch input here: true lets a manual dispatch run the macro jobs. A dispatch without it runs simulation only, because CodSpeed backtests use dispatch and would spend credits.'
+        description: 'The caller passes its workflow_dispatch input here: true lets a manual dispatch run the macro jobs. A dispatch without it runs simulation only, because CodSpeed backtests use dispatch.'
         type: boolean
         default: false
       release:
@@ -82,13 +86,9 @@ on:
         type: boolean
         default: false
       timeout-minutes:
-        description: Timeout of each simulation job.
+        description: Timeout of each job, simulation and macro.
         type: number
         default: 30
-      macro-timeout-minutes:
-        description: Timeout of each macro job. It caps the credits one run can spend at the rate times this.
-        type: number
-        default: 15
 
 permissions: {}
 
@@ -174,12 +174,10 @@ jobs:
         id: prep
         env:
           SETUP: ${{ inputs.setup }}
-          CARGO_CODSPEED: ${{ inputs.cargo-codspeed }}
         run: |
           set -euo pipefail
           jq -e 'type == "object"' <<<"$SETUP" >/dev/null || { echo "::error::setup must be a JSON object, not $SETUP"; exit 1; }
           tools=$(jq -r '."cargo-tools" // ""' <<<"$SETUP")
-          if [ -n "$CARGO_CODSPEED" ]; then tools="${tools:+$tools,}cargo-codspeed@$CARGO_CODSPEED"; fi
           dirs=$(jq -c '."install-dirs" // ["."] | if type == "string" then fromjson else . end' <<<"$SETUP")
           { echo "cargo-tools=$tools"; echo "install-dirs=$dirs"; } >> "$GITHUB_OUTPUT"
       - name: setup-ci
@@ -196,6 +194,26 @@ jobs:
           cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}
           system-packages: ${{ fromJSON(inputs.setup)['system-packages'] || '' }}
           playwright: ${{ fromJSON(inputs.setup).playwright || '' }}
+
+      - name: Install cargo-codspeed
+        if: ${{ inputs.cargo-codspeed != '' }}
+        env:
+          VERSION: ${{ inputs.cargo-codspeed }}
+        run: |
+          set -euo pipefail
+          # The release binary, pinned by sha256: install-action has no entry for cargo-codspeed.
+          case "$VERSION-$RUNNER_ARCH" in
+            6.2.0-X64) target=x86_64-unknown-linux-musl; sha=3b1863f95f05e5285c01e23d078fdc22eee3479e0e39a57e129cd22bdbf26c4f ;;
+            6.2.0-ARM64) target=aarch64-unknown-linux-musl; sha=20a68ab951b777c8ad3b26abf0e9e2feb7a93ff96f0a958b99ded56381b68d51 ;;
+            *) echo "::error::no pinned sha256 for cargo-codspeed $VERSION on $RUNNER_ARCH: add it to codspeed.yml"; exit 1 ;;
+          esac
+          bin="$RUNNER_TEMP/cargo-codspeed-bin"
+          mkdir -p "$bin"
+          curl -fsSL --retry 3 -o "$bin/cargo-codspeed" "https://github.com/CodSpeedHQ/codspeed-rust/releases/download/v$VERSION/cargo-codspeed-$target"
+          echo "$sha  $bin/cargo-codspeed" | sha256sum -c -
+          chmod +x "$bin/cargo-codspeed"
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/cargo-codspeed" --version
 
       - name: Build
         if: ${{ inputs.build != '' }}
@@ -232,7 +250,7 @@ jobs:
   macro:
     needs: check
     name: codspeed walltime (${{ matrix.gen }})
-    # Walltime spends credits: schedule, a manual dispatch that says so, the `bench:macro` label on a
+    # Walltime is billed: the configured schedule, a manual dispatch that says so, the `bench:macro` label on a
     # pull request from this repository (a fork cannot reach the runner), or a release candidate.
     # A fork pull request never reaches a macro runner, whatever `release` says, and a label other
     # than `bench:macro` does not requeue the paid jobs.
@@ -241,21 +259,18 @@ jobs:
         && (github.event_name != 'pull_request'
             || (github.event.pull_request.head.repo.full_name == github.repository
                 && !(github.event.action == 'labeled' && github.event.label.name != 'bench:macro')))
-        && (github.event_name == 'schedule'
+        && ((github.event_name == 'schedule' && (inputs.macro-schedule == '' || github.event.schedule == inputs.macro-schedule))
             || inputs.release
             || (github.event_name == 'workflow_dispatch' && inputs.macro-test)
             || (github.event_name == 'pull_request'
                 && contains(github.event.pull_request.labels.*.name, 'bench:macro'))) }}
     runs-on: ${{ matrix.gen == 'gen1' && 'codspeed-macro-arm64-graviton-ubuntu-22-04' || 'codspeed-macro-x64-ryzen-9950x-ubuntu-24-04' }}
-    # A caller may lower the cap but not raise it: the credits are the org's.
-    timeout-minutes: ${{ inputs.macro-timeout-minutes > 15 && 15 || inputs.macro-timeout-minutes }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
       id-token: write
     strategy:
       fail-fast: false
-      # Hobby runs one macro job at a time; the rest queue at CodSpeed.
-      max-parallel: 1
       matrix:
         gen: ${{ fromJSON(inputs.macro == 'both' && '["gen1","gen2"]' || format('["{0}"]', inputs.macro)) }}
     env:
@@ -292,12 +307,10 @@ jobs:
         id: prep
         env:
           SETUP: ${{ inputs.setup }}
-          CARGO_CODSPEED: ${{ inputs.cargo-codspeed }}
         run: |
           set -euo pipefail
           jq -e 'type == "object"' <<<"$SETUP" >/dev/null || { echo "::error::setup must be a JSON object, not $SETUP"; exit 1; }
           tools=$(jq -r '."cargo-tools" // ""' <<<"$SETUP")
-          if [ -n "$CARGO_CODSPEED" ]; then tools="${tools:+$tools,}cargo-codspeed@$CARGO_CODSPEED"; fi
           dirs=$(jq -c '."install-dirs" // ["."] | if type == "string" then fromjson else . end' <<<"$SETUP")
           { echo "cargo-tools=$tools"; echo "install-dirs=$dirs"; } >> "$GITHUB_OUTPUT"
       - name: setup-ci
@@ -314,6 +327,26 @@ jobs:
           cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}
           system-packages: ${{ fromJSON(inputs.setup)['system-packages'] || '' }}
           playwright: ${{ fromJSON(inputs.setup).playwright || '' }}
+
+      - name: Install cargo-codspeed
+        if: ${{ inputs.cargo-codspeed != '' }}
+        env:
+          VERSION: ${{ inputs.cargo-codspeed }}
+        run: |
+          set -euo pipefail
+          # The release binary, pinned by sha256: install-action has no entry for cargo-codspeed.
+          case "$VERSION-$RUNNER_ARCH" in
+            6.2.0-X64) target=x86_64-unknown-linux-musl; sha=3b1863f95f05e5285c01e23d078fdc22eee3479e0e39a57e129cd22bdbf26c4f ;;
+            6.2.0-ARM64) target=aarch64-unknown-linux-musl; sha=20a68ab951b777c8ad3b26abf0e9e2feb7a93ff96f0a958b99ded56381b68d51 ;;
+            *) echo "::error::no pinned sha256 for cargo-codspeed $VERSION on $RUNNER_ARCH: add it to codspeed.yml"; exit 1 ;;
+          esac
+          bin="$RUNNER_TEMP/cargo-codspeed-bin"
+          mkdir -p "$bin"
+          curl -fsSL --retry 3 -o "$bin/cargo-codspeed" "https://github.com/CodSpeedHQ/codspeed-rust/releases/download/v$VERSION/cargo-codspeed-$target"
+          echo "$sha  $bin/cargo-codspeed" | sha256sum -c -
+          chmod +x "$bin/cargo-codspeed"
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/cargo-codspeed" --version
 
       - name: Build
         if: ${{ (inputs.macro-build || inputs.build) != '' }}
@@ -341,6 +374,6 @@ jobs:
           set -euo pipefail
           {
             printf '### codspeed walltime (%s): %s\n\n' "$GEN" "$OUTCOME"
-            printf 'Walltime on a CodSpeed macro runner spends credits: Gen 1 costs 0.032 USD a minute, Gen 2 0.064 USD. CodSpeed compares on its side; this job compares nothing.\n'
+            printf 'Walltime on a CodSpeed macro runner is billed from the CodSpeed credits of the organization. CodSpeed compares on its side; this job compares nothing.\n'
             if [ -n "$RUN_ID" ]; then printf '\nRun id: %s\n' "$RUN_ID"; fi
           } >> "$GITHUB_STEP_SUMMARY"
