@@ -506,27 +506,37 @@ def combine_diff(parts: list[dict[str, dict[str, set[int]]]]) -> dict:
     return {"lines": lines, "missing": missed, "percent": percent(lines, missed), "files": files}
 
 
-def safe_log(text: str, limit: int = 20000) -> str:
-    """Tool output as log lines that no runner command can start: control characters become spaces and
-    every line gets a prefix, so data from an artifact never opens a `::` command."""
-    clean = re.sub(r"[\x00-\x09\x0b-\x1f\x7f]", " ", text[-limit:])
-    return "\n".join(f"| {line}" for line in clean.splitlines())
+def log_tail(path: str, limit: int = 4000) -> str:
+    """The end of a tool log as an indented Markdown code block with control characters removed, for the step
+    summary. An indented block needs no fence that the text could close."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - limit))
+            raw = f.read()
+    except OSError:
+        return ""
+    clean = re.sub(r"[\x00-\x09\x0b-\x1f\x7f]", " ", raw.decode("utf-8", errors="replace"))
+    return "\n".join(f"    {line}" for line in clean.splitlines())
 
 
-def run_tool(cmd: list[str], label: str) -> int:
-    """Run a tool whose arguments come from artifacts. The log shows a fixed label, never the arguments, and the
-    captured output goes through `safe_log`. 127 when the tool is not found."""
+def run_tool(cmd: list[str], label: str, log_path: str) -> int:
+    """Run a tool whose arguments come from artifacts. Its output goes to `log_path` and, when it fails, to the
+    step summary, never to stdout: the runner reads runner commands anywhere in a log line (`##[`) as well as at
+    its start (`::`), and the output can carry text from a fork. The log shows a fixed label and the exit code.
+    127 when the tool is not found."""
     print(f"::group::{label}", flush=True)
     try:
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", check=False)
+        with open(log_path, "wb") as log:
+            rc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=False).returncode
     except FileNotFoundError:
-        rc, out = 127, ""
-    else:
-        rc, out = proc.returncode, proc.stdout
-    if out:
-        print(safe_log(out))
+        rc = 127
     print("::endgroup::", flush=True)
     print(f"exit {rc}", flush=True)
+    if rc != 0:
+        tail = log_tail(log_path)
+        if tail:
+            gha.write_summary(f"#### {label}: exit {rc}\n\n{tail}\n")
     return rc
 
 
@@ -538,7 +548,7 @@ def run_diff_cover(plan: dict, out_dir: str, run: Callable[[list[str]], int] | N
             continue
         out = os.path.join(out_dir, f"diff-cover-{kind}.json")
         cmd = diff_cover_command(gha.env("CIWF_DIFF_COVER_VERSION"), plan[kind], plan["base"], out)
-        rc = run(cmd) if run else run_tool(cmd, f"diff-cover on the {kind} coverage files")
+        rc = run(cmd) if run else run_tool(cmd, f"diff-cover on the {kind} coverage files", f"{out}.log")
         if rc != 0:
             return {**plan, "status": "error", "reason": f"diff-cover on {kind} files exited {rc}"}
         try:
@@ -616,7 +626,8 @@ def fetch_baseline(gh: Gh, *, workflow: str, branch: str, current_run_id: int, p
 
 
 def gh_cli(args: list[str]) -> tuple[int, str]:
-    print(f"::group::gh {' '.join(args)}", flush=True)
+    """Run gh. The log shows the subcommand and the exit code; what gh printed is never logged."""
+    print(f"::group::gh {' '.join(args[:2])}", flush=True)
     try:
         proc = subprocess.run(["gh", *args], capture_output=True, text=True, check=False, timeout=300)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -624,7 +635,7 @@ def gh_cli(args: list[str]) -> tuple[int, str]:
         rc, out = 127, ""
     else:
         rc, out = proc.returncode, proc.stdout
-        print(safe_log(proc.stderr.strip(), 2000) if rc else "ok")
+        print(f"exit {rc}")
     print("::endgroup::", flush=True)
     return rc, out
 
@@ -658,7 +669,7 @@ def render(
     run_url: str,
     fail_under: float,
     *,
-    current_incomplete: bool = False,
+    no_comparison: str = "",
 ) -> str:
     cmp = report["compare"]
     lines = [
@@ -687,8 +698,8 @@ def render(
         "Quarantined tests stay visible here. Each carries a bead or issue ID in its marker.",
     )
     lines += ["", "#### Test cost"]
-    if current_incomplete:
-        lines += ["", "The JUnit results are incomplete, so they are not compared with the baseline."]
+    if no_comparison:
+        lines += ["", no_comparison]
     elif not cmp["baseline"] and baseline_meta:
         lines += ["", f"The baseline run {baseline_meta['run']} could not be read, so there is no delta."]
     elif not cmp["baseline"]:
@@ -852,9 +863,15 @@ def cmd_report() -> int:
         current.errors.append("the JUnit artifacts could not be downloaded")
     meta = read_json(gha.env("CIWF_BASELINE_META"))
     baseline = load_dir(gha.env("CIWF_BASELINE_DIR")) if meta else None
-    current_incomplete = bool(current.errors)
-    if current_incomplete:
-        baseline = None  # a subset of the tests against the whole baseline would read as a drop in cost
+    no_comparison = ""
+    if current.errors:
+        # a subset of the tests against the whole baseline would read as a drop in cost
+        no_comparison = "The JUnit results are incomplete, so they are not compared with the baseline."
+    elif current.files == 0:
+        # a download that matched no artifact succeeds: zero tests against the baseline would read as -100%
+        no_comparison = "No JUnit files were found, so the tests are not compared with the baseline."
+    if no_comparison:
+        baseline = None
     elif baseline is not None and (baseline.errors or not baseline.files):
         gha.annotate("notice", "baseline unreadable: no comparison")
         baseline = None
@@ -898,9 +915,8 @@ def cmd_report() -> int:
     }
     server = gha.env("GITHUB_SERVER_URL", "https://github.com")
     run_url = f"{server}/{gha.env('GITHUB_REPOSITORY')}/actions/runs"
-    summary = render(report, decision, diff, meta, run_url, fail_under, current_incomplete=current_incomplete)
+    summary = render(report, decision, diff, meta, run_url, fail_under, no_comparison=no_comparison)
     gha.write_summary(summary)
-    print(summary)
     gha.write_outputs(
         {
             "tests": str(report["tests"]),

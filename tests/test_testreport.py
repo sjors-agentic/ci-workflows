@@ -1,6 +1,7 @@
 import json
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -453,24 +454,54 @@ def test_unreadable_diff_cover_output_is_an_error(tmp_path, monkeypatch):
     assert out["status"] == "error"
 
 
-def test_tool_output_and_artifact_paths_never_reach_the_log_as_runner_commands(tmp_path, monkeypatch, capsys):
-    hostile = tmp_path / "x.info\n::error::from-a-path\x1b"
-    script = (
-        "import sys, json; print(sys.argv[2]); print('::warning::from-the-tool\\r::error::x'); "
-        "open(sys.argv[1], 'w').write(json.dumps({'src_stats': {}}))"
-    )
+HOSTILE = "::error::modern-command ##[add-mask]legacy-command ##[error]legacy-error"
+
+
+def assert_no_runner_command(text: str) -> None:
+    assert "##[" not in text
+    own = ("::group::", "::endgroup::", "::warning::", "::notice::")
+    assert not [line for line in text.splitlines() if line.lstrip().startswith("::") and not line.startswith(own)]
+    assert "modern-command" not in text and "legacy-" not in text and "from-a-path" not in text
+
+
+def test_diff_cover_output_and_artifact_paths_stay_out_of_the_log(tmp_path, monkeypatch, capfd):
+    hostile = tmp_path / "x.info\n::error::from-a-path ##[error]from-a-path\x1b"
+    script = "import sys, json; print(sys.argv[2]); print(sys.argv[3]); sys.stderr.write(sys.argv[3] + '\\n'); sys.exit(3)"
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     monkeypatch.setenv("CIWF_DIFF_COVER_VERSION", "12.0.0")
     monkeypatch.setattr(
         testreport,
         "diff_cover_command",
-        lambda _v, files, _b, out: [sys.executable, "-c", script, out.removeprefix("json:"), *files],
+        lambda _v, files, _b, out: [sys.executable, "-c", script, out, HOSTILE, *files],
     )
     result = testreport.run_diff_cover({"base": "b", "lcov": [str(hostile)], "xml": []}, str(tmp_path))
-    assert result["status"] == "measured"
-    lines = capsys.readouterr().out.splitlines()
-    commands = [line for line in lines if line.lstrip().startswith("::")]
-    assert commands == ["::group::diff-cover on the lcov coverage files", "::endgroup::"]
-    assert not any("\x1b" in line or "\r" in line for line in lines)
+    assert result["status"] == "error"
+    captured = capfd.readouterr()
+    assert_no_runner_command(captured.out + captured.err)
+    assert "exit 3" in captured.out
+    text = summary.read_text()
+    assert "legacy-command" in text  # the Markdown summary keeps the diagnostic
+    assert "\x1b" not in text and "\r" not in text
+
+
+def test_gh_stderr_stays_out_of_the_log(monkeypatch, capfd):
+    def fake_run(cmd, **_kwargs):
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr=HOSTILE + "\n")
+
+    monkeypatch.setattr(testreport.subprocess, "run", fake_run)
+    assert testreport.gh_cli(["run", "list", "--branch", HOSTILE]) == (1, "")
+    captured = capfd.readouterr()
+    assert_no_runner_command(captured.out + captured.err)
+    assert "exit 1" in captured.out
+
+
+def test_the_report_summary_goes_to_the_step_summary_not_the_log(tmp_path, monkeypatch, capfd):
+    xml = (FIXTURES / "vitest.xml").read_text().replace("divides | by zero", HOSTILE)
+    run_report(tmp_path, monkeypatch, baseline=False, junit_xml=xml)
+    captured = capfd.readouterr()
+    assert_no_runner_command(captured.out + captured.err)
+    assert "legacy-command" in (tmp_path / "summary.md").read_text()
 
 
 # --- the baseline ----------------------------------------------------------------------------------
@@ -572,11 +603,13 @@ def test_a_failed_lookup_means_no_baseline_even_when_the_other_lookup_has_runs(t
 # --- the report step end to end ---------------------------------------------------------------------
 
 
-def run_report(tmp_path, monkeypatch, *, baseline=False, baseline_xml=None, **env) -> dict[str, str]:
+def run_report(tmp_path, monkeypatch, *, baseline=False, baseline_xml=None, junit_xml=None, **env) -> dict[str, str]:
     junit = tmp_path / "junit"
     for leg, fixture in [("junit-rust", "nextest.xml"), ("junit-js", "vitest.xml")]:
         (junit / leg).mkdir(parents=True)
         shutil.copy(FIXTURES / fixture, junit / leg / "junit.xml")
+    if junit_xml is not None:
+        (junit / "junit-js" / "junit.xml").write_text(junit_xml)
     base_dir = tmp_path / "base"
     meta = tmp_path / "meta.json"
     if baseline:
@@ -639,6 +672,33 @@ def test_a_failed_junit_download_is_not_compared_with_the_baseline(tmp_path, mon
     results = json.loads(out["results"])
     assert results["delta_pct"] is None and results["new_tests"] is None
     assert "not compared with the baseline" in (tmp_path / "summary.md").read_text()
+
+
+def test_no_matching_junit_artifacts_are_not_compared_with_the_baseline(tmp_path, monkeypatch):
+    base = tmp_path / "base" / "junit-rust"
+    base.mkdir(parents=True)
+    shutil.copy(FIXTURES / "nextest.xml", base / "junit.xml")
+    (tmp_path / "meta.json").write_text(json.dumps({"run": 7, "sha": "abc", "event": "push"}))
+    (tmp_path / "junit").mkdir()
+    for key, value in {
+        "CIWF_JUNIT_DIR": str(tmp_path / "junit"),
+        "CIWF_BASELINE_DIR": str(tmp_path / "base"),
+        "CIWF_BASELINE_META": str(tmp_path / "meta.json"),
+        "CIWF_DIFF_FILE": str(tmp_path / "none.json"),
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
+    }.items():
+        monkeypatch.setenv(key, value)
+    assert testreport.cmd_report() == 0
+    out = dict(line.split("=", 1) for line in (tmp_path / "out").read_text().splitlines() if "=" in line)
+    assert out["verdict"] == "empty" and out["delta-pct"] == "" and out["new-tests"] == ""
+    assert json.loads(out["results"])["delta_pct"] is None
+    assert "not compared with the baseline" in (tmp_path / "summary.md").read_text()
+
+
+def test_a_real_junit_file_with_no_tests_is_still_compared_with_the_baseline(tmp_path, monkeypatch):
+    out = run_report(tmp_path, monkeypatch, baseline=True, junit_xml="<testsuites></testsuites>")
+    assert out["delta-pct"] != "" and out["new-tests"] != ""
 
 
 def test_report_publishes_no_percentage_for_an_incomplete_measurement(tmp_path, monkeypatch):
