@@ -98,7 +98,7 @@ inputs:
     description: The repository's scripted-peer test over its committed frame corpus.
     default: ""
   cel-tasks:
-    description: 'JSON map from step (drift, check, bundle, suite, conformance, cli-tests) to a task name; an empty value skips the step. Defaults: the business-rules-ci names (rules-drift, ...).'
+    description: 'JSON map from step (drift, check, bundle, suite, conformance, cli-tests) to a task name. Every step needs a task. Defaults: the business-rules-ci names (rules-drift, ...).'
     default: ""
   cel-engines:
     description: JSON list of CEL engines. Empty uses the manifest's engines; none at all fails no-engines.
@@ -219,6 +219,8 @@ runs:
         CIWF_NODE_VERSION: 24.24.0
         # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
         CIWF_TASK_VERSION: 3.55.0
+        # Remote Taskfile includes of the repository's CEL tasks run without a prompt.
+        TASK_REMOTE_TRUSTED_HOSTS: github.com
         # renovate: datasource=github-releases depName=sigstore/cosign extractVersion=^v(?<version>.+)$
         CIWF_COSIGN_VERSION: 3.1.6
         # renovate: datasource=github-releases depName=slsa-framework/slsa-verifier extractVersion=^v(?<version>.+)$

@@ -93,13 +93,13 @@ def _module(name: str) -> str | None:
     return f"scripts/ciwf/{name}.py" if (MODULES / f"{name}.py").is_file() else None
 
 
-def _recipes() -> set[str]:
+def _tasks() -> set[str]:
     return set(yaml.safe_load((REPO / "Taskfile.yml").read_text(encoding="utf-8"))["tasks"])
 
 
-def _names_recipe(path: str) -> bool:
+def _names_task(path: str) -> bool:
     text = (REPO / path).read_text(encoding="utf-8", errors="replace")
-    return any(re.search(rf"(?<![\w-]){re.escape(r)}(?![\w-])", text) for r in _recipes() if "-" in r)
+    return any(re.search(rf"(?<![\w-]){re.escape(r)}(?![\w-])", text) for r in _tasks() if "-" in r)
 
 
 def _strings(node: object, key: str = "") -> list[tuple[str, str]]:
@@ -189,7 +189,7 @@ def block_files(block: str) -> frozenset[str]:
     found = {f for f in seen if not f.endswith("/") and (REPO / f).is_file()}
     if any(f.startswith("scripts/ciwf/") for f in found):
         found.add("scripts/ciwf/__init__.py")
-    if any(_names_recipe(f) for f in found if f.startswith("fixtures/") and f.endswith((".yml", ".yaml", ".json", ".toml"))):
+    if any(_names_task(f) for f in found if f.startswith("fixtures/") and f.endswith((".yml", ".yaml", ".json", ".toml"))):
         found.add("Taskfile.yml")  # a fixture names a Taskfile task (the CEL stand-ins)
     return frozenset(found)
 

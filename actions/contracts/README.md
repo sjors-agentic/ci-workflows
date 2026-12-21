@@ -87,7 +87,7 @@ The action verifies `cel-expr` as `business-rules-ci` describes, with three chec
 | `openrpc-paths` | string | `""` | JSON list of OpenRPC document globs. |
 | `mcp-snapshots` | string | `""` | JSON list of committed MCP tools/list snapshot globs. |
 | `jsonrpc-test-command` | string | `""` | The repository's scripted-peer test over its committed frame corpus. |
-| `cel-tasks` | string | `""` | JSON map from step (drift, check, bundle, suite, conformance, cli-tests) to a task name; an empty value skips the step. Defaults: the business-rules-ci names (rules-drift, ...). |
+| `cel-tasks` | string | `""` | JSON map from step (drift, check, bundle, suite, conformance, cli-tests) to a task name. Every step needs a task. Defaults: the business-rules-ci names (rules-drift, ...). |
 | `cel-engines` | string | `""` | JSON list of CEL engines. Empty uses the manifest's engines; none at all fails no-engines. |
 | `cel-engine` | string | `""` | Run only the supported-profile suite on this engine (a cel-engines matrix cell). |
 | `cel-expr-version` | string | `0.4.0` | The cel-expr release that the cli-tests step runs. The action verifies its checksum, cosign bundle and SLSA provenance first. |

@@ -104,5 +104,8 @@ tasks:
 
 `lint.yml` (`task` input), `docs-publish.yml` (`build-task`) and `contracts.yml` (`cel-tasks`) run a
 named task with `task <name>`. `lint.yml` first checks `task --list-all --json`, and falls back to
-the built-in checks when the task is not listed. The workflows install Task 3.55.0 with
-`go-task/setup-task`, and set `TASK_REMOTE_TRUSTED_HOSTS=github.com`.
+the built-in checks when the task is not listed, and skips that call when the Cargo target guard has
+blocked the run, because loading a Taskfile can run repository shell code. `lint.yml` and
+`docs-publish.yml` install Task 3.55.0 with `go-task/setup-task`. The contracts action uses a `task`
+already on `PATH`, or installs Task 3.55.0 through mise. All three set
+`TASK_REMOTE_TRUSTED_HOSTS=github.com`.

@@ -40,13 +40,13 @@ tasks:
   check:
     desc: Project-wide checks that take no file list, for each language in LANGS.
     cmds:
-      - for: {var: LANGS, split: ' '}
+      - for: {var: LANGS}
         task: 'check-{{.ITEM}}'
 
   test:
     desc: Every test suite, for each language in LANGS.
     cmds:
-      - for: {var: LANGS, split: ' '}
+      - for: {var: LANGS}
         task: 'test-{{.ITEM}}'
 
   test-heavy:

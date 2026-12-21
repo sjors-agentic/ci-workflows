@@ -7,7 +7,7 @@
       "description": "Remote Taskfile includes of sjors-agentic/ci-workflows (taskfiles/*.yml?ref=vX.Y.Z). The tag is an immutable release, so it is bumped together with the workflow pins by the ci-workflows group below.",
       "managerFilePatterns": ["/(^|/)Taskfile\\.ya?ml$/"],
       "matchStrings": [
-        "https://github\\.com/(?<depName>sjors-agentic/ci-workflows)\\.git//taskfiles/[^?\\s]+\\?ref=(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+        "https://github\\.com/(?<depName>sjors-agentic/ci-workflows)\\.git//taskfiles/[^?\\s]+\\?ref=(?<currentValue>v\\d+\\.\\d+\\.\\d+)(?:[\"'\\s]|$)"
       ],
       "datasourceTemplate": "github-releases"
     }

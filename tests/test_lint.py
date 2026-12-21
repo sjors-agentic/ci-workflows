@@ -144,6 +144,14 @@ def test_a_blocked_rust_guard_runs_no_repository_command(tmp_path, monkeypatch, 
     git_repo.write("Taskfile.yml", "version: '3'\ntasks:\n  lint:\n    cmds: [cargo build]\n")
     git_repo.commit()
     monkeypatch.setattr(lint, "run", lambda *a, **k: pytest.fail(f"ran {a}"))
+    real_run = lint.subprocess.run
+
+    def no_task(cmd, *a, **k):
+        # Loading a Taskfile can run repository shell code, so the guard must stop task discovery too.
+        assert cmd[0] != "task", f"ran {cmd}"
+        return real_run(cmd, *a, **k)
+
+    monkeypatch.setattr(lint.subprocess, "run", no_task)
     out = tmp_path / "out"
     for k, v in {
         "GITHUB_OUTPUT": str(out),
@@ -167,7 +175,8 @@ def fake_task(monkeypatch, summary: str | None):
         assert cmd == ["task", "--list-all", "--json"]
         if summary is None:
             raise lint.subprocess.CalledProcessError(1, cmd)
-        listing = {"tasks": [{"name": n} for n in summary.split()]}
+        # A name can be a display label: `task` is what a caller types, and aliases are callable too.
+        listing = {"tasks": [{"name": f"ns {n}", "task": n, "aliases": [f"{n}-alias"]} for n in summary.split()]}
         return lint.subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(listing))
 
     monkeypatch.setattr(lint.subprocess, "run", run)
@@ -179,6 +188,7 @@ def fake_task(monkeypatch, summary: str | None):
         ("typecheck", "", "check lint", "true"),
         # A listed task replaces the built-in clippy, so the typecheck leg runs cargo check itself.
         ("typecheck", "lint", "check lint", "false"),
+        ("typecheck", "lint-alias", "check lint", "false"),
         # A task the Taskfile does not list (or no Taskfile) falls back to the built-ins, so the
         # lint leg runs clippy and the typecheck leg must not run cargo check a second time.
         ("typecheck", "lint", "check test", "true"),

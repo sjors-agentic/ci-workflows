@@ -219,7 +219,9 @@ def task_listed(task: str, root: str) -> bool:
         return False
     try:
         out = subprocess.run(["task", "--list-all", "--json"], cwd=root, capture_output=True, text=True, check=True).stdout
-        names = {t["name"] for t in json.loads(out)["tasks"]}
+        # `task` is the name a caller types; `name` can carry a namespace label, so aliases are added too.
+        listing = json.loads(out)["tasks"]
+        names = {t.get("task") or t["name"] for t in listing} | {a for t in listing for a in t.get("aliases") or []}
     except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError):
         gha.annotate(
             "notice", f"task '{task}' requested but `task --list-all --json` failed under '{root}'; using the built-in checks"
@@ -274,6 +276,7 @@ def main() -> int:
         return 0
     if sys.argv[1:] == ["verdict"]:
         return final_verdict()
+    blocked = gha.env("CIWF_RUST_BLOCKED") == "true"
     task = gha.env("CIWF_TASK")
     if task and not task.replace("-", "").replace("_", "").replace(":", "").isalnum():
         raise CiwfError(f"task must be a task name, not '{task}'")
@@ -283,7 +286,8 @@ def main() -> int:
         "event": gha.env("CIWF_EVENT"),
         "base_sha": gha.env("CIWF_BASE_SHA"),
         "task": task,
-        "task_listed": task_listed(task, root),
+        # A blocked Cargo guard runs no repository command, and Task loading a Taskfile is one.
+        "task_listed": False if blocked else task_listed(task, root),
         "ruff_version": gha.env("RUFF_VERSION"),
         "pyright_version": gha.env("PYRIGHT_VERSION"),
         "parts": parse_parts(gha.env("CIWF_PARTS")),
@@ -293,7 +297,6 @@ def main() -> int:
     files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
     results: dict[str, dict] = {}
     resolved = cfg["languages"]
-    blocked = gha.env("CIWF_RUST_BLOCKED") == "true"
     if blocked:
         # The Cargo target guard failed. A hook or a task could run Cargo as well, so no
         # repository command runs; the one result is the guard's error.
