@@ -141,6 +141,64 @@ into a directory it creates in the workspace (`.ciwf-plan-base.XXXXXX`), exclude
 The action finds its scripts beside itself, as actions/ci-gate does, and needs no second checkout
 of ci-workflows. The job needs `contents: read` only.
 
+## Single-lane fast path
+
+When a repository's CI is one job, for example `fmt · clippy · test`, it needs no plan job and no
+gate job:
+
+1. The job runs actions/plan as its first step, with `lane`.
+2. It does its work only when the lane runs.
+3. It is the required check.
+
+The run then starts one job instead of three.
+
+```yaml
+jobs:
+  ci-gate:
+    # The check name the ruleset requires; see below.
+    name: ci-gate / verdict
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - id: plan
+        uses: sjors-agentic/ci-workflows/actions/plan@<40-hex> # vX.Y.Z
+        with:
+          lanes: '{"lanes":{"rust":{"paths":["src/**","tests/**","Cargo.*"]}}}'
+          lane: rust
+          bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+      - name: Test
+        if: ${{ steps.plan.outputs.run == 'true' }}
+        run: cargo test --locked
+```
+
+With `lane`, the plan step does the checks that the gate job did for this one job:
+
+- On a draft PR it fails with ci-gate's message, `draft PR: CI did not run`. Keep `ready_for_review`
+  in the caller's `pull_request` types, so the ready PR runs again.
+- A `lane` that the lane file lacks fails the step, so a misspelt name fails the check instead of
+  skipping the work.
+- `run` is `true` when the lane runs this event and `false` when it does not (a docs-only change, an
+  event or tier outside the lane's). On `false` the job skips its work and passes, as ci-gate passes
+  a lane the plan did not select.
+
+Every other output is the same as without `lane`: a work step can still read `tiers` or `heavy`.
+
+The check name:
+
+- A reusable ci-gate.yml called from a job `ci-gate` reports as `ci-gate / verdict`.
+- A job reports under its `name:`. Name the job `ci-gate / verdict` and the ruleset needs no change.
+  Alternatively, change the ruleset's required check to the job's name.
+
+When the one job holds the work steps itself, use the fast path. A job that calls a reusable
+workflow (`jobs.<id>.uses`) cannot run a step first. A repository with two or more jobs keeps plan.yml or
+[actions/plan](#as-a-step) and a gate job: a step cannot attest to the result of another job.
+
 ## Base and head
 
 | Event | Base | Head |
@@ -382,6 +440,7 @@ Every scenario also checks that plan writes none of the routing outputs that v2 
 | `bot-login` | string | `""` | The release App's login; a release PR must be authored by it. Callers pass vars.RELEASE_APP_BOT_LOGIN. |
 | `contracts` | string | `auto` | auto: the lane file's contracts section, or the default kind globs. none: no contracts. |
 | `github-plan` | string | `free` | free, team or enterprise. GITHUB_TOKEN cannot read the account plan. |
+| `lane` | string | `""` | Single-lane fast path: the lane whose job runs the planner and is its own required gate. The planner then fails on a draft PR and on a lane the lane file lacks, and writes run. A caller usually runs actions/plan as a step for this instead. |
 
 #### Outputs
 
@@ -404,6 +463,7 @@ Every scenario also checks that plan writes none of the routing outputs that v2 
 | `contracts-required` | JSON list of the contract kinds required this run. |
 | `contracts-skippable` | true when no contract kind is required, so ci-gate may accept a skipped contracts job. |
 | `contracts-plan-digest` | SHA-256 of the contracts path pairs, for actions/contracts to check. |
+| `run` | With lane: true when that lane runs this event, false when it does not. Empty without lane. |
 
 #### Secrets
 

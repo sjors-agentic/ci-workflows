@@ -10,7 +10,9 @@ results from paths-filter's outputs (`CIWF_FILTER_OUTPUTS`), and writes:
 - `lane-class`: the class of each lane (light, heavy or hosted; informational since v2);
 - `stages`, `staged`: the stage of each lane (fast or slow) and whether any lane is slow
   (docs/test-tiers.md#stages);
-- `profile`, `capabilities`, `heavy`, `release-pr`, `base-sha`, `head-sha` and the contracts outputs.
+- `profile`, `capabilities`, `heavy`, `release-pr`, `base-sha`, `head-sha` and the contracts outputs;
+- `run`: with `CIWF_LANE` (the `lane` input), that lane's boolean, for a job that is its own gate
+  (docs/plan.md#single-lane-fast-path).
 
 plan does not route jobs: callers pick the runner (docs/plan.md#runners).
 
@@ -811,9 +813,24 @@ def render() -> int:
     return 0
 
 
+def single_lane(ev: Event, lanes: dict, lane: str) -> str:
+    """The `lane` input (docs/plan.md#single-lane-fast-path): the job that runs the planner is that lane's
+    job and its own required gate. So, as ci-gate does, a draft PR fails it, and a name the lane file lacks
+    fails it instead of reading as a lane that is off."""
+    lane = lane.strip()
+    if not lane:
+        return ""
+    if lane not in lanes:
+        raise CiwfError(f"lane '{lane}' is not in the lane file (lanes: {', '.join(sorted(lanes)) or 'none'})")
+    if ev.pr.get("draft") is True:
+        raise CiwfError("draft PR: CI did not run. Mark the PR ready for review.")
+    return lane
+
+
 def main() -> int:
     s = load_setup()
     ev, cwd, base, head, head_doc, base_doc, lanes, force = s.ev, s.cwd, s.base, s.head, s.head_doc, s.base_doc, s.lanes, s.force
+    own_lane = single_lane(ev, lanes, gha.env("CIWF_LANE"))
     merge_queue = gha.env("CIWF_MERGE_QUEUE", "auto")
     if merge_queue not in ("auto", "true", "false"):
         raise CiwfError(f"merge-queue must be auto, true or false, not '{merge_queue}'")
@@ -914,6 +931,7 @@ def main() -> int:
         "contracts-required": json.dumps(contracts["required"]),
         "contracts-skippable": str(contracts["skippable"]).lower(),
         "contracts-plan-digest": contracts["digest"],
+        "run": str(sel.lanes[own_lane]).lower() if own_lane else "",
     }
     gha.write_outputs(outputs)
     rows = [
@@ -932,6 +950,11 @@ def main() -> int:
                 *rows,
                 "",
                 f"Contracts: present {contracts['present']}, required {contracts['required']}, {contracts['pairs']} changed paths.",
+                *(
+                    ["", f"This job is lane {own_lane}: {'it runs' if sel.lanes[own_lane] else 'it skips its work and passes'}."]
+                    if own_lane
+                    else []
+                ),
             ]
         )
     )

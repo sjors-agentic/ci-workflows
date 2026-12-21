@@ -48,6 +48,7 @@ dorny/paths-filter matches the changed files with `git diff`. The action gives i
 | `bot-login` | string | `""` | The release App's login; a release PR must be authored by it. Callers pass vars.RELEASE_APP_BOT_LOGIN. |
 | `contracts` | string | `auto` | auto: the lane file's contracts section, or the default kind globs. none: no contracts. |
 | `github-plan` | string | `free` | free, team or enterprise. GITHUB_TOKEN cannot read the account plan. |
+| `lane` | string | `""` | Single-lane fast path: the lane whose job runs this step and is its own required gate. The step then fails on a draft PR and on a lane the lane file lacks, and writes run. |
 
 #### Outputs
 
@@ -70,5 +71,6 @@ dorny/paths-filter matches the changed files with `git diff`. The action gives i
 | `contracts-required` | JSON list of the contract kinds required this run. |
 | `contracts-skippable` | true when no contract kind is required, so ci-gate may accept a skipped contracts job. |
 | `contracts-plan-digest` | SHA-256 of the contracts path pairs, for actions/contracts to check. |
+| `run` | With lane: true when that lane runs this event, false when its job skips the work and passes. Empty without lane. |
 
 <!-- interface:end -->

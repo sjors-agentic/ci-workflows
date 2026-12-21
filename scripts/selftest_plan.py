@@ -129,6 +129,10 @@ def lanes(**values: bool) -> str:
     return json.dumps(values, separators=(",", ":"))
 
 
+# Inline lanes for the single-lane fast path: one path-filtered lane whose job is its own gate.
+SINGLE_LANE = json.dumps({"lanes": {"rust": {"paths": ["src/**", "Cargo.*"]}}})
+
+
 # Inline lanes for the glob translations (docs/plan.md#the-lane-file): picomatch, the matcher of
 # dorny/paths-filter, reads these differently from the lane file, so ciwf.plan rewrites them.
 TRANSLATED_GLOB_LANES = json.dumps(
@@ -775,6 +779,57 @@ SCENARIOS = [
         {},
         {"lane-class": '{"image":"hosted"}', "lanes": '{"image":true}'},
         env={"CIWF_LANES": json.dumps({"lanes": {"image": {"requires": ["docker"], "class": "light"}}})},
+    ),
+    # The single-lane fast path (docs/plan.md#single-lane-fast-path): the lane's own job runs the planner.
+    Scenario(
+        "single-lane-pull_request-runs",
+        "pull_request",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {"lanes": lanes(rust=True), "run": "true"},
+        payload=pr(),
+        env={"CIWF_LANES": SINGLE_LANE, "CIWF_LANE": "rust"},
+    ),
+    Scenario(
+        "single-lane-pull_request-docs-skips",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {"lanes": lanes(rust=False), "run": "false"},
+        payload=pr(),
+        env={"CIWF_LANES": SINGLE_LANE, "CIWF_LANE": "rust"},
+    ),
+    Scenario(
+        "single-lane-merge_group-docs-skips",
+        "merge_group",
+        {"docs/a.md": "# a, changed\n"},
+        {"lanes": lanes(rust=False), "run": "false"},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_LANES": SINGLE_LANE, "CIWF_LANE": "rust", "CIWF_MERGE_QUEUE": "true"},
+    ),
+    Scenario(
+        "single-lane-without-lane-writes-no-run",
+        "pull_request",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {"lanes": lanes(rust=True), "run": ""},
+        payload=pr(),
+        env={"CIWF_LANES": SINGLE_LANE},
+    ),
+    Scenario(
+        "single-lane-unknown-lane",
+        "pull_request",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {},
+        payload=pr(),
+        env={"CIWF_LANES": SINGLE_LANE, "CIWF_LANE": "unit"},
+        fails_with="lane 'unit' is not in the lane file (lanes: rust)",
+    ),
+    Scenario(
+        "single-lane-draft-fails",
+        "pull_request",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {},
+        payload={"pull_request": {**pr()["pull_request"], "draft": True}},
+        env={"CIWF_LANES": SINGLE_LANE, "CIWF_LANE": "rust"},
+        fails_with="draft PR: CI did not run",
     ),
 ]
 
