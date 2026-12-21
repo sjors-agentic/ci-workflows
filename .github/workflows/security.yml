@@ -57,6 +57,10 @@ on:
         description: Run checkov on Terraform.
         type: boolean
         default: true
+      exact-head:
+        description: "auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR (head branch release-please--*). Events other than pull_request ignore it."
+        type: string
+        default: auto
       enforce:
         description: false reports the verdict but never fails the job.
         type: boolean
@@ -142,6 +146,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # exact-head: the PR head, so a release PR's evidence names the commit rc-gate certifies.
+          ref: ${{ github.event_name == 'pull_request' && (inputs.exact-head == 'true' || (inputs.exact-head == 'auto' && startsWith(github.head_ref, 'release-please--'))) && github.event.pull_request.head.sha || '' }}
 
       # >>> snippet cache-plan
       # Trusted runs save: merge_group, and push or schedule on the default branch. Every other

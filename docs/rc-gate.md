@@ -145,6 +145,24 @@ heavy:
 - **No `heavy` key:** no heavy tier is required, as before. Declare it in every repository with
   heavy-tier jobs.
 
+## Exact-head checkouts
+
+On `pull_request`, `actions/checkout` checks out the test merge commit. The evidence for a
+release PR must name the head commit that rc-gate certifies. Five blocks take an `exact-head`
+input: `lint.yml`, `security.yml`, `supply-chain.yml`, `test.yml` and `e2e.yml`. Its values:
+
+- `auto` (the default) checks out `github.event.pull_request.head.sha` when the head branch starts
+  with `release-please--`. Other PRs keep the merge commit.
+- `true` always checks out the PR head. A repository whose release PRs use another branch name
+  passes `exact-head: ${{ needs.plan.outputs.release-pr == 'true' }}`.
+- `false` keeps the merge commit.
+
+Events other than `pull_request` ignore the input.
+
+On an exact-head checkout, the supply-chain audit covers every file. The head has no merge commit
+whose first parent is the base. The lint and test blocks diff `base...HEAD`. That names the same
+files on the head as on the merge commit.
+
 ## Verdicts
 
 | Row | Target | State | Description |

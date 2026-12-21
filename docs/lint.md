@@ -154,6 +154,7 @@ rust-cache restores under `root` is not linted.
 | `toolchain` | string | `auto` | auto: mise when mise.toml exists under root, else builtin. mise: jdx/mise-action. builtin: the installs listed above. |
 | `install-args` | string | `""` | Passed to mise-action install_args (for example the lint tool set only). Empty installs everything in mise.toml. |
 | `root` | string | `.` | Directory to lint, relative to the repository root. |
+| `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR (head branch release-please--*). Events other than pull_request ignore it. |
 | `enforce` | boolean | `true` | false reports the verdict but never fails the job. |
 | `skip-hooks` | string | `""` | prek hook ids to skip, separated by commas or spaces (prek reads them as SKIP). For a hook that another job of the caller runs, or that cannot run on the CI runner. |
 | `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). |

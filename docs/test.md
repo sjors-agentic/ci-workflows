@@ -160,6 +160,7 @@ and actions/test from its own steps instead, because a reusable workflow cannot 
 | `quarantine` | string | `include` | include (run everything), exclude or only. nextest needs quarantine-file; pytest, vitest and playwright use the quarantine marker or the @quarantine tag. |
 | `quarantine-file` | string | `""` | nextest only - a file holding the filterset of the quarantined tests, relative to working-directory. |
 | `affected` | string | `off` | off, or auto. On a pull request, vitest and playwright run only what changed since the base sha. merge_group, push, schedule and the heavy tier run everything. |
+| `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR (head branch release-please--*). Events other than pull_request ignore it. |
 | `heavy-tier` | boolean | `false` | Pass needs.plan.outputs.heavy on a heavy-tier lane; affected is then off. |
 | `xdist` | string | `off` | pytest only - off, or auto for pytest -n auto --dist <xdist-dist> (needs pytest-xdist). |
 | `xdist-dist` | string | `load` | pytest only - load, loadgroup, loadscope or worksteal. |

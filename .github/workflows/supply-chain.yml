@@ -32,6 +32,10 @@ on:
         description: "auto: diff on pull_request and merge_group, full otherwise. full: every resolved auditor. A merge group with no audited file is a no-op."
         type: string
         default: auto
+      exact-head:
+        description: "auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR (head branch release-please--*). Events other than pull_request ignore it."
+        type: string
+        default: auto
       full-scan-reason:
         description: Non-empty forces full mode on a PR or merge group, for example when your CI classifier saw a .github/actions or mise.toml change.
         type: string
@@ -183,6 +187,9 @@ jobs:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && '2' || github.event_name == 'merge_group' && '0' || '1' }}
           filter: ${{ github.event_name == 'merge_group' && 'blob:none' || '' }}
+          # exact-head: the PR head, so a release PR's evidence names the commit rc-gate certifies. The head has
+          # no test merge commit to diff, so the audit runs in full (full-scan-reason below).
+          ref: ${{ github.event_name == 'pull_request' && (inputs.exact-head == 'true' || (inputs.exact-head == 'auto' && startsWith(github.head_ref, 'release-please--'))) && github.event.pull_request.head.sha || '' }}
 
       # >>> snippet cache-plan
       # Trusted runs save: merge_group, and push or schedule on the default branch. Every other
@@ -2094,7 +2101,7 @@ jobs:
           CIWF_REPO_PRIVATE: ${{ github.event.repository.private }}
           CIWF_LANGUAGES: ${{ inputs.languages }}
           CIWF_MODE: ${{ inputs.mode }}
-          CIWF_FULL_SCAN_REASON: ${{ inputs.full-scan-reason }}
+          CIWF_FULL_SCAN_REASON: ${{ inputs.full-scan-reason || (github.event_name == 'pull_request' && (inputs.exact-head == 'true' || (inputs.exact-head == 'auto' && startsWith(github.head_ref, 'release-please--'))) && 'exact-head, so the PR head has no test merge commit to diff') || '' }}
           CIWF_DEPENDENCY_REVIEW: ${{ inputs.dependency-review }}
           CIWF_CODE_SECURITY: ${{ inputs.code-security }}
           CIWF_REPORT_ONLY: ${{ inputs.report-only }}

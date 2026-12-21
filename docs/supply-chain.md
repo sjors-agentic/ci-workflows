@@ -108,6 +108,7 @@ on trusted runs only ([caching.md](caching.md)).
 |---|---|---|---|
 | `languages` | string | `auto` | auto, or a JSON array to force ("rust"), exclude ("!go"), detect ("auto"). Names: rust, python, js, go, ruby, actions. Others are ignored with a notice. |
 | `mode` | string | `auto` | auto: diff on pull_request and merge_group, full otherwise. full: every resolved auditor. A merge group with no audited file is a no-op. |
+| `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR (head branch release-please--*). Events other than pull_request ignore it. |
 | `full-scan-reason` | string | `""` | Non-empty forces full mode on a PR or merge group, for example when your CI classifier saw a .github/actions or mise.toml change. |
 | `dependency-review` | string | `auto` | auto: run actions/dependency-review-action on pull_request when the repository is public or code-security is true. off: never. It compares the whole PR, not only root. |
 | `code-security` | boolean | `false` | Set true for a private repository with GitHub Code Security (dependency graph). Public repositories have it. |

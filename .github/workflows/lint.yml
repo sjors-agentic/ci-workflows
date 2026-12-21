@@ -52,6 +52,10 @@ on:
         description: Directory to lint, relative to the repository root.
         type: string
         default: .
+      exact-head:
+        description: "auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR (head branch release-please--*). Events other than pull_request ignore it."
+        type: string
+        default: auto
       enforce:
         description: false reports the verdict but never fails the job.
         type: boolean
@@ -199,6 +203,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          # exact-head: the PR head, so a release PR's evidence names the commit rc-gate certifies. prek still
+          # diffs the PR base to HEAD (three dots), so it checks the same files.
+          ref: ${{ github.event_name == 'pull_request' && (inputs.exact-head == 'true' || (inputs.exact-head == 'auto' && startsWith(github.head_ref, 'release-please--'))) && github.event.pull_request.head.sha || '' }}
 
       # >>> snippet cache-plan
       # Trusted runs save: merge_group, and push or schedule on the default branch. Every other

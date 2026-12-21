@@ -38,6 +38,10 @@ on:
         description: Number of shards, 1 to 16 (web only; Playwright --shard).
         type: number
         default: 1
+      exact-head:
+        description: "auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR (head branch release-please--*). Events other than pull_request ignore it."
+        type: string
+        default: auto
       runs-on:
         description: JSON runs-on, a JSON string or label list. A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Used for the ubuntu-latest legs of type cli. web and desktop always run on the hosted image.
         type: string
@@ -110,6 +114,8 @@ jobs:
         if: ${{ steps.type.outcome == 'success' }}
         with:
           persist-credentials: false
+          # exact-head: the PR head, so a release PR's evidence names the commit rc-gate certifies.
+          ref: ${{ github.event_name == 'pull_request' && (inputs.exact-head == 'true' || (inputs.exact-head == 'auto' && startsWith(github.head_ref, 'release-please--'))) && github.event.pull_request.head.sha || '' }}
       - name: Check out ci-workflows
         if: ${{ steps.type.outcome == 'success' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
