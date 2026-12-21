@@ -18,7 +18,7 @@ jobs:
     permissions:
       contents: read
     with:
-      languages: '["rust", {"language": "python", "collect": true}]'
+      languages: '["rust", {"language": "python", "collect": true}]' # default: all four languages
       setup: '{"install": "auto"}' # only for collect: pytest needs the project installed
 ```
 
@@ -28,17 +28,21 @@ jobs:
 |---|---|---|
 | `pr` | `pull_request` | the modified packages only |
 | `merge_group` | `merge_group` | the modified packages and every transitive dependent |
-| `full` | `schedule`, `push`, `workflow_dispatch`, anything else | everything |
+| `full` | `schedule`, `push`, `workflow_dispatch`, `pull_request_target`, anything else | everything |
 
-`mode: auto` (the default) maps the event. Set `mode` to force one.
+`mode: auto` (the default) maps the event. Set `mode` to force one. `pull_request_target` stays in
+`full`. Its default checkout is the base branch, so the diff to `HEAD` would be empty.
 
-The diff is `git diff --no-renames --name-only -z BASE...HEAD`. `--no-renames` turns a rename into
-a delete plus an add, so the old path counts. `HEAD` is the checked-out commit.
+The diff is `git diff --no-renames --name-status -z BASE...HEAD`. `--no-renames` turns a rename into
+a delete plus an add, so the old path counts. `HEAD` is the checked-out commit. Names are read as
+bytes. A name that is not UTF-8 cannot be matched to a package, so the selection falls back to
+everything.
 
-`BASE` is the pull request's base commit (`github.event.pull_request.base.sha`) or the merge group's
-`base_sha`. It is never `HEAD^1`, because the checkout need not be the merge commit. `base-ref`
-overrides it. A stale pull request base only widens the selection. A missing base commit is an error,
-so the selection falls back to everything (see "Fail closed").
+`BASE` follows the event, not the mode: the pull request's base commit
+(`github.event.pull_request.base.sha`) or the merge group's `base_sha`. A pull request forced to
+`merge_group` still compares with its own base. It is never `HEAD^1`, because the checkout need not
+be the merge commit. `base-ref` overrides it. A stale pull request base only widens the selection. A
+missing base commit is an error, so the selection falls back to everything (see "Fail closed").
 
 ## What a changed path does
 
@@ -50,6 +54,11 @@ Each path goes through these rules in order:
    modes treat a shared path like any other path.
 3. **Mapping** gives the path to the package whose directory is the longest prefix of it (Go: the
    package in its own directory). A deleted path maps like a live one while its directory exists.
+   When the change deletes a path, the action checks the comparison base out into a temporary
+   worktree, and the tool lists its packages there. A package that exists in the base but not at
+   head makes the language select everything (`package removed: <name>`). The head layout cannot say
+   who owned its files, and the dependents of a removed package are unknown. That language then owns
+   the path. Without a deleted path, the base is never checked out.
 4. **`unmapped`** handles a path that no language entry owns. The default, `auto`, ignores it on a
    pull request. In the merge queue it selects everything. `ignore` and `all` apply to both.
 
@@ -79,7 +88,7 @@ serve a polyglot repository, for example `{"id": "ui", "language": "typescript",
 | `language` | `rust`, `python`, `typescript` or `go`. |
 | `id` | The key in `selection`. Defaults to the language. Unique. |
 | `dir` | The workspace root, relative to the repository. Default `.`. TypeScript: the directory with `pnpm-workspace.yaml` or `turbo.json`. |
-| `owns` | Globs for paths under `dir` that belong to this language but to no package. Python default: `tests/**`, `tools/**`. Elsewhere none. |
+| `owns` | Globs, relative to `dir`, for paths that belong to this language but to no package. Python default: `tests/**`, `tools/**`. Elsewhere none. |
 | `root-tests` | Python. Test directories of the workspace root. Default `["tests"]`. |
 | `collect` | Python. Run `pytest --collect-only` on the selection (below). Default false. |
 | `collect-args` | Python. Arguments the collect run needs, such as `-m 'not slow'`. |
@@ -94,13 +103,15 @@ serve a polyglot repository, for example `{"id": "ui", "language": "typescript",
 
 `args` paths are relative to `dir`, which is the `working-directory` of the test job.
 
-An `owns` path in Rust, TypeScript or Go selects everything for that language: nothing narrows it.
-In Python, a root-owned path adds the root tests.
+An `owns` path that lies outside every package selects everything for that language in Rust,
+TypeScript and Go, in every mode: nothing narrows it. The rule runs before `unmapped`. In Python, a
+root-owned path adds the root tests.
 
 **Python workspace root.** Tests under the root, outside every member, are a dependent of every
-member in the queue, so they run whenever any member is selected. On a pull request they run only
-when a root-owned path changed. A root project that is itself a member (it has a `[project]` table)
-selects its `root-tests`. A repository with a single package has nothing to narrow: any change selects
+member in the queue, so they run whenever any member is selected, whether or not the root is itself
+a member and whatever edges it declares. On a pull request they run only when a root-owned path
+changed. A root project that is itself a member (it has a `[project]` table) selects its
+`root-tests` when it changes. A repository with a single package has nothing to narrow: any change selects
 everything. A selected root with no test directory also selects everything.
 
 ## Outputs
@@ -121,14 +132,34 @@ hold the entry with that id. They are empty when there is none. Each entry:
 The top-level `all` output is `true` when anything is selected in full. Empty outputs mean the
 affected job itself failed: treat that as `all`.
 
+**`lanes`.** Pass the plan's `lanes` output as the `lanes` input. The block returns `lanes` with
+a lane switched off when it names an entry id (`rust`, `python`, ...) and that entry's selection is
+empty. Other lanes are unchanged. Feed the result to `ci-gate.yml`, so the gate does not expect a
+job that the empty selection skips. Without `lanes`, the output is empty. `empty: true` still works
+without it, as below.
+
 ## Fail closed
 
 A tool can exit non-zero, print something the code does not understand, or not exist. Each makes
 that language `all`, with the error as `reason` and an error annotation on the run. The other
 languages keep their selection.
 
+A failed language claims no path. A change that no other language owns is still unmapped, so the
+merge queue still selects everything. The failed language keeps its own reason and annotation.
+
 A missing base commit or a failed diff makes every language `all`. `uv tree` prints a preview
-schema. The code checks `schema.version`, `inverted` and the fields it reads before it trusts them.
+schema. The code checks `schema.version`, `inverted` and the fields it reads in both of its
+answers, the workspace and the closure. The closure may name only members of the workspace.
+gta's `changes` and `all_changes` must be lists of strings. The second must hold the first.
+A changed path with a line break cannot go to gta, which reads one path per line: Go selects
+everything.
+
+`affected.yml` does not fail when a tool does not install or verify. It passes the language to the
+action as unavailable. That language selects everything when a path changed under it, and its tool
+does not run. The other languages keep their selection.
+
+The log shows fixed text only. File names and tool output go to the step summary, encoded as data,
+and to the error annotations, which escape line breaks.
 
 ## Using the selection
 
@@ -166,8 +197,8 @@ succeeds, as `rust` does above.
 
 **Pytest exit 5.** Pytest exits 5 when it collects no tests. With `collect`, the python entry also
 carries `tests-expected`: the action ran `uv run pytest --collect-only -q <collect-args>
-<selection>`. Exit 0 gives `true`, exit 5 gives `false`, any other exit gives `true` with no
-annotation, because the real run reports that error. Exit 5 from the real run is a failure only when
+<selection>`. Exit 0 gives `true`, exit 5 gives `false`. Any other exit (a collection or
+import error) is a tool error: the python entry selects everything, with an error annotation. Exit 5 from the real run is a failure only when
 `tests-expected` is `true`. A selection of members that have no tests (a package with no `tests`
 directory) then passes. `collect` needs the project installed (`setup: {"install": "auto"}`).
 
@@ -179,9 +210,13 @@ directory) then passes. `collect` needs the project installed (`setup: {"install
   - cargo-delta would add a binary with one maintainer. It also follows files that `include_str!`
     pulls in. Here every file inside a crate directory maps to that crate. A file outside every crate
     is unmapped, so nothing is lost.
+  - `--no-deps` shows declarations, not resolved packages. `[patch]` and `[replace]` can resolve a
+    registry crate to a member. A dependency that shares a member's name therefore counts as an
+    edge. This only widens the selection.
   - nextest's `rdeps()` could do the walk, but it is a runner filter and hides the package list. `-p`
     works with nextest and `cargo test`.
-- **Python: `uv tree --invert --format json`, pinned.** uv knows the lock graph, including dev groups and
+- **Python: `uv tree --invert --format json`, pinned and checksummed.** The pinned setup-uv has no bundled
+  checksum for this uv version. The workflow gives it the sha256 of the archive and requires it. uv knows the lock graph, including dev groups and
   extras between members. The schema is a preview, so the code validates what it reads. grimp (import
   graph for single-package repositories) is not in v1: a single package selects everything.
 - **TypeScript: `pnpm` and `turbo`, with directory selectors.** The action maps files to packages
@@ -191,19 +226,24 @@ directory) then passes. `collect` needs the project installed (`setup: {"install
   - returns the workspace root for any root file;
   - cannot report a file that no package owns.
 
-  Bun workspaces use turbo, which needs a `turbo.json`.
+  Bun workspaces use turbo, which needs a `turbo.json`. pnpm and turbo install with
+  `npm ci` from `actions/affected/npm/package-lock.json`, platform packages included. Each tarball
+  is checked against a committed integrity hash.
 - **Go: gta 0.3.0.** It publishes no release assets, so the workflow builds it with `go install`. It
   first checks the module's hash against a pinned value. gta reads absolute paths, one per line. Only
-  paths inside a package directory are passed.
+  paths inside a package directory are passed. gta does not see a package that has only `_test.go`
+  files, so in the merge queue the action adds each such package whose test imports (`go list`
+  `TestImports` and `XTestImports`) include a package of the closure.
 
-The workflow pins uv, pnpm, turbo and gta by exact version, with Renovate comments.
+The workflow pins uv (with its sha256), pnpm and turbo (in the lockfile) and gta by exact version,
+with Renovate comments.
 
 ## Not covered
 
-- A package that the change removes: its own files map nowhere and count as unmapped (see `unmapped`).
-  Its dependents must change too, or their build fails.
-- Test-only Go packages with no non-test file may be missed as dependents (a gta limit).
-- Narrowing the plan's `lanes` by the selection is not part of this workflow.
+- The dependents of a removed package. Its language selects everything instead (see "What a changed
+  path does").
+- Narrowing by import: Python and TypeScript select whole packages, Go whole import paths.
+- A single-package Python repository: it selects everything.
 
 <!-- interface:begin -->
 <!-- Generated by scripts/gen_docs.py from the workflow's on.workflow_call; do not edit. -->
@@ -212,13 +252,14 @@ The workflow pins uv, pnpm, turbo and gta by exact version, with Renovate commen
 
 | Input | Type | Default | Description |
 |---|---|---|---|
-| `languages` | string | required | JSON array of language entries: "rust", "python", "typescript", "go", or objects {"id", "language", "dir", "owns", "root-tests", "collect", "collect-args", "manager"} (actions/affected). |
+| `languages` | string | `["rust","python","typescript","go"]` | JSON array of language entries: "rust", "python", "typescript", "go", or objects {"id", "language", "dir", "owns", "root-tests", "collect", "collect-args", "manager"} (actions/affected). The default lists the four languages; list only yours to install fewer tools. |
 | `mode` | string | `auto` | auto, pr, merge_group or full. auto maps the event. Each mode selects different packages (docs/affected.md). |
 | `base-ref` | string | `""` | Commit to compare against. Empty uses the pull request's base commit, or the merge group's base_sha. |
 | `shared-inputs` | string | `""` | Newline globs, anchored at the repository root. A match selects everything in the modes of shared-inputs-on. Empty uses the built-in list (docs/affected.md). |
 | `shared-inputs-on` | string | `["merge_group"]` | JSON array of the modes where a shared-inputs match selects everything. |
 | `ignore` | string | `""` | Newline globs. A match drops the path before any other rule. Empty uses docs/**, **/*.md, .github/ISSUE_TEMPLATE/** and LICENSE*. |
 | `unmapped` | string | `auto` | auto, ignore or all: what a changed path that no package owns does (docs/affected.md). |
+| `lanes` | string | `""` | The plan's lanes output (JSON, one boolean per lane). When set, the lanes output switches off each lane that names an entry id and has an empty selection. |
 | `setup` | string | `{"install": "none"}` | JSON object of actions/setup-ci inputs (tools, mise-toml, install, install-args, install-dirs). The default installs no project dependencies; a python entry with collect needs {"install": "auto"}. |
 | `timeout-minutes` | number | `10` | Job timeout. |
 
@@ -232,6 +273,7 @@ The workflow pins uv, pnpm, turbo and gta by exact version, with Renovate commen
 | `head` | The checked-out commit the diff ended at. Empty in a full run. |
 | `changed-count` | Number of paths in the diff, before ignore rules. |
 | `selection` | JSON object keyed by entry id: all, empty, changed, packages, args, reason. Empty when the job failed: treat as all. |
+| `lanes` | The lanes input with each empty lane switched off. Empty when lanes was not given. |
 | `rust` | The selection of the entry with id rust, as in selection. Empty when there is none. |
 | `python` | The selection of the entry with id python, as in selection. Empty when there is none. |
 | `typescript` | The selection of the entry with id typescript, as in selection. Empty when there is none. |

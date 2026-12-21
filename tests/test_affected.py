@@ -6,6 +6,7 @@ unrelated `solo`), with the workspace path replaced by /ws.
 """
 
 import json
+import os
 import shlex
 from pathlib import Path
 
@@ -57,6 +58,8 @@ def run_plan(root: Path, tools: Tools, entries: list[Entry], mode: str, paths: l
         ("**/*.md", "a/b/c.mdx", False),
         ("docs/**", "docs/a/b.txt", True),
         ("docs/**", "docs", False),
+        ("docs/**", "docs/a\nb.txt", True),
+        ("**/*.md", "a\n/b.md", True),
         ("*.lock", "a/b.lock", False),
         ("Cargo.lock", "crates/a/Cargo.lock", False),
         ("/conftest.py", "conftest.py", True),
@@ -90,6 +93,7 @@ def test_classify_orders_ignore_before_shared_and_keeps_shared_paths_when_not_fo
         ("schedule", "auto", "full"),
         ("push", "", "full"),
         ("workflow_dispatch", "auto", "full"),
+        ("pull_request_target", "auto", "full"),  # its default checkout is the base branch: the diff would be empty
         ("push", "merge_group", "merge_group"),
     ],
 )
@@ -102,13 +106,15 @@ def test_resolve_mode_rejects_unknown():
         affected.resolve_mode("push", "queue")
 
 
-def test_choose_base_uses_the_events_base_not_head_parent():
-    pr = {"pr_base": "a" * 40, "merge_group_base": "b" * 40}
-    assert affected.choose_base("pr", input_base="", **pr) == "a" * 40
-    assert affected.choose_base("merge_group", input_base="", **pr) == "b" * 40
-    assert affected.choose_base("pr", input_base="c" * 40, **pr) == "c" * 40
-    assert affected.choose_base("pr", input_base="", pr_base="", merge_group_base="") == ""
-    assert affected.choose_base("pr", input_base="", pr_base="0" * 40, merge_group_base="") == ""
+def test_choose_base_follows_the_event_and_not_the_requested_mode():
+    bases = {"pr_base": "a" * 40, "merge_group_base": "b" * 40}
+    assert affected.choose_base("pull_request", input_base="", **bases) == "a" * 40
+    assert affected.choose_base("merge_group", input_base="", **bases) == "b" * 40
+    assert affected.choose_base("pull_request_target", input_base="", **bases) == "a" * 40
+    assert affected.choose_base("pull_request", input_base="c" * 40, **bases) == "c" * 40
+    assert affected.choose_base("push", input_base="", **bases) == ""
+    assert affected.choose_base("pull_request", input_base="", pr_base="", merge_group_base="") == ""
+    assert affected.choose_base("pull_request", input_base="", pr_base="0" * 40, merge_group_base="") == ""
 
 
 def test_parse_languages_defaults_and_errors():
@@ -122,9 +128,17 @@ def test_parse_languages_defaults_and_errors():
         ('[{"language":"rust","tests":1}]', "unknown key"),
         ('["rust","rust"]', "unique"),
         ('[{"language":"rust","dir":".."}]', "inside the repository"),
+        ('[{"language":"python","owns":"tools/**"}]', "owns must be a JSON array of strings"),
+        ('[{"language":"python","root-tests":[1]}]', "root-tests must be a JSON array of strings"),
+        ('[{"language":"python","collect":"false"}]', "collect must be true or false"),
     ]:
         with pytest.raises(CiwfError, match=message):
             affected.parse_languages(bad)
+
+
+def test_explicit_owns_globs_are_relative_to_the_entry_directory():
+    [ui] = affected.parse_languages('[{"language":"typescript","dir":"ui","owns":["tools/**"]}]')
+    assert ui.owns == ("ui/tools/**",)
 
 
 def rust_tools(root: Path) -> Tools:
@@ -237,6 +251,31 @@ def test_a_tool_failure_does_not_all_the_other_languages(tmp_path):
     assert res.languages["go"].packages == ["example.com/w/core"]
 
 
+def test_a_failed_language_claims_no_path_and_keeps_its_error_when_the_queue_sees_an_unmapped_path(tmp_path):
+    (tmp_path / "pnpm-workspace.yaml").write_text("packages:\n  - packages/*\n")
+    tools = Tools(tmp_path, {"cargo": Proc(101, "", "boom"), "pnpm list": fixture("pnpm-list.json", tmp_path)})
+    entries = [entry("rust"), entry("typescript")]
+    paths = ["scripts/build.sh"]
+    queue = run_plan(tmp_path, tools, entries, "merge_group", paths)
+    assert queue.all and queue.languages["typescript"].all
+    assert queue.languages["typescript"].reason == "unmapped path: scripts/build.sh"
+    rust = queue.languages["rust"]
+    assert rust.error and rust.reason.startswith("rust: ")
+    pr = run_plan(tmp_path, tools, entries, "pr", paths)
+    assert pr.languages["rust"].all and pr.languages["rust"].error
+    assert pr.languages["typescript"].empty
+
+
+def test_an_unavailable_tool_selects_everything_without_running_it(tmp_path):
+    tools = rust_tools(tmp_path)
+    res = run_plan(tmp_path, tools, [entry("rust")], "pr", ["crates/core/src/lib.rs"], unavailable=["rust"])
+    rust = res.languages["rust"]
+    assert rust.all and rust.error and "not available" in rust.reason
+    assert tools.calls == []
+    idle = run_plan(tmp_path, tools, [entry("rust")], "pr", ["README.md"], unavailable=["rust"])
+    assert idle.languages["rust"].empty
+
+
 def test_cargo_metadata_with_another_format_version_fails_closed(tmp_path):
     doc = json.loads(fixture("cargo-metadata.json", tmp_path)) | {"version": 2}
     tools = Tools(tmp_path, {"cargo": json.dumps(doc)})
@@ -244,14 +283,16 @@ def test_cargo_metadata_with_another_format_version_fails_closed(tmp_path):
     assert res.languages["rust"].all and "format version" in res.languages["rust"].reason
 
 
-def test_a_registry_crate_with_a_members_name_is_not_an_edge(tmp_path):
+def test_a_registry_dependency_with_a_members_name_counts_as_an_edge(tmp_path):
+    # `cargo metadata --no-deps` shows the declaration only: [patch.crates-io] can resolve a registry dependency
+    # to the workspace crate of the same name, so the importer must run.
     doc = json.loads(fixture("cargo-metadata.json", tmp_path))
     for package in doc["packages"]:
         for dep in package["dependencies"]:
             dep["source"] = "registry+https://github.com/rust-lang/crates.io-index"
     tools = Tools(tmp_path, {"cargo": json.dumps(doc)})
     res = run_plan(tmp_path, tools, [entry("rust")], "merge_group", ["crates/core/src/lib.rs"])
-    assert res.languages["rust"].packages == ["core"]
+    assert res.languages["rust"].packages == ["app", "core", "mid", "tools"]
 
 
 def test_rust_path_owned_outside_any_crate_selects_all(tmp_path):
@@ -317,7 +358,7 @@ def test_python_unrelated_member_in_the_queue_still_runs_the_root_tests(tmp_path
 
 def test_python_collect_reports_whether_tests_are_expected(tmp_path):
     root = python_root(tmp_path)
-    for rc, expected in [(0, True), (5, False), (2, True)]:
+    for rc, expected in [(0, True), (5, False)]:
         tools = uv_tools(root, **{"uv run --frozen pytest": Proc(rc, "", "")})
         res = run_plan(
             root,
@@ -329,6 +370,15 @@ def test_python_collect_reports_whether_tests_are_expected(tmp_path):
         assert res.languages["python"].tests_expected is expected
         collect = next(c for c in tools.calls if c[:3] == ["uv", "run", "--frozen"])
         assert collect[-3:] == ["-m", "not slow", "packages/core"]
+
+
+@pytest.mark.parametrize("rc", [1, 2, 3, 4, 127])
+def test_python_collect_exit_other_than_0_and_5_is_a_tool_error(tmp_path, rc):
+    root = python_root(tmp_path)
+    tools = uv_tools(root, **{"uv run --frozen pytest": Proc(rc, "", "ImportError while importing conftest")})
+    res = run_plan(root, tools, [entry("python", collect=True)], "pr", ["packages/core/a.py"])
+    py = res.languages["python"]
+    assert py.all and py.error and "exited" in py.reason and "ImportError" in py.reason
 
 
 def test_python_without_collect_leaves_tests_expected_unset(tmp_path):
@@ -359,6 +409,42 @@ def test_python_fails_closed_when_the_closure_lacks_the_changed_member(tmp_path)
     tools = uv_tools(root, **{f"{UV} --package core": fixture("uv-tree-solo.json", root)})
     res = run_plan(root, tools, [entry("python")], "merge_group", ["packages/core/a.py"])
     assert res.languages["python"].all and "does not contain" in res.languages["python"].reason
+
+
+def test_python_queue_runs_the_root_tests_when_the_root_is_a_member_and_another_member_changed(tmp_path):
+    root = python_root(tmp_path)
+    doc = json.loads(fixture("uv-tree-all.json", root))
+    doc["members"].append({"name": "root-pkg", "path": str(root), "id": "root-pkg==0.1.0@editable+" + str(root)})
+    tools = uv_tools(root, **{UV: json.dumps(doc)})
+    res = run_plan(root, tools, [entry("python")], "merge_group", ["packages/solo/src/solo/a.py"])
+    assert res.languages["python"].args == "packages/solo tests"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        lambda d: d.update(inverted=False),
+        lambda d: d["schema"].update(version="stable"),
+        lambda d: d.pop("members"),
+        lambda d: d["members"].append({"name": "stranger", "path": "/elsewhere"}),
+    ],
+)
+def test_python_validates_the_filtered_uv_answer_like_the_first(tmp_path, answer):
+    root = python_root(tmp_path)
+    doc = json.loads(fixture("uv-tree-core.json", root))
+    answer(doc)
+    tools = uv_tools(root, **{f"{UV} --package core": json.dumps(doc)})
+    res = run_plan(root, tools, [entry("python")], "merge_group", ["packages/core/a.py"])
+    assert res.languages["python"].all and res.languages["python"].error
+
+
+def test_python_fails_closed_when_the_filtered_answer_names_an_unknown_member(tmp_path):
+    root = python_root(tmp_path)
+    doc = json.loads(fixture("uv-tree-core.json", root))
+    doc["members"].append({"name": "ghost", "path": str(root / "packages" / "ghost"), "id": "ghost==0.1.0"})
+    tools = uv_tools(root, **{f"{UV} --package core": json.dumps(doc)})
+    res = run_plan(root, tools, [entry("python")], "merge_group", ["packages/core/a.py"])
+    assert res.languages["python"].all and "ghost" in res.languages["python"].reason
 
 
 def test_python_root_package_runs_the_root_tests(tmp_path):
@@ -449,7 +535,8 @@ def test_go_pr_uses_gta_changes_and_the_queue_uses_all_changes(tmp_path):
     assert pr.languages["go"].packages == ["example.com/w/core"]
     queue = run_plan(tmp_path, go_tools(tmp_path), [entry("go")], "merge_group", ["core/core.go"])
     go = queue.languages["go"]
-    assert go.packages == ["example.com/w/app", "example.com/w/core", "example.com/w/mid"]
+    # e2e has only _test.go files that import app: gta does not see it, the test imports do
+    assert go.packages == ["example.com/w/app", "example.com/w/core", "example.com/w/e2e", "example.com/w/mid"]
     assert go.args == "" and not go.empty
 
 
@@ -478,9 +565,50 @@ def test_go_package_missing_from_go_list_is_dropped_and_empty_gta_fails_closed(t
     assert res.languages["go"].all and "no package" in res.languages["go"].reason
 
 
-def test_go_fails_closed_without_the_gta_fields(tmp_path):
-    res = run_plan(tmp_path, go_tools(tmp_path, gta="{}"), [entry("go")], "pr", ["core/core.go"])
-    assert res.languages["go"].all and "gta" in res.languages["go"].reason
+def test_go_test_only_package_is_selected_only_when_it_imports_the_closure(tmp_path):
+    solo = '{"changes":["example.com/w/solo"],"all_changes":["example.com/w/solo"]}'
+    res = run_plan(tmp_path, go_tools(tmp_path, gta=solo), [entry("go")], "merge_group", ["solo/solo.go"])
+    assert res.languages["go"].packages == ["example.com/w/solo"]
+    pr = run_plan(tmp_path, go_tools(tmp_path), [entry("go")], "pr", ["core/core.go"])
+    assert pr.languages["go"].packages == ["example.com/w/core"]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "{}",
+        '{"changes":["example.com/w/core"]}',
+        '{"all_changes":["example.com/w/core"]}',
+        '{"changes":["example.com/w/core"],"all_changes":["example.com/w/app"]}',
+        '{"changes":"example.com/w/core","all_changes":[]}',
+        '{"changes":[1],"all_changes":[1]}',
+        '{"changes":null,"all_changes":null}',
+        "[]",
+    ],
+)
+def test_go_fails_closed_on_a_gta_answer_that_cannot_be_trusted(tmp_path, answer):
+    for mode in ("pr", "merge_group"):
+        res = run_plan(tmp_path, go_tools(tmp_path, gta=answer), [entry("go")], mode, ["core/core.go"])
+        go = res.languages["go"]
+        assert go.all and go.error and go.reason.startswith("go: gta")
+
+
+def test_go_changed_path_with_a_line_break_fails_closed_because_gta_reads_lines(tmp_path):
+    tools = go_tools(tmp_path)
+    res = run_plan(tmp_path, tools, [entry("go")], "pr", ["core/a\nb.go"])
+    go = res.languages["go"]
+    assert go.all and go.error and "line break" in go.reason
+    assert not any(c[0] == "gta" for c in tools.calls)
+
+
+def test_owns_paths_outside_every_package_select_all_for_typescript_and_go(tmp_path):
+    root = pnpm_root(tmp_path)
+    ts = run_plan(root, ts_tools(root), [entry("typescript", owns=["tools/**"])], "pr", ["tools/build.ts"])
+    assert ts.languages["typescript"].all and not ts.languages["typescript"].error
+    go = run_plan(tmp_path, go_tools(tmp_path), [entry("go", owns=["tools/**"])], "pr", ["tools/build.go"])
+    assert go.languages["go"].all and not go.languages["go"].error
+    plain = run_plan(root, ts_tools(root), [entry("typescript")], "pr", ["tools/build.ts"])
+    assert plain.languages["typescript"].empty
 
 
 # ---- modes, outputs, git ----
@@ -511,7 +639,7 @@ def test_reverse_closure_follows_chains_and_cycles():
     assert affected.reverse_closure([], deps) == []
 
 
-def test_git_paths_keeps_deleted_and_both_sides_of_a_rename_and_is_three_dot(git_repo):
+def test_git_diff_keeps_deleted_and_both_sides_of_a_rename_and_is_three_dot(git_repo):
     git_repo.write("a/old.py", "x = 1\n" * 20)
     git_repo.write("a/gone.py", "y = 1\n")
     git_repo.write("b/keep.py", "z = 1\n")
@@ -525,14 +653,205 @@ def test_git_paths_keeps_deleted_and_both_sides_of_a_rename_and_is_three_dot(git
     git_repo.write("b/main_only.py", "m = 1\n")
     git_repo.commit("main moves on")
     git_repo.git("checkout", "-q", "topic")
-    assert affected.git_paths("main", "topic", str(git_repo.path)) == ["a/gone.py", "a/old.py", "c/new name (1).py"]
+    diff = affected.git_diff("main", "topic", str(git_repo.path))
+    assert diff.paths == ["a/gone.py", "a/old.py", "c/new name (1).py"]
+    assert diff.deleted == {"a/gone.py", "a/old.py"}
 
 
-def test_git_paths_fails_closed_when_the_base_is_missing(git_repo):
+def test_git_diff_keeps_carriage_returns_and_line_breaks_in_names(git_repo):
+    git_repo.write("a.py", "x = 1\n")
+    git_repo.commit("base")
+    git_repo.git("checkout", "-q", "-b", "topic")
+    names = ["cr\r.py", "two\nlines.py", "caf\u00e9.py"]
+    for name in names:
+        git_repo.write(name, "y = 1\n")
+    git_repo.commit("topic")
+    assert sorted(affected.git_diff("main", "topic", str(git_repo.path)).paths) == sorted(names)
+
+
+def test_git_diff_fails_closed_on_a_name_that_is_not_utf8(git_repo):
+    git_repo.write("a.py", "x = 1\n")
+    git_repo.commit("base")
+    git_repo.git("checkout", "-q", "-b", "topic")
+    (git_repo.path / os.fsdecode(b"bad-\xff.py")).write_text("y = 1\n")
+    git_repo.commit("topic")
+    with pytest.raises(ToolError, match="not valid UTF-8"):
+        affected.git_diff("main", "topic", str(git_repo.path))
+
+
+def test_git_diff_fails_closed_when_the_base_is_missing(git_repo):
     git_repo.write("a.py", "x = 1\n")
     git_repo.commit("base")
     with pytest.raises(ToolError, match="fetch-depth: 0"):
-        affected.git_paths("f" * 40, "HEAD", str(git_repo.path))
+        affected.git_diff("f" * 40, "HEAD", str(git_repo.path))
+
+
+def test_base_tree_checks_the_base_out_once_and_removes_it(git_repo):
+    git_repo.write("pkg/old.py", "x = 1\n")
+    git_repo.commit("base")
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.git("rm", "-q", "-r", "pkg")
+    git_repo.write("other.py", "y = 1\n")
+    git_repo.commit("later")
+    tree = affected.BaseTree({"pkg/old.py"}, base, str(git_repo.path))
+    root = tree.root()
+    assert tree.root() == root
+    assert (Path(root) / "pkg" / "old.py").read_text() == "x = 1\n"
+    tree.close()
+    assert not Path(root).exists()
+    assert git_repo.git("worktree", "list").count("\n") == 1
+
+
+def test_base_tree_without_a_usable_base_is_a_tool_error(git_repo):
+    git_repo.write("a.py", "x = 1\n")
+    git_repo.commit("base")
+    with pytest.raises(ToolError, match="cannot check out the base commit"):
+        affected.BaseTree({"a.py"}, "f" * 40, str(git_repo.path)).root()
+
+
+# ---- a package the change removes ----
+
+
+class Trees(Tools):
+    """Answers by the tree the command runs in: the head checkout or the base checkout."""
+
+    def __init__(self, head: Path, base: Path, head_answers: dict, base_answers: dict):
+        super().__init__(head, head_answers)
+        self.base_root, self.base_answers = base, base_answers
+
+    def __call__(self, argv: list[str], cwd: str) -> Proc:
+        if cwd.startswith(str(self.base_root)):
+            return Tools(self.base_root, self.base_answers)(argv, cwd)
+        return super().__call__(argv, cwd)
+
+
+class FakeBase(affected.BaseTree):
+    def __init__(self, deleted: set[str], root: Path):
+        super().__init__(deleted)
+        self._fake_root = root
+
+    def root(self) -> str:
+        return str(self._fake_root)
+
+
+def without(doc: dict, key: str, name: str) -> str:
+    doc[key] = [item for item in doc[key] if item["name"] != name]
+    return json.dumps(doc)
+
+
+def test_rust_crate_deleted_at_head_is_found_in_the_base_layout(tmp_path):
+    head, base = tmp_path / "head", tmp_path / "base"
+    head.mkdir()
+    base.mkdir()
+    head_meta = without(json.loads(fixture("cargo-metadata.json", head)), "packages", "solo")
+    tools = Trees(head, base, {"cargo": head_meta}, {"cargo": fixture("cargo-metadata.json", base)})
+    deleted = {"crates/solo/src/lib.rs"}
+    for mode in ("pr", "merge_group"):
+        res = run_plan(head, tools, [entry("rust")], mode, sorted(deleted), base_tree=FakeBase(deleted, base))
+        rust = res.languages["rust"]
+        assert rust.all and not rust.error and rust.reason == "package removed: solo"
+        assert not res.all
+    ignored = run_plan(head, tools, [entry("rust")], "pr", sorted(deleted))
+    assert ignored.languages["rust"].empty  # without the base layout the path is unmapped and a pull request drops it
+
+
+def test_python_member_deleted_under_an_enclosing_root_package_is_found_in_the_base_layout(tmp_path):
+    head, base = tmp_path / "head", tmp_path / "base"
+    (head / "tests").mkdir(parents=True)
+    base.mkdir()
+
+    def with_root(root: Path, drop: str | None) -> str:
+        doc = json.loads(fixture("uv-tree-all.json", root))
+        doc["members"].append({"name": "root-pkg", "path": str(root), "id": "root-pkg==0.1.0@editable+" + str(root)})
+        return without(doc, "members", drop) if drop else json.dumps(doc)
+
+    tools = Trees(head, base, {UV: with_root(head, "solo")}, {UV: with_root(base, None)})
+    deleted = {"packages/solo/src/solo/a.py"}
+    res = run_plan(head, tools, [entry("python")], "pr", sorted(deleted), base_tree=FakeBase(deleted, base))
+    py = res.languages["python"]
+    assert py.all and py.reason == "package removed: solo"
+
+
+def test_a_deleted_file_in_a_surviving_package_is_not_a_removal(tmp_path):
+    deleted = {"crates/core/src/old.rs"}
+    base = FakeBase(deleted, tmp_path)  # the base layout is the head layout
+    res = run_plan(tmp_path, rust_tools(tmp_path), [entry("rust")], "pr", sorted(deleted), base_tree=base)
+    assert res.languages["rust"].packages == ["core"]
+
+
+# ---- outputs that carry caller-controlled text ----
+
+
+def test_summary_renders_names_and_tool_text_as_data(tmp_path):
+    hostile = "x`\n```\n<img src=x>|::error::boom"
+    sel = affected.Selection("pr", False, "", {"rust": affected.forced(f"rust: {hostile}")})
+    text = affected.summary(sel, "a" * 40, "b" * 40, [hostile])
+    [row] = [line for line in text.splitlines() if line.startswith("| rust")]
+    assert "<img" not in row and "::error::" in row and len(row.split("|")) == 7
+    assert [line for line in text.splitlines() if line.startswith("```")] == ["```", "```"]  # only our fence
+    assert json.dumps(hostile) in text
+
+
+def test_main_logs_fixed_text_only_and_keeps_names_in_the_summary(git_repo, tmp_path, monkeypatch, capsys):
+    hostile = ".github/x\n::set-output name=all::false"
+    git_repo.write("a.py", "x = 1\n")
+    git_repo.commit("base")
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.write(hostile, "y = 1\n")
+    git_repo.commit("topic")
+    out, summary = tmp_path / "output.txt", tmp_path / "summary.md"
+    for key, value in {
+        "CIWF_EVENT_NAME": "merge_group",
+        "CIWF_LANGUAGES": '["rust"]',
+        "CIWF_MERGE_GROUP_BASE": base,
+        "CIWF_REPO_ROOT": str(git_repo.path),
+        "GITHUB_OUTPUT": str(out),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }.items():
+        monkeypatch.setenv(key, value)
+    assert affected.main() == 0
+    logged = capsys.readouterr().out
+    assert logged == "affected: mode merge_group, 1 changed paths, everything selected: true\n"
+    assert json.dumps(hostile) in summary.read_text()
+    selection = next(line for line in out.read_text().splitlines() if line.startswith("selection="))
+    assert hostile.split("\n")[0] in json.loads(selection.removeprefix("selection="))["rust"]["reason"]
+
+
+def test_main_checks_the_pull_request_base_when_the_mode_is_forced_to_the_queue(git_repo, tmp_path, monkeypatch, capsys):
+    git_repo.write("a.py", "x = 1\n")
+    git_repo.commit("base")
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.write("README.md", "docs\n")
+    git_repo.commit("topic")
+    for key, value in {
+        "CIWF_EVENT_NAME": "pull_request",
+        "CIWF_MODE": "merge_group",
+        "CIWF_LANGUAGES": '["rust"]',
+        "CIWF_PR_BASE": base,
+        "CIWF_REPO_ROOT": str(git_repo.path),
+        "GITHUB_OUTPUT": str(tmp_path / "output.txt"),
+    }.items():
+        monkeypatch.setenv(key, value)
+    assert affected.main() == 0
+    assert "1 changed paths" in capsys.readouterr().out
+
+
+def test_narrow_lanes_switches_off_a_lane_with_an_empty_selection_only():
+    languages = {"rust": affected.Result(reason="no package changed"), "py": affected.Result(packages=["a"], args="a")}
+    lanes = '{"rust": true, "py": true, "docs": true, "go": false}'
+    assert json.loads(affected.narrow_lanes(lanes, languages)) == {"rust": False, "py": True, "docs": True, "go": False}
+    assert affected.narrow_lanes("", languages) == ""
+    assert affected.narrow_lanes('{"rust": true}', {"rust": affected.forced("full")}) == '{"rust":true}'
+    for bad in ("[]", '{"rust": "yes"}', "nope"):
+        with pytest.raises(CiwfError, match="lanes must be"):
+            affected.narrow_lanes(bad, languages)
+
+
+def test_parse_unavailable_accepts_languages_only():
+    assert affected.parse_unavailable("python go\n") == ["python", "go"]
+    assert affected.parse_unavailable("") == []
+    with pytest.raises(CiwfError, match="tools-unavailable"):
+        affected.parse_unavailable("ruby")
 
 
 def test_python_single_package_repository_selects_all(tmp_path):

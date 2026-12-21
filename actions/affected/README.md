@@ -36,7 +36,9 @@ its outputs and the step summary.
 
 - Select fewer packages after an error. Any error widens to everything.
 - Run tests, install dependencies or change the working tree. A python entry with `collect` runs
-  `pytest --collect-only`, which imports the tests.
+  `pytest --collect-only`, which imports the tests. When the change deletes a path, the action adds
+  a temporary git worktree of the base commit outside the working tree. It reads the package layout
+  there, then removes the worktree.
 - Skip a job. An empty selection is `empty: true`, and the caller decides what that means.
 
 ## Interface
@@ -48,13 +50,15 @@ its outputs and the step summary.
 
 | Input | Type | Default | Description |
 |---|---|---|---|
-| `languages` | string | required | JSON array of language entries: "rust", "python", "typescript", "go", or objects {"id", "language", "dir", "owns", "root-tests", "collect", "collect-args", "manager"}. |
+| `languages` | string | `["rust","python","typescript","go"]` | JSON array of language entries: "rust", "python", "typescript", "go", or objects {"id", "language", "dir", "owns", "root-tests", "collect", "collect-args", "manager"}. |
 | `mode` | string | `auto` | auto, pr, merge_group or full. auto maps the event. Each mode selects different packages (docs/affected.md). |
 | `base-ref` | string | `""` | Commit to compare against. Empty uses the pull request's base commit, or the merge group's base_sha. |
 | `shared-inputs` | string | `""` | Newline globs, anchored at the repository root. A match selects everything in the modes of shared-inputs-on. Empty uses the built-in list (docs/affected.md). |
 | `shared-inputs-on` | string | `["merge_group"]` | JSON array of the modes where a shared-inputs match selects everything. |
 | `ignore` | string | `""` | Newline globs. A match drops the path before any other rule. Empty uses docs/**, **/*.md, .github/ISSUE_TEMPLATE/** and LICENSE*. |
 | `unmapped` | string | `auto` | auto, ignore or all: what a changed path that no package owns does (docs/affected.md). |
+| `lanes` | string | `""` | The plan's lanes JSON (one boolean per lane). When set, the lanes output has each lane that names an entry id and has an empty selection switched off. |
+| `tools-unavailable` | string | `""` | Space-separated languages whose tool could not be installed or verified. Each selects everything when a path changed under it, and its tool does not run. |
 
 #### Outputs
 
@@ -66,6 +70,7 @@ its outputs and the step summary.
 | `head` | The checked-out commit the diff ended at. Empty in a full run. |
 | `changed-count` | Number of paths in the diff, before ignore rules. |
 | `selection` | JSON object keyed by entry id. Each value has all, empty, changed, packages, args, reason. |
+| `lanes` | The lanes input with the empty lanes switched off. Empty when lanes was not given. |
 | `rust` | The selection of the entry with id rust, as in selection. Empty when there is none. |
 | `python` | The selection of the entry with id python, as in selection. Empty when there is none. |
 | `typescript` | The selection of the entry with id typescript, as in selection. Empty when there is none. |

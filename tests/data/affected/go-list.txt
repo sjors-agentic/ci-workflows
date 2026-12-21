@@ -1,4 +1,5 @@
-example.com/w/app	/ws/app
-example.com/w/core	/ws/core
-example.com/w/mid	/ws/mid
-example.com/w/solo	/ws/solo
+example.com/w/app	/ws/app	code		
+example.com/w/core	/ws/core	code	testing	
+example.com/w/e2e	/ws/e2e	tests		example.com/w/app testing
+example.com/w/mid	/ws/mid	code		
+example.com/w/solo	/ws/solo	code		

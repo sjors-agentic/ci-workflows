@@ -10,15 +10,18 @@
 # persist-credentials: false rules out a later fetch), checks out this repository at job.workflow_sha into
 # .ci-workflows/, runs setup-ci without a project install, installs the pinned tools the listed
 # languages need, and runs actions/affected. Routing is not offered: the selection must not wait for a pool slot.
+#
+# A tool that fails to install or to verify does not fail the job: its language is passed to the action as
+# unavailable and selects everything, and its tool never runs. The other languages keep their selection.
 name: affected
 
 on:
   workflow_call:
     inputs:
       languages:
-        description: 'JSON array of language entries: "rust", "python", "typescript", "go", or objects {"id", "language", "dir", "owns", "root-tests", "collect", "collect-args", "manager"} (actions/affected).'
+        description: 'JSON array of language entries: "rust", "python", "typescript", "go", or objects {"id", "language", "dir", "owns", "root-tests", "collect", "collect-args", "manager"} (actions/affected). The default lists the four languages; list only yours to install fewer tools.'
         type: string
-        required: true
+        default: '["rust","python","typescript","go"]'
       mode:
         description: "auto, pr, merge_group or full. auto maps the event. Each mode selects different packages (docs/affected.md)."
         type: string
@@ -43,6 +46,10 @@ on:
         description: "auto, ignore or all: what a changed path that no package owns does (docs/affected.md)."
         type: string
         default: auto
+      lanes:
+        description: The plan's lanes output (JSON, one boolean per lane). When set, the lanes output switches off each lane that names an entry id and has an empty selection.
+        type: string
+        default: ""
       setup:
         description: 'JSON object of actions/setup-ci inputs (tools, mise-toml, install, install-args, install-dirs). The default installs no project dependencies; a python entry with collect needs {"install": "auto"}.'
         type: string
@@ -70,6 +77,9 @@ on:
       selection:
         description: 'JSON object keyed by entry id: all, empty, changed, packages, args, reason. Empty when the job failed: treat as all.'
         value: ${{ jobs.affected.outputs.selection }}
+      lanes:
+        description: The lanes input with each empty lane switched off. Empty when lanes was not given.
+        value: ${{ jobs.affected.outputs.lanes }}
       rust:
         description: The selection of the entry with id rust, as in selection. Empty when there is none.
         value: ${{ jobs.affected.outputs.rust }}
@@ -86,12 +96,12 @@ on:
 permissions: {}
 
 env:
+  # setup-uv at the pinned commit bundles no checksum for this uv, so UV_SHA256 is required and checked.
+  # It is the sha256 of uv-x86_64-unknown-linux-gnu.tar.gz from the 0.14.0 release (ubuntu-latest is x86_64).
+  # Bump both together.
   # renovate: datasource=pypi depName=uv
   UV_VERSION: 0.14.0
-  # renovate: datasource=npm depName=pnpm
-  PNPM_VERSION: 12.30.1
-  # renovate: datasource=npm depName=turbo
-  TURBO_VERSION: 2.11.17
+  UV_SHA256: 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
   # gta publishes no release assets, so it is built from the module proxy. GTA_MODULE_SUM is the h1 hash of
   # that module version (`go mod download -json`); bump both together.
   # renovate: datasource=go depName=github.com/digitalocean/gta
@@ -115,6 +125,7 @@ jobs:
       python: ${{ steps.select.outputs.python }}
       typescript: ${{ steps.select.outputs.typescript }}
       go: ${{ steps.select.outputs.go }}
+      lanes: ${{ steps.select.outputs.lanes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -144,36 +155,63 @@ jobs:
           rust-cache: none
           cache-save: never
 
-      # setup-uv checks the uv archive against its bundled sha256. uv reads the lockfile only (--frozen).
+      # Each install step may fail without failing the job (continue-on-error): the action then selects
+      # everything for that language. setup-uv checks the archive against UV_SHA256 and refuses to run without one.
       - name: Install uv
+        id: uv
         if: ${{ contains(inputs.languages, 'python') }}
+        continue-on-error: true
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
+          checksum: ${{ env.UV_SHA256 }}
+          require-checksums: true
           enable-cache: false
 
-      # Installed into RUNNER_TEMP: the runner's /usr/local is not writable on every runner.
+      # pnpm and turbo, with their platform packages, come from the committed lock: npm ci checks every
+      # tarball against the integrity in actions/affected/npm/package-lock.json. They go into RUNNER_TEMP:
+      # the runner's /usr/local is not writable on every runner.
       - name: Install pnpm and turbo
+        id: npm
         if: ${{ contains(inputs.languages, 'typescript') }}
+        continue-on-error: true
         run: |
           set -euo pipefail
           tools="$RUNNER_TEMP/ciwf-affected-tools"
-          npm install --prefix "$tools" --ignore-scripts --no-audit --no-fund "pnpm@$PNPM_VERSION" "turbo@$TURBO_VERSION" # adhoc-package: both at one exact version; the registry checks their integrity
+          mkdir -p "$tools"
+          cp .ci-workflows/actions/affected/npm/package.json .ci-workflows/actions/affected/npm/package-lock.json "$tools/"
+          npm ci --prefix "$tools" --ignore-scripts --no-audit --no-fund
           echo "$tools/node_modules/.bin" >> "$GITHUB_PATH"
 
       - name: Install gta
+        id: gta
+        continue-on-error: true
         if: ${{ contains(inputs.languages, 'go') }}
         run: |
           set -euo pipefail
           export GOWORK=off GOFLAGS=
           got=$(go mod download -json "github.com/digitalocean/gta@$GTA_VERSION" | jq -r .Sum)
           if [ "$got" != "$GTA_MODULE_SUM" ]; then
-            echo "::error::gta $GTA_VERSION has the hash $got, not the pinned $GTA_MODULE_SUM"
+            echo "::error::gta $GTA_VERSION has the hash $got, not the pinned $GTA_MODULE_SUM; Go selects everything"
             exit 1
           fi
           bin="$RUNNER_TEMP/ciwf-affected-tools/bin"
           GOBIN="$bin" go install "github.com/digitalocean/gta/cmd/gta@$GTA_VERSION"
           echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Collect the tools that did not install
+        id: tools
+        env:
+          UV: ${{ steps.uv.outcome }}
+          NPM: ${{ steps.npm.outcome }}
+          GTA: ${{ steps.gta.outcome }}
+        run: |
+          set -euo pipefail
+          failed=""
+          [ "$UV" != failure ] || failed="$failed python"
+          [ "$NPM" != failure ] || failed="$failed typescript"
+          [ "$GTA" != failure ] || failed="$failed go"
+          echo "unavailable=${failed# }" >> "$GITHUB_OUTPUT"
 
       - name: affected
         id: select
@@ -186,3 +224,5 @@ jobs:
           shared-inputs-on: ${{ inputs.shared-inputs-on }}
           ignore: ${{ inputs.ignore }}
           unmapped: ${{ inputs.unmapped }}
+          lanes: ${{ inputs.lanes }}
+          tools-unavailable: ${{ steps.tools.outputs.unavailable }}

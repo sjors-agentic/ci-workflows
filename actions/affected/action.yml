@@ -11,7 +11,7 @@ description: Select the packages a pull request or merge group changed, and the 
 inputs:
   languages:
     description: 'JSON array of language entries: "rust", "python", "typescript", "go", or objects {"id", "language", "dir", "owns", "root-tests", "collect", "collect-args", "manager"}.'
-    required: true
+    default: '["rust","python","typescript","go"]'
   mode:
     description: "auto, pr, merge_group or full. auto maps the event. Each mode selects different packages (docs/affected.md)."
     default: auto
@@ -30,6 +30,12 @@ inputs:
   unmapped:
     description: "auto, ignore or all: what a changed path that no package owns does (docs/affected.md)."
     default: auto
+  lanes:
+    description: The plan's lanes JSON (one boolean per lane). When set, the lanes output has each lane that names an entry id and has an empty selection switched off.
+    default: ""
+  tools-unavailable:
+    description: Space-separated languages whose tool could not be installed or verified. Each selects everything when a path changed under it, and its tool does not run.
+    default: ""
 
 outputs:
   all:
@@ -50,6 +56,9 @@ outputs:
   selection:
     description: 'JSON object keyed by entry id. Each value has all, empty, changed, packages, args, reason.'
     value: ${{ steps.select.outputs.selection }}
+  lanes:
+    description: The lanes input with the empty lanes switched off. Empty when lanes was not given.
+    value: ${{ steps.select.outputs.lanes }}
   rust:
     description: The selection of the entry with id rust, as in selection. Empty when there is none.
     value: ${{ steps.select.outputs.rust }}
@@ -80,6 +89,8 @@ runs:
         CIWF_SHARED_INPUTS_ON: ${{ inputs.shared-inputs-on }}
         CIWF_IGNORE: ${{ inputs.ignore }}
         CIWF_UNMAPPED: ${{ inputs.unmapped }}
+        CIWF_LANES: ${{ inputs.lanes }}
+        CIWF_TOOLS_UNAVAILABLE: ${{ inputs.tools-unavailable }}
         CIWF_REPO_ROOT: ${{ github.workspace }}
         CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
         # The tools must not phone home, prompt, or print update notices into the logs.
