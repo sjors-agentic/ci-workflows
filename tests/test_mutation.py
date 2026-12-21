@@ -882,10 +882,14 @@ def test_a_release_with_no_rust_mutants_is_empty_and_a_custom_command_without_a_
 
 def test_a_mutmut_release_scores_only_the_mutated_python_sources_of_this_project(git_repo, step_env, monkeypatch):
     git_repo.write("src/pkg/mod.py", "")
-    write_meta(git_repo.path / "mutants", "src/pkg/mod.py")  # 2 killed, 1 timed out, 2 survived
-    (git_repo.path / "mutants/src/data.meta").write_text("not a mutmut meta", encoding="utf-8")  # a copied asset
-    write_meta(git_repo.path / "mutants", "src/pkg/removed.py", json.dumps({"exit_code_by_key": {"k": 0}}))  # stale
-    run_env(monkeypatch, "mutmut", command="exit 0")
+    write_meta(git_repo.path / "seed", "src/pkg/mod.py")  # 2 killed, 1 timed out, 2 survived
+    (git_repo.path / "seed/src/data.meta").write_text("not a mutmut meta", encoding="utf-8")  # a copied asset
+    write_meta(git_repo.path / "seed", "src/pkg/removed.py", json.dumps({"exit_code_by_key": {"k": 0}}))  # stale
+    # the command leaves the metas; the run clears what an earlier run left first
+    (git_repo.path / "mutants" / "src").mkdir(parents=True)
+    write_meta(git_repo.path / "mutants", "src/pkg/stale.py", json.dumps({"exit_code_by_key": {"s": 0}}))
+    git_repo.write("src/pkg/stale.py", "")
+    run_env(monkeypatch, "mutmut", command="cp -R seed mutants")
     assert mutation.cmd_prepare() == 0
     assert mutation.cmd_run() == 0
     out = step_env()
@@ -893,10 +897,22 @@ def test_a_mutmut_release_scores_only_the_mutated_python_sources_of_this_project
     # narrowing the source set leaves mod.py's metas out of the run
     git_repo.write("pyproject.toml", '[tool.mutmut]\nsource_paths = ["lib"]\n')
     git_repo.write("lib/other.py", "")
-    write_meta(git_repo.path / "mutants", "lib/other.py", json.dumps({"exit_code_by_key": {"k": 1}}))
+    write_meta(git_repo.path / "seed", "lib/other.py", json.dumps({"exit_code_by_key": {"k": 1}}))
     assert mutation.cmd_prepare() == 0
     assert mutation.cmd_run() == 0
     assert (step_env()["verdict"], step_env()["survived"]) == ("pass", "0")
+
+
+@pytest.mark.parametrize("mutants_dir", ["src", "..", "."])
+def test_a_mutants_dir_with_tracked_files_or_outside_the_project_is_never_cleared(git_repo, step_env, monkeypatch, mutants_dir):
+    git_repo.write("src/pkg/mod.py", "def f():\n    return 1\n")
+    git_repo.write("pyproject.toml", f'[tool.mutmut]\nmutants_dir = "{mutants_dir}"\n')
+    git_repo.commit("tracked")
+    run_env(monkeypatch, "mutmut", command="exit 0")
+    assert mutation.cmd_prepare() == 0
+    assert mutation.cmd_run() == 0
+    assert step_env()["verdict"] == "error"
+    assert (git_repo.path / "src/pkg/mod.py").is_file()
 
 
 def test_the_base_step_is_the_merge_base_even_when_both_branches_made_the_same_edit(git_repo, step_env, monkeypatch):

@@ -703,10 +703,25 @@ def prepare(tool: str, mode: str, root: str, gate: bool, work: Path) -> int:
     return 0
 
 
-def clear_stale(tool: str, root_dir: Path, out_dir: Path) -> None:
-    """A result left by an earlier run (a re-run on the same runner) must not pass for this one."""
+def clear_stale(tool: str, root_dir: Path, out_dir: Path, mutants_dir: str = "") -> None:
+    """A result left by an earlier run (a re-run on the same runner, a reused workspace) must not pass for this
+    one. mutmut also skips the mutants its metas already scored, so its mutants_dir starts empty. That
+    directory must lie inside the project and hold no tracked file: a mistaken setting never deletes sources."""
     for d in {"cargo-mutants": [out_dir / "mutants.out", root_dir / "mutants.out"]}.get(tool, []):
         shutil.rmtree(d, ignore_errors=True)
+    if tool != "mutmut" or not mutants_dir:
+        return
+    target = (root_dir / mutants_dir).resolve()
+    if target == root_dir or root_dir not in target.parents:
+        raise RunError(f"mutants_dir `{mutants_dir}` is not a directory inside the project")
+    tracked = subprocess.run(["git", "ls-files", "--", str(target)], cwd=root_dir, capture_output=True, text=True, check=False)
+    if tracked.returncode == 0 and tracked.stdout.strip():
+        raise RunError(f"mutants_dir `{mutants_dir}` holds tracked files, so the run does not clear it")
+    if target.exists():
+        try:
+            shutil.rmtree(target)
+        except OSError as exc:
+            raise RunError(f"the stale mutants_dir `{mutants_dir}` could not be removed: {exc}") from exc
 
 
 def no_mutants_is_empty(tool: str, override: str, rc: int) -> bool:
@@ -785,7 +800,10 @@ def cmd_run() -> int:
         if not diff.strip():
             report(tool, mode, Result(), "empty", [*notes, "The diff holds no Rust change."], where=where, gate=gate)
             return 0
-    clear_stale(tool, root_dir, out_dir)
+    try:
+        clear_stale(tool, root_dir, out_dir, plan["mutants-dir"])
+    except RunError as exc:
+        return stop(str(exc))
     env = os.environ.copy()
     env |= {
         "CIWF_MUTATION_FILES": json.dumps(plan["files"]),
