@@ -867,10 +867,10 @@ SCENARIOS = [
         env={"CIWF_LANES": SINGLE_LANE, "CIWF_LANE": "rust"},
     ),
     Scenario(
-        "single-lane-merge_group-docs-skips",
+        "single-lane-merge_group-docs-runs-the-full-suite",
         "merge_group",
         {"docs/a.md": "# a, changed\n"},
-        {"lanes": lanes(rust=False), "run": "false"},
+        {"lanes": lanes(rust=True), "run": "true"},
         payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
         env={"CIWF_LANES": SINGLE_LANE, "CIWF_LANE": "rust", "CIWF_MERGE_QUEUE": "true"},
     ),
