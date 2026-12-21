@@ -23,6 +23,8 @@ copies these files into a repository and writes `.config/ciwf/MANIFEST.json`.
 | `biome/biome-base.json` | `.config/ciwf/biome-base.json` | extends (`biome.json`) | [biome.md](biome.md) |
 | `ruff/ruff.toml` | `.config/ciwf/ruff.toml` | extends (`[tool.ruff]`) | [ruff.md](ruff.md) |
 | `gitleaks/gitleaks.toml` | `.config/ciwf/gitleaks.toml` | extends (`.gitleaks.toml`) | [gitleaks.md](gitleaks.md) |
+| `nextest/nextest.toml` | `.config/ciwf/nextest.toml` | extends (nextest tool config) | [nextest.md](nextest.md) |
+| `vitest/vitest.junit.ts` | `.config/ciwf/vitest.junit.ts` | extends (`mergeConfig`) | [vitest.md](vitest.md) |
 | `markdownlint/markdownlint.yaml` | `.config/ciwf/markdownlint.yaml` | extends (`.markdownlint-cli2.yaml`) | [markdownlint.md](markdownlint.md) |
 | `pyright/pyright.json` | `.config/ciwf/pyright.json` | extends (`pyrightconfig.json`) | [pyright.md](pyright.md) |
 | `tsconfig/tsconfig.base.json` | `.config/ciwf/tsconfig.base.json` | extends (`tsconfig.json`) | [tsconfig.md](tsconfig.md) |

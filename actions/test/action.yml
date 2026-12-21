@@ -7,7 +7,8 @@
 # no cache-plan, rust-cache or sccache steps of its own.
 #
 # Order: run (ciwf.testrun: command, shard, JUnit, summary, outputs) -> JUnit artifact (on failure,
-# or always with junit: artifact) -> coverage artifact or Codecov (hosted only, OIDC).
+# on a trusted default-branch run, or always with junit: artifact) -> coverage artifact or Codecov
+# (hosted only, OIDC).
 name: test
 description: Run one test runner on one shard, report failed tests, and upload JUnit and coverage.
 
@@ -28,7 +29,7 @@ inputs:
     description: "native: the runner's own partition, where the runner offers one. hash: hash test files (Go: packages) into n buckets."
     default: native
   junit:
-    description: "summary: failed tests to the step summary, the XML uploaded only on failure. artifact: always upload. off: neither."
+    description: "summary: failed tests to the step summary, the XML uploaded on failure and on a trusted default-branch run (push or schedule; see durations). artifact: always upload. off: neither."
     default: summary
   coverage:
     description: off, lcov or cobertura (Go writes a cover profile).
@@ -54,6 +55,36 @@ inputs:
   coverage-path:
     description: custom only. Where the command writes its coverage file, relative to working-directory.
     default: ""
+  durations:
+    description: "List the N slowest tests in the step summary. On trusted default-branch runs, a positive N also uploads JUnit for test-report. 0 turns both off."
+    default: "20"
+  flaky:
+    description: "off, report or fail. Use the runner's own per-test retry, on merge_group only. Elsewhere a notice says it is off. fail also fails the step after any retry. The summary lists every retried test."
+    default: "off"
+  retries:
+    description: Retries per failing test when flaky is not off, 1 to 10.
+    default: "2"
+  quarantine:
+    description: "include: run every test. exclude: skip the quarantined tests. only: run just them. With nothing configured, nothing happens. nextest needs quarantine-file. The other runners use the quarantine marker or the @quarantine tag."
+    default: include
+  quarantine-file:
+    description: "nextest only. A file holding the nextest filterset that selects the quarantined tests, relative to working-directory. Lines starting with # are comments."
+    default: ""
+  affected:
+    description: "off, or auto. On a pull request, vitest and playwright run only what changed since the base sha. merge_group, push, schedule and the heavy tier run everything. The checkout needs the base commit (fetch-depth: 0)."
+    default: "off"
+  heavy-tier:
+    description: Set true on a heavy-tier lane (needs.plan.outputs.heavy). affected is then off.
+    default: "false"
+  xdist:
+    description: "pytest only. off, or auto: pytest -n auto --dist <xdist-dist> (needs pytest-xdist)."
+    default: "off"
+  xdist-dist:
+    description: "pytest only. load, loadgroup, loadscope or worksteal."
+    default: load
+  uv-compile-bytecode:
+    description: "true sets UV_COMPILE_BYTECODE=1 for the run, unless the runner already sets it. A uv run that syncs then byte-compiles what it installs."
+    default: "true"
   name:
     description: Artifact name prefix. Default <runner>-<working-directory>; set it when one job runs the same runner twice.
     default: ""
@@ -74,6 +105,9 @@ outputs:
   id:
     description: The artifact suffix, <name>-<os>-<arch>-<k>of<n>.
     value: ${{ steps.run.outputs.id }}
+  flaky:
+    description: JSON list of the test ids that were retried or flaky.
+    value: ${{ steps.run.outputs.flaky }}
 
 runs:
   using: composite
@@ -98,6 +132,20 @@ runs:
         CIWF_JUNIT_PATH: ${{ inputs.junit-path }}
         CIWF_COVERAGE_PATH: ${{ inputs.coverage-path }}
         CIWF_NAME: ${{ inputs.name }}
+        CIWF_DURATIONS: ${{ inputs.durations }}
+        CIWF_FLAKY: ${{ inputs.flaky }}
+        CIWF_RETRIES: ${{ inputs.retries }}
+        CIWF_QUARANTINE: ${{ inputs.quarantine }}
+        CIWF_QUARANTINE_FILE: ${{ inputs.quarantine-file }}
+        CIWF_AFFECTED: ${{ inputs.affected }}
+        CIWF_AFFECTED_BASE: ${{ github.event.pull_request.base.sha }}
+        CIWF_HEAVY_TIER: ${{ inputs.heavy-tier }}
+        CIWF_XDIST: ${{ inputs.xdist }}
+        CIWF_XDIST_DIST: ${{ inputs.xdist-dist }}
+        CIWF_UV_COMPILE_BYTECODE: ${{ inputs.uv-compile-bytecode }}
+        CIWF_EVENT: ${{ github.event_name }}
+        CIWF_REF: ${{ github.ref }}
+        CIWF_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         CIWF_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         CIWF_OS: ${{ runner.os }}
         CIWF_ARCH: ${{ runner.arch }}
