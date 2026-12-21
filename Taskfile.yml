@@ -54,7 +54,7 @@ tasks:
     dir: fixtures/taskfiles
     cmds:
       - |
-        order=$(task --dry ci 2>&1 | sed -n 's/^task: \[\(lint\|check-[a-z]*\|test-[a-z]*\)\].*/\1/p' | uniq | tr '\n' ' ')
+        order=$(task --color=false --dry ci 2>&1 | sed -n 's/^task: \[\(lint\|check-[a-z]*\|test-[a-z]*\)\].*/\1/p' | uniq | tr '\n' ' ')
         want="lint check-rust check-python check-ts check-shell check-terraform test-rust test-python test-ts test-shell test-terraform "
         [ "$order" = "$want" ] || { echo "ci ran: $order"; echo "wanted: $want"; exit 1; }
       - task --dry check-terraform
