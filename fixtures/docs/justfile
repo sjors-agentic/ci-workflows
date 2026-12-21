@@ -1,4 +1,0 @@
-# Docs fixture: `just build` writes a one-page site to out/.
-build:
-    mkdir -p out
-    printf "<!doctype html><title>ci-workflows fixture</title><p>ok</p>\n" > out/index.html

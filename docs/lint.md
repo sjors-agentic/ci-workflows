@@ -2,7 +2,7 @@
 
 1. prek runs the repository's hooks: on `pull_request` from the base to `HEAD`, otherwise on
    all files. It is skipped with a notice when `root` has no `.pre-commit-config.yaml`.
-2. When `recipe` is set and `just --summary` lists it, `just <recipe>` replaces the built-in
+2. When `task` is set and `task --list-all --json` lists it, `task <name>` replaces the built-in
    checks.
 3. Otherwise the built-in checks run for each resolved language:
    - rust: `cargo fmt --check` and `clippy -D warnings` per workspace root;
@@ -39,7 +39,7 @@ listed in `.git/info/exclude`.
     `config` in `parts`, a Cargo target guard step runs before the Rust cache restore and before
     clippy. It applies setup-ci's check to every Cargo build root under `root`. A target directory
     outside the workspace makes the verdict `error`. No repository command runs after that: no
-    prek hook, no recipe, no lang or typecheck check, and no Rust cache step. The `results` output
+    prek hook, no task, no lang or typecheck check, and no Rust cache step. The `results` output
     holds one `cargo-target-dir` entry. When the `lang` part ran clippy, the language is `covered` instead, because clippy
     type-checks every target;
   - go: `go build ./...` then `go vet ./...` per module, or `go build work` and `go vet work` in a
@@ -62,7 +62,7 @@ is true.
 `typecheck-job: true` runs the typecheck part in a second leg of the lint job, in parallel. Use it
 when `tsc -b` takes most of the lint time, as in a large TypeScript monorepo. The legs are named
 `lint (lint)` and `lint (typecheck)`. Rust stays `covered` by the lint leg's clippy, unless a
-`recipe` replaces the built-in checks. Each leg fails on its own result when `enforce` is true. A
+`task` replaces the built-in checks. Each leg fails on its own result when `enforce` is true. A
 `verdict` job merges the two legs into the `verdict` and `results` outputs. Without
 `typecheck-job`, the job keeps its v1 name, `lint`.
 
@@ -86,7 +86,7 @@ rust-cache restores under `root` is not linted.
 | Input | Type | Default | Description |
 |---|---|---|---|
 | `languages` | string | `auto` | auto, or a JSON array to force ("rust"), exclude ("!go") or detect ("auto"). Names: rust, python, js, go. Others are ignored with a notice. |
-| `recipe` | string | `""` | A just recipe that replaces the built-in checks when the justfile lists it. Empty means built-ins. |
+| `task` | string | `""` | A task that replaces the built-in checks when the Taskfile lists it. Empty means built-ins. |
 | `toolchain` | string | `auto` | auto: mise when mise.toml exists under root, else builtin. mise: jdx/mise-action. builtin: the installs listed above. |
 | `install-args` | string | `""` | Passed to mise-action install_args (for example the lint tool set only). Empty installs everything in mise.toml. |
 | `root` | string | `.` | Directory to lint, relative to the repository root. |
@@ -97,7 +97,7 @@ rust-cache restores under `root` is not linted.
 | `parts` | string | `""` | JSON array of prek, lang, typecheck and config. Empty means v1: ["prek","lang"]. |
 | `typecheck-required` | boolean | `false` | Fail when a detected language has no configured type checker (not run). false reports it as not run. |
 | `typecheck-job` | boolean | `false` | true runs the typecheck part in a parallel leg, lint (typecheck). The verdict and results outputs cover both legs. |
-| `clippy-features` | string | `""` | Cargo features for the built-in clippy: empty (the default features, as before), 'all' for --all-features, or a comma-separated list for --features. Ignored when a listed recipe replaces the built-ins. |
+| `clippy-features` | string | `""` | Cargo features for the built-in clippy: empty (the default features, as before), 'all' for --all-features, or a comma-separated list for --features. Ignored when a listed task replaces the built-ins. |
 | `config` | string | `{}` | JSON object of actions/validate-config inputs for the config part: extra, exclude, yamllint-config, and the yamllint, schemastore, taplo and cargo-target-dir switches. |
 
 #### Outputs
