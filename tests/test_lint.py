@@ -138,6 +138,43 @@ def test_the_typecheck_part_takes_tsc_pyright_and_go_vet_out_of_lang(tmp_path):
     assert names == ["biome", "ruff-check", "ruff-format", "golangci-lint"]
 
 
+def test_skip_hooks_passes_skip_to_prek_only(tmp_path):
+    (tmp_path / ".pre-commit-config.yaml").write_text("repos: []\n")
+    checks = lint.plan_checks(
+        cfg(tmp_path, ["js"], parts=["prek", "lang"], skip_hooks="cargo-deny, typos  lychee"), ["package.json"]
+    )
+    prek = next(c for c in checks if c["name"] == "prek")
+    assert prek["env"]["SKIP"] == "cargo-deny,typos,lychee"
+    assert all("env" not in c for c in checks if c["name"] != "prek")
+
+
+def test_no_skip_hooks_leaves_the_environment_alone(tmp_path):
+    (tmp_path / ".pre-commit-config.yaml").write_text("repos: []\n")
+    prek = lint.prek_check(cfg(tmp_path, [], skip_hooks=""))
+    assert prek is not None and "env" not in prek
+
+
+def test_the_parts_step_refuses_a_bad_skip_hooks_before_any_setup(tmp_path, monkeypatch):
+    # A JSON list (the format parts uses) is not a hook id; the parts step runs first, prek config or not.
+    monkeypatch.chdir(tmp_path)
+    for k, v in {
+        "CIWF_ROOT": ".",
+        "CIWF_PARTS": "",
+        "CIWF_SKIP_HOOKS": '["lychee"]',
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+    }.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(lint.sys, "argv", ["lint", "parts"])
+    with pytest.raises(CiwfError, match="skip-hooks"):
+        lint.main()
+
+
+@pytest.mark.parametrize("bad", ["a;b", "$(x)", "-x"])
+def test_skip_hooks_refuses_what_is_not_a_hook_id(bad):
+    with pytest.raises(CiwfError, match="skip-hooks"):
+        lint.skip_hooks(bad)
+
+
 def test_without_the_lang_part_only_prek_runs(tmp_path):
     (tmp_path / ".pre-commit-config.yaml").write_text("repos: []\n")
     checks = lint.plan_checks(cfg(tmp_path, ["js"], parts=["prek", "typecheck"]), ["package.json"])
@@ -329,6 +366,39 @@ def run_main(
     monkeypatch.setattr("sys.argv", ["lint"])
     assert lint.main() == 0
     return ran
+
+
+def test_main_runs_prek_with_skip_and_names_the_hooks_in_the_summary(tmp_path, monkeypatch):
+    (tmp_path / ".pre-commit-config.yaml").write_text("repos: []\n")
+    envs: dict[str, dict | None] = {}
+
+    def record(cmd, cwd, env=None):
+        envs[cmd[0]] = env
+        return 0
+
+    monkeypatch.setenv("CIWF_SKIP_HOOKS", "cargo-deny, lychee")
+    monkeypatch.setenv("CIWF_PARTS", '["prek","lang"]')
+    (tmp_path / "Cargo.toml").write_text("[package]\nname='x'\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(lint.languages, "list_files", lambda root, excludes: ["Cargo.toml", ".pre-commit-config.yaml"])
+    monkeypatch.setattr(lint, "run", record)
+    monkeypatch.setattr(lint, "rust_workspaces", lambda root, files, metadata=None: [{"target": "."}])
+    monkeypatch.setattr(lint, "task_listed", lambda task, root: False)
+    for k, v in {
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "CIWF_ROOT": ".",
+        "CIWF_LANGUAGES_RESOLVED": '["rust"]',
+        "CIWF_EVENT": "push",
+    }.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr("sys.argv", ["lint"])
+    assert lint.main() == 0
+    prek_env = envs["prek"]
+    assert prek_env is not None and prek_env["SKIP"] == "cargo-deny,lychee"
+    assert envs["cargo"] is None  # the other checks keep the job's environment
+    summary = (tmp_path / "summary").read_text()
+    assert "`cargo-deny`" in summary and "`lychee`" in summary
 
 
 def test_main_passes_all_features_to_clippy(tmp_path, monkeypatch):
