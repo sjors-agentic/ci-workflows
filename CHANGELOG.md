@@ -1,5 +1,35 @@
 # Changelog
 
+## [3.0.0](https://github.com/sjors-agentic/ci-workflows/compare/v2.1.0...v3.0.0) (2026-12-21)
+
+
+### ⚠ BREAKING CHANGES
+
+* the inputs `recipe` (lint.yml), `build-recipe` (docs-publish.yml) and `cel-recipes` (contracts.yml, actions/contracts) are now `task`, `build-task` and `cel-tasks`, the contracts manifest key `cel.recipes` is `cel.tasks`, and they name Task tasks, not just recipes. The `suite` task receives the engine after `--`. A repository needs a Taskfile.yml instead of a justfile when it takes this release.
+
+### Features
+
+* **affected:** add the affected-selection action and workflow ([#141](https://github.com/sjors-agentic/ci-workflows/issues/141)) ([8f11a3e](https://github.com/sjors-agentic/ci-workflows/commit/8f11a3e875b3d47ce27e4e6d6109431d73c63912))
+* **bench:** add the bench and codspeed workflows ([#133](https://github.com/sjors-agentic/ci-workflows/issues/133)) ([457e991](https://github.com/sjors-agentic/ci-workflows/commit/457e991bf9830f60a947b665b385bbd8af46a424))
+* **changed-files:** add the changed-files composite action ([#124](https://github.com/sjors-agentic/ci-workflows/issues/124)) ([11c8789](https://github.com/sjors-agentic/ci-workflows/commit/11c878943843f685f6f45b276f0311638108bac7))
+* **codecov:** add the test-results input for Test Analytics ([#126](https://github.com/sjors-agentic/ci-workflows/issues/126)) ([be1aa04](https://github.com/sjors-agentic/ci-workflows/commit/be1aa0462b8bb6f057ce67d8793f99cf74831979))
+* **flake-hunt:** add the nightly and weekly flake hunt workflow ([#134](https://github.com/sjors-agentic/ci-workflows/issues/134)) ([39175a9](https://github.com/sjors-agentic/ci-workflows/commit/39175a9d88adbc0c22293c7f30627a70796ce303))
+* **fuzz:** add the fuzz workflow ([#132](https://github.com/sjors-agentic/ci-workflows/issues/132)) ([01fc143](https://github.com/sjors-agentic/ci-workflows/commit/01fc143f9badc96af3647f69b685b5310c2ef3c8))
+* **hygiene:** add the opt-in hygiene workflow ([#143](https://github.com/sjors-agentic/ci-workflows/issues/143)) ([703fc09](https://github.com/sjors-agentic/ci-workflows/commit/703fc092bcef29be0c024d9e594b71a7173c623c))
+* **lint:** add the shell, spell, docker, patterns, imports, markdown and links parts ([#127](https://github.com/sjors-agentic/ci-workflows/issues/127)) ([e5e120a](https://github.com/sjors-agentic/ci-workflows/commit/e5e120a8b43a399373daa55a6f7a10f794c00c8d))
+* **mutation:** add the mutation workflow with diff-plus-tests PR mode and release mode ([#137](https://github.com/sjors-agentic/ci-workflows/issues/137)) ([88c309e](https://github.com/sjors-agentic/ci-workflows/commit/88c309e792826c0fbc7cc0a679b046c9f2205047))
+* **plan:** match lane paths with dorny/paths-filter and run the planner as a step ([#144](https://github.com/sjors-agentic/ci-workflows/issues/144)) ([ed922b9](https://github.com/sjors-agentic/ci-workflows/commit/ed922b989ba30936380af6c7751cbc64d1fcdba4))
+* **presets:** add the opt-in hygiene presets ([#145](https://github.com/sjors-agentic/ci-workflows/issues/145)) ([955c503](https://github.com/sjors-agentic/ci-workflows/commit/955c503f20fbf43b9d21da3b9448f1e960bea5d0))
+* **presets:** add the zizmor preset and document check-jsonschema as the hook ([#125](https://github.com/sjors-agentic/ci-workflows/issues/125)) ([a24de5a](https://github.com/sjors-agentic/ci-workflows/commit/a24de5a000fa070d9ea5645080ca71bbdd5bda94))
+* run repository tasks with Task instead of just ([#136](https://github.com/sjors-agentic/ci-workflows/issues/136)) ([dd39cc5](https://github.com/sjors-agentic/ci-workflows/commit/dd39cc5c67e2f5b0d3ecb8bfd55804116919ad00))
+* **test-report:** add the test-report workflow ([#129](https://github.com/sjors-agentic/ci-workflows/issues/129)) ([94a89a9](https://github.com/sjors-agentic/ci-workflows/commit/94a89a96d86476727fffbfa337d695a2edd3122c))
+* **test:** add the durations, flaky, quarantine, affected and xdist inputs ([#128](https://github.com/sjors-agentic/ci-workflows/issues/128)) ([90e1d29](https://github.com/sjors-agentic/ci-workflows/commit/90e1d29514d14c2183fc9a93ab785215d2cf8404))
+
+
+### Bug Fixes
+
+* **flake-hunt:** deselect quarantined pytest tests in a plugin, not with -m ([#147](https://github.com/sjors-agentic/ci-workflows/issues/147)) ([a96ecb9](https://github.com/sjors-agentic/ci-workflows/commit/a96ecb9ec93eec0174a463b3942d902a48d4f2e6))
+
 ## [2.1.0](https://github.com/sjors-agentic/ci-workflows/compare/v2.0.0...v2.1.0) (2026-12-21)
 
 
