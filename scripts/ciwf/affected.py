@@ -43,13 +43,13 @@ from ciwf.gha import CiwfError
 LANGUAGES = ("rust", "python", "typescript", "go")
 MODES = ("pr", "merge_group", "full")
 
-# A match drops a path that no package owns. Every other unowned path is unmapped and selects everything. Docs
-# and Markdown are not on the list: a test can embed them (include_str!, a contract doc), so a repository whose
-# docs feed no test lists them in `ignore` itself.
+# A match drops a path that no package owns. Every other unowned path is unmapped and selects everything. Docs,
+# Markdown and root config such as renovate.json are not on the list: a test can embed or read them
+# (include_str!, a contract doc, a pin check), so a repository whose tests read none of them lists them in
+# `ignore` itself.
 DEFAULT_IGNORE = (
     "LICENSE*",
     "CODEOWNERS",
-    "renovate.json",
     ".gitignore",
     ".editorconfig",
     ".copier-answers.yml",

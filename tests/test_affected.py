@@ -192,6 +192,12 @@ def test_a_non_source_file_in_a_crate_selects_the_whole_language(tmp_path, path)
     assert rust.all and not rust.error and rust.reason.startswith(f"non-source file changed: {path}")
 
 
+def test_a_root_config_only_change_selects_everything(tmp_path):
+    # pins.test.ts-style tests read renovate.json, so an unowned root config file is unmapped, never ignored.
+    res = run_plan(tmp_path, rust_tools(tmp_path), [entry("rust")], "pr", ["renovate.json"])
+    assert res.all and res.languages["rust"].all
+
+
 def test_a_crate_manifest_stays_narrow(tmp_path):
     res = run_plan(tmp_path, rust_tools(tmp_path), [entry("rust")], "pr", ["crates/solo/Cargo.toml"])
     assert res.languages["rust"].packages == ["solo"] and not res.all

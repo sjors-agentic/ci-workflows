@@ -68,7 +68,7 @@ Each path goes through these rules in order:
    `*.pyi` and `pyproject.toml` for Python, and the script files and `package.json` for TypeScript.
    Go is exempt: gta reports the packages that embed a file or read it as testdata.
 4. **`ignore`** drops a path that no package owns. Default: `LICENSE*`, `CODEOWNERS`,
-   `renovate.json`, `.gitignore`, `.editorconfig`, `.copier-answers.yml`. Docs and Markdown are not on the list, because a test can embed them. A
+   `.gitignore`, `.editorconfig`, `.copier-answers.yml`. Docs and Markdown are not on the list, because a test can embed them. A
    repository whose docs feed no test adds `docs/**` and `**/*.md`. Setting `ignore` replaces the
    list.
 5. **`unmapped`** handles a path that no package owns and no `ignore` glob matches. The action
