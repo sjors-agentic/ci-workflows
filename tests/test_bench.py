@@ -23,7 +23,6 @@ def inputs(**over):
         "gate": "false",
         "root": ".",
         "cache": "true",
-        "inputs": "{}",
         "base_cargo_lock": "",
         "event": "pull_request",
         "pr_base": "a" * 40,
@@ -111,18 +110,16 @@ def test_baseline_ids_tell_apart_roots_that_share_a_slug():
     assert a != b and a.startswith("criterion-a-b-") and b.startswith("criterion-a-b-")
 
 
-def test_the_baseline_survives_a_changed_threshold_but_the_artifact_name_does_not():
-    one = bench.plan(inputs(threshold="10", inputs='{"threshold-pct": 10}'))
-    two = bench.plan(inputs(threshold="20", inputs='{"threshold-pct": 20}'))
+def test_two_calls_with_identical_inputs_share_a_baseline_but_not_an_artifact_name():
+    one, two = bench.plan(inputs()), bench.plan(inputs())
     assert one["baseline-id"] == two["baseline-id"]
     assert one["artifact-id"] != two["artifact-id"]
 
 
-def test_two_calls_with_different_commands_get_different_baselines_and_artifacts():
-    one = bench.plan(inputs(command="cargo bench --bench a", inputs='{"command": "a"}'))
-    two = bench.plan(inputs(command="cargo bench --bench b", inputs='{"command": "b"}'))
+def test_two_calls_with_different_commands_get_different_baselines():
+    one = bench.plan(inputs(command="cargo bench --bench a"))
+    two = bench.plan(inputs(command="cargo bench --bench b"))
     assert one["baseline-id"] != two["baseline-id"]
-    assert one["artifact-id"] != two["artifact-id"]
 
 
 def test_gungraun_runner_version_comes_from_cargo_lock(tmp_path):
@@ -206,6 +203,44 @@ def test_gungraun_reports_an_unsupported_schema_version_as_unreadable(tmp_path):
     assert len(unreadable) == 1 and "schema v6" in unreadable[0]
 
 
+def test_gungraun_summary_without_profiles_is_unreadable(tmp_path):
+    summary = gungraun_summary()
+    del summary["profiles"]
+    write(tmp_path / "gungraun" / "p" / "summary.json", summary)
+    unreadable = []
+    assert bench.parse_gungraun(tmp_path, unreadable) == {}
+    assert len(unreadable) == 1 and "profiles" in unreadable[0]
+
+
+@pytest.mark.parametrize("ir", ["many", None, True, float("nan")])
+def test_gungraun_malformed_instruction_count_is_unreadable(tmp_path, ir):
+    write(tmp_path / "target" / "gungraun" / "p" / "summary.json", gungraun_summary(ir=ir))
+    benchmarks, unreadable = bench.collect("gungraun", tmp_path, tmp_path / "out")
+    assert benchmarks == {} and len(unreadable) == 1 and "Ir" in unreadable[0]
+
+
+def test_gungraun_skips_a_profile_that_does_not_count_instructions(tmp_path):
+    summary = gungraun_summary(ir=5)
+    summary["profiles"].insert(0, {"tool": "DHAT", "data": {"total": {"metrics": {"TotalBytes": {}}}}})
+    write(tmp_path / "gungraun" / "p" / "summary.json", summary)
+    unreadable = []
+    assert bench.parse_gungraun(tmp_path, unreadable) == {"bench::group::parse": {"value": 5.0, "unit": "Ir"}}
+    assert unreadable == []
+
+
+def test_criterion_malformed_median_is_unreadable(tmp_path):
+    write(tmp_path / "target" / "criterion" / "g" / "new" / "estimates.json", {"median": {"point_estimate": "fast"}})
+    benchmarks, unreadable = bench.collect("criterion", tmp_path, tmp_path / "out")
+    assert benchmarks == {} and len(unreadable) == 1
+
+
+def test_a_malformed_json_result_is_unreadable_not_a_crash(tmp_path):
+    out = tmp_path / "out"
+    write(out / "pytest-benchmark.json", {"benchmarks": [{"fullname": "t", "stats": {"median": "slow"}}]})
+    benchmarks, unreadable = bench.collect("pytest-benchmark", tmp_path, out)
+    assert benchmarks == {} and len(unreadable) == 1
+
+
 def test_a_run_with_no_result_files_has_nothing_unreadable(tmp_path):
     assert bench.collect("gungraun", tmp_path, tmp_path / "out") == ({}, [])
 
@@ -252,33 +287,44 @@ def test_go_takes_the_median_of_repeated_lines_per_package():
     }
 
 
-def test_vitest_reads_each_task_latency_in_milliseconds():
+def vitest_file(path, *tasks, test="sorting"):
+    return {
+        "name": str(path),
+        "assertionResults": [{"fullName": test, "benchmarks": [{"name": "sort", "tasks": list(tasks)}]}],
+    }
+
+
+def test_vitest_reads_each_task_latency_in_milliseconds(tmp_path):
     """The reporter shape: assertionResults[].benchmarks[].tasks[].latency."""
     data = {
         "testResults": [
-            {
-                "assertionResults": [
-                    {
-                        "fullName": "sorting",
-                        "benchmarks": [
-                            {
-                                "name": "sort",
-                                "tasks": [
-                                    {"name": "native", "latency": {"p50": 0.002, "mean": 0.5}},
-                                    {"name": "custom", "latency": {"mean": 0.004}},
-                                    {"name": "stored", "fromStore": True, "latency": {"p50": 9}},
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
+            vitest_file(
+                tmp_path / "src" / "sort.bench.ts",
+                {"name": "native", "latency": {"p50": 0.002, "mean": 0.5}},
+                {"name": "custom", "latency": {"mean": 0.004}},
+                {"name": "stored", "fromStore": True, "latency": {"p50": 9}},
+            )
         ]
     }
-    assert bench.parse_vitest(data) == {
-        "sorting > sort > native": {"value": pytest.approx(2000), "unit": "ns"},
-        "sorting > sort > custom": {"value": pytest.approx(4000), "unit": "ns"},
+    assert bench.parse_vitest(data, tmp_path) == {
+        "src/sort.bench.ts > sorting > sort > native": {"value": pytest.approx(2000), "unit": "ns"},
+        "src/sort.bench.ts > sorting > sort > custom": {"value": pytest.approx(4000), "unit": "ns"},
     }
+
+
+def test_vitest_tells_apart_same_named_tasks_in_different_files(tmp_path):
+    task = {"name": "native", "latency": {"p50": 1}}
+    data = {"testResults": [vitest_file(tmp_path / "a.bench.ts", task), vitest_file(tmp_path / "b.bench.ts", task)]}
+    assert len(bench.parse_vitest(data, tmp_path)) == 2
+
+
+def test_vitest_names_do_not_depend_on_the_worktree(tmp_path):
+    task = {"name": "native", "latency": {"p50": 1}}
+    names = [
+        set(bench.parse_vitest({"testResults": [vitest_file(tree / "src" / "a.bench.ts", task)]}, tree))
+        for tree in (tmp_path / "head", tmp_path / "base" / "pkg")
+    ]
+    assert names[0] == names[1]
 
 
 # --- comparison and gate --------------------------------------------------------------------------
@@ -425,6 +471,19 @@ def test_a_failed_setup_step_is_noted_and_keeps_a_report_only_run_green(tmp_path
     )
     assert (rc, out["verdict"]) == (0, "error")
     assert "setup step" in (tmp_path / "s.md").read_text()
+
+
+def test_a_failed_setup_step_makes_a_measured_head_an_error_that_is_not_saved(tmp_path, monkeypatch):
+    """The base never ran (empty) or an old tool still measured (pass): neither may stand."""
+    rc, out = run_compare(tmp_path, monkeypatch, None, ok(gating_a=1), CIWF_SETUP_FAILED="true")
+    assert (rc, out["verdict"], out["saveable"]) == (0, "error", "false")
+    rc, out = run_compare(tmp_path / "same", monkeypatch, ok(gating_a=1), ok(gating_a=1), CIWF_SETUP_FAILED="true")
+    assert (rc, out["verdict"], out["saveable"]) == (0, "error", "false")
+
+
+def test_a_failed_setup_step_fails_a_gate(tmp_path, monkeypatch):
+    rc, out = run_compare(tmp_path, monkeypatch, None, ok(gating_a=1), CIWF_SETUP_FAILED="true", CIWF_GATE="true")
+    assert (rc, out["verdict"]) == (1, "error")
 
 
 def test_clean_removes_only_the_selected_runners_output(tmp_path):

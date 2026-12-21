@@ -51,7 +51,7 @@ on:
         type: string
         default: .
       runs-on:
-        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). Best-effort routing. codspeed ignores it and runs on a hosted runner."
+        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). Best-effort routing. codspeed always runs on a GitHub-hosted runner and refuses a runs-on that is not an ubuntu-* label."
         type: string
         default: ubuntu-latest
       timeout-minutes:
@@ -161,6 +161,7 @@ jobs:
           import math
           import os
           import re
+          import secrets
           import shutil
           import statistics
           import subprocess
@@ -239,7 +240,7 @@ jobs:
            out = {
                "command": command.replace("{pytest_benchmark}", env["pytest_benchmark_version"]),
                "baseline-id": f"{runner}-{slug}-{identity(runner, env['root'], given)}",
-               "artifact-id": f"{runner}-{slug}-{identity(env['inputs'])}",
+               "artifact-id": f"{runner}-{slug}-{secrets.token_hex(4)}",
            }
            if compare == "base":
             sha = base_sha(env["event"], env["pr_base"], env["merge_group_base"], env["push_before"])
@@ -252,6 +253,9 @@ jobs:
             out["base-gungraun-version"] = locked_gungraun(env["base_cargo_lock"]) if out.get("base-sha") else ""
            return out
           def metric(value: float, unit: str) -> dict:
+           """A result value. A string, a boolean or a non-finite number is a ValueError: the file is malformed."""
+           if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f"not a finite number: {value!r}")
            return {"value": float(value), "unit": unit}
           def read_json(path: Path, unreadable: list[str] | None = None):
            """The parsed file, or None. A file that cannot be read is named in `unreadable`, so a run whose
@@ -268,6 +272,11 @@ jobs:
              unreadable.append(f"{path.name}: not a JSON object")
             return None
            return data
+          def note_unreadable(path: Path, problem: str, unreadable: list[str] | None) -> None:
+           """Warn about a result file this block cannot use, and record it so the run is not taken for an empty one."""
+           gha.annotate("warning", f"{path.name}: {problem}")
+           if unreadable is not None:
+            unreadable.append(f"{path.name}: {problem}")
           def target_dir(workdir: Path) -> Path:
            """Cargo resolves a relative CARGO_TARGET_DIR against the directory it runs in, which is the side's workdir."""
            return workdir / (os.environ.get("CARGO_TARGET_DIR") or "target")
@@ -286,7 +295,10 @@ jobs:
             except (KeyError, TypeError):
              continue
             name = info.get("full_id") or est.parent.parent.relative_to(directory / "criterion").as_posix()
-            out[name] = metric(value, "ns")
+            try:
+             out[name] = metric(value, "ns")
+            except ValueError as exc:
+             note_unreadable(est, f"malformed median ({exc})", unreadable)
            return out
           def parse_gungraun(directory: Path, unreadable: list[str] | None = None) -> dict[str, dict]:
            """<target>/gungraun/**/summary.json (schema v7, GUNGRAUN_SAVE_SUMMARY=json): total Ir of the first profile that has it."""
@@ -296,22 +308,40 @@ jobs:
             if data is None:
              continue
             if data.get("version") != GUNGRAUN_SUMMARY_VERSION:
-             problem = f"{path.name} is summary schema v{data.get('version')}; this block reads v{GUNGRAUN_SUMMARY_VERSION}"
-             gha.annotate("warning", problem)
-             if unreadable is not None:
-              unreadable.append(problem)
+             note_unreadable(
+                 path, f"summary schema v{data.get('version')}; this block reads v{GUNGRAUN_SUMMARY_VERSION}", unreadable
+             )
              continue
-            for profile in data.get("profiles") or []:
-             try:
-              ir = profile["data"]["total"]["metrics"]["Ir"]["values"]["new"]
-             except (KeyError, TypeError):
-              continue
+            profiles = data.get("profiles")
+            if not isinstance(profiles, list):
+             note_unreadable(path, "no `profiles` list", unreadable)
+             continue
+            try:
+             ir = first_instruction_count(profiles)
+            except ValueError as exc:
+             note_unreadable(path, str(exc), unreadable)
+             continue
+            if ir is not None:
              name = data.get("module_path") or path.parent.as_posix()
              if data.get("id"):
               name = f"{name}.{data['id']}"
-             out[name] = metric(ir, "Ir")
-             break
+             out[name] = ir
            return out
+          def first_instruction_count(profiles: list) -> dict | None:
+           """The total Ir of the first profile that counts it (another tool's profile has none); None when no
+              profile does. A profile that counts Ir but not as a number is a ValueError."""
+           for profile in profiles:
+            try:
+             metrics = profile["data"]["total"]["metrics"]
+            except (KeyError, TypeError):
+             continue
+            if not isinstance(metrics, dict) or "Ir" not in metrics:
+             continue
+            try:
+             return metric(metrics["Ir"]["values"]["new"], "Ir")
+            except (KeyError, TypeError, ValueError) as exc:
+             raise ValueError(f"malformed Ir total ({exc!r})") from None
+           return None
           def parse_pytest_benchmark(data: dict) -> dict[str, dict]:
            """--benchmark-json: stats.median is in seconds."""
            return {
@@ -333,19 +363,29 @@ jobs:
             if "command" in r and seconds is not None:
              out[r.get("name") or r["command"]] = metric(seconds * 1e9, "ns")
            return out
-          def parse_vitest(data: dict) -> dict[str, dict]:
+          def relative_to_workdir(file: str, workdir: Path) -> str:
+           """The reporter's absolute test file path relative to the side's worktree, so base and head name a file alike."""
+           for root in (workdir, workdir.resolve()):
+            try:
+             return Path(file).relative_to(root).as_posix()
+            except ValueError:
+             continue
+           return file
+          def parse_vitest(data: dict, workdir: Path) -> dict[str, dict]:
            """--reporter=json: each test's benchmarks[].tasks[], tinybench latency in ms (the shape of vitest 5.1.2's
-              TestBenchmark types; untested against a real run). A task is named test > benchmark > task; a task read from
-              a stored baseline (`fromStore`) was not measured and is skipped."""
+              TestBenchmark types; untested against a real run). A task is named file > test > benchmark > task: a test's
+              `fullName` is only unique within its file. A task read from a stored baseline (`fromStore`) was not
+              measured and is skipped."""
            out: dict[str, dict] = {}
            for file in data.get("testResults") or []:
+            path = relative_to_workdir(file.get("name") or "", workdir)
             for test in file.get("assertionResults") or []:
              for b in test.get("benchmarks") or []:
               for task in b.get("tasks") or []:
                latency = task.get("latency") or {}
                ms = latency.get("p50", latency.get("mean"))
                if ms is not None and "name" in task and not task.get("fromStore"):
-                name = f"{test.get('fullName', '')} > {b.get('name', '')} > {task['name']}"
+                name = f"{path} > {test.get('fullName', '')} > {b.get('name', '')} > {task['name']}"
                 out[name] = metric(ms * 1e6, "ns")
            return out
           GO_LINE = re.compile(r"^(Benchmark\S*?)(?:-\d+)?\s+\d+\s+([0-9.]+(?:[eE][+-]?\d+)?) ns/op")
@@ -362,7 +402,7 @@ jobs:
              name = f"{package}.{m.group(1)}" if package else m.group(1)
              samples.setdefault(name, []).append(float(m.group(2)))
            return {name: metric(statistics.median(values), "ns") for name, values in samples.items()}
-          JSON_PARSERS = {"pytest-benchmark": parse_pytest_benchmark, "hyperfine": parse_hyperfine, "vitest": parse_vitest}
+          JSON_PARSERS = {"pytest-benchmark": parse_pytest_benchmark, "hyperfine": parse_hyperfine}
           def collect(runner: str, workdir: Path, out_dir: Path) -> tuple[dict[str, dict], list[str]]:
            """The normalised benchmarks and the result files that could not be read."""
            unreadable: list[str] = []
@@ -373,11 +413,16 @@ jobs:
            if runner == "go":
             stdout = out_dir / "stdout.txt"
             return (parse_go(stdout.read_text(encoding="utf-8", errors="replace")) if stdout.is_file() else {}), unreadable
+           parse = (lambda data: parse_vitest(data, workdir)) if runner == "vitest" else JSON_PARSERS[runner]
            merged: dict[str, dict] = {}
            for path in sorted(out_dir.glob("*.json")):
             data = read_json(path, unreadable)
-            if data is not None:
-             merged.update(JSON_PARSERS[runner](data))
+            if data is None:
+             continue
+            try:
+             merged.update(parse(data))
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+             note_unreadable(path, f"malformed result ({exc!r})", unreadable)
            return merged, unreadable
           def clean(runner: str, workdir: Path, out_dir: Path) -> None:
            """Drop the previous run's output, so a base run never leaks into the head run's results.
@@ -495,7 +540,6 @@ jobs:
                "gate": "CIWF_GATE",
                "root": "CIWF_ROOT",
                "cache": "CIWF_CACHE",
-               "inputs": "CIWF_INPUTS",
                "event": "CIWF_EVENT",
                "pr_base": "CIWF_PR_BASE_SHA",
                "merge_group_base": "CIWF_MERGE_GROUP_BASE_SHA",
@@ -576,17 +620,19 @@ jobs:
            skipped = gha.env("CIWF_SKIPPED") == "true"
            if skipped:
             result["verdict"] = "empty"
+           setup_failed = gha.env("CIWF_SETUP_FAILED") == "true"
            note = side_note(runner, gate, skipped, base, head, head_reason)
-           if gha.env("CIWF_SETUP_FAILED") == "true":
-            gha.annotate("warning", "bench: a setup step (tool install or dependencies) failed; see the job log")
-            note = f"A setup step (tool install or dependencies) failed; see the job log. {note}".strip()
+           if setup_failed:
+            result["verdict"] = "error"
+            gha.annotate("error" if gate else "warning", "bench: a setup step (tool install or dependencies) failed; see the job log")
+            note = f"A setup step (tool install or dependencies) failed; see the job log. Nothing is trusted or saved. {note}".strip()
            for r in result["regressions"]:
             gha.annotate(
                 "warning",
                 f"bench regression: {r['name']} {fmt_pct(r['pct'])} ({fmt_value(r['base'], r['unit'])} to {fmt_value(r['head'], r['unit'])})",
             )
            gha.write_summary(render_summary(result, runner, threshold, gate, note))
-           saveable = head is not None and bool(head) and not skipped
+           saveable = head is not None and bool(head) and not skipped and not setup_failed
            gha.write_outputs(
                {
                    "verdict": result["verdict"],
@@ -717,7 +763,6 @@ jobs:
           CIWF_GATE: ${{ inputs.gate }}
           CIWF_ROOT: ${{ inputs.root }}
           CIWF_CACHE: ${{ inputs.cache }}
-          CIWF_INPUTS: ${{ toJSON(inputs) }}
           CIWF_EVENT: ${{ github.event_name }}
           CIWF_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CIWF_MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
@@ -726,9 +771,10 @@ jobs:
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.bench plan
 
       # --- tools, only for the runner that needs them. A failed install does not fail the job:
-      # the Compare step reports it as an error verdict. -------------------------------------------
+      # the Compare step reports it as an error verdict (the install steps have ids for that). -------------------------------------------
 
       - name: Install uv
+        id: install-uv
         if: ${{ inputs.runner == 'pytest-benchmark' }}
         continue-on-error: true
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -738,6 +784,7 @@ jobs:
 
       # taiki-e/install-action checks each download against the sha256 in its manifest.
       - name: Install hyperfine
+        id: install-hyperfine
         if: ${{ inputs.runner == 'hyperfine' }}
         continue-on-error: true
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
@@ -769,6 +816,7 @@ jobs:
 
       # The JS dependencies are installed per side: the base worktree has its own node_modules.
       - name: Install JS dependencies (head)
+        id: install-js-head
         if: ${{ inputs.runner == 'vitest' }}
         continue-on-error: true
         working-directory: ${{ inputs.root }}
@@ -808,6 +856,7 @@ jobs:
           fi
 
       - name: Install JS dependencies (base)
+        id: install-js-base
         if: ${{ inputs.runner == 'vitest' && steps.base.outputs.ok == 'true' }}
         continue-on-error: true
         working-directory: ${{ runner.temp }}/ciwf-bench-base/${{ inputs.root }}
@@ -824,6 +873,7 @@ jobs:
       # gungraun-runner must match the gungraun library each commit locks (Renovate bumps it with
       # the project), so the base and the head each get their own runner version.
       - name: Install gungraun-runner (base)
+        id: install-runner-base
         if: ${{ inputs.runner == 'gungraun' && steps.base.outputs.ok == 'true' && steps.plan.outputs.base-gungraun-version != '' }}
         continue-on-error: true
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
@@ -843,6 +893,7 @@ jobs:
           CIWF_WORKDIR="$RUNNER_TEMP/ciwf-bench-base/$CIWF_ROOT" PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.bench run
 
       - name: Install gungraun-runner (head)
+        id: install-runner-head
         if: ${{ inputs.runner == 'gungraun' }}
         continue-on-error: true
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
@@ -871,7 +922,7 @@ jobs:
           CIWF_THRESHOLD: ${{ inputs.threshold-pct }}
           CIWF_GATE: ${{ inputs.gate }}
           CIWF_SKIPPED: ${{ steps.valgrind.outputs.ok == 'false' }}
-          # A continue-on-error step that failed (tool or dependency install) has outcome failure.
+          # A continue-on-error install step that failed has outcome failure; only steps with an id are listed.
           CIWF_SETUP_FAILED: ${{ contains(steps.*.outcome, 'failure') }}
           CIWF_BASE_RESULTS: ${{ inputs.compare == 'baseline' && format('{0}/baseline.json', env.CIWF_BASELINE) || '' }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.bench compare
@@ -927,8 +978,15 @@ jobs:
         env:
           CIWF_COMMAND: ${{ inputs.command }}
           CIWF_GATE: ${{ inputs.gate }}
+          CIWF_RUNS_ON: ${{ inputs.runs-on }}
         run: |
           set -euo pipefail
+          # This job holds the token and stays on a hosted runner. Refuse a route to another runner
+          # instead of running somewhere the caller did not ask for.
+          case "$CIWF_RUNS_ON" in
+            ubuntu-*) ;;
+            *) echo "::error::codspeed runs on a GitHub-hosted ubuntu runner to keep the token off other runners: runs-on '$CIWF_RUNS_ON' cannot be honoured. Leave runs-on at its default or use an ubuntu-* label."; exit 1 ;;
+          esac
           if [ -z "${CIWF_COMMAND//[[:space:]]/}" ]; then
             echo "::error::codspeed has no default command: set \`command\`"; exit 1
           fi
@@ -942,6 +1000,8 @@ jobs:
         uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
         with:
           mode: simulation
+          # The action's own actions/cache would save on any run, including a pull request.
+          cache-instruments: "false"
           run: ${{ inputs.command }}
           working-directory: ${{ inputs.root }}
           token: ${{ secrets.codspeed-token }}

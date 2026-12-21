@@ -17,6 +17,7 @@ import json
 import math
 import os
 import re
+import secrets
 import shutil
 import statistics
 import subprocess
@@ -114,9 +115,10 @@ def plan(env: dict[str, str]) -> dict[str, str]:
     slug = gha.slug(env["root"])
     out = {
         "command": command.replace("{pytest_benchmark}", env["pytest_benchmark_version"]),
-        # One baseline series per runner, root and command; one artifact name per distinct set of call inputs.
+        # One baseline series per runner, root and command. The artifact name is unique per invocation: two
+        # calls with the same inputs in one workflow run would otherwise upload the same name.
         "baseline-id": f"{runner}-{slug}-{identity(runner, env['root'], given)}",
-        "artifact-id": f"{runner}-{slug}-{identity(env['inputs'])}",
+        "artifact-id": f"{runner}-{slug}-{secrets.token_hex(4)}",
     }
     if compare == "base":
         sha = base_sha(env["event"], env["pr_base"], env["merge_group_base"], env["push_before"])
@@ -136,6 +138,9 @@ def plan(env: dict[str, str]) -> dict[str, str]:
 
 
 def metric(value: float, unit: str) -> dict:
+    """A result value. A string, a boolean or a non-finite number is a ValueError: the file is malformed."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"not a finite number: {value!r}")
     return {"value": float(value), "unit": unit}
 
 
@@ -154,6 +159,13 @@ def read_json(path: Path, unreadable: list[str] | None = None):
             unreadable.append(f"{path.name}: not a JSON object")
         return None
     return data
+
+
+def note_unreadable(path: Path, problem: str, unreadable: list[str] | None) -> None:
+    """Warn about a result file this block cannot use, and record it so the run is not taken for an empty one."""
+    gha.annotate("warning", f"{path.name}: {problem}")
+    if unreadable is not None:
+        unreadable.append(f"{path.name}: {problem}")
 
 
 def target_dir(workdir: Path) -> Path:
@@ -176,7 +188,10 @@ def parse_criterion(directory: Path, unreadable: list[str] | None = None) -> dic
         except (KeyError, TypeError):
             continue
         name = info.get("full_id") or est.parent.parent.relative_to(directory / "criterion").as_posix()
-        out[name] = metric(value, "ns")
+        try:
+            out[name] = metric(value, "ns")
+        except ValueError as exc:
+            note_unreadable(est, f"malformed median ({exc})", unreadable)
     return out
 
 
@@ -188,22 +203,42 @@ def parse_gungraun(directory: Path, unreadable: list[str] | None = None) -> dict
         if data is None:
             continue
         if data.get("version") != GUNGRAUN_SUMMARY_VERSION:
-            problem = f"{path.name} is summary schema v{data.get('version')}; this block reads v{GUNGRAUN_SUMMARY_VERSION}"
-            gha.annotate("warning", problem)
-            if unreadable is not None:
-                unreadable.append(problem)
+            note_unreadable(
+                path, f"summary schema v{data.get('version')}; this block reads v{GUNGRAUN_SUMMARY_VERSION}", unreadable
+            )
             continue
-        for profile in data.get("profiles") or []:
-            try:
-                ir = profile["data"]["total"]["metrics"]["Ir"]["values"]["new"]
-            except (KeyError, TypeError):
-                continue
+        profiles = data.get("profiles")
+        if not isinstance(profiles, list):
+            note_unreadable(path, "no `profiles` list", unreadable)
+            continue
+        try:
+            ir = first_instruction_count(profiles)
+        except ValueError as exc:
+            note_unreadable(path, str(exc), unreadable)
+            continue
+        if ir is not None:
             name = data.get("module_path") or path.parent.as_posix()
             if data.get("id"):
                 name = f"{name}.{data['id']}"
-            out[name] = metric(ir, "Ir")
-            break
+            out[name] = ir
     return out
+
+
+def first_instruction_count(profiles: list) -> dict | None:
+    """The total Ir of the first profile that counts it (another tool's profile has none); None when no
+    profile does. A profile that counts Ir but not as a number is a ValueError."""
+    for profile in profiles:
+        try:
+            metrics = profile["data"]["total"]["metrics"]
+        except (KeyError, TypeError):
+            continue
+        if not isinstance(metrics, dict) or "Ir" not in metrics:
+            continue
+        try:
+            return metric(metrics["Ir"]["values"]["new"], "Ir")
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"malformed Ir total ({exc!r})") from None
+    return None
 
 
 def parse_pytest_benchmark(data: dict) -> dict[str, dict]:
@@ -233,19 +268,31 @@ def parse_hyperfine(data: dict) -> dict[str, dict]:
     return out
 
 
-def parse_vitest(data: dict) -> dict[str, dict]:
+def relative_to_workdir(file: str, workdir: Path) -> str:
+    """The reporter's absolute test file path relative to the side's worktree, so base and head name a file alike."""
+    for root in (workdir, workdir.resolve()):
+        try:
+            return Path(file).relative_to(root).as_posix()
+        except ValueError:
+            continue
+    return file
+
+
+def parse_vitest(data: dict, workdir: Path) -> dict[str, dict]:
     """--reporter=json: each test's benchmarks[].tasks[], tinybench latency in ms (the shape of vitest 5.1.2's
-    TestBenchmark types; untested against a real run). A task is named test > benchmark > task; a task read from
-    a stored baseline (`fromStore`) was not measured and is skipped."""
+    TestBenchmark types; untested against a real run). A task is named file > test > benchmark > task: a test's
+    `fullName` is only unique within its file. A task read from a stored baseline (`fromStore`) was not
+    measured and is skipped."""
     out: dict[str, dict] = {}
     for file in data.get("testResults") or []:
+        path = relative_to_workdir(file.get("name") or "", workdir)
         for test in file.get("assertionResults") or []:
             for b in test.get("benchmarks") or []:
                 for task in b.get("tasks") or []:
                     latency = task.get("latency") or {}
                     ms = latency.get("p50", latency.get("mean"))
                     if ms is not None and "name" in task and not task.get("fromStore"):
-                        name = f"{test.get('fullName', '')} > {b.get('name', '')} > {task['name']}"
+                        name = f"{path} > {test.get('fullName', '')} > {b.get('name', '')} > {task['name']}"
                         out[name] = metric(ms * 1e6, "ns")
     return out
 
@@ -268,7 +315,7 @@ def parse_go(text: str) -> dict[str, dict]:
     return {name: metric(statistics.median(values), "ns") for name, values in samples.items()}
 
 
-JSON_PARSERS = {"pytest-benchmark": parse_pytest_benchmark, "hyperfine": parse_hyperfine, "vitest": parse_vitest}
+JSON_PARSERS = {"pytest-benchmark": parse_pytest_benchmark, "hyperfine": parse_hyperfine}
 
 
 def collect(runner: str, workdir: Path, out_dir: Path) -> tuple[dict[str, dict], list[str]]:
@@ -281,11 +328,16 @@ def collect(runner: str, workdir: Path, out_dir: Path) -> tuple[dict[str, dict],
     if runner == "go":
         stdout = out_dir / "stdout.txt"
         return (parse_go(stdout.read_text(encoding="utf-8", errors="replace")) if stdout.is_file() else {}), unreadable
+    parse = (lambda data: parse_vitest(data, workdir)) if runner == "vitest" else JSON_PARSERS[runner]
     merged: dict[str, dict] = {}
     for path in sorted(out_dir.glob("*.json")):
         data = read_json(path, unreadable)
-        if data is not None:
-            merged.update(JSON_PARSERS[runner](data))
+        if data is None:
+            continue
+        try:
+            merged.update(parse(data))
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            note_unreadable(path, f"malformed result ({exc!r})", unreadable)
     return merged, unreadable
 
 
@@ -429,7 +481,6 @@ def cmd_plan() -> int:
         "gate": "CIWF_GATE",
         "root": "CIWF_ROOT",
         "cache": "CIWF_CACHE",
-        "inputs": "CIWF_INPUTS",
         "event": "CIWF_EVENT",
         "pr_base": "CIWF_PR_BASE_SHA",
         "merge_group_base": "CIWF_MERGE_GROUP_BASE_SHA",
@@ -520,10 +571,14 @@ def cmd_compare() -> int:
     skipped = gha.env("CIWF_SKIPPED") == "true"
     if skipped:
         result["verdict"] = "empty"
+    setup_failed = gha.env("CIWF_SETUP_FAILED") == "true"
     note = side_note(runner, gate, skipped, base, head, head_reason)
-    if gha.env("CIWF_SETUP_FAILED") == "true":
-        gha.annotate("warning", "bench: a setup step (tool install or dependencies) failed; see the job log")
-        note = f"A setup step (tool install or dependencies) failed; see the job log. {note}".strip()
+    if setup_failed:
+        # A tool or dependency that did not install can leave a base that did not run, or an old tool
+        # that still measures: the comparison cannot be trusted either way.
+        result["verdict"] = "error"
+        gha.annotate("error" if gate else "warning", "bench: a setup step (tool install or dependencies) failed; see the job log")
+        note = f"A setup step (tool install or dependencies) failed; see the job log. Nothing is trusted or saved. {note}".strip()
     for r in result["regressions"]:
         gha.annotate(
             "warning",
@@ -531,7 +586,7 @@ def cmd_compare() -> int:
         )
     gha.write_summary(render_summary(result, runner, threshold, gate, note))
     # Only a measured, non-empty head may become the next baseline.
-    saveable = head is not None and bool(head) and not skipped
+    saveable = head is not None and bool(head) and not skipped and not setup_failed
     gha.write_outputs(
         {
             "verdict": result["verdict"],

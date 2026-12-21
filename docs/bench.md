@@ -57,8 +57,8 @@ directory for the run.
   needs `actions: read`, which this workflow does not have. The key holds the runner, root, a
   hash of the command, OS, architecture and runner type. So `a/b` and `a-b` keep separate
   baselines, and a changed command starts a new series. The mode needs `cache: true`. Every run
-  also uploads its results as the `bench-<runner>-<root>-<hash>` artifact. The hash covers the
-  call's inputs, so two calls in one run do not collide.
+  also uploads its results as the `bench-<runner>-<root>-<random>` artifact. The suffix is random
+  per call, so two calls in one run do not collide.
 
 On the first push of a branch there is no previous tip. The job benchmarks the head, compares
 nothing and reports `empty`.
@@ -93,10 +93,12 @@ Run gated benchmarks in the heavy tier, not on every pull request.
   lacks a version, the install fails. Valgrind comes from `apt` and needs root or passwordless
   sudo. The pool image may lack it. Then the step prints a notice,
   the benchmark steps do not run, and the verdict is `empty`. The workflow reads summary schema
-  v7 (gungraun 0.20). Results it cannot read (another schema version, broken JSON) give the
-  verdict `error` for the head, which fails a gate, and an `empty` comparison for the base.
-- codspeed: its own job on a fixed GitHub-hosted runner. `runs-on` does not apply, so the token
-  never reaches the caller's runner. The token is the optional `codspeed-token` secret, and a
+  v7 (gungraun 0.20). Unreadable results give the verdict `error` for the head, which fails a gate, and an
+  `empty` comparison for the base. Unreadable means another schema version, a summary without
+  `profiles`, a non-numeric count or broken JSON.
+- codspeed: its own job on a fixed GitHub-hosted runner. A `runs-on` that is not an `ubuntu-*`
+  label is refused with an error, so the token never reaches the caller's runner. The action's
+  own instrument cache is off, because it would save on a pull request. The token is the optional `codspeed-token` secret, and a
   public repository can omit it. CodSpeed's OIDC login needs `id-token: write`, which this
   workflow does not request. The action runs your `command` (for example `cargo codspeed run`),
   so the language tools must already be on the runner. The job uploads the run and reports
@@ -104,7 +106,7 @@ Run gated benchmarks in the heavy tier, not on every pull request.
   CodSpeed account.
 - Vitest: the workflow installs the lockfile's dependencies under `root` in the head checkout and
   again in the base worktree. It reads `benchmarks[].tasks[].latency` (the p50, else the mean) and
-  names a benchmark `test > benchmark > task`. That shape comes from the types shipped in vitest
+  names a benchmark `file > test > benchmark > task`, with the file relative to the checkout. That shape comes from the types shipped in vitest
   5.1.2; it is untested against a real run.
 - hyperfine: the median of `summary.time_wall_clock` (hyperfine 2) or the result's `median`
   (hyperfine 1). A result without wall time is skipped.
@@ -122,7 +124,8 @@ on hosted runners. The workflow does not assume root or a writable `/usr/local`.
 
 - Fail on a wall-time regression.
 - Gate on a benchmark that nobody marked `gating`.
-- Fail a report-only call because a tool or dependency install failed: the verdict is `error`.
+- Fail a report-only call because a tool or dependency install failed. The verdict is `error`
+  and the results are not saved. A gate fails.
 - Send the CodSpeed token to the runner that `runs-on` picks.
 - Write to the repository, a pull request or a check. It has `contents: read` only.
 - Use a benchmark tool's own comparison. It reduces both sides to one number per benchmark and
@@ -143,7 +146,7 @@ on hosted runners. The workflow does not assume root or a writable `/usr/local`.
 | `threshold-pct` | number | `10` | Percent change that counts as a regression. At least 5 when gate is true. |
 | `gate` | boolean | `false` | Fail the job on a regression of a benchmark marked `gating`. gungraun only; codspeed is refused a gate. |
 | `root` | string | `.` | Directory the command runs in (the Cargo workspace, Go module, Python or JS project), relative to the repository root. |
-| `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). Best-effort routing. codspeed ignores it and runs on a hosted runner. |
+| `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). Best-effort routing. codspeed always runs on a GitHub-hosted runner and refuses a runs-on that is not an ubuntu-* label. |
 | `timeout-minutes` | number | `30` | Job timeout. compare base builds the base commit as well. |
 | `cache` | boolean | `true` | Restore and save the baseline cache (compare baseline). Only trusted runs save it (docs/caching.md). false disables every GitHub cache. |
 
