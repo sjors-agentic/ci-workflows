@@ -1,99 +1,53 @@
-import os
-import subprocess
+"""scripts/selftest_blocks_e.py: the lane selection and the plan-action check (docs/README.md#self-test-selection)."""
+
 import sys
 from pathlib import Path
-
-import pytest
-import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import selftest_blocks_e
 
 OUTPUTS = {"lanes": '{"lint":true}', "heavy": "false"}
+LANE_OF = {"t-rust": "test", "plan-live": "plan", "plan-action": "plan", "tr-report": "test-report"}
 
 
-def needs(planner: str, action_result: str, action_outputs: dict | None = None) -> dict:
+def plan_needs(action_result: str, action_outputs: dict | None = None) -> dict:
     return {
-        "plan-scope": {"result": "success", "outputs": {"planner": planner}},
         "plan-live": {"result": "success", "outputs": OUTPUTS},
         "plan-action": {"result": action_result, "outputs": action_outputs or {}},
     }
 
 
-def test_plan_action_must_run_and_match_when_a_planner_file_changed():
-    assert selftest_blocks_e.check_plan_action(needs("true", "success", OUTPUTS)) == []
-    assert "differ" in selftest_blocks_e.check_plan_action(needs("true", "success", {**OUTPUTS, "heavy": "true"}))[0]
-    assert "expected success" in selftest_blocks_e.check_plan_action(needs("true", "skipped"))[0]
+def test_plan_action_must_run_and_match_plan_live():
+    assert selftest_blocks_e.check_plan_action(plan_needs("success", OUTPUTS)) == []
+    assert "differ" in selftest_blocks_e.check_plan_action(plan_needs("success", {**OUTPUTS, "heavy": "true"}))[0]
+    assert "expected success" in selftest_blocks_e.check_plan_action(plan_needs("skipped"))[0]
 
 
-def test_plan_action_must_be_skipped_when_no_planner_file_changed():
-    assert selftest_blocks_e.check_plan_action(needs("false", "skipped")) == []
-    assert "expected skipped" in selftest_blocks_e.check_plan_action(needs("false", "success", OUTPUTS))[0]
+def results(**by_job: str) -> dict:
+    return {"changes": {"result": "success"}, **{job.replace("_", "-"): {"result": r} for job, r in by_job.items()}}
 
 
-def test_plan_scope_must_report_a_boolean():
-    assert "planner output" in selftest_blocks_e.check_plan_action({"plan-live": {"outputs": OUTPUTS}})[0]
+def test_a_lane_that_did_not_run_must_skip_its_cases():
+    lanes = {"test": "true", "plan": "false", "test-report": "false"}
+    needs = results(t_rust="success", plan_live="skipped", plan_action="skipped", tr_report="skipped")
+    on, problems = selftest_blocks_e.check_lanes(needs, lanes, LANE_OF)
+    assert (on, problems) == ({"test"}, [])
+    _, problems = selftest_blocks_e.check_lanes({**needs, "plan-live": {"result": "success"}}, lanes, LANE_OF)
+    assert problems == ["plan-live: result success, expected skipped (lane plan did not run)"]
 
 
-WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "self-test-blocks-e.yml"
+def test_a_broken_selection_fails():
+    needs = results(t_rust="success", plan_live="success", plan_action="success", tr_report="success")
+    lanes = {"test": "true", "plan": "true", "test-report": "true"}
+    assert selftest_blocks_e.check_lanes(needs, lanes, LANE_OF)[1] == []
+    assert selftest_blocks_e.check_lanes(needs, {**lanes, "plan": ""}, LANE_OF)[1]
+    assert selftest_blocks_e.check_lanes({**needs, "changes": {"result": "failure"}}, lanes, LANE_OF)[1]
+    assert selftest_blocks_e.check_lanes({**needs, "stray": {"result": "success"}}, lanes, LANE_OF)[1]
 
 
-def scope_planner(tmp_path: Path, files: dict[str, str], change) -> str:
-    """Runs the plan-scope step on a pull request whose last commit applies `change` to a repo holding `files`."""
-    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["plan-scope"]["steps"]
-    script = next(s["run"] for s in steps if s.get("id") == "scope")
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid"}
-    env |= {"GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
-
-    def git(*args: str) -> None:
-        subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
-
-    git("init", "-q")
-    for rel, text in files.items():
-        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
-        (repo / rel).write_text(text, encoding="utf-8")
-    git("add", "-A")
-    git("commit", "-q", "-m", "base")
-    change(repo, git)
-    git("add", "-A")
-    git("commit", "-q", "-m", "change")
-    out = tmp_path / "out"
-    subprocess.run(
-        ["bash", "-e", "-c", script],
-        cwd=repo,
-        env={**env, "EVENT": "pull_request", "GITHUB_OUTPUT": str(out)},
-        check=True,
-        capture_output=True,
-    )
-    return out.read_text(encoding="utf-8").strip()
-
-
-def touch(rel: str):
-    return lambda repo, git: (repo / rel).write_text("changed\n", encoding="utf-8")
-
-
-BASE_TREE = {
-    "actions/plan/action.yml": "name: plan\n" * 20,
-    "scripts/ciwf/__init__.py": "",
-    "scripts/ciwf/plan.py": "import ciwf\n",
-    "docs/a.md": "# a\n",
-}
-
-
-@pytest.mark.parametrize("rel", ["scripts/ciwf/__init__.py", "scripts/ciwf/plan.py", "actions/plan/action.yml"])
-def test_plan_scope_sees_every_file_of_the_planner_import_closure(tmp_path, rel):
-    assert scope_planner(tmp_path, BASE_TREE, touch(rel)) == "planner=true"
-
-
-def test_plan_scope_ignores_a_file_the_planner_does_not_use(tmp_path):
-    assert scope_planner(tmp_path, BASE_TREE, touch("docs/a.md")) == "planner=false"
-
-
-def test_plan_scope_sees_a_rename_out_of_a_planner_directory(tmp_path):
-    def move(repo, git):
-        (repo / "elsewhere").mkdir()
-        git("mv", "actions/plan/action.yml", "elsewhere/action.yml")
-
-    assert scope_planner(tmp_path, BASE_TREE, move) == "planner=true"
+def test_only_the_lanes_that_ran_are_checked():
+    """A selected case that skipped fails; an unselected lane's checks do not run."""
+    needs = results(tr_report="skipped")
+    problems = selftest_blocks_e.check_cases(needs, "pull_request", {"tr-report"}, {"test-report"})
+    assert "tr-report: result skipped, expected success" in problems
+    assert not [p for p in problems if p.startswith(("t-", "plan-", "since-"))]
