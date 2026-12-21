@@ -9,7 +9,7 @@ runs the plan steps the way plan.yml does, and compares the outputs it names. Th
 `python -m ciwf.plan render`, the real dorny/paths-filter and `python -m ciwf.plan`. The lane file
 is YAML, so yq converts it, as on ubuntu-latest. tests/test_plan.py runs the same scenarios.
 
-paths-filter is fetched from GitHub at the commit plan.yml pins, into ~/.cache/ciwf, or taken from
+paths-filter is fetched from GitHub at the commit actions/plan pins, into ~/.cache/ciwf, or taken from
 the checkout CIWF_PATHS_FILTER_DIR names. It needs node.
 """
 
@@ -650,16 +650,16 @@ class PathsFilterUnavailable(Exception):
 
 
 def paths_filter_dist() -> Path:
-    """dist/index.js of the paths-filter commit plan.yml pins (the one pin; Renovate bumps it)."""
+    """dist/index.js of the paths-filter commit actions/plan pins (the one pin; Renovate bumps it)."""
     given = os.environ.get("CIWF_PATHS_FILTER_DIR")
     if given:
         return Path(given) / "dist" / "index.js"
     if shutil.which("node") is None:
         raise PathsFilterUnavailable("node is not on PATH")
-    text = (REPO / ".github" / "workflows" / "plan.yml").read_text(encoding="utf-8")
+    text = (REPO / "actions" / "plan" / "action.yml").read_text(encoding="utf-8")
     found = re.search(r"dorny/paths-filter@([0-9a-f]{40})", text)
     if not found:
-        raise PathsFilterUnavailable("plan.yml pins no dorny/paths-filter commit")
+        raise PathsFilterUnavailable("actions/plan pins no dorny/paths-filter commit")
     sha = found.group(1)
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ciwf" / f"paths-filter-{sha}"
     dist = cache / "dist" / "index.js"
@@ -699,7 +699,7 @@ def read_outputs(path: Path) -> dict[str, str]:
 
 
 def run_paths_filter(rendered: dict[str, str], root: Path, tmp: str, event: str, event_path: Path) -> dict[str, str]:
-    """The paths-filter step of plan.yml: git only (token empty), every pattern of a filter must hold."""
+    """The paths-filter step of actions/plan: git only (token empty), every pattern of a filter must hold."""
     out_path = Path(tmp) / "filter-out"
     out_path.touch()  # the runner creates the file; paths-filter appends to it
     env = {

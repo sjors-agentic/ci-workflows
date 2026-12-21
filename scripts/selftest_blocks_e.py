@@ -27,6 +27,7 @@ PASS = [
     "e-web-firefox",
     "plan-live",
     "plan-consumer",
+    "plan-action",
     "plan-events",
     "since-live",
     "since-missing",
@@ -146,6 +147,11 @@ def main() -> int:
         got = json.loads(out.get("lanes") or "{}")
         if got != want_lanes:
             problems.append(f"plan-live: lanes {got}, expected {want_lanes} on {event}")
+    # actions/plan is the code path of plan.yml: same event, same lane file, so the same outputs.
+    action_out = needs.get("plan-action", {}).get("outputs", {})
+    if not out or action_out != out:
+        differing = sorted(k for k in {*out, *action_out} if out.get(k) != action_out.get(k))
+        problems.append(f"plan-action: outputs differ from plan-live in {differing or 'everything (plan-live has none)'}")
     # v2 removed routing: plan-live must not write any of the old routing outputs.
     removed = (
         "route-light",

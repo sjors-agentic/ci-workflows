@@ -5,12 +5,12 @@
 #
 # plan.yml: what runs this event (docs/plan.md, docs/test-tiers.md, design §2.2, §15.3, table T6).
 #
-# One job. `plan` (hosted, contents: read) reads the lane file at the head and the base, has
-# dorny/paths-filter match the changed files against the lane globs, and outputs the lanes,
-# stages, tiers and the contracts plan. It does not pick runners: a
-# public repository runs on ubuntu-latest, and a private one passes its CI_RUNNER variable
-# (docs/plan.md#runners). Consumers keep their own conditions behind `!cancelled() &&`. The
-# required gate needs the planner and the gated jobs (and the fast gate when staged), no selector.
+# One job. `plan` (hosted, contents: read) runs actions/plan, which reads the lane file at the head
+# and the base, has dorny/paths-filter match the changed files against the lane globs, and outputs
+# the lanes, stages, tiers and the contracts plan. It does not pick runners: a public repository
+# runs on ubuntu-latest, and a private one passes its CI_RUNNER variable (docs/plan.md#runners).
+# Consumers keep their own conditions behind `!cancelled() &&`. The required gate needs the planner and
+# the gated jobs (and the fast gate when staged), no selector.
 name: plan
 
 on:
@@ -153,18 +153,11 @@ jobs:
       contracts-plan-digest: ${{ steps.plan.outputs.contracts-plan-digest }}
     steps:
       # A PR checks out its merge commit at depth 2: HEAD^1 is the base it merges into. A merge
-      # group or a push checks out its base commit beside it, at depth 1, and plan fetches it.
+      # group or a push checks out at depth 1, and the action checks out the base commit beside it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && 2 || 1 }}
-      - name: Check out the base commit
-        if: ${{ github.event_name == 'merge_group' || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && !github.event.forced) }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.merge_group.base_sha || github.event.before }}
-          path: .ciwf-base
-          persist-credentials: false
       - name: Check out ci-workflows
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -172,45 +165,27 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: .ci-workflows
           persist-credentials: false
-          sparse-checkout: scripts
-      - name: Hide the checkouts
-        run: printf '/.ci-workflows/\n/.ciwf-base/\n' >> "$(git rev-parse --git-path info/exclude)"
-      # render resolves the base and head commits and writes the paths-filter `filters` for the lane globs
-      # and the release files (docs/plan.md#base-and-head). paths-filter then diffs those two commits with
-      # git, never the API: token is empty, and base and ref are explicit.
-      - name: Render the path filters
-        id: render
-        env:
-          CIWF_LANES_FILE: ${{ inputs.lanes-file }}
-          CIWF_LANES: ${{ inputs.lanes }}
-          CIWF_RELEASE_PR_FILES: ${{ inputs.release-pr-files }}
-        run: PYTHONPATH=.ci-workflows/scripts python3 -P -m ciwf.plan render
-      - name: Match the changed files
-        id: filter
-        if: ${{ steps.render.outputs.diff == 'true' }}
-        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        with:
-          filters: ${{ steps.render.outputs.filters }}
-          base: ${{ steps.render.outputs.base }}
-          ref: ${{ steps.render.outputs.ref }}
-          token: ""
-          predicate-quantifier: every
+          sparse-checkout: |
+            actions/plan
+            scripts
+      - name: Hide the checkout
+        run: printf '/.ci-workflows/\n' >> "$(git rev-parse --git-path info/exclude)"
+      # The steps live in actions/plan (docs/plan.md#as-a-step); this job passes the inputs through.
       - name: plan
         id: plan
-        env:
-          CIWF_LANES_FILE: ${{ inputs.lanes-file }}
-          CIWF_LANES: ${{ inputs.lanes }}
-          CIWF_HEAVY_EVENTS: ${{ inputs.heavy-events }}
-          CIWF_HEAVY_LABEL: ${{ inputs.heavy-label }}
-          CIWF_HEAVY_TAGS: ${{ inputs.heavy-tags }}
-          CIWF_RELEASE_PR_HEAVY: ${{ inputs.release-pr-heavy }}
-          CIWF_NIGHTLY_CHANGED: ${{ inputs.nightly-changed }}
-          CIWF_MERGE_QUEUE: ${{ inputs.merge-queue }}
-          CIWF_RELEASE_PR_LANES: ${{ inputs.release-pr-lanes }}
-          CIWF_RELEASE_PR_FILES: ${{ inputs.release-pr-files }}
-          CIWF_BOT_LOGIN: ${{ inputs.bot-login }}
-          CIWF_RELEASE_PR_HEAD_REF: ${{ inputs.release-pr-head-ref }}
-          CIWF_CONTRACTS: ${{ inputs.contracts }}
-          CIWF_GITHUB_PLAN: ${{ inputs.github-plan }}
-          CIWF_FILTER_OUTPUTS: ${{ toJSON(steps.filter.outputs) }}
-        run: PYTHONPATH=.ci-workflows/scripts python3 -P -m ciwf.plan
+        uses: ./.ci-workflows/actions/plan # zizmor: ignore[self-repository]
+        with:
+          lanes-file: ${{ inputs.lanes-file }}
+          lanes: ${{ inputs.lanes }}
+          heavy-events: ${{ inputs.heavy-events }}
+          heavy-label: ${{ inputs.heavy-label }}
+          heavy-tags: ${{ inputs.heavy-tags }}
+          release-pr-heavy: ${{ inputs.release-pr-heavy }}
+          nightly-changed: ${{ inputs.nightly-changed }}
+          merge-queue: ${{ inputs.merge-queue }}
+          release-pr-lanes: ${{ inputs.release-pr-lanes }}
+          release-pr-files: ${{ inputs.release-pr-files }}
+          release-pr-head-ref: ${{ inputs.release-pr-head-ref }}
+          bot-login: ${{ inputs.bot-login }}
+          contracts: ${{ inputs.contracts }}
+          github-plan: ${{ inputs.github-plan }}

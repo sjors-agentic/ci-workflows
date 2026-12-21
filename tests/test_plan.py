@@ -181,3 +181,15 @@ def test_plan_yml_declares_no_routing_interface():
     assert "secrets" not in call
     assert set(doc["jobs"]) == {"plan"}
     assert not set(selftest_plan.REMOVED_OUTPUTS) & set(doc["jobs"]["plan"]["outputs"])
+
+
+def test_plan_yml_and_actions_plan_share_one_interface():
+    # plan.yml wraps the action: an input or output only one of them has would be dropped or left empty.
+    root = Path(__file__).resolve().parent.parent
+    workflow = yaml.safe_load((root / ".github/workflows/plan.yml").read_text())
+    call = workflow.get("on", workflow.get(True))["workflow_call"]
+    action = yaml.safe_load((root / "actions/plan/action.yml").read_text())
+    assert set(call["inputs"]) == set(action["inputs"])
+    assert set(call["outputs"]) == set(action["outputs"])
+    passed = workflow["jobs"]["plan"]["steps"][-1]["with"]
+    assert set(passed) == set(action["inputs"])

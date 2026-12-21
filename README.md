@@ -39,6 +39,7 @@ Composite actions, for a caller's own job steps ([actions/README.md](actions/REA
 
 | Action | Purpose | Doc |
 |---|---|---|
+| `actions/plan` | the plan.yml planner as a step of the caller's own `changes` job | [README](actions/plan/README.md) |
 | `actions/setup-ci` | tools through mise, the project install from its lockfiles, and caches that only trusted runs save | [README](actions/setup-ci/README.md) |
 | `actions/contracts` | the contract gates per kind, with breaking checks against the base commit | [README](actions/contracts/README.md) |
 | `actions/validate-config` | yamllint, schema validation of YAML, JSON and TOML config, and the `CARGO_TARGET_DIR` rule | [README](actions/validate-config/README.md) |

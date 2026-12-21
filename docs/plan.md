@@ -80,7 +80,63 @@ Trust is the repository's job now. Before v2, select-runner sent fork pull reque
 
 | Job | Runner and grants | What it does |
 |---|---|---|
-| `plan` | `ubuntu-latest`, `contents: read`, 5 minutes | reads the lane file at the head and the base commit, has [dorny/paths-filter](https://github.com/dorny/paths-filter) match the changed files against the lane globs, and writes every output below |
+| `plan` | `ubuntu-latest`, `contents: read`, 5 minutes | checks out the head and ci-workflows, then runs [actions/plan](#as-a-step). paths-filter ([dorny/paths-filter](https://github.com/dorny/paths-filter)) matches the lane globs. The action writes every output below |
+
+## As a step
+
+`actions/plan` holds the steps of the plan job. A caller's `changes` job runs it after its checkout.
+The planner and the caller's other change detection then share one job and one runner start.
+The plan.yml workflow wraps the action, so both take the same inputs and give the same outputs.
+
+```yaml
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      lanes: ${{ steps.plan.outputs.lanes }}
+      stages: ${{ steps.plan.outputs.stages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - id: plan
+        uses: sjors-agentic/ci-workflows/actions/plan@<40-hex> # vX.Y.Z
+        with:
+          bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+
+  rust:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && fromJSON(needs.changes.outputs.lanes).rust }}
+    uses: sjors-agentic/ci-workflows/.github/workflows/test.yml@<40-hex> # vX.Y.Z
+    permissions:
+      contents: read
+    with:
+      runner: nextest
+
+  check:
+    if: ${{ always() }}
+    needs: [changes, rust]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: sjors-agentic/ci-workflows/actions/ci-gate@<40-hex> # vX.Y.Z
+        with:
+          needs: ${{ toJSON(needs) }}
+          plan: ${{ needs.changes.outputs.lanes }}
+          planner: changes
+```
+
+The caller checks out the repository with `persist-credentials: false`. It uses a `fetch-depth` of 2
+on a pull request, where the base is the merge commit's first parent, and 1 on every other event.
+A merge group and a push with a known `before` commit have a base commit. The action checks it out
+into `.ciwf-base/` beside the head and excludes the directory through `.git/info/exclude`.
+The action finds its scripts beside itself, as actions/ci-gate does, and needs no second checkout
+of ci-workflows. The job needs `contents: read` only.
 
 ## Base and head
 
@@ -271,11 +327,12 @@ actions/contracts (`ciwf.contracts_plan`). The two digests then agree.
 
 `self-test-blocks-e.yml` calls plan.yml on its own event with
 [fixtures/plan/ci-lanes-live.yml](../fixtures/plan/ci-lanes-live.yml) and checks that it writes
-no routing output. A consumer job then runs on its lanes.
+no routing output. A consumer job then runs on its lanes. The `plan-action` job runs actions/plan
+on the same fixture, and the assert job checks that its outputs equal those of `plan-live`.
 
 `scripts/selftest_plan.py` builds a git history per scenario and runs the plan steps on it:
 `ciwf.plan render`, the real dorny/paths-filter and `ciwf.plan`. It fetches paths-filter at the
-commit plan.yml pins (into `~/.cache/ciwf`), so it needs node and network access, or a checkout
+commit actions/plan pins (into `~/.cache/ciwf`), so it needs node and network access, or a checkout
 named by `CIWF_PATHS_FILTER_DIR`. The `plan-events` job and `tests/test_plan.py` run it; the test
 skips when paths-filter is unavailable. The scenarios cover `pull_request`,
 `merge_group`, `push` and `schedule`, and these cases:
