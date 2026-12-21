@@ -42,3 +42,6 @@ paths:
   .github/workflows/contracts.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/flake-hunt.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
