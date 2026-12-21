@@ -117,8 +117,8 @@ EXPECT: dict[str, dict[str, dict]] = {
         "tc-rust-bad": tc("fail", rust="fail", checks={"cargo-check": "fail"}),
         "tc-rust-covered": tc("pass", rust="covered"),
         # The guard error replaces clippy and cargo check: no Rust check may appear in the results.
-        # No repository command runs: not the prek hook, not the just recipe, not clippy.
-        "tc-rust-guard": {**tc("error"), "lint": {"cargo-target-dir": "error"}, "absent": ["prek", "just lint", "clippy"]},
+        # No repository command runs: not the prek hook, not the task, not clippy.
+        "tc-rust-guard": {**tc("error"), "lint": {"cargo-target-dir": "error"}, "absent": ["prek", "task lint", "clippy"]},
         "tc-typecheck-job": {
             **tc("fail", ts="fail", rust="covered", checks={"tsc": "fail"}),
             "lint": {"biome": "fail", "clippy": "pass"},

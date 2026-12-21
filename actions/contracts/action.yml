@@ -50,7 +50,7 @@ inputs:
     description: JSON list of the TypeSpec generated directories that gate 3 checks with git status --porcelain.
     default: ""
   generate-command:
-    description: 'JSON map of kind to the command that regenerates its outputs before gate 3, for example {"jsonschema": "just check-contracts-ts"}.'
+    description: 'JSON map of kind to the command that regenerates its outputs before gate 3, for example {"jsonschema": "task check-contracts-ts"}.'
     default: ""
   conformance-command:
     description: Gate 10 for TypeSpec, the repository's labeled corpus harness. Required unless the allow-file records conformance-exempt.
@@ -97,8 +97,8 @@ inputs:
   jsonrpc-test-command:
     description: The repository's scripted-peer test over its committed frame corpus.
     default: ""
-  cel-recipes:
-    description: 'JSON map from step (drift, check, bundle, suite, conformance, cli-tests) to a just recipe; an empty value skips the step. Defaults: the business-rules-ci names (rules-drift, ...).'
+  cel-tasks:
+    description: 'JSON map from step (drift, check, bundle, suite, conformance, cli-tests) to a task name; an empty value skips the step. Defaults: the business-rules-ci names (rules-drift, ...).'
     default: ""
   cel-engines:
     description: JSON list of CEL engines. Empty uses the manifest's engines; none at all fails no-engines.
@@ -196,7 +196,7 @@ runs:
         CIWF_OPENRPC_PATHS: ${{ inputs.openrpc-paths }}
         CIWF_MCP_SNAPSHOTS: ${{ inputs.mcp-snapshots }}
         CIWF_JSONRPC_TEST_COMMAND: ${{ inputs.jsonrpc-test-command }}
-        CIWF_CEL_RECIPES: ${{ inputs.cel-recipes }}
+        CIWF_CEL_TASKS: ${{ inputs.cel-tasks }}
         CIWF_CEL_ENGINES: ${{ inputs.cel-engines }}
         CIWF_CEL_ENGINE: ${{ inputs.cel-engine }}
         CIWF_CEL_EXPR_VERSION: ${{ inputs.cel-expr-version }}
@@ -217,8 +217,8 @@ runs:
         CIWF_JSON_SCHEMA_DIFF_VERSION: 1.0.0
         # renovate: datasource=node-version depName=node
         CIWF_NODE_VERSION: 24.24.0
-        # renovate: datasource=github-releases depName=casey/just
-        CIWF_JUST_VERSION: 1.59.0
+        # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
+        CIWF_TASK_VERSION: 3.55.0
         # renovate: datasource=github-releases depName=sigstore/cosign extractVersion=^v(?<version>.+)$
         CIWF_COSIGN_VERSION: 3.1.6
         # renovate: datasource=github-releases depName=slsa-framework/slsa-verifier extractVersion=^v(?<version>.+)$

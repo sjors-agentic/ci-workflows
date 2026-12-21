@@ -17,7 +17,7 @@ against intentionally broken fixtures first (`self-test.yml` and its area shards
 | `sarif-upload.yml` | upload a scanner's SARIF artifact to code scanning | nightly only | `contents: read, security-events: write, actions: read` | none | [doc](docs/sarif-upload.md) |
 | `codeql.yml` | CodeQL per language | schedule, dispatch, published release | `contents: read, security-events: write, actions: read` | none | [doc](docs/codeql.md) |
 | `ci-gate.yml` | the single required check, and the fast gate of a staged caller | any | none | none | [doc](docs/ci-gate.md) |
-| `lint.yml` | prek, then a just recipe or built-in checks per language (Biome and tsc for JS and TS); opt-in `typecheck` and `config` parts | any | `contents: read` | none | [doc](docs/lint.md) |
+| `lint.yml` | prek, then a Task task or built-in checks per language (Biome and tsc for JS and TS); opt-in `typecheck` and `config` parts | any | `contents: read` | none | [doc](docs/lint.md) |
 | `contracts.yml` | contract gates per kind (TypeSpec, JSON Schema, OpenAPI, protobuf, JSON-RPC, CEL) against the base commit | pull_request, merge_group, schedule, dispatch | `contents: read` | none | [doc](docs/contracts.md) |
 | `plan.yml` | lanes, test tiers, stages and the heavy-tier switch per event, capabilities, the contracts plan | any | `contents: read` | none | [doc](docs/plan.md) |
 | `nightly-since.yml` | skip the nightly heavy tier when the default branch has no commit since the last successful nightly | schedule | `contents: read, actions: read` | none | [doc](docs/nightly-since.md) |
@@ -103,6 +103,14 @@ The tests of every repository fall into three tiers:
 [docs/test-tiers.md](docs/test-tiers.md) has the triggers, the queue budget and the merge-queue
 settings.
 
+## Shared Taskfiles
+
+`taskfiles/` holds the task entry points that CI and people share: `lint`, `lint-changed`, `check`,
+`test`, `test-heavy`, `ci` and `setup`, plus `check-<lang>` and `test-<lang>` per language. A
+repository includes them as remote Taskfiles pinned to a release tag and keeps only its own tasks.
+[docs/taskfiles.md](docs/taskfiles.md) has the layout, how to override a shared task, the pin and
+trust settings and the offline behaviour.
+
 ## A full consumer
 
 Jobs run on hosted runners. A public repository needs nothing more. A private repository sets the
@@ -158,7 +166,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - run: just test
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with: {version: 3.55.0}
+      - run: task test
 
   # Runs on every PR and in the merge queue; it diffs the change itself and audits only the
   # ecosystems whose lockfiles, manifests or workflows changed.
@@ -324,7 +334,7 @@ that sets `labels` in a package rule for minor or patch updates, or sets
 `vulnerabilityAlerts.labels`, overrides these. A repository that uses `addLabels` keeps
 `deps:routine` on a security PR.
 
-`just renovate` validates the preset files, then runs `scripts/renovate_rules_check.mjs`, which
+`task renovate` validates the preset files, then runs `scripts/renovate_rules_check.mjs`, which
 evaluates the rules with the pinned Renovate's own evaluator over a table of cases (labels,
 automerge, approval, group), and checks that no branch mixes `deps:routine` with `major` or
 `security`.
@@ -335,7 +345,7 @@ extends resolves to this checkout, so a preset that extends this one needs only 
 other `github>` extends cannot be resolved offline: it is skipped with a note, so add its file to
 the list. The check refuses what it cannot evaluate faithfully and exits non-zero: an extends with a
 `#ref` pin (pinned presets are not supported; check against the pinned revision's checkout) and a
-non-empty `ignorePresets`. `just renovate` runs these refusals as negative cases. The cases expect this preset's behaviour, so an override (for example
+non-empty `ignorePresets`. `task renovate` runs these refusals as negative cases. The cases expect this preset's behaviour, so an override (for example
 `vulnerabilityAlerts.automerge: false`) shows up as failing security cases.
 
 ```sh

@@ -1,4 +1,4 @@
-"""lint.yml: prek on the change, then the repository's own recipe or the built-in checks per language.
+"""lint.yml: prek on the change, then the repository's own task or the built-in checks per language.
 
 Each check records pass | fail | error (error: the tool is missing or could not start). The
 verdict is `error` if any check errored, `fail` if any failed, `pass` if one ran, else `empty`.
@@ -142,8 +142,8 @@ def plan_v1_checks(
     checks: list[dict] = [first] if first else []
     if not lang:
         return checks
-    if cfg["recipe_listed"]:
-        checks.append({"name": f"just {cfg['recipe']}", "cmd": ["just", cfg["recipe"]], "cwd": root})
+    if cfg["task_listed"]:
+        checks.append({"name": f"task {cfg['task']}", "cmd": ["task", cfg["task"]], "cwd": root})
         return checks
     langs = cfg["languages"]
     if "rust" in langs:
@@ -214,19 +214,20 @@ def _read(path: str) -> str:
         return ""
 
 
-def recipe_listed(recipe: str, root: str) -> bool:
-    if not recipe:
+def task_listed(task: str, root: str) -> bool:
+    if not task:
         return False
     try:
-        out = subprocess.run(["just", "--summary"], cwd=root, capture_output=True, text=True, check=True).stdout
-    except (OSError, subprocess.CalledProcessError):
+        out = subprocess.run(["task", "--list-all", "--json"], cwd=root, capture_output=True, text=True, check=True).stdout
+        names = {t["name"] for t in json.loads(out)["tasks"]}
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError):
         gha.annotate(
-            "notice", f"recipe '{recipe}' requested but `just --summary` failed under '{root}'; using the built-in checks"
+            "notice", f"task '{task}' requested but `task --list-all --json` failed under '{root}'; using the built-in checks"
         )
         return False
-    listed = recipe in out.split()
+    listed = task in names
     if not listed:
-        gha.annotate("notice", f"recipe '{recipe}' is not in the justfile under '{root}'; using the built-in checks")
+        gha.annotate("notice", f"task '{task}' is not in the Taskfile under '{root}'; using the built-in checks")
     return listed
 
 
@@ -258,13 +259,13 @@ def main() -> int:
         return 0
     if sys.argv[1:] == ["clippy-elsewhere"]:
         # The typecheck leg skips `cargo check` when the lint leg's built-in clippy covers Rust. A
-        # listed recipe replaces that clippy; an unlisted one falls back to it. Run after the
-        # ci-workflows checkout, in both legs' view of the justfile, so `import` lines resolve.
+        # listed task replaces that clippy; an unlisted one falls back to it. Run after the
+        # ci-workflows checkout, in both legs' view of the Taskfile, so remote includes resolve.
         group, full = gha.env("CIWF_GROUP", "all"), parse_parts(gha.env("CIWF_PARTS"))
-        recipe = gha.env("CIWF_RECIPE")
-        covered = group == "typecheck" and "lang" in full and not recipe_listed(recipe, root)
+        task = gha.env("CIWF_TASK")
+        covered = group == "typecheck" and "lang" in full and not task_listed(task, root)
         try:
-            # With a bad clippy-features value and no listed recipe, clippy never runs in the lint leg.
+            # With a bad clippy-features value and no listed task, clippy never runs in the lint leg.
             if covered:
                 clippy_feature_args(gha.env("CIWF_CLIPPY_FEATURES"))
         except FeatureError:
@@ -273,16 +274,16 @@ def main() -> int:
         return 0
     if sys.argv[1:] == ["verdict"]:
         return final_verdict()
-    recipe = gha.env("CIWF_RECIPE")
-    if recipe and not recipe.replace("-", "").replace("_", "").replace(":", "").isalnum():
-        raise CiwfError(f"recipe must be a just recipe name, not '{recipe}'")
+    task = gha.env("CIWF_TASK")
+    if task and not task.replace("-", "").replace("_", "").replace(":", "").isalnum():
+        raise CiwfError(f"task must be a task name, not '{task}'")
     cfg = {
         "root": root,
         "languages": json.loads(gha.env("CIWF_LANGUAGES_RESOLVED", "[]")),
         "event": gha.env("CIWF_EVENT"),
         "base_sha": gha.env("CIWF_BASE_SHA"),
-        "recipe": recipe,
-        "recipe_listed": recipe_listed(recipe, root),
+        "task": task,
+        "task_listed": task_listed(task, root),
         "ruff_version": gha.env("RUFF_VERSION"),
         "pyright_version": gha.env("PYRIGHT_VERSION"),
         "parts": parse_parts(gha.env("CIWF_PARTS")),
@@ -294,12 +295,12 @@ def main() -> int:
     resolved = cfg["languages"]
     blocked = gha.env("CIWF_RUST_BLOCKED") == "true"
     if blocked:
-        # The Cargo target guard failed. A hook or a recipe could run Cargo as well, so no
+        # The Cargo target guard failed. A hook or a task could run Cargo as well, so no
         # repository command runs; the one result is the guard's error.
         results["cargo-target-dir"] = {"status": "error", "cwd": root, "rc": None}
     checks: list[dict] = []
     if not blocked:
-        if "rust" in resolved and not cfg["recipe_listed"] and "lang" in cfg["parts"]:
+        if "rust" in resolved and not cfg["task_listed"] and "lang" in cfg["parts"]:
             try:
                 clippy_feature_args(cfg["clippy_features"])
             except FeatureError as exc:

@@ -84,9 +84,9 @@ def test_go_without_cgo_reports_race_not_run(tmp_path: Path, monkeypatch):
 
 def test_custom_substitutes_the_shard(tmp_path: Path):
     step = testrun.plan_custom(
-        inp(runner="custom", command="just test {k} {n}", shard=(2, 5), junit_path="out.xml"), str(tmp_path)
+        inp(runner="custom", command="task test {k} {n}", shard=(2, 5), junit_path="out.xml"), str(tmp_path)
     )[0]
-    assert step.argv == ["bash", "-c", "just test 2 5"] and step.junit.endswith("out.xml")
+    assert step.argv == ["bash", "-c", "task test 2 5"] and step.junit.endswith("out.xml")
 
 
 def test_read_junit(tmp_path: Path):

@@ -11,7 +11,7 @@ contracts:
         - python
         - ruby
       bundle: .ciwf-cel-bundle
-      recipes:
+      tasks:
         drift: selftest-cel-drift
         check: selftest-cel-check
         bundle: selftest-cel-bundle

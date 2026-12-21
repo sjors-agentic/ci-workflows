@@ -201,7 +201,7 @@ jobs:
           # On a PR, test the head commit: rc-gate compares the head's tree, not the merge commit's.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - run: just test-heavy
+      - run: task test-heavy
   heavy-gate:
     if: ${{ always() }}
     needs: [cad-kernel]

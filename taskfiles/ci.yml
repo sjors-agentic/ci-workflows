@@ -1,0 +1,62 @@
+# Shared entry points: sjors-agentic/ci-workflows taskfiles/ci.yml.
+#
+# Include it flattened, one level deep (a remote Taskfile that includes a relative file runs that
+# file's tasks from the wrong directory), and set LANGS in the including Taskfile:
+#
+#   vars:
+#     LANGS: rust python
+#   includes:
+#     ci:
+#       taskfile: https://github.com/sjors-agentic/ci-workflows.git//taskfiles/ci.yml?ref=vX.Y.Z
+#       flatten: true
+#     rust:
+#       taskfile: https://github.com/sjors-agentic/ci-workflows.git//taskfiles/rust.yml?ref=vX.Y.Z
+#       flatten: true
+#
+# `check` and `test` call check-<lang> and test-<lang> for each word in LANGS, so every listed
+# language needs its own taskfiles/<lang>.yml include. This file declares no variable defaults:
+# a default here would override the including Taskfile's value.
+# docs: https://github.com/sjors-agentic/ci-workflows/blob/main/docs/taskfiles.md
+version: '3.55'
+
+tasks:
+  setup:
+    desc: Install the pinned tools and the git hooks.
+    cmds:
+      - mise install
+      - prek install
+
+  lint:
+    desc: Every hook on every file.
+    cmds:
+      # The staged-diff scan only makes sense before a commit, so CI skips it. Set CI_SKIP to change that.
+      - SKIP={{.CI_SKIP | default "gitleaks-staged"}} prek run --all-files --show-diff-on-failure
+
+  lint-changed:
+    desc: The hooks whose files changed since BASE (default origin/main), on those files.
+    cmds:
+      - SKIP={{.CI_SKIP | default "gitleaks-staged"}} prek run --from-ref "{{.BASE | default "origin/main"}}" --to-ref HEAD --show-diff-on-failure
+
+  check:
+    desc: Project-wide checks that take no file list, for each language in LANGS.
+    cmds:
+      - for: {var: LANGS, split: ' '}
+        task: 'check-{{.ITEM}}'
+
+  test:
+    desc: Every test suite, for each language in LANGS.
+    cmds:
+      - for: {var: LANGS, split: ' '}
+        task: 'test-{{.ITEM}}'
+
+  test-heavy:
+    desc: The heavy test tier, T3. Replace it in the including Taskfile (see `excludes`) with the suites a pull request run cannot afford.
+    cmds:
+      - echo "no heavy suites yet"
+
+  ci:
+    desc: What CI runs, in order - hooks, project-wide checks and tests.
+    cmds:
+      - task: lint
+      - task: check
+      - task: test

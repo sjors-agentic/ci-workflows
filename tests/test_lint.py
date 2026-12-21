@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from ciwf import lint
 from ciwf.gha import CiwfError
@@ -9,8 +11,8 @@ def cfg(root, languages, **over) -> dict:
         "languages": languages,
         "event": "push",
         "base_sha": "",
-        "recipe": "",
-        "recipe_listed": False,
+        "task": "",
+        "task_listed": False,
         "ruff_version": "0.17.7",
         "pyright_version": "1.1.414",
     }
@@ -36,9 +38,9 @@ def test_js_without_tsconfig_still_runs_biome(tmp_path):
     assert [c["name"] for c in checks] == ["biome"]
 
 
-def test_a_listed_recipe_replaces_biome_and_the_other_built_ins(tmp_path):
-    checks = lint.plan_checks(cfg(tmp_path, ["js"], recipe="lint", recipe_listed=True), ["package.json"])
-    assert [c["name"] for c in checks] == ["just lint"]
+def test_a_listed_task_replaces_biome_and_the_other_built_ins(tmp_path):
+    checks = lint.plan_checks(cfg(tmp_path, ["js"], task="lint", task_listed=True), ["package.json"])
+    assert [c["name"] for c in checks] == ["task lint"]
 
 
 def test_go_lints_every_module_including_nested_ones(tmp_path):
@@ -139,7 +141,7 @@ def test_the_lint_leg_leaves_type_checks_to_the_typecheck_leg(tmp_path):
 def test_a_blocked_rust_guard_runs_no_repository_command(tmp_path, monkeypatch, git_repo):
     git_repo.write("Cargo.toml", '[package]\nname = "c"\nversion = "0.0.0"\n')
     git_repo.write(".pre-commit-config.yaml", "repos: []\n")
-    git_repo.write("justfile", "lint:\n    cargo build\n")
+    git_repo.write("Taskfile.yml", "version: '3'\ntasks:\n  lint:\n    cmds: [cargo build]\n")
     git_repo.commit()
     monkeypatch.setattr(lint, "run", lambda *a, **k: pytest.fail(f"ran {a}"))
     out = tmp_path / "out"
@@ -149,7 +151,7 @@ def test_a_blocked_rust_guard_runs_no_repository_command(tmp_path, monkeypatch, 
         "CIWF_LANGUAGES_RESOLVED": '["rust"]',
         "CIWF_PARTS": '["prek","lang","typecheck"]',
         "CIWF_RUST_BLOCKED": "true",
-        "CIWF_RECIPE": "lint",
+        "CIWF_TASK": "lint",
     }.items():
         monkeypatch.setenv(k, v)
     assert lint.main() == 0
@@ -158,25 +160,26 @@ def test_a_blocked_rust_guard_runs_no_repository_command(tmp_path, monkeypatch, 
     assert 'languages=["rust"]' in text and "verdict=error" in text
 
 
-def fake_just(monkeypatch, summary: str | None):
-    """`just --summary` answers `summary`; None makes it fail, as a missing justfile does."""
+def fake_task(monkeypatch, summary: str | None):
+    """`task --list-all --json` lists the names in `summary`; None makes it fail, as a missing Taskfile does."""
 
     def run(cmd, **kwargs):
-        assert cmd == ["just", "--summary"]
+        assert cmd == ["task", "--list-all", "--json"]
         if summary is None:
             raise lint.subprocess.CalledProcessError(1, cmd)
-        return lint.subprocess.CompletedProcess(cmd, 0, stdout=summary)
+        listing = {"tasks": [{"name": n} for n in summary.split()]}
+        return lint.subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(listing))
 
     monkeypatch.setattr(lint.subprocess, "run", run)
 
 
 @pytest.mark.parametrize(
-    ("group", "recipe", "summary", "want"),
+    ("group", "task", "summary", "want"),
     [
         ("typecheck", "", "check lint", "true"),
-        # A listed recipe replaces the built-in clippy, so the typecheck leg runs cargo check itself.
+        # A listed task replaces the built-in clippy, so the typecheck leg runs cargo check itself.
         ("typecheck", "lint", "check lint", "false"),
-        # A recipe the justfile does not list (or no justfile) falls back to the built-ins, so the
+        # A task the Taskfile does not list (or no Taskfile) falls back to the built-ins, so the
         # lint leg runs clippy and the typecheck leg must not run cargo check a second time.
         ("typecheck", "lint", "check test", "true"),
         ("typecheck", "lint", None, "true"),
@@ -185,17 +188,17 @@ def fake_just(monkeypatch, summary: str | None):
         ("all", "", "check lint", "false"),
     ],
 )
-def test_the_typecheck_leg_counts_on_the_lint_legs_clippy(tmp_path, monkeypatch, group, recipe, summary, want):
+def test_the_typecheck_leg_counts_on_the_lint_legs_clippy(tmp_path, monkeypatch, group, task, summary, want):
     out = tmp_path / "out"
     monkeypatch.chdir(tmp_path)
-    fake_just(monkeypatch, summary)
+    fake_task(monkeypatch, summary)
     monkeypatch.setattr("sys.argv", ["lint", "clippy-elsewhere"])
     for k, v in {
         "GITHUB_OUTPUT": str(out),
         "CIWF_ROOT": ".",
         "CIWF_PARTS": '["lang","typecheck"]',
         "CIWF_GROUP": group,
-        "CIWF_RECIPE": recipe,
+        "CIWF_TASK": task,
     }.items():
         monkeypatch.setenv(k, v)
     assert lint.main() == 0
@@ -246,7 +249,7 @@ def test_clippy_takes_the_feature_flags_before_the_lint_arguments(tmp_path):
 
 
 def run_main(
-    tmp_path, monkeypatch, *, features: str, recipe: str = "", listed: bool = False, enforce: str = "true"
+    tmp_path, monkeypatch, *, features: str, task: str = "", listed: bool = False, enforce: str = "true"
 ) -> list[list[str]]:
     """lint.main() on a Rust root, with every command recorded instead of run."""
     (tmp_path / "Cargo.toml").write_text("[package]\nname='x'\n")
@@ -255,7 +258,7 @@ def run_main(
     monkeypatch.setattr(lint.languages, "list_files", lambda root, excludes: ["Cargo.toml"])
     monkeypatch.setattr(lint, "run", lambda cmd, cwd: ran.append(cmd) or 0)
     monkeypatch.setattr(lint, "rust_workspaces", lambda root, files, metadata=None: [{"target": "."}])
-    monkeypatch.setattr(lint, "recipe_listed", lambda recipe, root: listed)
+    monkeypatch.setattr(lint, "task_listed", lambda task, root: listed)
     for k, v in {
         "GITHUB_OUTPUT": str(tmp_path / "out"),
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
@@ -263,7 +266,7 @@ def run_main(
         "CIWF_LANGUAGES_RESOLVED": '["rust"]',
         "CIWF_EVENT": "push",
         "CIWF_CLIPPY_FEATURES": features,
-        "CIWF_RECIPE": recipe,
+        "CIWF_TASK": task,
         "CIWF_ENFORCE": enforce,
     }.items():
         monkeypatch.setenv(k, v)
@@ -282,14 +285,14 @@ def test_main_without_features_keeps_the_default_clippy(tmp_path, monkeypatch):
     assert "--all-features" not in clippy and "--features" not in clippy
 
 
-def test_a_listed_recipe_ignores_a_bad_clippy_features_value(tmp_path, monkeypatch):
-    ran = run_main(tmp_path, monkeypatch, features="--bad;value", recipe="lint", listed=True)
-    assert ["just", "lint"] in ran
+def test_a_listed_task_ignores_a_bad_clippy_features_value(tmp_path, monkeypatch):
+    ran = run_main(tmp_path, monkeypatch, features="--bad;value", task="lint", listed=True)
+    assert ["task", "lint"] in ran
     assert not any(c[:2] == ["cargo", "clippy"] for c in ran)
 
 
 def test_a_bad_clippy_features_value_is_an_error_verdict_not_a_crash(tmp_path, monkeypatch):
-    ran = run_main(tmp_path, monkeypatch, features="--bad;value", recipe="lint", listed=False, enforce="false")
+    ran = run_main(tmp_path, monkeypatch, features="--bad;value", task="lint", listed=False, enforce="false")
     assert not any(c[:2] == ["cargo", "clippy"] for c in ran)
     assert ["cargo", "fmt", "--all", "--check"] in ran
     out = (tmp_path / "out").read_text()
@@ -300,7 +303,7 @@ def test_a_bad_clippy_features_value_is_an_error_verdict_not_a_crash(tmp_path, m
 def test_the_typecheck_leg_runs_cargo_check_when_the_lint_leg_cannot_run_clippy(tmp_path, monkeypatch, features, want):
     out = tmp_path / "out"
     monkeypatch.chdir(tmp_path)
-    fake_just(monkeypatch, "check")
+    fake_task(monkeypatch, "check")
     monkeypatch.setattr("sys.argv", ["lint", "clippy-elsewhere"])
     for k, v in {
         "GITHUB_OUTPUT": str(out),

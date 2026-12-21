@@ -1,0 +1,15 @@
+# Rust tasks: sjors-agentic/ci-workflows taskfiles/rust.yml. Include it flattened; see ci.yml.
+version: '3.55'
+
+tasks:
+  check-rust:
+    desc: Rust format and clippy.
+    cmds:
+      - cargo fmt --all --check
+      - cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test-rust:
+    desc: Rust tests (nextest, then doc tests, which nextest does not run).
+    cmds:
+      - cargo nextest run --workspace --locked --no-tests=warn
+      - cargo test --doc --workspace --locked
