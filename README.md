@@ -24,7 +24,7 @@ against intentionally broken fixtures first (`self-test.yml` and its area shards
 | `test.yml` | one test runner (nextest, pytest, vitest, bun, go, playwright, custom) over an `os` by shard matrix | any | `contents: read` | none | [doc](docs/test.md) |
 | `test-report.yml` | one summary of a run's JUnit and coverage artifacts: failed, flaky and quarantined tests, test cost against the default branch, a budget, diff coverage | any | `contents: read, actions: read` | none | [doc](docs/test-report.md) |
 | `e2e.yml` | web (Playwright), desktop (Tauri WebDriver) or cli (golden) end-to-end tests against the built artifact | any | `contents: read` | none | [doc](docs/e2e.md) |
-| `codecov.yml` | send coverage artifacts to Codecov with OIDC from one hosted job | any | `contents: read, id-token: write` | none | [doc](docs/codecov.md) |
+| `codecov.yml` | send coverage artifacts, and with `test-results` the JUnit artifacts of a public repository, to Codecov with OIDC from one hosted job | any | `contents: read, id-token: write` | none | [doc](docs/codecov.md) |
 | `pr-title.yml` | Conventional Commits title check | pull_request, merge_group | none | none | [doc](docs/pr-title.md) |
 | `release-please.yml` | release PR and releases | push | `contents, pull-requests: write` | `app-private-key` (with `app-client-id`) | [doc](docs/release-please.md) |
 | `build.yml` | one build leg per target, version-stamped, then `SHA256SUMS` | `workflow_call` from `release.yml` | `contents: read` | none | [doc](docs/build.md) |
