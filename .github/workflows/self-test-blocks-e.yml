@@ -5,7 +5,8 @@
 #
 # self-test-blocks-e.yml: calls test.yml, e2e.yml, plan.yml, ci-gate.yml, actions/plan and actions/ci-gate against the fixtures
 # under fixtures/test, fixtures/e2e and fixtures/plan, then asserts every result and output with
-# scripts/selftest_blocks_e.py (docs/README.md#self-test). `self-test-blocks-e` is the gate job.
+# scripts/selftest_blocks_e.py (docs/README.md#self-test). `self-test-blocks-e` is the gate job. The changes
+# job runs only the lanes whose files changed (docs/README.md#self-test-selection).
 #
 # Red cases (a failing test, no tests, a golden diff, a failing page, macOS desktop, the unbuilt
 # service type) run with dry-run, so the run stays green and their `failed` output must be true.
@@ -83,8 +84,138 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Case selection (docs/README.md#self-test-selection): a pull request and a merge group run the lanes
+  # whose files changed, from one dorny/paths-filter filter per lane; a schedule and a dispatch run every
+  # lane. tests/test_selftest_paths.py keeps each filter covering every file its cases use.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      test: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.test }}
+      e2e: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.e2e }}
+      plan: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.plan }}
+      since: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.since }}
+      test-report: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.test-report }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      # A pull request diffs its merge commit against the first parent, the base branch as it merged; the
+      # payload's base.sha may be older. A merge group diffs merge_group.base_sha..head_sha, which
+      # paths-filter reads from the event. Other events have no diff and run every lane.
+      - id: base
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            pull_request) echo "base=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT" ;;
+            merge_group) ;;
+            *) echo "full=true" >> "$GITHUB_OUTPUT" ;;
+          esac
+      - id: filter
+        if: ${{ steps.base.outputs.full != 'true' }}
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          # No token: paths-filter diffs with git and calls no API.
+          token: ""
+          base: ${{ steps.base.outputs.base }}
+          filters: |
+            shared: &shared
+              - ".github/workflows/self-test-blocks-e.yml"
+              - scripts/selftest_blocks_e.py
+              - CHANGELOG.md
+              - ".release-please-manifest.json"
+            test:
+              - *shared
+              - ".github/workflows/test.yml"
+              - ".github/workflows/ci-gate.yml"
+              - "actions/ci-gate/**"
+              - "actions/setup-ci/**"
+              - "actions/test/**"
+              - scripts/ciwf/__init__.py
+              - scripts/ciwf/gha.py
+              - scripts/ciwf/setup_ci.py
+              - scripts/ciwf/testrun.py
+              - scripts/snippets/ci-gate.sh
+              - "fixtures/test/**"
+              - ".config/mise.toml"
+              - ".config/mise/config.toml"
+              - ".mise.toml"
+              - Cargo.lock
+              - Cargo.toml
+              - bun.lock
+              - bun.lockb
+              - go.mod
+              - go.sum
+              - mise.lock
+              - mise.toml
+              - mise/config.toml
+              - package-lock.json
+              - pnpm-lock.yaml
+              - pyproject.toml
+              - uv.lock
+            e2e:
+              - *shared
+              - ".github/workflows/e2e.yml"
+              - "actions/e2e-cli/**"
+              - "actions/e2e-desktop/**"
+              - "actions/e2e-web/**"
+              - "actions/setup-ci/**"
+              - scripts/ciwf/__init__.py
+              - scripts/ciwf/e2e.py
+              - scripts/ciwf/gha.py
+              - scripts/ciwf/setup_ci.py
+              - "fixtures/e2e/**"
+              - ".config/mise.toml"
+              - ".config/mise/config.toml"
+              - ".mise.toml"
+              - Cargo.lock
+              - Cargo.toml
+              - bun.lock
+              - bun.lockb
+              - go.mod
+              - go.sum
+              - mise.lock
+              - mise.toml
+              - mise/config.toml
+              - package-lock.json
+              - pnpm-lock.yaml
+              - pyproject.toml
+              - uv.lock
+            plan:
+              - *shared
+              - ".github/workflows/plan.yml"
+              - "actions/plan/**"
+              - scripts/ciwf/__init__.py
+              - scripts/ciwf/contracts_plan.py
+              - scripts/ciwf/gha.py
+              - scripts/ciwf/globs.py
+              - scripts/ciwf/plan.py
+              - scripts/selftest_plan.py
+              - "fixtures/plan/**"
+            since:
+              - *shared
+              - ".github/workflows/nightly-since.yml"
+              - scripts/ciwf/__init__.py
+              - scripts/ciwf/gha.py
+              - scripts/ciwf/ghapi.py
+              - scripts/ciwf/since.py
+            test-report:
+              - *shared
+              - ".github/workflows/test-report.yml"
+              - scripts/ciwf/__init__.py
+              - scripts/ciwf/gha.py
+              - scripts/ciwf/testreport.py
+              - "fixtures/test-report/**"
+
   # --- test.yml: every runner passing and failing, odd shard counts, no tests, timeout, skip.
   t-rust:
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' }}
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -98,6 +229,8 @@ jobs:
       junit: artifact
       name: st-rust
   t-rust-fail:
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' }}
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -110,7 +243,8 @@ jobs:
       dry-run: true
 
   g-rust-fail:
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' && github.event_name == 'workflow_dispatch' }}
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -123,7 +257,8 @@ jobs:
   # test.yml fail-fast-events: leg 1 fails after 20 s, so the opted-in event cancels leg 2, which
   # would sleep for 10 minutes. assert-fail-fast reads both legs from the jobs API.
   g-fail-fast:
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' && github.event_name == 'workflow_dispatch' }}
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -137,8 +272,8 @@ jobs:
       timeout-minutes: 15
       name: st-fail-fast
   assert-fail-fast:
-    needs: g-fail-fast
-    if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+    needs: [changes, g-fail-fast]
+    if: ${{ needs.changes.outputs.test == 'true' && (always() && github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -158,6 +293,8 @@ jobs:
           grep -q ' 2/2=cancelled$' <<<"$legs"
 
   t-python:
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' }}
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -170,6 +307,8 @@ jobs:
       coverage: cobertura
       name: st-python
   t-python-fail:
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' }}
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -182,6 +321,8 @@ jobs:
       dry-run: true
 
   t-python-empty:
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' }}
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -194,6 +335,8 @@ jobs:
       dry-run: true
 
   t-vitest:
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' }}
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -205,6 +348,8 @@ jobs:
       junit: artifact
       name: st-vitest
   t-vitest-fail:
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' }}
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -217,6 +362,8 @@ jobs:
       dry-run: true
 
   t-bun:
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' }}
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -228,6 +375,8 @@ jobs:
       junit: artifact
       name: st-bun
   t-bun-fail:
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' }}
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -240,6 +389,8 @@ jobs:
       dry-run: true
 
   t-go:
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' }}
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -251,6 +402,8 @@ jobs:
       junit: artifact
       name: st-go
   t-go-fail:
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' }}
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -263,7 +416,8 @@ jobs:
       dry-run: true
 
   g-timeout:
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' && github.event_name == 'workflow_dispatch' }}
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -275,7 +429,8 @@ jobs:
       timeout-minutes: 1
       name: st-timeout
   t-skipped:
-    if: ${{ github.event_name == 'no-such-event' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' && github.event_name == 'no-such-event' }}
     uses: ./.github/workflows/test.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -287,14 +442,16 @@ jobs:
 
   # --- ci-gate.yml on real results: a passing, a failed, a timed-out and a skipped required lane.
   gate-planner:
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
       - run: echo "the plan selects every gated case"
   gate-rust:
-    needs: [gate-planner, t-rust]
-    if: ${{ always() }}
+    needs: [changes, gate-planner, t-rust]
+    if: ${{ needs.changes.outputs.test == 'true' && always() }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -303,8 +460,8 @@ jobs:
       planner: gate-planner
       dry-run: true
   gate-rust-fail:
-    needs: [gate-planner, g-rust-fail]
-    if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+    needs: [changes, gate-planner, g-rust-fail]
+    if: ${{ needs.changes.outputs.test == 'true' && (always() && github.event_name == 'workflow_dispatch') }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -313,8 +470,8 @@ jobs:
       planner: gate-planner
       dry-run: true
   gate-timeout:
-    needs: [gate-planner, g-timeout]
-    if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+    needs: [changes, gate-planner, g-timeout]
+    if: ${{ needs.changes.outputs.test == 'true' && (always() && github.event_name == 'workflow_dispatch') }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -323,8 +480,8 @@ jobs:
       planner: gate-planner
       dry-run: true
   gate-skipped:
-    needs: [gate-planner, t-skipped]
-    if: ${{ always() }}
+    needs: [changes, gate-planner, t-skipped]
+    if: ${{ needs.changes.outputs.test == 'true' && always() }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -339,14 +496,16 @@ jobs:
   # is fail, so the slow job is skipped and the required gate fails. g-stage-*: on
   # workflow_dispatch only, the fast job fails and the fast gate fails for real (no dry-run).
   st-fast:
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
       - run: echo "a fast job that passes"
   stage-gate-green:
-    needs: [gate-planner, st-fast]
-    if: ${{ always() }}
+    needs: [changes, gate-planner, st-fast]
+    if: ${{ needs.changes.outputs.test == 'true' && always() }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -357,16 +516,16 @@ jobs:
       stages: '{"st-fast": "fast", "st-slow": "slow"}'
       dry-run: true
   st-slow:
-    needs: [gate-planner, stage-gate-green]
-    if: ${{ !cancelled() && needs.stage-gate-green.outputs.verdict == 'pass' }}
+    needs: [changes, gate-planner, stage-gate-green]
+    if: ${{ needs.changes.outputs.test == 'true' && (!cancelled() && needs.stage-gate-green.outputs.verdict == 'pass') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
       - run: echo "a slow job after a green fast stage"
   stage-required-green:
-    needs: [gate-planner, stage-gate-green, st-fast, st-slow]
-    if: ${{ always() }}
+    needs: [changes, gate-planner, stage-gate-green, st-fast, st-slow]
+    if: ${{ needs.changes.outputs.test == 'true' && always() }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -378,15 +537,16 @@ jobs:
       dry-run: true
 
   st-fast-red:
-    if: ${{ github.event_name == 'no-such-event' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' && github.event_name == 'no-such-event' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
       - run: echo "never runs"
   stage-gate-red:
-    needs: [gate-planner, st-fast-red]
-    if: ${{ always() }}
+    needs: [changes, gate-planner, st-fast-red]
+    if: ${{ needs.changes.outputs.test == 'true' && always() }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -397,16 +557,16 @@ jobs:
       stages: '{"st-fast-red": "fast", "st-slow-red": "slow"}'
       dry-run: true
   st-slow-red:
-    needs: [gate-planner, stage-gate-red]
-    if: ${{ !cancelled() && needs.stage-gate-red.outputs.verdict == 'pass' }}
+    needs: [changes, gate-planner, stage-gate-red]
+    if: ${{ needs.changes.outputs.test == 'true' && (!cancelled() && needs.stage-gate-red.outputs.verdict == 'pass') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
       - run: echo "must be skipped after a failed fast stage"
   stage-required-red:
-    needs: [gate-planner, stage-gate-red, st-fast-red, st-slow-red]
-    if: ${{ always() }}
+    needs: [changes, gate-planner, stage-gate-red, st-fast-red, st-slow-red]
+    if: ${{ needs.changes.outputs.test == 'true' && always() }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -418,7 +578,8 @@ jobs:
       dry-run: true
 
   g-stage-fast:
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' && github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -427,8 +588,8 @@ jobs:
           echo "::error::a deliberate fast-stage failure"
           exit 1
   g-stage-gate:
-    needs: [gate-planner, g-stage-fast]
-    if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+    needs: [changes, gate-planner, g-stage-fast]
+    if: ${{ needs.changes.outputs.test == 'true' && (always() && github.event_name == 'workflow_dispatch') }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -438,16 +599,16 @@ jobs:
       stage: fast
       stages: '{"g-stage-fast": "fast", "g-stage-slow": "slow"}'
   g-stage-slow:
-    needs: [gate-planner, g-stage-gate]
-    if: ${{ !cancelled() && needs.g-stage-gate.outputs.verdict == 'pass' }}
+    needs: [changes, gate-planner, g-stage-gate]
+    if: ${{ needs.changes.outputs.test == 'true' && (!cancelled() && needs.g-stage-gate.outputs.verdict == 'pass') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions: {}
     steps:
       - run: sleep 600
   g-stage-required:
-    needs: [gate-planner, g-stage-gate, g-stage-fast, g-stage-slow]
-    if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+    needs: [changes, gate-planner, g-stage-gate, g-stage-fast, g-stage-slow]
+    if: ${{ needs.changes.outputs.test == 'true' && (always() && github.event_name == 'workflow_dispatch') }}
     uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -460,6 +621,8 @@ jobs:
 
   # --- e2e.yml: cli (wheel and archive, golden pass and diff), web (Playwright), refusals.
   build-e2e-cli:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -489,7 +652,8 @@ jobs:
           path: ${{ runner.temp }}/archive/*.tar.gz
           retention-days: 3
   e-cli-wheel:
-    needs: build-e2e-cli
+    needs: [changes, build-e2e-cli]
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -499,7 +663,8 @@ jobs:
       setup: '{"tools": "uv@0.13.16 python@3.12.16", "install": "none"}'
       config: '{"install": "wheel", "artifact": "*.whl", "golden-dir": "fixtures/e2e/cli/golden"}'
   e-cli-wheel-bad:
-    needs: build-e2e-cli
+    needs: [changes, build-e2e-cli]
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -511,7 +676,8 @@ jobs:
       dry-run: true
 
   e-cli-archive:
-    needs: build-e2e-cli
+    needs: [changes, build-e2e-cli]
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -521,6 +687,8 @@ jobs:
       setup: '{"tools": "uv@0.13.16 python@3.12.16", "install": "none"}'
       config: '{"install": "archive", "artifact": "*.tar.gz", "golden-dir": "fixtures/e2e/cli/golden-archive"}'
   e-web:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -529,6 +697,8 @@ jobs:
       setup: '{"tools": "node@24.24.0", "install-dirs": ["fixtures/e2e/web"]}'
       config: '{"serve": "python3 -m http.server 8765 --bind 127.0.0.1 --directory site", "url": "http://127.0.0.1:8765/", "config": "playwright.config.js", "working-directory": "fixtures/e2e/web", "name": "e-web", "project": "chromium"}'
   e-web-firefox:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -537,6 +707,8 @@ jobs:
       setup: '{"tools": "node@24.24.0", "install-dirs": ["fixtures/e2e/web"]}'
       config: '{"serve": "python3 -m http.server 8765 --bind 127.0.0.1 --directory site", "url": "http://127.0.0.1:8765/", "config": "playwright.config.js", "working-directory": "fixtures/e2e/web", "name": "e-web-firefox", "project": "firefox", "browsers": "firefox"}'
   e-web-bad:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -548,6 +720,8 @@ jobs:
 
   # A pool label in os must not schedule a web leg on the pool: it runs hosted and fails the type check.
   e-web-pool-os:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -560,6 +734,8 @@ jobs:
 
   # A well-formed but unlisted image, and two labels in one entry, must fail the type check too.
   e-web-unlisted-os:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -571,6 +747,8 @@ jobs:
       dry-run: true
 
   e-desktop-macos:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -582,6 +760,8 @@ jobs:
       dry-run: true
 
   e-service:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -592,6 +772,8 @@ jobs:
   # --- plan.yml: a live call on this event, a consumer of its lanes, and every event against built
   # git histories.
   plan-live:
+    needs: changes
+    if: ${{ needs.changes.outputs.plan == 'true' }}
     uses: ./.github/workflows/plan.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -599,8 +781,8 @@ jobs:
       lanes-file: fixtures/plan/ci-lanes-live.yml
 
   plan-consumer:
-    needs: plan-live
-    if: ${{ !cancelled() && needs.plan-live.result == 'success' && fromJSON(needs.plan-live.outputs.lanes).build }}
+    needs: [changes, plan-live]
+    if: ${{ needs.changes.outputs.plan == 'true' && (!cancelled() && needs.plan-live.result == 'success' && fromJSON(needs.plan-live.outputs.lanes).build) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -608,43 +790,9 @@ jobs:
       - run: echo "running on $RUNNER_NAME ($RUNNER_ENVIRONMENT)"
 
   # actions/plan on the same fixture: every output must equal plan.yml's (scripts/selftest_blocks_e.py).
-  # A PR runs it only when a file the planner uses changes (plan-scope); a dispatch runs it
-  # always, and the assert job expects it skipped exactly when plan-scope says no.
-  plan-scope:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      planner: ${{ steps.scope.outputs.planner }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      - id: scope
-        env:
-          EVENT: ${{ github.event_name }}
-        run: |
-          planner=true
-          if [ "$EVENT" = pull_request ]; then
-            # Paths the planner reads or imports (python runs scripts/ciwf/__init__.py). The diff lists the old
-            # path of a rename as a deletion, so a file moved out of a planner directory still counts.
-            changed="$(git diff --name-only --no-renames HEAD^1 HEAD -- \
-              actions/plan fixtures/plan \
-              scripts/ciwf/__init__.py scripts/ciwf/plan.py scripts/ciwf/contracts_plan.py scripts/ciwf/gha.py scripts/ciwf/globs.py \
-              .github/workflows/plan.yml .github/workflows/self-test-blocks-e.yml scripts/selftest_blocks_e.py)"
-            printf '%s\n' "$changed"
-            planner=false
-            if [ -n "$changed" ]; then
-              planner=true
-            fi
-          fi
-          echo "planner=$planner" >> "$GITHUB_OUTPUT"
-
   plan-action:
-    needs: plan-scope
-    if: ${{ needs.plan-scope.outputs.planner == 'true' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.plan == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -678,6 +826,8 @@ jobs:
           lanes-file: fixtures/plan/ci-lanes-live.yml
 
   plan-events:
+    needs: changes
+    if: ${{ needs.changes.outputs.plan == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -692,6 +842,8 @@ jobs:
   # --- nightly-since.yml: the real API on this repository's nightly.yml, a workflow with no runs
   # (fails closed to run), and the default on a non-schedule event (no read).
   since-live:
+    needs: changes
+    if: ${{ needs.changes.outputs.since == 'true' }}
     uses: ./.github/workflows/nightly-since.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -702,6 +854,8 @@ jobs:
       always-check: true
 
   since-missing:
+    needs: changes
+    if: ${{ needs.changes.outputs.since == 'true' }}
     uses: ./.github/workflows/nightly-since.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -712,6 +866,8 @@ jobs:
       always-check: true
 
   since-event:
+    needs: changes
+    if: ${{ needs.changes.outputs.since == 'true' }}
     uses: ./.github/workflows/nightly-since.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -722,6 +878,8 @@ jobs:
   # and finds no covered line; other events have no base commit and skip it. No push
   # run of this workflow exists, so there is no baseline (a notice, never a failure).
   tr-fixture:
+    needs: changes
+    if: ${{ needs.changes.outputs.test-report == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -748,7 +906,8 @@ jobs:
           retention-days: 1
 
   tr-report:
-    needs: tr-fixture
+    needs: [changes, tr-fixture]
+    if: ${{ needs.changes.outputs.test-report == 'true' }}
     uses: ./.github/workflows/test-report.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -761,6 +920,8 @@ jobs:
   # actions/ci-gate, the composite the ci-gate.yml jobs above share their script with: a retry
   # that passed counts as passed, and a failed fast lane fails the gate. Both run in dry-run mode.
   gate-action-pass:
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -784,6 +945,8 @@ jobs:
           dry-run: "true"
 
   gate-action-fail:
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -806,8 +969,10 @@ jobs:
           stages: '{"lint":"fast","unit":"slow"}'
           dry-run: "true"
 
-  assert-blocks-e:
-    needs: [t-rust, t-rust-fail, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, t-skipped, g-rust-fail, g-timeout, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, st-fast, stage-gate-green, st-slow, stage-required-green, st-fast-red, stage-gate-red, st-slow-red, stage-required-red, g-stage-fast, g-stage-gate, g-stage-slow, g-stage-required, g-fail-fast, assert-fail-fast, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-scope, plan-action, plan-events, since-live, since-missing, since-event, tr-fixture, tr-report, gate-action-pass, gate-action-fail]
+  # The gate. It waits for every case and checks the lanes that ran with scripts/selftest_blocks_e.py: a case
+  # of a lane that did not run must be skipped.
+  self-test-blocks-e:
+    needs: [changes, t-rust, t-rust-fail, g-rust-fail, g-fail-fast, assert-fail-fast, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, g-timeout, t-skipped, gate-planner, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, st-fast, stage-gate-green, st-slow, stage-required-green, st-fast-red, stage-gate-red, st-slow-red, stage-required-red, g-stage-fast, g-stage-gate, g-stage-slow, g-stage-required, gate-action-pass, gate-action-fail, build-e2e-cli, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-action, plan-events, since-live, since-missing, since-event, tr-fixture, tr-report]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -818,26 +983,17 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - if: ${{ needs.changes.outputs.test == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: "{junit,coverage}-st-*"
           path: ${{ runner.temp }}/st
       - env:
           NEEDS: ${{ toJSON(needs) }}
+          LANES: ${{ toJSON(needs.changes.outputs) }}
           EVENT: ${{ github.event_name }}
           HEAVY_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:heavy') }}
           ARTIFACTS: ${{ runner.temp }}/st
+          LANE_OF: >-
+            {"t-rust": "test", "t-rust-fail": "test", "g-rust-fail": "test", "g-fail-fast": "test", "assert-fail-fast": "test", "t-python": "test", "t-python-fail": "test", "t-python-empty": "test", "t-vitest": "test", "t-vitest-fail": "test", "t-bun": "test", "t-bun-fail": "test", "t-go": "test", "t-go-fail": "test", "g-timeout": "test", "t-skipped": "test", "gate-planner": "test", "gate-rust": "test", "gate-rust-fail": "test", "gate-timeout": "test", "gate-skipped": "test", "st-fast": "test", "stage-gate-green": "test", "st-slow": "test", "stage-required-green": "test", "st-fast-red": "test", "stage-gate-red": "test", "st-slow-red": "test", "stage-required-red": "test", "g-stage-fast": "test", "g-stage-gate": "test", "g-stage-slow": "test", "g-stage-required": "test", "gate-action-pass": "test", "gate-action-fail": "test", "build-e2e-cli": "e2e", "e-cli-wheel": "e2e", "e-cli-wheel-bad": "e2e", "e-cli-archive": "e2e", "e-web": "e2e", "e-web-firefox": "e2e", "e-web-bad": "e2e", "e-web-pool-os": "e2e", "e-web-unlisted-os": "e2e", "e-desktop-macos": "e2e", "e-service": "e2e", "plan-live": "plan", "plan-consumer": "plan", "plan-action": "plan", "plan-events": "plan", "since-live": "since", "since-missing": "since", "since-event": "since", "tr-fixture": "test-report", "tr-report": "test-report"}
         run: python3 scripts/selftest_blocks_e.py
-
-  self-test-blocks-e:
-    needs: assert-blocks-e
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - env:
-          RESULT: ${{ needs.assert-blocks-e.result }}
-        run: |
-          echo "assert-blocks-e: $RESULT"
-          [ "$RESULT" = success ]

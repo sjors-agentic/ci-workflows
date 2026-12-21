@@ -63,7 +63,8 @@ whose files changed ([Self-test selection](#self-test-selection)):
 - `self-test-cache.yml` (gate `self-test-cache`): the cache cases call lint and supply-chain twice
   on `fixtures/cache` ([caching.md](caching.md#self-test)). The `setup-ci` matrix runs
   actions/setup-ci once per language set in `fixtures/setup/`, and once for each Cargo
-  target-directory case it must refuse.
+  target-directory case it must refuse. The job `setup-ci-macos` holds its macOS leg. It runs on the
+  nightly schedule and on dispatch only, because a hosted macOS runner can queue for 10 minutes.
 
 This repository's CodeQL and Scorecard scans run every night in `nightly.yml`.
 
@@ -163,6 +164,7 @@ action diffs with git and calls no API:
 | `self-test-lint.yml` | `lint` (every lint.yml call and `config-direct`), `typecheck-direct` |
 | `self-test-supply.yml` | `supply` |
 | `self-test-cache.yml` | `cache` (the lint and supply-chain cache calls), `setup-ci` |
+| `self-test-blocks-e.yml` | `test` (test.yml and ci-gate.yml), `e2e`, `plan`, `since`, `test-report` |
 
 Each filter lists what its cases use: the workflows and actions they call, the `scripts/ciwf/`
 modules those import, and their fixtures. Every filter of a shard also holds the shared inputs:
@@ -179,6 +181,11 @@ The verdict, `scripts/selftest_gate.py`, judges each job by the lane outputs of 
 A selected case that skipped fails the gate, and so does an unselected case that ran. A case whose
 `if` also names events, such as Scorecard on schedule and dispatch, lists them in the verdict's
 `ONLY_ON`.
+
+`self-test-blocks-e.yml` is a block self-test, and its workflow path filter decides
+whether it starts. Inside the run, its `changes` job selects the lanes in the same way.
+`scripts/selftest_blocks_e.py` then checks the lanes that ran, and requires every case of the other
+lanes to be skipped.
 
 `tests/test_selftest_paths.py` guards the selection:
 

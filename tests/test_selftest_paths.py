@@ -256,7 +256,7 @@ def test_failing_legs_run_on_dispatch_only() -> None:
     the merge queue and any schedule. A filter on the workflow does not change that."""
     jobs = _load("self-test-blocks-e")["jobs"]
     for job in ("g-rust-fail", "g-timeout"):
-        assert jobs[job]["if"] == "${{ github.event_name == 'workflow_dispatch' }}"
+        assert jobs[job]["if"] == "${{ needs.changes.outputs.test == 'true' && github.event_name == 'workflow_dispatch' }}"
     for gate in ("gate-rust-fail", "gate-timeout"):
         assert gate in jobs
 
@@ -360,6 +360,8 @@ SHARDS = {"self-test": "self-test", "lint": "self-test-lint", "supply": "self-te
 # Jobs that run on every event, without a lane: the repository's own lint job.
 ALWAYS = {"self-test": {"lint"}}
 ASSERT_SCRIPT = "scripts/selftest_assert.py"
+# The assertion runners hold the expectations of every lane, so a lane's walk does not follow them.
+RUNNERS = {ASSERT_SCRIPT, "scripts/selftest_blocks_e.py"}
 _CASE_IF = re.compile(
     r"^\$\{\{ (?P<guard>!cancelled\(\) && )?needs\.changes\.outputs\.(?P<lane>[\w-]+) == 'true'"
     r"(?: && \(?(?P<events>github\.event_name == '\w+'(?: \|\| github\.event_name == '\w+')*)\)?)? \}\}$"
@@ -378,8 +380,23 @@ def _jobs(gate: str) -> dict:
     return _load(gate)["jobs"]
 
 
+# blocks-e selects its cases the same way, but its cases keep their own conditions after the lane
+# (always(), dispatch-only legs, a needed job's output), and scripts/selftest_blocks_e.py judges them.
+SELECTING = [*SHARDS.values(), "self-test-blocks-e"]
+_LANE_PREFIX = re.compile(r"^\$\{\{ needs\.changes\.outputs\.([\w-]+) == 'true'(?: && | \}\}$)")
+
+
 def _cases(gate: str) -> dict[str, tuple[str, tuple[str, ...] | None]]:
     """Case job -> (lane, the events its `if` limits it to)."""
+    if gate == "self-test-blocks-e":
+        out = {}
+        for name, job in _jobs(gate).items():
+            if name in ("changes", gate):
+                continue
+            m = _LANE_PREFIX.match(job.get("if", ""))
+            assert m, f"{gate} {name}: its if must start with its lane, not {job.get('if')!r}"
+            out[name] = (m[1], None)
+        return out
     out = {}
     for name, job in _jobs(gate).items():
         if name in {"changes", gate} | ALWAYS.get(gate, set()):
@@ -436,11 +453,11 @@ def lane_files(gate: str, lane: str) -> frozenset[str]:
         if "needs.changes.outputs." in cond and f"needs.changes.outputs.{lane} ==" not in cond:
             continue
         edges = _node_edges(step)
-        files |= (edges & {ASSERT_SCRIPT}) | _walk(edges - {ASSERT_SCRIPT})
+        files |= (edges & RUNNERS) | _walk(edges - RUNNERS)
     return frozenset(files)
 
 
-SHARD_LANES = [(gate, lane) for gate in SHARDS.values() for lane in _lanes(gate)]
+SHARD_LANES = [(gate, lane) for gate in SELECTING for lane in _lanes(gate)]
 
 
 @pytest.mark.parametrize("gate", SHARDS.values())
@@ -466,7 +483,7 @@ def test_the_gate_needs_every_job_directly(gate: str) -> None:
     assert sorted(jobs[gate]["needs"]) == sorted(set(jobs) - {gate})
 
 
-@pytest.mark.parametrize("gate", SHARDS.values())
+@pytest.mark.parametrize("gate", SELECTING)
 def test_every_case_needs_changes_and_names_a_filtered_lane(gate: str) -> None:
     jobs = _jobs(gate)
     for name in _cases(gate):
@@ -508,9 +525,9 @@ def test_each_assertion_step_runs_with_its_cases(gate: str) -> None:
         for job in EXPECT[m[1]]:
             assert cases[job] == (lane, events), f"{gate}: {m[1]} asserts {job} on {lane} {events}, it runs on {cases[job]}"
             asserted.add(job)
-    unasserted = {n for n, step in cases.items() if n not in asserted}
-    # These cases assert in their own job: the setup-ci legs and the direct typecheck run.
-    assert unasserted <= {"setup-ci", "typecheck-direct", "config-direct"} or not unasserted, unasserted
+    # These cases assert in their own job: the setup-ci legs and the direct typecheck run. config-direct is
+    # asserted with the config group.
+    assert set(cases) - asserted <= {"setup-ci", "setup-ci-macos", "typecheck-direct"}, set(cases) - asserted
 
 
 @pytest.mark.parametrize(("gate", "lane"), SHARD_LANES)
@@ -519,18 +536,19 @@ def test_lane_filter_covers_its_cases(gate: str, lane: str) -> None:
     assert not missing, f"{gate}.yml filter {lane} misses files its cases use: {missing}"
 
 
-@pytest.mark.parametrize("gate", SHARDS.values())
+@pytest.mark.parametrize("gate", SELECTING)
 def test_lane_filters_have_no_stale_pattern(gate: str) -> None:
     files = _repo_files()
     for lane, patterns in _filters(gate).items():
-        stale = [p for p in patterns if not any(glob_match(p, f) for f in files)]
+        stale = [p for p in patterns if p not in OPTIONAL_PATHS and not any(glob_match(p, f) for f in files)]
         assert not stale, f"{gate}.yml filter {lane} matches no file: {stale}"
         assert "**" not in patterns
 
 
-@pytest.mark.parametrize("gate", SHARDS.values())
+@pytest.mark.parametrize("gate", SELECTING)
 def test_shared_inputs_select_every_lane(gate: str) -> None:
-    for changed in (f".github/workflows/{gate}.yml", "scripts/selftest_gate.py", *RELEASE_FILES):
+    runner = "scripts/selftest_blocks_e.py" if gate == "self-test-blocks-e" else "scripts/selftest_gate.py"
+    for changed in (f".github/workflows/{gate}.yml", runner, *RELEASE_FILES):
         assert all(_starts_lane(gate, lane, changed) for lane in _lanes(gate)), changed
 
 
@@ -554,6 +572,21 @@ def test_shared_inputs_select_every_lane(gate: str) -> None:
 def test_changed_file_selects_lanes(changed: str, expected: dict[str, set[str]]) -> None:
     got = {g: {lane for lane in _lanes(g) if _starts_lane(g, lane, changed)} for g in SHARDS.values()}
     assert {g: lanes for g, lanes in got.items() if lanes} == expected
+
+
+@pytest.mark.parametrize(("gate", "lane"), [(g, lane) for g, lane in SHARD_LANES if g == "self-test-blocks-e"])
+def test_blocks_e_lanes_that_run_setup_ci_list_the_root_inputs(gate: str, lane: str) -> None:
+    """blocks-e runs setup-ci on the repository root, which reads its manifests and lockfiles."""
+    if "actions/setup-ci/action.yml" in lane_files(gate, lane):
+        assert SETUP_CI_ROOT <= set(_filters(gate)[lane])
+
+
+def test_blocks_e_lists_every_case_for_its_checks() -> None:
+    (step,) = [s for s in _gate_steps("self-test-blocks-e") if s.get("run") == "python3 scripts/selftest_blocks_e.py"]
+    assert json.loads(step["env"]["LANE_OF"]) == {n: lane for n, (lane, _) in _cases("self-test-blocks-e").items()}
+    assert step["env"]["LANES"] == "${{ toJSON(needs.changes.outputs) }}"
+    jobs = _jobs("self-test-blocks-e")
+    assert sorted(jobs["self-test-blocks-e"]["needs"]) == sorted(set(jobs) - {"self-test-blocks-e"})
 
 
 def test_case_job_names_are_unique_across_shards() -> None:
