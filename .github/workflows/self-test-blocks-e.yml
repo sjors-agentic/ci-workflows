@@ -625,10 +625,15 @@ jobs:
         run: |
           planner=true
           if [ "$EVENT" = pull_request ]; then
-            changed="$(git diff --name-only HEAD^1 HEAD)"
+            # Paths the planner reads or imports (python runs scripts/ciwf/__init__.py). The diff lists the old
+            # path of a rename as a deletion, so a file moved out of a planner directory still counts.
+            changed="$(git diff --name-only --no-renames HEAD^1 HEAD -- \
+              actions/plan fixtures/plan \
+              scripts/ciwf/__init__.py scripts/ciwf/plan.py scripts/ciwf/contracts_plan.py scripts/ciwf/gha.py scripts/ciwf/globs.py \
+              .github/workflows/plan.yml .github/workflows/self-test-blocks-e.yml scripts/selftest_blocks_e.py)"
             printf '%s\n' "$changed"
             planner=false
-            if grep -Eq '^(actions/plan/|fixtures/plan/|\.github/workflows/(plan|self-test-blocks-e)\.yml$|scripts/ciwf/(plan|contracts_plan|gha|globs)\.py$|scripts/selftest_blocks_e\.py$)' <<< "$changed"; then
+            if [ -n "$changed" ]; then
               planner=true
             fi
           fi

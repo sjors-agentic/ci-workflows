@@ -674,7 +674,15 @@ def resolve_base(ev: Event, cwd: str, base_dir: str) -> tuple[str, str]:
     """(base_sha, head_sha); base is "" when the event has no diff."""
     head = git_out("rev-parse", "HEAD", cwd=cwd).strip()
     if ev.name in ("pull_request", "pull_request_target"):
-        # The merge ref, fetched at depth 2: HEAD^1 is the base the PR merges into.
+        # The merge ref, fetched at depth 2: HEAD^1 is the base the PR merges into. The PR head, which
+        # has one parent, would compare only its last commit, so a head that is not a merge commit fails.
+        parents = git_out("rev-list", "--parents", "-n", "1", "HEAD", cwd=cwd).split()[1:]
+        if len(parents) != 2:
+            raise CiwfError(
+                "plan on a pull request needs the merge commit of the PR into its base, but HEAD is not one. "
+                "Check out the default merge ref (do not set ref: to the PR head) with fetch-depth 2, "
+                "as docs/plan.md shows under 'As a step'"
+            )
         try:
             return git_out("rev-parse", "HEAD^1", cwd=cwd).strip(), head
         except subprocess.CalledProcessError as exc:

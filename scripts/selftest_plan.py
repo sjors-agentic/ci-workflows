@@ -67,6 +67,7 @@ class Scenario:
     env: dict[str, str] = field(default_factory=dict)
     repository: dict = field(default_factory=lambda: dict(ORG_PUBLIC))
     fails_with: str = ""  # a substring of the ::error:: line when plan must fail
+    checkout_pr_head: bool = False  # a pull_request run whose checkout is the PR head, not the merge commit
 
 
 def pr(ref: str = "feature", author: str = "someone", head_repo: str = "ciwf/fixture", labels: tuple[str, ...] = ()) -> dict:
@@ -752,6 +753,15 @@ SCENARIOS = [
         fails_with="release-pr-lanes: unknown lanes lnit",
     ),
     Scenario(
+        "pull_request-head-checkout-refused",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {},
+        payload=pr(),
+        fails_with="needs the merge commit of the PR into its base",
+        checkout_pr_head=True,
+    ),
+    Scenario(
         "pull_request_target-refused",
         "pull_request_target",
         {"docs/a.md": "# b\n"},
@@ -889,6 +899,8 @@ def build(sc: Scenario, root: Path) -> tuple[str, str]:
         git("commit", "-q", "--allow-empty", "-m", "main moved on", cwd=root)
         moved = git("rev-parse", "HEAD", cwd=root)
         git("merge", "-q", "--no-ff", "-m", "merge", "feature", cwd=root)
+        if sc.checkout_pr_head:
+            git("checkout", "-q", "feature", cwd=root)
         return moved, git("rev-parse", "HEAD", cwd=root)
     write(root, sc.change)
     git("add", "-A", cwd=root)

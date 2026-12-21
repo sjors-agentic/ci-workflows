@@ -133,6 +133,8 @@ jobs:
 
 The caller checks out the repository with `persist-credentials: false`. It uses a `fetch-depth` of 2
 on a pull request, where the base is the merge commit's first parent, and 1 on every other event.
+A pull request must keep the default merge ref checked out: if `HEAD` is not a merge commit (for example `ref:` is the PR head),
+the step fails instead of comparing only the last commit.
 A merge group and a push with a known `before` commit have a base commit. The action checks it out
 into a directory it creates in the workspace (`.ciwf-plan-base.XXXXXX`), excludes it through
 `.git/info/exclude` and removes it at the end. A directory of the caller's own stays as it is.
