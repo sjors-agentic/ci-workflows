@@ -86,7 +86,7 @@ heavy gate.
 ### Checks and open points
 
 - The jobs API names a called workflow's job `<caller job> / <called job>`. The self-test
-  fixture calls `self-test-release-heavy.yml` from a job named `heavy`, and its run lists
+  fixture calls the shared `heavy.yml` from a job named `heavy`, and its run lists
   `heavy / heavy-gate`. A gate that calls `ci-gate.yml` would add a third level, so the gate is a
   plain job.
 - `release-pr-heavy` defaults to true, so a repository whose components all set
