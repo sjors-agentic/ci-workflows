@@ -28,7 +28,7 @@ copies these files into a repository and writes `.config/ciwf/MANIFEST.json`.
 | `rust/deny.toml.jinja` | `deny.toml` | synced (rendered from answers) | [rust.md](rust.md) |
 | `editorconfig/.editorconfig` | `.editorconfig` | synced | [editorconfig.md](editorconfig.md) |
 | `ruff/ruff-hygiene.toml` | `.config/ciwf/ruff-hygiene.toml` | extends (`[tool.ruff]`), opt-in | [ruff.md](ruff.md#hygiene-rules-opt-in) |
-| `ruff/ruff-hygiene-report.toml` | `.config/ciwf/ruff-hygiene-report.toml` | extends (`ruff check --config`), opt-in | [ruff.md](ruff.md#hygiene-rules-opt-in) |
+| `ruff/ruff-hygiene-report.toml` | `.config/ciwf/ruff-hygiene-report.toml` | standalone config (`ruff check --config`), opt-in | [ruff.md](ruff.md#hygiene-rules-opt-in) |
 | `jscpd/.jscpd.json` | `.jscpd.json` | synced, opt-in | [jscpd.md](jscpd.md) |
 | `golangci/golangci.yml` | `.golangci.yml` | synced | [golangci.md](golangci.md) |
 | `mypy/mypy.ini` | `mypy.ini` | synced | [mypy.md](mypy.md) |
