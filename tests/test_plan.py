@@ -159,6 +159,9 @@ def test_a_heavy_tag_glob_keeps_the_lane_dialect_and_the_ordered_excludes():
         ({"lanes": {"a": {"color": "red"}}}, "unknown keys color"),
         ({"lanes": {"a": {"requires": ["gpu"]}}}, "requires: gpu unknown"),
         ({"lanes": {"a": {"stage": "medium"}}}, "stage must be fast or slow, not 'medium'"),
+        ({"lanes": {"a": {"paths": ["src/**"], "paths-ignore": ["docs/**"]}}}, "set paths or paths-ignore, not both"),
+        ({"lanes": {"a": {"paths-ignore": ["docs/**", "!docs/api/**"]}}}, "paths-ignore: !docs/api/.* is negated"),
+        ({"lanes": {"a": {"tier": "heavy", "paths-ignore": ["docs/**"]}}}, "a heavy-tier lane takes no paths"),
     ],
 )
 def test_lane_file_errors(doc, error):

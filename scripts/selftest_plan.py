@@ -125,6 +125,11 @@ GLOB_LANES = json.dumps(
 )
 
 
+# Inline lanes for the exclude-list form: `paths-ignore` runs the lane for any changed path its globs do not
+# match, so a path nobody listed (a new directory, a dotfile) runs it.
+IGNORE_LANES = json.dumps({"lanes": {"app": {"paths-ignore": ["docs/**", "**/*.md"]}, "docs": {"paths": ["docs/**", "**/*.md"]}}})
+
+
 def lanes(**values: bool) -> str:
     return json.dumps(values, separators=(",", ":"))
 
@@ -213,6 +218,31 @@ SCENARIOS = [
         },
         payload=pr(),
         env={"CIWF_LANES": GLOB_LANES},
+    ),
+    Scenario(
+        "paths-ignore-docs-only",
+        "pull_request",
+        # One file per ignore glob: docs/logo.svg only matches docs/**, README.md only **/*.md.
+        {"docs/logo.svg": "<svg/>\n", "README.md": "# readme\n"},
+        {"lanes": lanes(app=False, docs=True)},
+        payload=pr(),
+        env={"CIWF_LANES": IGNORE_LANES},
+    ),
+    Scenario(
+        "paths-ignore-new-directory",
+        "pull_request",
+        {"tools/new/run.sh": "echo\n"},
+        {"lanes": lanes(app=True, docs=False)},
+        payload=pr(),
+        env={"CIWF_LANES": IGNORE_LANES},
+    ),
+    Scenario(
+        "paths-ignore-root-dotfile",
+        "pull_request",
+        {".editorconfig": "root = true\n"},
+        {"lanes": lanes(app=True, docs=False)},
+        payload=pr(),
+        env={"CIWF_LANES": IGNORE_LANES},
     ),
     Scenario(
         "paths-dirs-braces-and-root",

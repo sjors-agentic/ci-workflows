@@ -128,10 +128,24 @@ def parse_tiers(value, heavy: bool, where: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(tiers))
 
 
+def lane_paths(spec: dict, where: str) -> list[str] | None:
+    """A lane's path globs. `paths-ignore` is the exclude-list form: the lane runs for any changed path that none
+    of its globs matches, so a path nobody listed runs it. It is `["**", "!<glob>", ...]`."""
+    if "paths" in spec and "paths-ignore" in spec:
+        raise CiwfError(f"{where}: set paths or paths-ignore, not both")
+    if "paths-ignore" in spec:
+        ignore = str_list(spec["paths-ignore"], f"{where}.paths-ignore")
+        negated = [g for g in ignore if g.startswith("!")]
+        if negated:
+            raise CiwfError(f"{where}.paths-ignore: {negated[0]} is negated; list the paths to ignore, or use paths")
+        return ["**", *(f"!{g}" for g in ignore)]
+    return str_list(spec["paths"], f"{where}.paths") if "paths" in spec else None
+
+
 def parse_lanes(doc) -> dict[str, Lane]:
     if not isinstance(doc, dict) or not isinstance(doc.get("lanes"), dict) or not doc["lanes"]:
         raise CiwfError("the lane file needs a non-empty `lanes` map (lane name: {paths, class, jobs})")
-    known = {"paths", "class", "jobs", "events", "heavy", "tier", "requires", "stage"}
+    known = {"paths", "paths-ignore", "class", "jobs", "events", "heavy", "tier", "requires", "stage"}
     lanes: dict[str, Lane] = {}
     for name, spec in doc["lanes"].items():
         where = f"lanes.{name}"
@@ -159,13 +173,14 @@ def parse_lanes(doc) -> dict[str, Lane]:
         stage = spec.get("stage", "fast")
         if stage not in STAGES:
             raise CiwfError(f"{where}.stage must be fast or slow, not '{stage}'")
-        if "tier" in spec and "heavy" in tiers and "paths" in spec:
+        paths = lane_paths(spec, where)
+        if "tier" in spec and "heavy" in tiers and paths is not None:
             # T3 is a full run (docs/test-tiers.md): a path filter would skip it on the release PR.
             # The older `heavy: true` keeps its paths, as before tiers existed.
             raise CiwfError(f"{where}: a heavy-tier lane takes no paths; the heavy tier always runs in full")
         lanes[name] = Lane(
             name=name,
-            paths=str_list(spec["paths"], f"{where}.paths") if "paths" in spec else None,
+            paths=paths,
             cls=cls,
             jobs=parse_jobs(spec.get("jobs"), where),
             events=str_list(spec["events"], f"{where}.events") if "events" in spec else None,

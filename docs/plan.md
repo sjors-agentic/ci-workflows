@@ -255,6 +255,8 @@ runner's yq. `lanes` takes the same document as inline JSON.
 ```yaml
 lanes:
   lint: {}                     # no paths: runs on every event
+  app:
+    paths-ignore: ["docs/**", "**/*.md"]  # exclude-list: any other changed path runs it, a new one too
   rust:
     paths: ["src/**", "Cargo.*", "!docs/**"]
     class: heavy               # light (default), heavy or hosted; informational since v2 (lane-class)
@@ -277,6 +279,10 @@ contracts:
     jsonschema: {paths: ["schemas/**/*.json"], inputs: ["scripts/gen-schemas.mjs"]}
 ```
 
+- `paths-ignore` is the exclude-list form, and the safer default for a lane that tests the whole
+  repository. The lane runs when a changed path matches none of its globs, so a path nobody listed
+  runs it. It equals `paths: ["**", "!<glob>", ...]`. A lane takes `paths` or `paths-ignore`, not
+  both. A negated glob in `paths-ignore` fails the plan.
 - Globs follow GitHub's `paths` filters: `**/` spans directories, `*` stays inside one, `{a,b}`
   alternates, and a later `!glob` excludes. A glob without a slash matches at the root only.
   paths-filter matches them with picomatch (`dot: true`).
@@ -373,8 +379,9 @@ For each lane, in this order:
    `force` key. A lane file's `force` replaces the `push`, `schedule` and `workflow_dispatch`
    entries. The `merge_group` entry stays unless the lane file names `merge_group`;
    `force: {merge_group: []}` turns the full queue off.
-7. A lane without `paths` runs. A lane with `paths` runs when a changed path (before or after a
-   rename) matches, or when there is no diff.
+7. A lane without `paths` or `paths-ignore` runs. A lane with `paths` runs when a changed path
+   (before or after a rename) matches, or when there is no diff. A lane with `paths-ignore` runs
+   when a changed path matches none of its globs, or when there is no diff.
 
 ## Contracts
 
