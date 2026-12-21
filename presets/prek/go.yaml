@@ -6,3 +6,5 @@ repos:
     rev: v2.16.0
     hooks:
       - id: golangci-lint-fmt
+        # The upstream hook formats the whole module. Format only the staged files.
+        pass_filenames: true

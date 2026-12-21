@@ -177,43 +177,90 @@ def _repo_key(url) -> str:
     return str(url).strip().removesuffix("/").removesuffix(".git").lower()
 
 
-def _version(rev) -> tuple[int, ...] | None:
-    """The numbers of a tag such as v1.53.0, 0.40.0 or v3.15.0-1; None for a commit SHA or a name."""
+PRERELEASE = re.compile(r"-(?:rc|alpha|beta|pre|dev)(?:[.-]?\d+)?$", re.IGNORECASE)
+
+# Release-please and Renovate output; the baseline `exclude` must skip every one of these.
+GENERATED = (
+    "CHANGELOG.md",
+    "packages/a/CHANGELOG.md",
+    ".release-please-manifest.json",
+    "packages/a/.release-please-manifest.json",
+    "package-lock.json",
+    "web/package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "uv.lock",
+    "poetry.lock",
+    "Cargo.lock",
+    "go.sum",
+)
+# Source that the exclude must keep in scope.
+OWNED = ("README.md", "docs/CHANGELOG-policy.md", "package.json", "Cargo.toml", "go.mod", "release-please-config.json")
+
+
+def _version(rev) -> tuple | None:
+    """A sortable key for a release tag such as v1.53.0, 0.40.0 or v3.15.0-1. A prerelease tag
+    (-rc.1, -beta) sorts below its release. None for a commit SHA, a branch or any other ref."""
     text = str(rev)
-    if re.fullmatch(r"[0-9a-f]{7,40}", text):
+    m = re.fullmatch(r"v?(\d+(?:\.\d+)*)(-.+)?", text)
+    if not m:
         return None
-    nums = re.findall(r"\d+", text)
-    return tuple(int(n) for n in nums) if nums else None
+    nums = tuple(int(n) for n in m.group(1).split("."))
+    suffix = m.group(2) or ""
+    return (nums, 0 if PRERELEASE.search(text) else 1, suffix)
+
+
+def _is_sha(rev) -> bool:
+    return bool(re.fullmatch(r"[0-9a-f]{40}", str(rev)))
 
 
 def _rev_error(rel: str, url: str, have, want, version: str) -> str | None:
+    """None when `have` is at least `want`. A commit SHA cannot be ordered and passes. Any other ref that is
+    not a release tag (a branch, `main`) is drift, and so is a tag older than the baseline."""
     if want == CIWF_REV:
         want = version
-        if have != want:
-            return f"{rel}: {url} is at {have!r}, the manifest's ciwf version is {want!r}"
-        return None
-    if have == want:
+        return None if have == want else f"{rel}: {url} is at {have!r}, the manifest's ciwf version is {want!r}"
+    if have == want or _is_sha(have):
         return None
     got, base = _version(have), _version(want)
-    # A commit SHA cannot be ordered; a tag older than the baseline is drift, a newer one is Renovate ahead.
-    if got is None or base is None or got >= base:
-        return None
-    return f"{rel}: {url} is at {have!r}, older than the baseline {want!r}"
+    if got is None:
+        return f"{rel}: {url} is at {have!r}, which is not a release tag or a commit; the baseline is {want!r}"
+    if base is not None and got < base:
+        return f"{rel}: {url} is at {have!r}, older than the baseline {want!r}"
+    return None
+
+
+def _exclude_error(rel: str, baseline, have) -> str | None:
+    """The repository's top-level exclude skips every generated file of the baseline, as a regular expression."""
+    try:
+        want = re.compile(str(baseline))
+        got = re.compile(str(have)) if have else None
+    except re.error as exc:
+        return f"{rel}: top-level exclude does not compile: {exc}"
+    if got is None:
+        return f"{rel}: lacks the top-level exclude of the baseline {baseline!r}"
+    missed = [g for g in GENERATED if want.search(g) and not got.search(g)]
+    scanned = [o for o in OWNED if got.search(o) and not want.search(o)]
+    if missed:
+        return f"{rel}: top-level exclude does not skip the generated files {missed}; the baseline is {baseline!r}"
+    if scanned:
+        return f"{rel}: top-level exclude also skips {scanned}, which stay in scope"
+    return None
 
 
 def check_prek(rel: str, repo_cfg: dict, baseline: dict, version: str) -> list[str]:
     """Each hook of a prek fragment is in the repository's config. A hook's own settings (args, exclude, files) are
-    the repository's. A tag older than the baseline is drift; a newer one passes."""
-    errors = []
+    the repository's. A hook passes when one entry of its repository, at a tag that is not older than the baseline,
+    supplies it; extra hooks from another pin of the same repository do not count against it."""
     have_repos = repo_cfg.get("repos")
     if not isinstance(have_repos, list):
         return [f"{rel}: lacks repos"]
     types = baseline.get("default_install_hook_types", [])
     got_types = repo_cfg.get("default_install_hook_types", [])
-    errors += [f"{rel}: default_install_hook_types lacks {t!r}" for t in types if t not in got_types]
-    exclude = baseline.get("exclude")
-    if exclude and exclude not in str(repo_cfg.get("exclude", "")):
-        errors.append(f"{rel}: top-level exclude lacks the generated-file pattern {exclude!r}")
+    errors = [f"{rel}: default_install_hook_types lacks {t!r}" for t in types if t not in got_types]
+    if baseline.get("exclude") and (err := _exclude_error(rel, baseline["exclude"], repo_cfg.get("exclude"))):
+        errors.append(err)
     for want in baseline.get("repos", []):
         url = want["repo"]
         matches = [r for r in have_repos if isinstance(r, dict) and _repo_key(r.get("repo", "")) == _repo_key(url)]
@@ -221,15 +268,13 @@ def check_prek(rel: str, repo_cfg: dict, baseline: dict, version: str) -> list[s
             errors.append(f"{rel}: lacks the repo {url}")
             continue
         for h in want.get("hooks", []):
-            holder = next(
-                (r for r in matches if any(isinstance(x, dict) and x.get("id") == h["id"] for x in r.get("hooks", []))),
-                None,
-            )
-            if holder is None:
+            holders = [r for r in matches if any(isinstance(x, dict) and x.get("id") == h["id"] for x in r.get("hooks", []))]
+            if not holders:
                 errors.append(f"{rel}: {url} lacks the hook {h['id']}")
-        if "rev" in want:
-            for r in matches:
-                if err := _rev_error(rel, url, r.get("rev"), want["rev"], version):
+            elif "rev" in want:
+                found = [_rev_error(rel, url, r.get("rev"), want["rev"], version) for r in holders]
+                err = found[0]
+                if err and all(found) and err not in errors:
                     errors.append(err)
     return errors
 

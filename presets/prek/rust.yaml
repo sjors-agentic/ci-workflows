@@ -3,9 +3,11 @@
 repos:
   - repo: local
     hooks:
+      # Check only. cargo fmt formats whole crates, so a rewriting hook would touch files outside the commit.
+      # Run `cargo fmt --all` to fix a failure.
       - id: cargo-fmt
-        name: cargo fmt
-        entry: cargo fmt --all
+        name: cargo fmt --check
+        entry: cargo fmt --all -- --check
         language: system
         types: [rust]
         pass_filenames: false

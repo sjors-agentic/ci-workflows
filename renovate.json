@@ -68,6 +68,17 @@
         "@biomejs/biome"
       ],
       "groupName": "biome (hook and lint.yml)"
+    },
+    {
+      "description": "The hadolint and golangci-lint hook revs pair with lint.yml pins that carry sha256 values and no Renovate annotation. Bump hook, pin and checksums together by hand (tests/test_prek_presets.py checks the pairs).",
+      "matchManagers": [
+        "pre-commit"
+      ],
+      "matchDepNames": [
+        "AleksaC/hadolint-py",
+        "golangci/golangci-lint"
+      ],
+      "enabled": false
     }
   ],
   "pre-commit": {

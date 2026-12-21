@@ -31,8 +31,8 @@ on the template copies the fragments by hand.
 | `docker.yaml` | hadolint | `HADOLINT_VERSION` |
 | `python.yaml` | ruff check and format | `RUFF_VERSION` |
 | `ts.yaml` | biome check | `BIOME_VERSION` |
-| `go.yaml` | golangci-lint fmt (gofmt) | `GOLANGCI_LINT_VERSION` |
-| `rust.yaml` | cargo fmt | the repository's toolchain |
+| `go.yaml` | golangci-lint fmt (gofmt), on the staged files | `GOLANGCI_LINT_VERSION` |
+| `rust.yaml` | cargo fmt --check | the repository's toolchain |
 
 `markdownlint-cli2.jsonc` is the `.markdownlint-cli2.jsonc` for a repository without the shared
 markdownlint base: the same rules, inline.
@@ -47,7 +47,7 @@ A hook is a static check of the changed files that takes about 5 s or less. Thes
 
 A warm `prek run --all-files` over a small repository takes about one second.
 
-Some hooks fix the files they check: whitespace, end of file, ruff, biome, shfmt, cargo fmt and golangci-lint fmt. In CI, a rewrite fails the job, as it does in a local run. typos and markdownlint only report.
+Some hooks fix the files they check: whitespace, end of file, ruff, biome, shfmt and golangci-lint fmt. The Rust hook only checks, because cargo fmt formats whole crates and would rewrite files outside the commit. Run `cargo fmt --all` to fix a failure. In CI, a rewrite fails the job, as it does in a local run. typos and markdownlint only report.
 
 gitleaks is a local hook, `gitleaks-staged`, that scans the staged diff. It does nothing in CI, where `secrets-scan.yml` scans the commit range, and warns on a machine without the binary. The repository's `mise.toml` pins the version.
 
@@ -55,7 +55,7 @@ actionlint runs without shellcheck (`-shellcheck=`), because it starts shellchec
 
 ### Generated files
 
-release-please writes `CHANGELOG.md` and `.release-please-manifest.json`. The baseline excludes both for every hook, with the top-level `exclude` of `base.yaml`. It does not configure each tool to accept the output.
+release-please writes `CHANGELOG.md` and `.release-please-manifest.json`. The package managers write the lock files (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `uv.lock`, `poetry.lock`, `Cargo.lock` and `go.sum`). The baseline excludes all of them for every hook, with the top-level `exclude` of `base.yaml`. It does not configure each tool to accept the output. Dependency manifests such as `package.json` stay in scope.
 
 CI lint runs prek on a release pull request too. The release pull requests of benchhand-next rc.4 failed lint twice on generated files. `markdownlint-cli2.jsonc` and `presets/typos/typos.toml` ignore the changelog as well, for the CI parts.
 
@@ -69,12 +69,13 @@ CI lint runs prek on a release pull request too. The release pull requests of be
 ```
 
 - Every hook of the fragment is present, under the same repository URL.
-- A `rev` is the fragment's or later, so Renovate may move ahead of the baseline. An older tag is drift. A commit SHA has no order and passes.
+- A `rev` is the fragment's or later, so Renovate may move ahead of the baseline. An older tag, a prerelease of the baseline tag, and a branch such as `main` are drift. A commit SHA has no order and passes.
+- Only an entry that supplies the hook counts. An older pin of the same repository that supplies other hooks does not fail the check.
 - The `rev` of the ciwf hooks equals the manifest's `ciwf` version.
-- `default_install_hook_types` lists `commit-msg`, and the top-level `exclude` holds the generated-file pattern.
+- `default_install_hook_types` lists `commit-msg`. The top-level `exclude` is compared by what it matches: it skips every generated file above and none of the owned sources. An equivalent pattern passes.
 - A hook's own `args`, `exclude` and `files` belong to the repository. Extra hooks pass.
 
-Renovate's `pre-commit` manager bumps each `rev`. `renovate.json` of this repository groups each hook with the lint.yml pin it pairs with. `tests/test_prek_presets.py` fails when a pair disagrees. So one pull request moves both.
+Renovate's `pre-commit` manager bumps each `rev`, except for the hadolint and golangci-lint hooks. Their `lint.yml` pins carry checksums and no Renovate annotation. Bump hook, pin and checksums together by hand. `renovate.json` of this repository groups each hook with the lint.yml pin it pairs with. `tests/test_prek_presets.py` fails when a pair disagrees. So one pull request moves both.
 
 ## Use them
 

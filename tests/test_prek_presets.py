@@ -57,6 +57,17 @@ def test_a_hook_rev_is_the_version_lint_yml_runs(url, pair):
     assert revs == {tag.format(LINT[pin])}
 
 
+def test_the_go_formatter_runs_on_the_staged_files_only():
+    hook = load("go")["repos"][0]["hooks"][0]
+    assert hook["id"] == "golangci-lint-fmt"
+    assert hook["pass_filenames"] is True
+
+
+def test_the_rust_formatter_only_checks():
+    entry = load("rust")["repos"][0]["hooks"][0]["entry"]
+    assert entry.endswith("--check")
+
+
 def test_check_jsonschema_rev_is_the_one_the_docs_show():
     revs = {r["rev"] for _, r in repos() if "check-jsonschema" in r["repo"]}
     docs = (ROOT / "docs/presets/hooks.md").read_text(encoding="utf-8")
@@ -65,14 +76,9 @@ def test_check_jsonschema_rev_is_the_one_the_docs_show():
 
 def test_generated_files_are_excluded_from_every_hook():
     exclude = re.compile(load("base")["exclude"])
-    for generated in (
-        "CHANGELOG.md",
-        "packages/a/CHANGELOG.md",
-        ".release-please-manifest.json",
-        "pkg/.release-please-manifest.json",
-    ):
+    for generated in drift.GENERATED:
         assert exclude.search(generated), generated
-    for owned in ("README.md", "docs/CHANGELOG-policy.md", "release-please-config.json"):
+    for owned in drift.OWNED:
         assert not exclude.search(owned), owned
 
 
@@ -121,6 +127,27 @@ def test_drift_passes_a_newer_tag_and_a_commit_sha():
     assert drift.check_prek("c.yaml", cfg, BASE, "v2.1.0") == []
 
 
+@pytest.mark.parametrize("rev", ["main", "v1.53.0-rc.1", "v1.52.9", "stable"])
+def test_drift_rejects_a_branch_a_prerelease_and_an_older_tag(rev):
+    cfg = config()
+    cfg["repos"][1]["rev"] = rev
+    errors = drift.check_prek("c.yaml", cfg, BASE, "v2.1.0")
+    assert len(errors) == 1
+    assert "crate-ci/typos" in errors[0]
+
+
+def test_drift_orders_packaging_suffixes_like_shfmt_tags():
+    def key(rev: str) -> tuple:
+        result = drift._version(rev)
+        assert result is not None
+        return result
+
+    assert key("v3.15.1-1") > key("v3.15.0-1")
+    assert key("v3.15.0-rc.1") < key("v3.15.0-1")
+    assert key("v3.15.0") > key("v3.15.0-rc.1")
+    assert drift._version("main") is None
+
+
 def test_drift_names_an_older_tag_a_missing_hook_and_a_missing_repo():
     cfg = config()
     cfg["repos"][1]["rev"] = "v1.2.0"
@@ -132,6 +159,15 @@ def test_drift_names_an_older_tag_a_missing_hook_and_a_missing_repo():
     assert any("lacks the repo https://github.com/zizmorcore/zizmor-pre-commit" in e for e in errors)
 
 
+def test_drift_ignores_an_older_pin_that_supplies_only_extra_hooks():
+    cfg = config()
+    cfg["repos"].append({"repo": "https://github.com/crate-ci/typos", "rev": "v1.0.0", "hooks": [{"id": "typos-src"}]})
+    assert drift.check_prek("c.yaml", cfg, BASE, "v2.1.0") == []
+    cfg["repos"][1]["hooks"] = []
+    cfg["repos"].append({"repo": "https://github.com/crate-ci/typos", "rev": "v1.0.0", "hooks": [{"id": "typos"}]})
+    assert any("older than the baseline" in e for e in drift.check_prek("c.yaml", cfg, BASE, "v2.1.0"))
+
+
 def test_drift_ties_the_ciwf_rev_to_the_manifest_version():
     cfg = config()
     assert drift.check_prek("c.yaml", cfg, BASE, "v2.2.0") == [
@@ -139,9 +175,24 @@ def test_drift_ties_the_ciwf_rev_to_the_manifest_version():
     ]
 
 
-def test_drift_needs_the_commit_msg_hook_type_and_the_generated_file_exclude():
-    cfg = config(default_install_hook_types=["pre-commit"], exclude="^x$")
-    errors = drift.check_prek("c.yaml", cfg, BASE, "v2.1.0")
-    assert "c.yaml: default_install_hook_types lacks 'commit-msg'" in errors
-    assert any("top-level exclude lacks the generated-file pattern" in e for e in errors)
-    assert drift.check_prek("c.yaml", config(exclude=f"({BASE['exclude']})|^extra$"), BASE, "v2.1.0") == []
+def test_drift_needs_the_commit_msg_hook_type():
+    cfg = config(default_install_hook_types=["pre-commit"])
+    assert "c.yaml: default_install_hook_types lacks 'commit-msg'" in drift.check_prek("c.yaml", cfg, BASE, "v2.1.0")
+
+
+def test_drift_compares_the_exclude_by_what_it_matches():
+    check = lambda exclude: drift.check_prek("c.yaml", config(exclude=exclude), BASE, "v2.1.0")
+    assert check(BASE["exclude"]) == []
+    # An equivalent pattern in two alternatives, and an extra one, pass.
+    assert (
+        check(
+            r"(^|/)(CHANGELOG\.md|\.release-please-manifest\.json)$|(^|/)[^/]*\.lock$|(^|/)(package-lock\.json|pnpm-lock\.yaml|bun\.lockb?|go\.sum)$|^vendor/"
+        )
+        == []
+    )
+    # The baseline text followed by more text can match nothing: a substring test would pass it.
+    assert check(BASE["exclude"] + "never")[0].startswith("c.yaml: top-level exclude does not skip")
+    assert check(r"^x$")[0].startswith("c.yaml: top-level exclude does not skip the generated files")
+    assert check(None)[0].startswith("c.yaml: lacks the top-level exclude")
+    assert check("(")[0].startswith("c.yaml: top-level exclude does not compile")
+    assert check(r".*")[0].endswith("which stay in scope")
