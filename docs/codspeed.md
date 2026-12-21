@@ -59,9 +59,10 @@ default branch is the baseline.
 
 1. **push to the default branch** records the baseline.
 2. **pull_request** is the report. CodSpeed compares the PR with the newest baseline.
-3. **schedule** runs simulation, and the macro jobs when `macro` is not `none` and the cron equals
-   `macro-schedule` (empty: every cron). A caller with a nightly and a weekly cron puts the weekly one
-   in `macro-schedule` to run walltime weekly and simulation every night.
+3. **schedule** runs simulation, and the macro jobs when `macro` is `gen1` or `both` and the cron equals
+   a non-empty `macro-schedule`. A caller with a nightly and a weekly cron puts the weekly one
+   in `macro-schedule` to run walltime weekly and simulation every night. Without `macro-schedule`
+   no cron runs walltime.
 4. **release candidate**: the repository's release-candidate workflow calls this workflow with
    `release: true` on an rc tag. The same `command` and `mode` run, and the macro jobs run too.
 
@@ -70,7 +71,13 @@ default branch is the baseline.
      bench:
        uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@<40-hex> # vX.Y.Z
        permissions: { contents: read, id-token: write }
-       with: { command: cargo codspeed run, build: cargo codspeed build -m simulation -m memory, macro: gen1, release: true }
+       with:
+         cargo-codspeed: 6.2.0
+         build: cargo codspeed build -m simulation -m memory
+         command: cargo codspeed run
+         macro: gen1
+         macro-build: cargo codspeed build -m walltime
+         release: true
    ```
 
 ## Baselines need the full suite
@@ -89,14 +96,17 @@ A first job rejects `mode` values other than `simulation`, `memory` and `simulat
 ## Walltime on macro runners
 
 Set `macro: gen1`, `gen2` or `both`, and `macro-command` (and `macro-build`) when the macro jobs
-run other benchmarks than the simulation. The macro jobs run when one of these holds:
+run other benchmarks than the simulation. Which legs an event starts is decided in
+`scripts/ciwf/codspeed.py`, and `tests/test_codspeed.py` walks every trigger:
 
-- the event is `schedule`, and the cron equals `macro-schedule` (or `macro-schedule` is empty);
-- the event is `workflow_dispatch` and `macro-test` is true. A plain dispatch runs simulation only,
-  because CodSpeed uses dispatch for backtests and a backtest would spend credits;
-- the event is `pull_request`, the head is in this repository, and the PR has the label `bench:macro`.
-  A fork cannot reach the runner, with `release: true` too. Adding any other label does not start another simulation run;
-- `release: true`.
+- **Gen 1** (arm64) is the automatic leg, when `macro` is `gen1` or `both`:
+  - a `schedule` event whose cron equals a non-empty `macro-schedule`;
+  - `release: true`;
+  - a `pull_request` from this repository with the label `bench:macro`. A fork cannot reach the
+    runner, `release: true` too, and another label does not start another run.
+- **Gen 2** (x64) runs only on a `workflow_dispatch` with `macro-test: true`, when `macro` is `gen2`
+  or `both`. `macro: gen2` alone starts nothing on the automatic triggers.
+- A plain dispatch runs simulation only, because CodSpeed uses dispatch for backtests.
 
 Hobby includes $50 of credits a month, shared by the organization, with no rollover; when they run
 out CodSpeed pauses the macro jobs until the next month. The workflow adds no spend guard: the macro
@@ -180,8 +190,8 @@ The action is pinned by digest (`CodSpeedHQ/action`, v5.8.3). Group it with `car
 | `python-version-file` | string | `""` | A file actions/setup-python reads (for example .python-version). CodSpeed traces the interpreter that setup-python installs, not one uv downloaded, so uv is told to use it. Empty for none. |
 | `mode` | string | `simulation,memory` | CodSpeed mode of the hosted jobs: simulation, memory or simulation,memory. Memory costs no credits, so both are the default. A Rust build needs the same modes: `cargo codspeed build -m simulation -m memory`. |
 | `arch` | string | `["x64"]` | JSON list of architectures for the simulation jobs: ["x64"] or ["x64","arm64"]. Arm runs on ubuntu-24.04-arm (free on public repositories, billed on private ones). |
-| `macro` | string | `none` | Walltime jobs on CodSpeed macro runners: none, gen1 (arm64 Graviton, $0.032/min), gen2 (x64 Ryzen 9950X, $0.064/min) or both. Run only when a trigger below allows it. |
-| `macro-schedule` | string | `""` | The cron expression (the exact string in the caller's on.schedule) on which the macro jobs run. Another cron of the caller runs simulation only. Empty lets every schedule event run them. |
+| `macro` | string | `none` | Walltime jobs on CodSpeed macro runners: none, gen1 (arm64 Graviton, $0.032/min), gen2 (x64 Ryzen 9950X, $0.064/min) or both. The automatic triggers (schedule, release candidate, label) run only Gen 1. Gen 2 runs on a workflow_dispatch with macro-test. |
+| `macro-schedule` | string | `""` | The cron expression (the exact string in the caller's on.schedule) on which the macro jobs run. Another cron of the caller runs simulation only. Empty: no scheduled walltime. |
 | `macro-command` | string | `""` | Benchmark command for the macro jobs. Empty uses `command`. |
 | `macro-build` | string | `""` | Build command for the macro jobs. Empty uses `build`. |
 | `macro-test` | boolean | `false` | The caller passes its workflow_dispatch input here: true lets a manual dispatch run the macro jobs. A dispatch without it runs simulation only, because CodSpeed backtests use dispatch. |

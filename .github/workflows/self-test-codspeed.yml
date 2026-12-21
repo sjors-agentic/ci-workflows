@@ -18,6 +18,7 @@ on:
       - ".github/workflows/self-test-codspeed.yml"
       - "actions/setup-ci/**"
       - "scripts/ciwf/setup_ci.py"
+      - "scripts/ciwf/codspeed.py"
       - "fixtures/codspeed/**"
       - "fixtures/codspeed-rust/**"
   push:

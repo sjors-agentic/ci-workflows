@@ -62,11 +62,11 @@ on:
         type: string
         default: '["x64"]'
       macro:
-        description: 'Walltime jobs on CodSpeed macro runners: none, gen1 (arm64 Graviton, $0.032/min), gen2 (x64 Ryzen 9950X, $0.064/min) or both. Run only when a trigger below allows it.'
+        description: 'Walltime jobs on CodSpeed macro runners: none, gen1 (arm64 Graviton, $0.032/min), gen2 (x64 Ryzen 9950X, $0.064/min) or both. The automatic triggers (schedule, release candidate, label) run only Gen 1. Gen 2 runs on a workflow_dispatch with macro-test.'
         type: string
         default: none
       macro-schedule:
-        description: 'The cron expression (the exact string in the caller''s on.schedule) on which the macro jobs run. Another cron of the caller runs simulation only. Empty lets every schedule event run them.'
+        description: 'The cron expression (the exact string in the caller''s on.schedule) on which the macro jobs run. Another cron of the caller runs simulation only. Empty: no scheduled walltime.'
         type: string
         default: ""
       macro-command:
@@ -105,7 +105,10 @@ jobs:
     if: ${{ github.event_name != 'merge_group' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
+    outputs:
+      macro: ${{ steps.plan.outputs.macro }}
     steps:
       - name: Check the inputs
         env:
@@ -124,6 +127,29 @@ jobs:
             none | gen1 | gen2 | both) ;;
             *) echo "::error::macro must be none, gen1, gen2 or both, not '$MACRO'"; exit 1 ;;
           esac
+      # Which walltime legs this event starts (scripts/ciwf/codspeed.py, tested in tests/test_codspeed.py).
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Plan the macro jobs
+        id: plan
+        env:
+          CIWF_MACRO: ${{ inputs.macro }}
+          CIWF_MACRO_SCHEDULE: ${{ inputs.macro-schedule }}
+          CIWF_MACRO_TEST: ${{ inputs.macro-test }}
+          CIWF_RELEASE: ${{ inputs.release }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_SCHEDULE: ${{ github.event.schedule }}
+          CIWF_ACTION: ${{ github.event.action }}
+          CIWF_LABEL: ${{ github.event.label.name }}
+          CIWF_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          CIWF_SAME_REPO: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: PYTHONPATH=.ci-workflows/scripts python3 -P -m ciwf.codspeed plan
 
   simulation:
     needs: check
@@ -249,20 +275,12 @@ jobs:
   macro:
     needs: check
     name: codspeed walltime (${{ matrix.gen }})
-    # Walltime is billed: the configured schedule, a manual dispatch that says so, the `bench:macro` label on a
-    # pull request from this repository (a fork cannot reach the runner), or a release candidate.
-    # A fork pull request never reaches a macro runner, whatever `release` says, and a label other
-    # than `bench:macro` does not requeue the paid jobs.
-    if: >-
-      ${{ inputs.macro != 'none' && github.event_name != 'merge_group'
-        && (github.event_name != 'pull_request'
-            || (github.event.pull_request.head.repo.full_name == github.repository
-                && !(github.event.action == 'labeled' && github.event.label.name != 'bench:macro')))
-        && ((github.event_name == 'schedule' && (inputs.macro-schedule == '' || github.event.schedule == inputs.macro-schedule))
-            || inputs.release
-            || (github.event_name == 'workflow_dispatch' && inputs.macro-test)
-            || (github.event_name == 'pull_request'
-                && contains(github.event.pull_request.labels.*.name, 'bench:macro'))) }}
+    # Walltime is billed. needs.check.outputs.macro lists the legs this event starts, from
+    # scripts/ciwf/codspeed.py: Gen 1 on the `macro-schedule` cron, a release candidate and the
+    # `bench:macro` label of a pull request from this repository; Gen 2 only on a manual dispatch
+    # with `macro-test`. A fork pull request never reaches a macro runner, and a label other than
+    # `bench:macro` does not requeue the paid jobs.
+    if: ${{ needs.check.outputs.macro != '[]' }}
     runs-on: ${{ matrix.gen == 'gen1' && 'codspeed-macro-arm64-graviton-ubuntu-22-04' || 'codspeed-macro-x64-ryzen-9950x-ubuntu-24-04' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -271,7 +289,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        gen: ${{ fromJSON(inputs.macro == 'both' && '["gen1","gen2"]' || format('["{0}"]', inputs.macro)) }}
+        gen: ${{ fromJSON(needs.check.outputs.macro || '["gen1"]') }}
     env:
       CODSPEED_BENCH_ARCH: ${{ matrix.gen == 'gen1' && 'arm64' || 'x64' }}
     steps:
