@@ -62,8 +62,8 @@ The self-test calls every workflow against `fixtures/` and checks the outputs wi
 
 This repository's CodeQL and Scorecard scans run every night in `nightly.yml`.
 
-`self-test-blocks-e.yml` calls test.yml, e2e.yml, plan.yml and ci-gate.yml on
-`fixtures/test/`, `fixtures/e2e/` and `fixtures/plan/`, and checks the results with
+`self-test-blocks-e.yml` calls test.yml, test-report.yml, e2e.yml, plan.yml and ci-gate.yml on
+`fixtures/test/`, `fixtures/test-report/`, `fixtures/e2e/` and `fixtures/plan/`, and checks the results with
 `scripts/selftest_blocks_e.py`. Each runner has a passing case and a failing case. A failing
 case runs with `dry-run`, so the run stays green and the `failed` output must be `true`. The
 sharded cases use 3 shards, and the JUnit artifacts must run every test once. Four ci-gate cases

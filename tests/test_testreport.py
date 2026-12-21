@@ -1,0 +1,455 @@
+import json
+import re
+import shutil
+from pathlib import Path
+
+import pytest
+from ciwf import testreport
+from ciwf.gha import CiwfError
+
+FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "test-report"
+NEVER = re.compile(r"(?!)")
+QUARANTINE = re.compile("quarantine", re.IGNORECASE)
+
+
+def load(name: str) -> list[testreport.Test]:
+    return testreport.merge(testreport.parse_junit((FIXTURES / name).read_bytes(), "leg"))
+
+
+def ids(tests: list[testreport.Test], outcome: str) -> list[str]:
+    return sorted(t.name for t in tests if t.outcome == outcome)
+
+
+# --- one fixture per runner shape: (tests, failed, skipped, flaky) ---------------------------------
+
+
+@pytest.mark.parametrize(
+    ("fixture", "tests", "failed", "skipped", "flaky"),
+    [
+        ("nextest.xml", 5, ["tests::broken"], 1, ["tests::fetches"]),
+        ("pytest.xml", 4, ["test_error_on_setup"], 1, ["test_flaky[1]"]),
+        ("vitest.xml", 3, ["math > divides | by zero"], 0, []),
+        ("gotestsum.xml", 4, ["TestStore/put"], 0, []),
+        ("playwright.xml", 2, [], 0, ["login › signs in"]),
+    ],
+)
+def test_runner_shapes(fixture, tests, failed, skipped, flaky):
+    got = load(fixture)
+    assert len(got) == tests
+    assert ids(got, "fail") == failed
+    assert sum(t.outcome == "skip" for t in got) == skipped
+    assert sorted(t.name for t in got if t.flaky) == flaky
+
+
+def test_a_failing_test_with_rerun_markers_is_retried_not_flaky():
+    broken = next(t for t in load("nextest.xml") if t.name == "tests::broken")
+    assert (broken.outcome, broken.retried, broken.flaky) == ("fail", True, False)
+
+
+def test_all_attempts_count_in_the_time_of_a_retried_test():
+    flaky = next(t for t in load("playwright.xml") if t.name == "login › signs in")
+    assert flaky.attempts == 2 and flaky.time == pytest.approx(4.0)
+
+
+def test_a_last_attempt_that_failed_is_a_failure():
+    xml = b'<testsuite><testcase name="t" time="1"/><testcase name="t" time="1"><failure/></testcase></testsuite>'
+    (test,) = testreport.merge(testreport.parse_junit(xml, "leg"))
+    assert (test.outcome, test.flaky) == ("fail", False)
+
+
+def test_the_same_name_in_two_artifacts_is_two_tests():
+    a = testreport.parse_junit(b'<testsuite><testcase name="t"/></testsuite>', "linux")
+    b = testreport.parse_junit(b'<testsuite><testcase name="t"><failure/></testcase></testsuite>', "macos")
+    tests = testreport.merge(a + b)
+    assert len(tests) == 2 and not any(t.flaky for t in tests)
+
+
+def test_a_parent_test_keeps_only_the_time_of_its_own_code():
+    tests = load("gotestsum.xml")
+    parent = next(t for t in tests if t.name == "TestStore")
+    assert parent.cost == pytest.approx(0.1)
+    assert sum(t.cost for t in tests) == pytest.approx(0.1 + 0.4 + 0.5 + 0.05)
+
+
+# --- untrusted input --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "xml",
+    [
+        b'<!DOCTYPE t [<!ENTITY x "y">]><testsuite><testcase name="&x;"/></testsuite>',
+        b'<!DOCTYPE testsuite SYSTEM "file:///etc/passwd"><testsuite/>',
+        b"<testsuite><testcase name='a'>",
+        b"not xml",
+    ],
+)
+def test_parse_refuses_a_dtd_and_broken_xml(xml):
+    with pytest.raises(testreport.ReportError):
+        testreport.parse_junit(xml, "leg")
+
+
+def test_parse_caps_the_nesting_and_the_case_count(monkeypatch):
+    with pytest.raises(testreport.ReportError, match="nest"):
+        testreport.parse_junit(b"<a>" * 100 + b"</a>" * 100, "leg")
+    monkeypatch.setattr(testreport, "MAX_CASES", 2)
+    with pytest.raises(testreport.ReportError, match="test cases"):
+        testreport.parse_junit(b"<s>" + b'<testcase name="t"/>' * 3 + b"</s>", "leg")
+
+
+def test_load_dir_skips_an_unreadable_file_and_reports_it(tmp_path, monkeypatch):
+    (tmp_path / "junit-a").mkdir()
+    shutil.copy(FIXTURES / "vitest.xml", tmp_path / "junit-a" / "v.xml")
+    (tmp_path / "junit-a" / "bad.xml").write_bytes(b'<!DOCTYPE x [<!ENTITY y "z">]><x/>')
+    (tmp_path / "junit-a" / "huge.xml").write_bytes(b"<x>" + b" " * 2000)
+    monkeypatch.setattr(testreport, "MAX_FILE_BYTES", 1500)
+    loaded = testreport.load_dir(str(tmp_path))
+    assert len(loaded.errors) == 2
+    assert any("bad.xml" in e for e in loaded.errors) and any("huge.xml" in e for e in loaded.errors)
+
+
+def test_load_dir_names_the_source_after_the_artifact_directory(tmp_path):
+    for leg in ("junit-a", "junit-b"):
+        (tmp_path / leg).mkdir()
+        shutil.copy(FIXTURES / "vitest.xml", tmp_path / leg / "junit.xml")
+    loaded = testreport.load_dir(str(tmp_path))
+    assert sorted({t.source for t in loaded.tests}) == ["junit-a", "junit-b"]
+    assert len(loaded.tests) == 6 and loaded.files == 2 and not loaded.errors
+
+
+def test_names_become_inert_code_spans():
+    assert testreport.code("a`b|c\nd<script>") == "`a b\\|c d<script>`"
+    assert len(testreport.code("x" * 1000)) == testreport.MAX_NAME + 2
+
+
+# --- the comparison ---------------------------------------------------------------------------------
+
+
+def test_no_baseline_means_no_delta():
+    out = testreport.compare(load("vitest.xml"), None, 10, 2)
+    assert (out["baseline"], out["delta_pct"], out["new_tests"], out["warnings"]) == (False, None, None, [])
+
+
+def test_delta_new_tests_and_warnings():
+    current = load("nextest.xml")
+    baseline = [t for t in current if t.name not in ("tests::quarantine::slow_io", "tests::broken")]
+    out = testreport.compare(current, baseline, warn_total_pct=10, warn_new_seconds=1)
+    assert [n["id"] for n in out["new_tests"]] == [
+        "demo::bin/demo::tests::quarantine::slow_io",
+        "demo::bin/demo::tests::broken",
+    ]
+    assert out["delta_pct"] == pytest.approx((2.43 - 0.91) / 0.91 * 100)
+    assert len(out["warnings"]) == 2  # total time and the 1.5 s new test
+
+
+def test_a_cheap_new_test_and_a_small_growth_do_not_warn():
+    current = load("nextest.xml")
+    baseline = [t for t in current if t.name != "tests::broken"]
+    out = testreport.compare(current, baseline, warn_total_pct=10, warn_new_seconds=2)
+    assert out["new_tests"][0]["seconds"] == pytest.approx(0.02)
+    assert out["delta_pct"] < 10 and out["warnings"] == []
+
+
+def test_build_lists_failed_flaky_quarantined_and_the_slowest():
+    report = testreport.build(load("nextest.xml") + load("vitest.xml"), None, QUARANTINE, 10, 2)
+    assert report["tests"] == 8 and report["skipped"] == 1
+    assert report["failed"] == ["demo::bin/demo::tests::broken", "src/math.test.ts::math > divides | by zero"]
+    assert report["flaky"] == ["demo::bin/demo::tests::fetches"]
+    assert report["retried_failing"] == ["demo::bin/demo::tests::broken"]
+    assert report["quarantined"] == ["demo::bin/demo::tests::quarantine::slow_io", "src/math.test.ts::math > @quarantine rounds"]
+    assert report["slowest"][0] == {"id": "demo::bin/demo::tests::quarantine::slow_io", "seconds": 1.5}
+
+
+def test_slowest_is_capped():
+    cases = [testreport.Case("", "c", f"t{i}", float(i)) for i in range(40)]
+    report = testreport.build(testreport.merge(cases), None, NEVER, 10, 2)
+    assert len(report["slowest"]) == testreport.TOP_N and report["slowest"][0]["seconds"] == 39
+
+
+# --- verdict and exit ------------------------------------------------------------------------------
+
+
+def decide(seconds=60.0, tests=3, errors=(), budget=None, diff=None, fail_on="both", fail_under=80.0):
+    report = {"seconds": seconds, "tests": tests}
+    return testreport.decide(
+        report=report,
+        errors=list(errors),
+        budget_minutes=budget,
+        diff=diff or {"mode": "off", "status": "off"},
+        fail_on=fail_on,
+        fail_under=fail_under,
+    )
+
+
+def measured(percent, mode="gate"):
+    return {"mode": mode, "status": "measured", "percent": percent}
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "verdict", "fails"),
+    [
+        ({}, "pass", False),
+        ({"tests": 0}, "empty", False),
+        ({"budget": 2, "seconds": 90}, "pass", False),
+        ({"budget": 1, "seconds": 90}, "fail", True),
+        ({"budget": 1, "seconds": 90, "fail_on": "coverage"}, "fail", False),
+        ({"budget": 1, "seconds": 90, "fail_on": "never"}, "fail", False),
+        ({"diff": measured(79.9)}, "fail", True),
+        ({"diff": measured(80.0)}, "pass", False),
+        ({"diff": measured(10, "report")}, "pass", False),
+        ({"diff": measured(10), "fail_on": "budget"}, "fail", False),
+        ({"diff": {"mode": "gate", "status": "measured", "percent": None}}, "pass", False),
+        ({"errors": ["a.xml: not well-formed"]}, "error", False),
+        ({"errors": ["a.xml: not well-formed"], "budget": 5}, "error", True),
+        ({"diff": {"mode": "gate", "status": "no-coverage"}}, "error", True),
+        ({"diff": {"mode": "report", "status": "no-coverage"}}, "pass", False),
+        ({"diff": {"mode": "gate", "status": "error", "reason": "x"}, "fail_on": "never"}, "error", False),
+    ],
+)
+def test_verdict_and_exit(kwargs, verdict, fails):
+    out = decide(**kwargs)
+    assert (out["verdict"], out["fail"]) == (verdict, fails)
+
+
+# --- diff coverage ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "kind"),
+    [("lcov.info", "lcov"), ("a.LCOV", "lcov"), ("cobertura-coverage.xml", "xml"), ("cover.out", "go"), ("notes.txt", None)],
+)
+def test_classify_coverage(name, kind):
+    assert testreport.classify_coverage(name) == kind
+
+
+def coverage_tree(tmp_path: Path) -> Path:
+    for leg, name, body in [
+        ("coverage-py", "lcov.info", "SF:a.py\nend_of_record\n"),
+        ("coverage-rs", "cobertura-coverage.xml", "<coverage/>"),
+        ("coverage-go", "cover.out", "mode: set\n"),
+        ("coverage-evil", "cobertura.xml", '<!DOCTYPE c [<!ENTITY x "y">]><coverage/>'),
+    ]:
+        (tmp_path / leg).mkdir()
+        (tmp_path / leg / name).write_text(body)
+    return tmp_path
+
+
+def test_plan_reads_lcov_and_cobertura_apart_and_skips_go_and_a_dtd(tmp_path):
+    plan = testreport.plan_coverage(mode="report", root=str(coverage_tree(tmp_path)), base="abc")
+    assert plan["status"] == "ready"
+    assert [Path(p).name for p in plan["lcov"]] == ["lcov.info"]
+    assert [Path(p).name for p in plan["xml"]] == ["cobertura-coverage.xml"]
+    assert plan["ignored"] == ["coverage-go/cover.out"]
+    assert len(plan["rejected"]) == 1 and "cobertura.xml" in plan["rejected"][0]
+
+
+def test_plan_statuses(tmp_path):
+    assert testreport.plan_coverage(mode="off", root=str(tmp_path), base="abc")["status"] == "off"
+    assert testreport.plan_coverage(mode="report", root=str(tmp_path / "none"), base="abc")["status"] == "no-coverage"
+    tree = coverage_tree(tmp_path)
+    assert testreport.plan_coverage(mode="gate", root=str(tree), base="")["status"] == "skipped"
+
+
+def test_diff_cover_is_pinned_and_diffs_against_the_base():
+    cmd = testreport.diff_cover_command("12.0.0", ["a.info"], "deadbeef", "/t/out.json")
+    assert cmd[:2] == ["uvx", "diff-cover==12.0.0"]
+    assert cmd[cmd.index("--compare-branch") + 1] == "deadbeef"
+    assert cmd[cmd.index("--format") + 1] == "json:/t/out.json"
+
+
+def fake_diff_cover(results: dict[str, dict], rc: int = 0):
+    def run(cmd: list[str]) -> int:
+        kind = "lcov" if cmd[2].endswith(".info") else "xml"
+        out = cmd[cmd.index("--format") + 1].removeprefix("json:")
+        Path(out).write_text(json.dumps(results[kind]))
+        return rc
+
+    return run
+
+
+def stats(lines, missing, **files):
+    return {
+        "total_num_lines": lines,
+        "total_num_violations": missing,
+        "src_stats": {f: {"violation_lines": v} for f, v in files.items()},
+    }
+
+
+def test_the_two_formats_combine_into_one_percentage(tmp_path, monkeypatch):
+    monkeypatch.setenv("CIWF_DIFF_COVER_VERSION", "12.0.0")
+    plan = {"base": "b", "lcov": ["a.info"], "xml": ["b.xml"]}
+    run = fake_diff_cover({"lcov": stats(3, 2, **{"a.py": [5, 6]}), "xml": stats(2, 1, **{"b.py": [4]})})
+    out = testreport.run_diff_cover(plan, str(tmp_path), run)
+    assert out["status"] == "measured" and out["lines"] == 5 and out["missing"] == 3
+    assert out["percent"] == pytest.approx(40.0)
+    assert out["files"] == {"a.py": [5, 6], "b.py": [4]}
+
+
+def test_no_measured_lines_is_no_percentage(tmp_path, monkeypatch):
+    monkeypatch.setenv("CIWF_DIFF_COVER_VERSION", "12.0.0")
+    out = testreport.run_diff_cover(
+        {"base": "b", "lcov": ["a.info"], "xml": []}, str(tmp_path), fake_diff_cover({"lcov": stats(0, 0)})
+    )
+    assert out["status"] == "measured" and out["percent"] is None
+
+
+@pytest.mark.parametrize("rc", [1, 2])
+def test_a_diff_cover_failure_is_an_error(tmp_path, monkeypatch, rc):
+    monkeypatch.setenv("CIWF_DIFF_COVER_VERSION", "12.0.0")
+    out = testreport.run_diff_cover(
+        {"base": "b", "lcov": ["a.info"], "xml": []}, str(tmp_path), fake_diff_cover({"lcov": stats(1, 0)}, rc)
+    )
+    assert out["status"] == "error" and str(rc) in out["reason"]
+
+
+def test_unreadable_diff_cover_output_is_an_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("CIWF_DIFF_COVER_VERSION", "12.0.0")
+    out = testreport.run_diff_cover(
+        {"base": "b", "lcov": ["a.info"], "xml": []}, str(tmp_path), fake_diff_cover({"lcov": {"x": 1}})
+    )
+    assert out["status"] == "error"
+
+
+# --- the baseline ----------------------------------------------------------------------------------
+
+
+def test_workflow_file_comes_from_the_workflow_ref():
+    assert testreport.workflow_file("o/r/.github/workflows/ci.yml@refs/pull/3/merge") == "ci.yml"
+
+
+def test_baseline_runs_are_default_branch_push_or_schedule_and_not_this_run():
+    runs = [
+        {"databaseId": 9, "event": "push"},
+        {"databaseId": 8, "event": "workflow_dispatch"},
+        {"databaseId": 7, "event": "schedule"},
+        {"databaseId": 6, "event": "push"},
+    ]
+    assert [r["databaseId"] for r in testreport.baseline_runs(runs, 9)] == [7, 6]
+
+
+def fake_gh(runs, artifacts: dict[int, bool], calls: list):
+    def gh(args: list[str]) -> tuple[int, str]:
+        calls.append(args)
+        if args[:2] == ["run", "list"]:
+            return 0, json.dumps(runs)
+        run = int(args[2])
+        if not artifacts.get(run):
+            return 1, ""
+        dest = Path(args[args.index("--dir") + 1]) / "junit-a"
+        dest.mkdir(parents=True)
+        shutil.copy(FIXTURES / "vitest.xml", dest / "junit.xml")
+        return 0, ""
+
+    return gh
+
+
+def fetch(tmp_path, runs, artifacts):
+    calls: list = []
+    got = testreport.fetch_baseline(
+        fake_gh(runs, artifacts, calls),
+        workflow="ci.yml",
+        branch="main",
+        current_run_id=1,
+        pattern="junit-*",
+        dest=str(tmp_path / "base"),
+    )
+    return got, calls
+
+
+def test_the_baseline_is_the_newest_run_with_artifacts(tmp_path):
+    runs = [{"databaseId": 5, "event": "push", "headSha": "abc"}, {"databaseId": 4, "event": "schedule", "headSha": "def"}]
+    got, calls = fetch(tmp_path, runs, {5: True})
+    assert got == {"run": 5, "sha": "abc", "event": "push"}
+    assert [c[:2] for c in calls] == [["run", "list"], ["run", "download"]]  # lean: one list, one download
+    assert calls[0][calls[0].index("--status") + 1] == "success" and calls[0][calls[0].index("--branch") + 1] == "main"
+
+
+def test_an_expired_baseline_falls_back_once_then_gives_up(tmp_path):
+    runs = [{"databaseId": n, "event": "push", "headSha": "x"} for n in (5, 4, 3)]
+    got, calls = fetch(tmp_path, runs, {3: True})
+    assert got is None and len(calls) == 1 + testreport.MAX_BASELINE_TRIES
+
+
+def test_a_failing_run_list_is_no_baseline(tmp_path):
+    got = testreport.fetch_baseline(
+        lambda _args: (1, ""), workflow="ci.yml", branch="main", current_run_id=1, pattern="junit-*", dest=str(tmp_path)
+    )
+    assert got is None
+
+
+# --- the report step end to end ---------------------------------------------------------------------
+
+
+def run_report(tmp_path, monkeypatch, *, baseline=False, **env) -> dict[str, str]:
+    junit = tmp_path / "junit"
+    for leg, fixture in [("junit-rust", "nextest.xml"), ("junit-js", "vitest.xml")]:
+        (junit / leg).mkdir(parents=True)
+        shutil.copy(FIXTURES / fixture, junit / leg / "junit.xml")
+    base_dir = tmp_path / "base"
+    meta = tmp_path / "meta.json"
+    if baseline:
+        (base_dir / "junit-rust").mkdir(parents=True)
+        slim = (FIXTURES / "nextest.xml").read_text().replace("tests::quarantine::slow_io", "tests::quarantine::gone")
+        (base_dir / "junit-rust" / "junit.xml").write_text(slim)
+        meta.write_text(json.dumps({"run": 7, "sha": "abc", "event": "push"}))
+    out = tmp_path / "out"
+    values = {
+        "CIWF_JUNIT_DIR": str(junit),
+        "CIWF_BASELINE_DIR": str(base_dir),
+        "CIWF_BASELINE_META": str(meta),
+        "CIWF_DIFF_FILE": str(tmp_path / "diff.json"),
+        "GITHUB_OUTPUT": str(out),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
+        **env,
+    }
+    for key, value in values.items():
+        monkeypatch.setenv(key, value)
+    rc = testreport.cmd_report()
+    outputs = dict(line.split("=", 1) for line in out.read_text().splitlines() if "=" in line)
+    return {**outputs, "rc": str(rc)}
+
+
+def test_report_without_a_baseline(tmp_path, monkeypatch):
+    out = run_report(tmp_path, monkeypatch)
+    assert (out["tests"], out["flaky"], out["quarantined"], out["verdict"], out["rc"]) == ("8", "1", "2", "pass", "0")
+    assert out["delta-pct"] == "" and out["new-tests"] == "" and out["diff-coverage"] == ""
+    results = json.loads(out["results"])
+    assert results["failed"] == ["demo::bin/demo::tests::broken", "src/math.test.ts::math > divides | by zero"]
+    summary = (tmp_path / "summary.md").read_text()
+    assert "needs a bead" in summary and "No baseline" in summary
+
+
+def test_report_with_a_baseline_and_a_budget_gate(tmp_path, monkeypatch):
+    out = run_report(tmp_path, monkeypatch, baseline=True, CIWF_BUDGET_MINUTES="0.01", CIWF_FAIL_ON="budget")
+    assert out["new-tests"] == "4" and out["delta-pct"] != ""
+    assert (out["verdict"], out["rc"]) == ("fail", "1")
+
+
+def test_report_reads_the_diff_coverage_result(tmp_path, monkeypatch):
+    (tmp_path / "diff.json").write_text(
+        json.dumps({"mode": "gate", "status": "measured", "percent": 50.0, "lines": 4, "missing": 2, "files": {"a.py": [3, 4]}})
+    )
+    out = run_report(tmp_path, monkeypatch)
+    assert (out["diff-coverage"], out["verdict"], out["rc"]) == ("50.0", "fail", "1")
+
+
+def test_report_with_no_junit_is_empty(tmp_path, monkeypatch):
+    monkeypatch.setenv("CIWF_JUNIT_DIR", str(tmp_path / "nothing"))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
+    monkeypatch.setenv("CIWF_DIFF_FILE", str(tmp_path / "none.json"))
+    assert testreport.cmd_report() == 0
+    assert "verdict=empty" in (tmp_path / "out").read_text()
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"CIWF_FAIL_ON": "sometimes"},
+        {"CIWF_BUDGET_MINUTES": "soon"},
+        {"CIWF_WARN_TOTAL_PCT": "-1"},
+        {"CIWF_QUARANTINE_PATTERN": "("},
+    ],
+)
+def test_bad_inputs_are_refused(tmp_path, monkeypatch, env):
+    with pytest.raises(CiwfError):
+        run_report(tmp_path, monkeypatch, **env)

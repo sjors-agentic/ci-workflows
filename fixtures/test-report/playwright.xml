@@ -1,0 +1,13 @@
+<testsuites id="" name="" tests="3" failures="1" skipped="0" errors="0" time="9.5">
+<testsuite name="login.spec.ts" timestamp="2026-01-12T10:00:00.000Z" hostname="chromium" tests="3" failures="1" skipped="0" errors="0" time="6.1">
+<testcase name="login › signs in" classname="login.spec.ts" time="2.100">
+<failure message="login.spec.ts:8:5 signs in" type="FAILURE">
+<![CDATA[Error: expect(locator).toBeVisible() timed out]]>
+</failure>
+</testcase>
+<testcase name="login › signs in" classname="login.spec.ts" time="1.900">
+</testcase>
+<testcase name="login › signs out" classname="login.spec.ts" time="2.100">
+</testcase>
+</testsuite>
+</testsuites>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="4" failures="1" errors="0" time="1.120">
+	<testsuite tests="4" failures="1" time="1.050" name="example.com/demo/store" timestamp="2026-01-12T10:00:00Z">
+		<properties>
+			<property name="go.version" value="go1.26.0 linux/amd64"></property>
+		</properties>
+		<testcase classname="example.com/demo/store" name="TestStore" time="1.000"></testcase>
+		<testcase classname="example.com/demo/store" name="TestStore/get" time="0.400"></testcase>
+		<testcase classname="example.com/demo/store" name="TestStore/put" time="0.500">
+			<failure message="Failed" type="">=== RUN   TestStore/put&#xA;    store_test.go:31: want 1, got 2&#xA;</failure>
+		</testcase>
+		<testcase classname="example.com/demo/store" name="TestOther" time="0.050"></testcase>
+	</testsuite>
+</testsuites>
