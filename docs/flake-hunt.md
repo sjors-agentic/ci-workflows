@@ -94,15 +94,21 @@ Flaky: the test passes and fails in one run. Failing: the test fails every time.
 - It does not run on `pull_request`, `pull_request_target` or `merge_group`. It stops with
   `error` before it installs anything. Do not make it a required check.
 - It does not retry to pass. nextest and Playwright run with `--retries 0`, and vitest with
-  `--retry=0`. A Playwright `test.describe.configure({ retries })` overrides `--retries 0`, so the
-  hunt reads Playwright's JSON report and a retried test makes the verdict `error`. Go has no rerun. pytest runs with `-p no:rerunfailures`, so a `flaky` mark does not
+  `--retry=0`. A Playwright `test.describe.configure({ retries })` and a vitest `{ retry }` on a test
+  override those, so the hunt reads Playwright's JSON report and a reporter list from vitest (vitest 3
+  or later). A retried test, or a missing or invalid report, makes the verdict `error`. Go has no
+  rerun. pytest runs with `-p no:rerunfailures`, so a `flaky` mark does not
   retry. A `--reruns` in `addopts` is then an unknown option: pytest exits 4 and the verdict is `error`.
   Keep `--reruns` out of `addopts` and use it on `merge_group` runs only.
-- It does not fail the job for a flaky test. Only an error does: no JUnit report, or a runner
-  that did not finish (an exit status other than the runner's pass, test-failure or no-tests codes,
-  such as a pytest collection error or a missing binary), a test-failure exit with no failed test in
-  the report (a Playwright global teardown that threw), or a step before the hunt that failed.
-  The `verdict` output is then `error`.
+- It does not fail the job for a flaky test. Only an error does, and the `verdict` output is then
+  `error`. These are errors:
+  - no JUnit report;
+  - a runner that did not finish: it exited with a status other than pass, test failure or no tests.
+    A pytest collection error and a missing binary are examples;
+  - a test-failure exit with no failed test in the report;
+  - a runner error beside failed tests: a Playwright global teardown that threw (the JSON report's
+    `errors`), or a vitest unhandled error, which is not counted as a test;
+  - a step before the hunt that failed.
 
 `setup` is the same JSON as in [test.yml](test.md). setup-ci saves the caches on trusted runs
 only ([caching.md](caching.md)).

@@ -269,7 +269,7 @@ def test_playwright_repeats_each_test_and_escapes_the_paths(tmp_path):
     assert changed.env["PLAYWRIGHT_JUNIT_OUTPUT_FILE"] == changed.junit
     assert changed.env["PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME"] == "1"
     assert "--reporter=line,junit,json" in changed.argv
-    assert changed.env["PLAYWRIGHT_JSON_OUTPUT_FILE"] == changed.json_report != quarantined.json_report
+    assert changed.env["PLAYWRIGHT_JSON_OUTPUT_FILE"] == changed.run_report != quarantined.run_report
     assert "--config" not in changed.argv and "--config" not in quarantined.argv
 
 
@@ -540,20 +540,79 @@ PLAYWRIGHT_JSON = {
 def test_retried_playwright_tests_are_found_in_nested_suites(tmp_path):
     path = tmp_path / "r.json"
     path.write_text(json.dumps(PLAYWRIGHT_JSON))
-    assert flakehunt.retried_tests(str(path)) == ["b.spec.ts: retried"]
-    assert flakehunt.retried_tests(str(tmp_path / "missing.json")) == []
+    assert flakehunt.read_run_report(str(path), "playwright") == (["b.spec.ts: retried"], [])
+
+
+def test_playwright_runner_errors_are_read_from_the_top_level_errors(tmp_path):
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps({"suites": [], "errors": [{"message": "Error: teardown boom\n    at td.js"}, {}]}))
+    assert flakehunt.read_run_report(str(path), "playwright") == ([], ["Error: teardown boom", "unknown"])
+
+
+def test_vitest_retried_tests_are_read_from_the_reporter_list(tmp_path):
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps({"retried": ["a.test.ts: flaky", "a.test.ts: flaky"]}))
+    assert flakehunt.read_run_report(str(path), "vitest") == (["a.test.ts: flaky"], [])
+
+
+@pytest.mark.parametrize("content", [None, "", "{not json", "[]"])
+@pytest.mark.parametrize("runner", ["playwright", "vitest"])
+def test_a_missing_or_invalid_run_report_is_an_error_even_when_every_test_passed(tmp_path, monkeypatch, runner, content):
+    monkeypatch.setattr(flakehunt, "run_step", lambda step, cwd: 0)
+    xml = tmp_path / "changed.xml"
+    xml.write_text('<testsuite><testcase classname="t" name="a"/></testsuite>')
+    report = tmp_path / "changed.json"
+    if content is not None:
+        report.write_text(content)
+    step = flakehunt.Step("changed", [], str(xml), run_report=str(report))
+    outcomes, errors, _ = flakehunt.collect(inputs(runner=runner), [step], str(tmp_path))
+    assert outcomes == [("t.a", True, False)]
+    assert len(errors) == 1
+    assert f"the {runner} report that lists retried tests is missing or invalid" in errors[0]
+
+
+def collect_with_reports(tmp_path, monkeypatch, runner, rc, xml, report):
+    monkeypatch.setattr(flakehunt, "run_step", lambda step, cwd: rc)
+    (tmp_path / "changed.xml").write_text(xml)
+    (tmp_path / "changed.json").write_text(json.dumps(report))
+    step = flakehunt.Step("changed", [], str(tmp_path / "changed.xml"), run_report=str(tmp_path / "changed.json"))
+    return flakehunt.collect(inputs(runner=runner), [step], str(tmp_path))
 
 
 def test_a_playwright_test_that_retried_to_green_is_an_error(tmp_path, monkeypatch):
-    report = tmp_path / "changed.json"
-    report.write_text(json.dumps(PLAYWRIGHT_JSON))
-    monkeypatch.setattr(flakehunt, "run_step", lambda step, cwd: 0)
-    xml = tmp_path / "changed.xml"
-    xml.write_text('<testsuite><testcase classname="b.spec.ts" name="retried"/></testsuite>')
-    step = flakehunt.Step("changed", [], str(xml), json_report=str(report))
-    _, errors, _ = flakehunt.collect(inputs(runner="playwright"), [step], str(tmp_path))
+    xml = '<testsuite><testcase classname="b.spec.ts" name="retried"/></testsuite>'
+    _, errors, _ = collect_with_reports(tmp_path, monkeypatch, "playwright", 0, xml, PLAYWRIGHT_JSON)
     assert len(errors) == 1
     assert "retried" in errors[0] and "b.spec.ts: retried" in errors[0]
+
+
+def test_a_vitest_test_that_retried_to_green_is_an_error(tmp_path, monkeypatch):
+    xml = '<testsuite><testcase classname=":a.test.ts" name="flaky"/></testsuite>'
+    _, errors, _ = collect_with_reports(tmp_path, monkeypatch, "vitest", 0, xml, {"retried": ["a.test.ts: flaky"]})
+    assert len(errors) == 1
+    assert "1 test(s) retried" in errors[0] and "a.test.ts: flaky" in errors[0]
+
+
+def test_a_playwright_teardown_error_is_an_error_beside_a_failed_test(tmp_path, monkeypatch):
+    xml = '<testsuite><testcase classname="a.spec.ts" name="bad"><failure/></testcase></testsuite>'
+    report = {"suites": [], "errors": [{"message": "Error: teardown boom"}]}
+    outcomes, errors, _ = collect_with_reports(tmp_path, monkeypatch, "playwright", 1, xml, report)
+    assert outcomes == [("a.spec.ts.bad", False, False)]
+    assert errors == ["changed: playwright reported an error: Error: teardown boom"]
+
+
+VITEST_UNHANDLED_XML = """<testsuites>
+<testsuite name="a.test.ts"><testcase classname=":a.test.ts" name="ok"/></testsuite>
+<testsuite name="vitest unhandled errors">
+  <testcase classname="vitest unhandled errors" name="Uncaught Exception: late"><error message="late"/></testcase>
+</testsuite>
+</testsuites>"""
+
+
+def test_a_vitest_unhandled_error_is_an_error_and_not_a_failing_test(tmp_path, monkeypatch):
+    outcomes, errors, _ = collect_with_reports(tmp_path, monkeypatch, "vitest", 1, VITEST_UNHANDLED_XML, {"retried": []})
+    assert outcomes == [("a.test.ts.ok", True, False)]
+    assert errors == ["changed: vitest reported an unhandled error: Uncaught Exception: late"]
 
 
 def test_quarantined_outcomes_carry_the_step_flag(tmp_path, monkeypatch):

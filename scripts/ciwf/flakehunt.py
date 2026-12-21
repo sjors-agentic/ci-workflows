@@ -9,8 +9,11 @@ Rules:
 
 - A test is flaky when it passed and failed in the same run. A test that failed every time is
   failing, not flaky. The run reports both and never fails on either; only an error fails the job.
-- Nothing retries to pass: every runner's own retries are forced to 0. Playwright's suite-level
-  `describe.configure({ retries })` overrides that, so a retried Playwright test is an error.
+- Nothing retries to pass: every runner's own retries are forced to 0. A suite-level
+  `describe.configure({ retries })` (Playwright) or a per-test `{ retry }` (Vitest) overrides that,
+  so a retried test is an error. Both runners write an extra report that lists the retried tests.
+- A runner error (Playwright's global teardown, Vitest's unhandled errors) is an error whatever the
+  tests did; it is never counted as a test.
 - nightly scopes to the tests in files changed in the last 24 hours, plus the quarantined tests.
   weekly runs every test. Both run the quarantined tests apart from the rest, so a quarantined
   test is always listed as quarantined.
@@ -59,6 +62,8 @@ RUN_EXITS = {"nextest": (0, 100), "pytest": (0, 1, PYTEST_NO_TESTS_RC), "playwri
 PLAYWRIGHT_CONFIG = re.compile(r"^playwright\.config\.(ts|mts|cts|js|mjs|cjs)$")
 PLAYWRIGHT_WRAPPER = "ciwf-flake-hunt.playwright.config"
 VITEST_REPORTER = "ciwf-flake-hunt.vitest-reporter.mjs"
+VITEST_RETRIES_ENV = "CIWF_FLAKE_HUNT_RETRIES"
+VITEST_UNHANDLED = "vitest unhandled errors"  # classname of Vitest's JUnit testcases for unhandled errors
 DURATION = re.compile(r"^[1-9][0-9]*[smh]$")
 PY_TEST = re.compile(r"(^|/)(test_[^/]*|[^/]*_test)\.py$")
 JS_TEST = re.compile(r"(^|/)[^/]*\.(test|spec)\.[cm]?[jt]sx?$")
@@ -95,7 +100,7 @@ class Step:
     junit: str
     env: dict[str, str] = field(default_factory=dict)
     quarantine: bool = False  # selects the quarantined tests
-    json_report: str = ""  # Playwright's JSON report, read to find tests that retried
+    run_report: str = ""  # JSON the runner writes to list retried tests (and runner errors); required when set
 
 
 @dataclass
@@ -359,22 +364,26 @@ def plan_playwright(inp: Inputs, cwd: str, selectors: list[str], tmp: str) -> li
         # Positional arguments are regular expressions over the test file path.
         paths = [] if quarantined or inp.mode == "weekly" else [re.escape(s) for s in selectors]
         # Without the project in the test name, one test on two projects reads as one flaky test.
-        json_report = os.path.join(tmp, f"playwright-{label}.json")
+        run_report = os.path.join(tmp, f"playwright-{label}.json")
         env = {
             "PLAYWRIGHT_JUNIT_OUTPUT_FILE": junit,
             "PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME": "1",
-            "PLAYWRIGHT_JSON_OUTPUT_FILE": json_report,
+            "PLAYWRIGHT_JSON_OUTPUT_FILE": run_report,
         }
         argv = [*base, "--reporter=line,junit,json", *tag, *paths]
-        steps.append(Step(label, argv, junit, env, quarantine=quarantined, json_report=json_report))
+        steps.append(Step(label, argv, junit, env, quarantine=quarantined, run_report=run_report))
     return steps
 
 
 def vitest_write_reporter(cwd: str) -> str:
     """Write the JUnit reporter that puts the project name in the classname, and return its file name. Vitest's own
     classname is the file and its test name is the title, so one test in two projects would read as one test.
+    It also lists the tests that retried: a per-test `{ retry }` overrides --retry=0 and the JUnit report
+    then shows only the last attempt.
     It sits in the repository so that `vitest/node` (`vitest/reporters` before v5) resolves to the repository's."""
     body = (
+        'import { writeFileSync } from "node:fs";\n'
+        'import { relative } from "node:path";\n'
         "let JUnitReporter;\n"
         'for (const spec of ["vitest/node", "vitest/reporters"]) {\n'
         "  JUnitReporter = (await import(/* @vite-ignore */ spec).catch(() => ({}))).JUnitReporter;\n"
@@ -383,6 +392,18 @@ def vitest_write_reporter(cwd: str) -> str:
         "export default class extends JUnitReporter {\n"
         "  constructor(options) {\n"
         '    super({ ...options, classnameTemplate: "{displayName}:{filename}" });\n'
+        "  }\n"
+        "  async onTestRunEnd(testModules, ...rest) {\n"
+        "    const retried = [];\n"
+        "    for (const module of testModules) {\n"
+        "      for (const test of module.children.allTests()) {\n"
+        "        if ((test.diagnostic()?.retryCount ?? 0) > 0) {\n"
+        "          retried.push(`${relative(process.cwd(), module.moduleId)}: ${test.fullName}`);\n"
+        "        }\n"
+        "      }\n"
+        "    }\n"
+        f"    writeFileSync(process.env.{VITEST_RETRIES_ENV}, JSON.stringify({{ retried }}));\n"
+        "    return super.onTestRunEnd(testModules, ...rest);\n"
         "  }\n"
         "}\n"
     )
@@ -403,7 +424,17 @@ def plan_vitest(inp: Inputs, cwd: str, selectors: list[str], tmp: str) -> list[S
         for i in range(1, inp.count + 1):
             junit = os.path.join(tmp, f"vitest-{label}-{i}.xml")
             argv = [*base, f"--outputFile.junit={junit}", "--testNamePattern", pattern, *files]
-            steps.append(Step(f"{label} {i}/{inp.count}", argv, junit, quarantine=quarantined))
+            run_report = os.path.join(tmp, f"vitest-{label}-{i}.json")
+            steps.append(
+                Step(
+                    f"{label} {i}/{inp.count}",
+                    argv,
+                    junit,
+                    {VITEST_RETRIES_ENV: run_report},
+                    quarantine=quarantined,
+                    run_report=run_report,
+                )
+            )
     return steps
 
 
@@ -446,11 +477,19 @@ def strip_repeat(name: str, count: int) -> str:
     return name[: m.start()] + (f"[{m.group(1)}]" if m.group(1) else "")
 
 
+def unhandled_errors(path: str) -> list[str]:
+    """Vitest writes each unhandled error as a testcase with an <error> child, in a synthetic classname."""
+    return [
+        case.get("name", "") for case in ET.parse(path).getroot().iter("testcase") if case.get("classname") == VITEST_UNHANDLED
+    ]
+
+
 def read_outcomes(path: str, runner: str, count: int) -> list[tuple[str, bool]]:
-    """(test id, passed) for every executed test case. Skipped cases are not counted."""
+    """(test id, passed) for every executed test case. Skipped cases are not counted, and neither are
+    Vitest's unhandled errors (`unhandled_errors`): they are not tests."""
     out = []
     for case in ET.parse(path).getroot().iter("testcase"):
-        if case.find("skipped") is not None:
+        if case.find("skipped") is not None or case.get("classname") == VITEST_UNHANDLED:
             continue
         name = case.get("name", "")
         if runner == "pytest":
@@ -543,14 +582,18 @@ def run_step(step: Step, cwd: str) -> int:
         return 127
 
 
-def retried_tests(path: str) -> list[str]:
-    """Playwright tests that ran more than once in one iteration. `--retries 0` is only the project default, and
-    a suite's `describe.configure({ retries })` wins; a retry turns a failed iteration into a pass in the report."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            report = json.load(f)
-    except (OSError, ValueError):
-        return []
+def read_run_report(path: str, runner: str) -> tuple[list[str], list[str]]:
+    """(tests that ran more than once, runner errors) from the runner's own JSON report. Raises OSError, TypeError or
+    ValueError when the report is missing or not valid: a JUnit report alone cannot tell a test that retried
+    to green from one that passed, so no report means no evidence. `--retries 0` is only the Playwright
+    project default and a suite's `describe.configure({ retries })` wins; Vitest's `{ retry }` wins over
+    `--retry=0`. Playwright's top-level `errors` holds global setup and teardown failures."""
+    with open(path, encoding="utf-8") as f:
+        report = json.load(f)
+    if not isinstance(report, dict):
+        raise TypeError("the report is not a JSON object")
+    if runner == "vitest":
+        return sorted(set(map(str, report.get("retried", [])))), []
     found: list[str] = []
 
     def walk(suite: dict) -> None:
@@ -562,7 +605,8 @@ def retried_tests(path: str) -> list[str]:
             walk(child)
 
     walk(report)
-    return sorted(set(found))
+    errors = [(str(e.get("message") or "").strip() or "unknown").splitlines()[0] for e in report.get("errors", [])]
+    return sorted(set(found)), errors
 
 
 def collect(inp: Inputs, steps: list[Step], cwd: str) -> tuple[list[tuple[str, bool, bool]], list[str], list[str]]:
@@ -587,13 +631,24 @@ def collect(inp: Inputs, steps: list[Step], cwd: str) -> tuple[list[tuple[str, b
             errors.append(f"{step.label}: the JUnit report is not valid XML ({exc})")
             continue
         outcomes += [(i, ok, step.quarantine) for i, ok in read]
+        unhandled = unhandled_errors(step.junit) if inp.runner == "vitest" else []
+        for name in unhandled:
+            errors.append(f"{step.label}: vitest reported an unhandled error: {name}")
         failure_exit = rc != 0 and not (inp.runner == "pytest" and rc == PYTEST_NO_TESTS_RC)
-        if failure_exit and not bad_exit and not any(not ok for _, ok in read):
+        if failure_exit and not bad_exit and not unhandled and not any(not ok for _, ok in read):
             errors.append(f"{step.label}: {inp.runner} exited {rc} but its report lists no failed test; the run itself failed")
-        if step.json_report and (retried := retried_tests(step.json_report)):
+        if not step.run_report:
+            continue
+        try:
+            retried, run_errors = read_run_report(step.run_report, inp.runner)
+        except (OSError, TypeError, ValueError) as exc:
+            errors.append(f"{step.label}: the {inp.runner} report that lists retried tests is missing or invalid ({exc})")
+            continue
+        errors.extend(f"{step.label}: {inp.runner} reported an error: {e}" for e in run_errors)
+        if retried:
             errors.append(
-                f"{step.label}: {len(retried)} test(s) retried, which hides a failed iteration; a suite-level "
-                f"`retries` overrides --retries 0 (first: {retried[0]})"
+                f"{step.label}: {len(retried)} test(s) retried, which hides a failed iteration; a retry setting in the "
+                f"tests overrides the command line (first: {retried[0]})"
             )
     return outcomes, errors, notices
 
