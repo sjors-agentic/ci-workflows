@@ -71,7 +71,7 @@ inputs:
     description: "nextest only. A file holding the nextest filterset that selects the quarantined tests, relative to working-directory. Lines starting with # are comments."
     default: ""
   affected:
-    description: "off, or auto. On a pull request, vitest and playwright run only what changed since the base sha. merge_group, push, schedule and the heavy tier run everything. The checkout needs the base commit (fetch-depth: 0)."
+    description: "off, or auto. On a pull request, vitest, bun and playwright run only what changed since the base sha; a changed file outside the JS module graph runs everything. merge_group, push, schedule and the heavy tier run everything. Needs fetch-depth: 0."
     default: "off"
   heavy-tier:
     description: Set true on a heavy-tier lane (needs.plan.outputs.heavy). affected is then off.

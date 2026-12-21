@@ -116,9 +116,17 @@ still reports it. It needs one leg: `shards: 1` and one `os`.
 
 ### Changed-only runs
 
-`affected: auto` applies to pull requests only, for vitest (`--changed`) and Playwright
-(`--only-changed`). The merge queue, pushes, schedules and the heavy tier run everything. pytest,
-nextest and go have no native mode. They run everything and print a notice. test.yml fetches full
+`affected: auto` applies to pull requests only, for vitest (`--changed`), Bun (`--changed`, Bun
+1.3.13 or later) and Playwright (`--only-changed`). The merge queue, pushes, schedules and the heavy
+tier run everything. pytest, nextest and go have no native mode. They run everything and print a
+notice. For them, pass the package arguments of [actions/affected](affected.md) in `args`.
+
+vitest and Bun follow the module graph: they select the tests whose imports reach a changed file.
+A test that opens a fixture, reads a JSON file with `fs` or compares a snapshot does not import it.
+So when the pull request's diff (`base...HEAD`) holds a file that is not a script (`.ts`, `.tsx`,
+`.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`), the run selects every test and prints a notice. The
+same happens when the base commit is missing, `git diff` fails, Bun is older than 1.3.13, or a Bun
+run is sharded. test.yml fetches full
 history when `affected` is `auto`, because the base commit must be present. Playwright's
 `--only-changed` selects changed test files, not changed application code, so it narrows little.
 
@@ -159,7 +167,7 @@ and actions/test from its own steps instead, because a reusable workflow cannot 
 | `retries` | number | `2` | Retries per failing test when flaky is not off, 1 to 10. |
 | `quarantine` | string | `include` | include (run everything), exclude or only. nextest needs quarantine-file; pytest, vitest and playwright use the quarantine marker or the @quarantine tag. |
 | `quarantine-file` | string | `""` | nextest only - a file holding the filterset of the quarantined tests, relative to working-directory. |
-| `affected` | string | `off` | off, or auto. On a pull request, vitest and playwright run only what changed since the base sha. merge_group, push, schedule and the heavy tier run everything. |
+| `affected` | string | `off` | off, or auto. On a pull request, vitest, bun and playwright run only what changed since the base sha; a changed file outside the JS module graph runs everything. merge_group, push, schedule and the heavy tier run everything. |
 | `heavy-tier` | boolean | `false` | Pass needs.plan.outputs.heavy on a heavy-tier lane; affected is then off. |
 | `xdist` | string | `off` | pytest only - off, or auto for pytest -n auto --dist <xdist-dist> (needs pytest-xdist). |
 | `xdist-dist` | string | `load` | pytest only - load, loadgroup, loadscope or worksteal. |

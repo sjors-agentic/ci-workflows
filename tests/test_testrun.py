@@ -188,7 +188,13 @@ def test_vitest_exclude_pattern_rejects_only_names_with_the_tag():
 def test_affected_flags_pass_the_base():
     assert testrun.affected_flags("vitest", "abc1234") == ["--changed=abc1234"]
     assert testrun.affected_flags("playwright", "abc1234") == ["--only-changed=abc1234"]
+    assert testrun.affected_flags("bun", "abc1234") == ["--changed=abc1234"]
     assert testrun.affected_flags("pytest", "abc1234") == []
+
+
+def test_outside_the_graph_names_the_files_a_module_graph_does_not_follow():
+    paths = ["src/a.ts", "src/b.tsx", "lib/c.mjs", "tests/fixtures/x.json", "skills/s/SKILL.md", "README.md"]
+    assert testrun.outside_the_graph(paths) == ["tests/fixtures/x.json", "skills/s/SKILL.md", "README.md"]
 
 
 BASE = "0123456789abcdef0123456789abcdef01234567"
@@ -806,3 +812,64 @@ def test_pytest_quarantine_keeps_the_repository_marker_expression(tmp_path: Path
     assert run("include") == {"test_plain", "test_quarantined"}
     assert run("exclude") == {"test_plain"}
     assert run("only") == {"test_quarantined"}
+
+
+def _git(cwd, *args):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def _pr_repo(tmp_path, changed: dict[str, str]) -> str:
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _git(tmp_path, "config", "user.email", "t@example.com")
+    _git(tmp_path, "config", "user.name", "t")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.ts").write_text("export const a = 1\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "base")
+    base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, check=True, capture_output=True, text=True).stdout.strip()
+    for path, text in changed.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text)
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "topic")
+    return base
+
+
+def test_a_script_only_change_keeps_vitest_changed_only(tmp_path):
+    base = _pr_repo(tmp_path, {"src/a.ts": "export const a = 2\n"})
+    assert testrun.affected_fallback(inp(runner="vitest", affected="auto", affected_base=base), str(tmp_path)) == ""
+
+
+def test_a_changed_fixture_runs_every_test(tmp_path):
+    # The module graph does not know which tests open the fixture, so --changed could select none of them.
+    base = _pr_repo(tmp_path, {"src/a.ts": "export const a = 2\n", "tests/fixtures/x.json": "{}\n"})
+    why = testrun.affected_fallback(inp(runner="vitest", affected="auto", affected_base=base), str(tmp_path))
+    assert why.startswith("tests/fixtures/x.json changed")
+
+
+def test_a_missing_base_runs_every_test(tmp_path):
+    _pr_repo(tmp_path, {"src/a.ts": "export const a = 2\n"})
+    why = testrun.affected_fallback(inp(runner="vitest", affected="auto", affected_base="f" * 40), str(tmp_path))
+    assert "not in the checkout" in why
+
+
+@pytest.mark.parametrize(("version", "narrows"), [("1.3.13", True), ("1.4.4", True), ("1.3.12", False), ("", False)])
+def test_bun_needs_1_3_13_for_changed_only(tmp_path, monkeypatch, version, narrows):
+    base = _pr_repo(tmp_path, {"src/a.ts": "export const a = 2\n"})
+    monkeypatch.setattr(
+        testrun, "bun_version", lambda cwd, command: tuple(int(x) for x in version.split(".")) if version else None
+    )
+    why = testrun.affected_fallback(inp(runner="bun", affected="auto", affected_base=base), str(tmp_path))
+    assert (why == "") is narrows
+
+
+def test_a_sharded_bun_run_runs_every_test(tmp_path, monkeypatch):
+    base = _pr_repo(tmp_path, {"src/a.ts": "export const a = 2\n"})
+    monkeypatch.setattr(testrun, "bun_version", lambda cwd, command: (1, 4, 4))
+    why = testrun.affected_fallback(inp(runner="bun", affected="auto", affected_base=base, shard=(1, 2)), str(tmp_path))
+    assert "sharded" in why
+
+
+def test_bun_passes_changed_when_affected(tmp_path):
+    steps = testrun.plan_bun(inp(runner="bun", affected="auto", affected_base=BASE), str(tmp_path), str(tmp_path))
+    assert f"--changed={BASE}" in steps[0].argv
