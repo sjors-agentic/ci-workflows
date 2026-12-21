@@ -818,6 +818,10 @@ def case_id(case: ET.Element) -> str:
     return ".".join(p for p in (case.get("classname", ""), case.get("name", "")) if p)
 
 
+def failed_case(case: ET.Element) -> bool:
+    return case.find("failure") is not None or case.find("error") is not None
+
+
 def case_seconds(case: ET.Element) -> float:
     try:
         return float(case.get("time") or 0)
@@ -831,14 +835,15 @@ def read_junit(path: str, *, repeats_are_retries: bool = False) -> Results:
 
     nextest marks a retried test with flakyFailure, flakyError, rerunFailure or rerunError children.
     pytest-rerunfailures and gotestsum write one testcase per attempt instead: with
-    repeats_are_retries, the last attempt is the result and the test counts as retried."""
+    repeats_are_retries, the last attempt is the result, and the test counts as retried when an
+    earlier attempt failed. A test that passes on every attempt (`-count=2`) was repeated, not retried."""
     root = ET.parse(path).getroot()
     res = Results()
     named = [(case_id(c), c) for c in root.iter("testcase")]
     if repeats_are_retries:
         last: dict[str, ET.Element] = {}
         for name, case in named:
-            if name in last and name not in res.retried:
+            if name in last and failed_case(last[name]) and name not in res.retried:
                 res.retried.append(name)
             last[name] = case
         named = list(last.items())
@@ -864,10 +869,12 @@ def slowest(times: list[tuple[str, float]], n: int) -> list[tuple[str, float]]:
 
 def flaky_from_vitest_events(text: str, cwd: str) -> list[str]:
     """Tests that used a retry, from the lines the vitest reporter wrote (one per retried test, then
-    `{"done": n}`). Raises ValueError without the closing line: the reporter never finished, so the
-    file says nothing about the tests that ran after it stopped. An id is the file relative to cwd, the
-    full test name and, when the project has a name, `[project]`: two projects keep two ids."""
-    ids = set()
+    `{"done": n}`). Raises ValueError without the closing line, or with a closing line whose count is
+    not a nonnegative integer: the reporter never finished, so the file says nothing about the tests
+    that ran after it stopped. Tests are told apart by the vitest test id. A name is the file relative
+    to cwd, the full test name and, when the project has a name, `[project]`; tests that share a name
+    (`test.each` rows with one title) get the test id appended."""
+    names: dict[str, str] = {}
     done = False
     for line in text.splitlines():
         if not line.strip():
@@ -876,14 +883,18 @@ def flaky_from_vitest_events(text: str, cwd: str) -> list[str]:
         if not isinstance(event, dict):
             raise TypeError("vitest retry line is not an object")
         if "done" in event:
+            count = event["done"]
+            if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                raise ValueError("vitest retry report closing line has no test module count")
             done = True
             continue
         rel = os.path.relpath(event["file"], cwd)
         project = event.get("project")
-        ids.add(f"{rel}.{event['name']}" + (f" [{project}]" if project else ""))
+        names[str(event["id"])] = f"{rel}.{event['name']}" + (f" [{project}]" if project else "")
     if not done:
         raise ValueError("vitest retry report has no closing line")
-    return sorted(ids)
+    shared = {n for n in names.values() if list(names.values()).count(n) > 1}
+    return sorted(f"{n} (id {i})" if n in shared else n for i, n in names.items())
 
 
 def flaky_from_playwright_json(text: str) -> list[str]:
@@ -891,13 +902,16 @@ def flaky_from_playwright_json(text: str) -> list[str]:
     the last retry). An id holds the file, the describe titles, the test title and the project.
 
     Raises TypeError or KeyError when the document is not a Playwright report: `suites` must be a list, and every
-    test must list its `results`. An object without them holds no evidence about any test."""
+    test must have `results`, a list of attempt objects. Anything else holds no evidence about the test."""
     ids = set()
 
     def walk(suite: dict, titles: list[str]) -> None:
         for spec in suite.get("specs", []):
             for t in spec["tests"]:
-                if len(t["results"]) > 1:
+                attempts = t["results"]
+                if not isinstance(attempts, list) or not all(isinstance(a, dict) for a in attempts):
+                    raise TypeError("playwright test results are not a list of attempts")
+                if len(attempts) > 1:
                     path = " › ".join([spec.get("file", ""), *titles, spec.get("title", "")])
                     ids.add(f"{path} [{t['projectName']}]" if t.get("projectName") else path)
         for child in suite.get("suites", []):

@@ -374,10 +374,12 @@ NEXTEST_JUNIT = """<testsuites><testsuite name="proj">
 
 PYTEST_JUNIT = """<testsuites><testsuite name="pytest">
 <testcase classname="t" name="test_ok" time="0.1"/>
-<testcase classname="t" name="test_flaky" time="0.2"/>
+<testcase classname="t" name="test_flaky" time="0.2"><failure message="x"/></testcase>
 <testcase classname="t" name="test_flaky" time="0.3"/>
-<testcase classname="t" name="test_bad" time="0.1"/>
+<testcase classname="t" name="test_bad" time="0.1"><error message="x"/></testcase>
 <testcase classname="t" name="test_bad" time="0.1"><failure message="x"/></testcase>
+<testcase classname="t" name="test_counted" time="0.1"/>
+<testcase classname="t" name="test_counted" time="0.1"/>
 </testsuite></testsuites>"""
 
 
@@ -394,9 +396,10 @@ def test_read_junit_collapses_pytest_reruns_to_the_last_attempt(tmp_path: Path):
     p = tmp_path / "j.xml"
     p.write_text(PYTEST_JUNIT)
     res = testrun.read_junit(str(p), repeats_are_retries=True)
-    assert (res.tests, res.failures, res.failed_names) == (3, 1, ["t.test_bad"])
+    assert (res.tests, res.failures, res.failed_names) == (4, 1, ["t.test_bad"])
+    # test_counted passed on both attempts (go -count=2): repeated, not retried
     assert res.retried == ["t.test_flaky", "t.test_bad"]
-    assert testrun.read_junit(str(p)).tests == 5  # without retries, repeated ids are separate tests
+    assert testrun.read_junit(str(p)).tests == 7  # without retries, repeated ids are separate tests
 
 
 def test_slowest_skips_zero_times_and_breaks_ties_by_name():
@@ -446,10 +449,19 @@ def test_flaky_from_playwright_json_counts_attempts_and_keeps_ids_distinct():
 
 
 def test_flaky_from_playwright_json_rejects_a_document_that_is_not_a_report():
-    for text in ("{}", "[]", '{"suites": {}}', '{"suites": [{"specs": [{"tests": [{}]}]}]}'):
+    bad_results = ('{"results": {}}', '{"results": null}', '{"results": ["passed"]}')
+    for text in (
+        "{}",
+        "[]",
+        '{"suites": {}}',
+        '{"suites": [{"specs": [{"tests": [{}]}]}]}',
+        *[f'{{"suites": [{{"specs": [{{"tests": [{t}]}}]}}]}}' for t in bad_results],
+    ):
         with pytest.raises((TypeError, KeyError, ValueError)):
             testrun.flaky_from_playwright_json(text)
     assert testrun.flaky_from_playwright_json('{"suites": []}') == []
+    clean = {"suites": [{"specs": [{"file": "a.spec.ts", "title": "t", "tests": [pw_test("one", "passed")]}]}]}
+    assert testrun.flaky_from_playwright_json(json.dumps(clean)) == []
 
 
 def vitest_lines(*events: dict) -> str:
@@ -458,7 +470,7 @@ def vitest_lines(*events: dict) -> str:
 
 def test_flaky_from_vitest_events_keeps_projects_apart_and_needs_the_closing_line():
     def retried(project: str, file: str = "/w/a/v.test.js") -> dict:
-        return {"id": "x", "project": project, "file": file, "name": "shaky"}
+        return {"id": f"{project}:{file}", "project": project, "file": file, "name": "shaky"}
 
     text = vitest_lines(retried("one"), retried("two"), retried(""), retried("one", "/w/b/v.test.js"), {"done": 2})
     assert testrun.flaky_from_vitest_events(text, "/w") == [
@@ -468,9 +480,23 @@ def test_flaky_from_vitest_events_keeps_projects_apart_and_needs_the_closing_lin
         "b/v.test.js.shaky [one]",
     ]
     assert testrun.flaky_from_vitest_events(vitest_lines({"done": 0}), "/w") == []
-    for unfinished in ("", vitest_lines(retried("one")), "{}\n"):
+    unfinished = ("", vitest_lines(retried("one")), "{}\n")
+    no_count = tuple(vitest_lines(retried("one"), {"done": v}) for v in (None, True, -1, "2", 1.5))
+    for text in (*unfinished, *no_count):
         with pytest.raises((ValueError, KeyError)):
-            testrun.flaky_from_vitest_events(unfinished, "/w")
+            testrun.flaky_from_vitest_events(text, "/w")
+
+
+def test_flaky_from_vitest_events_keeps_cases_with_one_name_apart():
+    def row(case_id: str, name: str = "row") -> dict:
+        return {"id": case_id, "project": "p", "file": "/w/v.test.js", "name": name}
+
+    text = vitest_lines(row("h_0_1"), row("h_0_2"), row("h_0_1"), row("h_0_3", "alone"), {"done": 1})
+    assert testrun.flaky_from_vitest_events(text, "/w") == [
+        "v.test.js.alone [p]",
+        "v.test.js.row [p] (id h_0_1)",
+        "v.test.js.row [p] (id h_0_2)",
+    ]
 
 
 def test_list_parsers():
@@ -598,10 +624,14 @@ def test_a_missing_or_unusable_retry_report_is_not_a_clean_run(tmp_path: Path):
     assert testrun.read_retry_report(vitest, str(tmp_path)) is None
     report.write_text("{}\n")  # a JSON object, but no closing line
     assert testrun.read_retry_report(vitest, str(tmp_path)) is None
+    report.write_text('{"done": null}\n')
+    assert testrun.read_retry_report(vitest, str(tmp_path)) is None
     report.write_text('{"done": 0}\n')
     assert testrun.read_retry_report(vitest, str(tmp_path)) == []
     playwright = testrun.Step("playwright", ["playwright"], retry_report=str(report))
     report.write_text("{}")  # Playwright's reader would default a missing `suites` to a clean run
+    assert testrun.read_retry_report(playwright, str(tmp_path)) is None
+    report.write_text('{"suites": [{"specs": [{"tests": [{"results": {}}]}]}]}')
     assert testrun.read_retry_report(playwright, str(tmp_path)) is None
     report.write_text('{"suites": []}')
     assert testrun.read_retry_report(playwright, str(tmp_path)) == []
@@ -638,7 +668,7 @@ def run_vitest(
 
 
 def retried_line(tmp_path: Path, name: str = "shaky") -> dict:
-    return {"id": "x", "project": "", "file": str(tmp_path / "v.test.js"), "name": name}
+    return {"id": f"id-{name}", "project": "", "file": str(tmp_path / "v.test.js"), "name": name}
 
 
 def test_flaky_fail_fails_without_a_usable_retry_report_but_report_mode_only_warns(tmp_path: Path, monkeypatch, capsys):
