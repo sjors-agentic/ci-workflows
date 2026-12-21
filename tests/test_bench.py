@@ -228,6 +228,16 @@ def test_gungraun_skips_a_profile_that_does_not_count_instructions(tmp_path):
     assert unreadable == []
 
 
+@pytest.mark.parametrize("profile", [{"tool": "Callgrind"}, {"tool": "Callgrind", "data": {"total": {}}}, {"tool": "Callgrind", "data": []}])
+def test_gungraun_profile_without_total_metrics_is_unreadable(tmp_path, profile):
+    """The v7 schema requires data.total.metrics: a profile without it must not pass for one that counts no instructions."""
+    summary = gungraun_summary()
+    summary["profiles"] = [profile]
+    write(tmp_path / "target" / "gungraun" / "p" / "summary.json", summary)
+    benchmarks, unreadable = bench.collect("gungraun", tmp_path, tmp_path / "out")
+    assert benchmarks == {} and len(unreadable) == 1 and "data.total.metrics" in unreadable[0]
+
+
 def test_criterion_malformed_median_is_unreadable(tmp_path):
     write(tmp_path / "target" / "criterion" / "g" / "new" / "estimates.json", {"median": {"point_estimate": "fast"}})
     benchmarks, unreadable = bench.collect("criterion", tmp_path, tmp_path / "out")

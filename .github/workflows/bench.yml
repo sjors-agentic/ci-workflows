@@ -323,12 +323,12 @@ jobs:
            return out
           def first_instruction_count(profiles: list) -> dict | None:
            """The total Ir of the first profile that counts it (another tool's profile has none); None when no
-              profile does. A profile that counts Ir but not as a number is a ValueError."""
+              profile does. A profile without `data.total.metrics`, or that counts Ir but not as a number, is a ValueError."""
            for profile in profiles:
             try:
              metrics = profile["data"]["total"]["metrics"]
             except (KeyError, TypeError):
-             continue
+             raise ValueError("malformed profile (no data.total.metrics)") from None
             if not isinstance(metrics, dict) or "Ir" not in metrics:
              continue
             try:
@@ -868,7 +868,7 @@ jobs:
       # the project), so the base and the head each get their own runner version.
       - name: Install gungraun-runner (base)
         id: install-runner-base
-        if: ${{ inputs.runner == 'gungraun' && steps.base.outputs.ok == 'true' && steps.plan.outputs.base-gungraun-version != '' }}
+        if: ${{ inputs.runner == 'gungraun' && steps.valgrind.outputs.ok == 'true' && steps.base.outputs.ok == 'true' && steps.plan.outputs.base-gungraun-version != '' }}
         continue-on-error: true
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
@@ -888,7 +888,8 @@ jobs:
 
       - name: Install gungraun-runner (head)
         id: install-runner-head
-        if: ${{ inputs.runner == 'gungraun' }}
+        # Without Valgrind nothing runs, so a failed install must not fail the gate either.
+        if: ${{ inputs.runner == 'gungraun' && steps.valgrind.outputs.ok == 'true' }}
         continue-on-error: true
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:

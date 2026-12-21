@@ -226,12 +226,14 @@ def parse_gungraun(directory: Path, unreadable: list[str] | None = None) -> dict
 
 def first_instruction_count(profiles: list) -> dict | None:
     """The total Ir of the first profile that counts it (another tool's profile has none); None when no
-    profile does. A profile that counts Ir but not as a number is a ValueError."""
+    profile does. A profile without `data.total.metrics`, or that counts Ir but not as a number, is a ValueError."""
     for profile in profiles:
         try:
             metrics = profile["data"]["total"]["metrics"]
         except (KeyError, TypeError):
-            continue
+            # The v7 schema requires data.total.metrics in every profile: a profile without it is broken,
+            # not a tool that has no instruction count.
+            raise ValueError("malformed profile (no data.total.metrics)") from None
         if not isinstance(metrics, dict) or "Ir" not in metrics:
             continue
         try:
