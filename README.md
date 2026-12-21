@@ -15,7 +15,7 @@ against intentionally broken fixtures first (`self-test.yml` and its area shards
 | `security.yml` | actionlint, SHA-pin check, Trivy, Checkov, Scorecard (nightly, public repositories) | any | `contents: read, actions: read` | none | [doc](docs/security.md) |
 | `secrets-scan.yml` | gitleaks over the PR range or the full history | any | `contents: read` | none | [doc](docs/secrets-scan.md) |
 | `sarif-upload.yml` | upload a scanner's SARIF artifact to code scanning | nightly only | `contents: read, security-events: write, actions: read` | none | [doc](docs/sarif-upload.md) |
-| `codeql.yml` | CodeQL per language | schedule, dispatch | `contents: read, security-events: write, actions: read` | none | [doc](docs/codeql.md) |
+| `codeql.yml` | CodeQL per language | schedule, dispatch, published release | `contents: read, security-events: write, actions: read` | none | [doc](docs/codeql.md) |
 | `ci-gate.yml` | the single required check, and the fast gate of a staged caller | any | none | none | [doc](docs/ci-gate.md) |
 | `lint.yml` | prek, then a just recipe or built-in checks per language (Biome and tsc for JS and TS); opt-in `typecheck` and `config` parts | any | `contents: read` | none | [doc](docs/lint.md) |
 | `contracts.yml` | contract gates per kind (TypeSpec, JSON Schema, OpenAPI, protobuf, JSON-RPC, CEL) against the base commit | pull_request, merge_group, schedule, dispatch | `contents: read` | none | [doc](docs/contracts.md) |
@@ -257,11 +257,14 @@ jobs:
     uses: sjors-agentic/ci-workflows/.github/workflows/codeql.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read, security-events: write, actions: read}
     with:
-      languages: '["actions", "rust"]'
+      languages: '["actions", "rust"]'  # optional: empty detects them
 ```
 
-Only the `sarif-*` and `codeql` jobs grant `security-events: write`. Each upload runs only when its scan saved SARIF. CodeQL and Scorecard run here
-and nowhere else: no ruleset requires them.
+A CodeQL caller triggers on `schedule`, `workflow_dispatch` and `release: {types: [published]}`, and
+its job carries `if: github.event_name != 'release' || !github.event.release.prerelease`.
+
+Only the `sarif-*` and `codeql` jobs grant `security-events: write`. Each upload runs only when its scan saved SARIF. CodeQL and Scorecard run on a schedule, on dispatch and, for CodeQL, on a published release.
+No ruleset requires them.
 
 ## Renovate presets
 
