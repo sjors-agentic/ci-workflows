@@ -218,7 +218,7 @@ def test_label_or_json_runs_on_inputs_share_one_expression():
     x = "inputs.runs-on"
     expr = f"${{{{ (startsWith({x}, '[') || startsWith({x}, '{{') || startsWith({x}, '\"')) && fromJSON({x}) || {x} }}}}"
     wf = Path(__file__).resolve().parent.parent / ".github" / "workflows"
-    for name in ("lint", "security", "secrets-scan", "supply-chain", "ci-gate", "pr-title", "codeql", "docs-publish"):
+    for name in ("lint", "security", "secrets-scan", "supply-chain", "ci-gate", "pr-title", "codeql", "docs-publish", "bench"):
         text = (wf / f"{name}.yml").read_text()
         assert f"runs-on: {expr}" in text, name
         assert text.count(x) == text.count(expr) * 5, name
