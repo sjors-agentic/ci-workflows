@@ -291,6 +291,12 @@ jobs:
       - name: Hide the ci-workflows checkout
         run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
 
+      # The macro runners are Ubuntu 22.04 with Python 3.10, and setup-ci needs 3.11 or newer.
+      - name: Python for setup-ci
+        if: ${{ inputs.python-version-file == '' }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
       - name: Python for the profiler
         if: ${{ inputs.python-version-file != '' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
