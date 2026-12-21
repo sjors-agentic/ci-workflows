@@ -1,5 +1,20 @@
 # Changelog
 
+## [3.0.0](https://github.com/sjors-agentic/ci-workflows/compare/v2.1.0...v3.0.0) (2026-12-21)
+
+
+### ⚠ BREAKING CHANGES
+
+* the inputs `recipe` (lint.yml), `build-recipe` (docs-publish.yml) and `cel-recipes` (contracts.yml, actions/contracts) are now `task`, `build-task` and `cel-tasks`, the contracts manifest key `cel.recipes` is `cel.tasks`, and they name Task tasks, not just recipes. The `suite` task receives the engine after `--`. A repository needs a Taskfile.yml instead of a justfile when it takes this release.
+
+### Features
+
+* **changed-files:** add the changed-files composite action ([#124](https://github.com/sjors-agentic/ci-workflows/issues/124)) ([11c8789](https://github.com/sjors-agentic/ci-workflows/commit/11c878943843f685f6f45b276f0311638108bac7))
+* **codecov:** add the test-results input for Test Analytics ([#126](https://github.com/sjors-agentic/ci-workflows/issues/126)) ([be1aa04](https://github.com/sjors-agentic/ci-workflows/commit/be1aa0462b8bb6f057ce67d8793f99cf74831979))
+* **flake-hunt:** add the nightly and weekly flake hunt workflow ([#134](https://github.com/sjors-agentic/ci-workflows/issues/134)) ([39175a9](https://github.com/sjors-agentic/ci-workflows/commit/39175a9d88adbc0c22293c7f30627a70796ce303))
+* **presets:** add the zizmor preset and document check-jsonschema as the hook ([#125](https://github.com/sjors-agentic/ci-workflows/issues/125)) ([a24de5a](https://github.com/sjors-agentic/ci-workflows/commit/a24de5a000fa070d9ea5645080ca71bbdd5bda94))
+* run repository tasks with Task instead of just ([#136](https://github.com/sjors-agentic/ci-workflows/issues/136)) ([dd39cc5](https://github.com/sjors-agentic/ci-workflows/commit/dd39cc5c67e2f5b0d3ecb8bfd55804116919ad00))
+
 ## [2.1.0](https://github.com/sjors-agentic/ci-workflows/compare/v2.0.0...v2.1.0) (2026-12-21)
 
 
