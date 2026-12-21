@@ -118,7 +118,7 @@ jobs:
             simulation | memory | simulation,memory) ;;
             *) echo "::error::mode must be simulation, memory or simulation,memory, not '$MODE': walltime runs through macro"; exit 1 ;;
           esac
-          jq -e 'type == "array" and length > 0 and all(.[]; . == "x64" or . == "arm64")' <<<"$ARCH" >/dev/null \
+          jq -se 'length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; . == "x64" or . == "arm64"))' <<<"$ARCH" >/dev/null \
             || { echo "::error::arch must be a JSON list of x64 and arm64, not '$ARCH'"; exit 1; }
           case "$MACRO" in
             none | gen1 | gen2 | both) ;;

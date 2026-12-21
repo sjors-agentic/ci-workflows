@@ -248,9 +248,15 @@ jobs:
            return out
           def metric(value: float, unit: str) -> dict:
            """A result value. A string, a boolean or a non-finite number is a ValueError: the file is malformed."""
-           if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+           if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"not a finite number: {value!r}")  # noqa: TRY004 (callers catch ValueError)
+           try:
+            number = float(value)  # an integer beyond the float range overflows here
+           except OverflowError:
+            raise ValueError("not a finite number: too large") from None
+           if not math.isfinite(number):
             raise ValueError(f"not a finite number: {value!r}")
-           return {"value": float(value), "unit": unit}
+           return {"value": number, "unit": unit}
           def read_json(path: Path, unreadable: list[str] | None = None):
            """The parsed file, or None. A file that cannot be read is named in `unreadable`, so a run whose
               results are unreadable is told apart from one that measured nothing."""
@@ -331,7 +337,9 @@ jobs:
              metrics = profile["data"]["total"]["metrics"]
             except (KeyError, TypeError):
              raise ValueError("malformed profile (no data.total.metrics)") from None
-            if not isinstance(metrics, dict) or "Ir" not in metrics:
+            if not isinstance(metrics, dict):
+             raise ValueError("malformed profile (data.total.metrics is not an object)")  # noqa: TRY004
+            if "Ir" not in metrics:
              continue
             try:
              ir = metric(metrics["Ir"]["values"]["new"], "Ir")
