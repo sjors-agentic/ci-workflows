@@ -14,9 +14,10 @@ The decisions are made here, not by the tools:
   (Python), `pnpm --filter ...{dir}` or `turbo ls --filter` (TypeScript) and gta (Go);
 - `pr` selects the modified packages; `merge_group` selects them plus every transitive dependent; `full` selects all;
 - a tool error, a missing tool, a missing base commit or an output the code does not understand makes that language
-  `all`, with the reason, and prints an error annotation. The selection never narrows after an error. A failed
-  language claims the paths under its directory, which it now covers in full, so the other languages stay narrow;
-  a path outside every language's directory is still unmapped.
+  `all`, with the reason, and prints an error annotation. The selection never narrows after an error, and a failed
+  language does not claim any path: the unmapped rule still applies to it;
+- a file a package owns that is not source (a fixture, a README, a data file) selects that language in full: its
+  readers are unknown. Go is exempt, because gta reports the packages that embed a file or read it as testdata.
 """
 
 from __future__ import annotations
@@ -42,10 +43,10 @@ from ciwf.gha import CiwfError
 LANGUAGES = ("rust", "python", "typescript", "go")
 MODES = ("pr", "merge_group", "full")
 
-# A match drops a path that no package owns. Every other unowned path is unmapped and selects everything.
+# A match drops a path that no package owns. Every other unowned path is unmapped and selects everything. Docs
+# and Markdown are not on the list: a test can embed them (include_str!, a contract doc), so a repository whose
+# docs feed no test lists them in `ignore` itself.
 DEFAULT_IGNORE = (
-    "docs/**",
-    "**/*.md",
     "LICENSE*",
     ".github/ISSUE_TEMPLATE/**",
     ".github/CODEOWNERS",
@@ -64,6 +65,7 @@ DEFAULT_SHARED = (
     "Cargo.lock",
     "Cargo.toml",
     "rust-toolchain.toml",
+    "rust-toolchain",
     ".cargo/**",
     "uv.lock",
     "pyproject.toml",
@@ -219,6 +221,27 @@ def classify(paths: Iterable[str], *, shared: Iterable[str], shared_forces: bool
         else:
             rest.append(path)
     return Classified(shared_hits, shared_forces and bool(shared_hits), rest)
+
+
+# The files a language's own graph accounts for. Any other file a package owns selects the language in full. Go is
+# not listed: gta reports the packages that embed a file or read it as testdata.
+SOURCE_SUFFIXES = {
+    "rust": (".rs",),
+    "python": (".py", ".pyi"),
+    "typescript": (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"),
+}
+SOURCE_NAMES = {
+    "rust": ("Cargo.toml",),
+    "python": ("pyproject.toml",),
+    "typescript": ("package.json",),
+}
+
+
+def is_source(language: str, path: str) -> bool:
+    if language not in SOURCE_SUFFIXES:
+        return True
+    name = posixpath.basename(path)
+    return name.endswith(SOURCE_SUFFIXES[language]) or name in SOURCE_NAMES[language]
 
 
 def unowned(rest: Iterable[str], claimed: set[str], ignore: Iterable[str]) -> tuple[list[str], list[str]]:
@@ -884,15 +907,20 @@ def plan(
         if not files:
             results[entry.id] = Result(reason="nothing changed under " + entry.dir)
         elif entry.language in missing:
-            # The language selects everything, so the paths under it are covered: they never make the other
-            # languages select everything too.
-            results[entry.id] = forced(f"{entry.language}: its tool is not available", error=True, owned=files)
+            # A missing tool claims no path: it cannot say what it owns, so the unmapped rule still applies.
+            results[entry.id] = forced(f"{entry.language}: its tool is not available", error=True)
         else:
             try:
                 results[entry.id] = HANDLERS[entry.language](entry, mode, files, run, repo_root, base_tree)
             except ToolError as exc:
-                # A failed language selects everything and claims the paths under it, so the others stay narrow.
-                results[entry.id] = forced(f"{entry.language}: {exc}", error=True, owned=files)
+                # A failed language claims no path: it cannot say what it owns, so the unmapped rule still applies.
+                results[entry.id] = forced(f"{entry.language}: {exc}", error=True)
+        res = results[entry.id]
+        asset = next((p for p in files if p in res.owned and not is_source(entry.language, p)), None)
+        if asset is not None and not res.all:
+            # A fixture, a README or a data file can be read by any package (include_str!("../../x"), a test that
+            # opens a path): the graph does not name its readers, so the language runs in full.
+            results[entry.id] = forced(f"non-source file changed: {asset}; its readers are unknown", owned=res.owned)
     claimed = set().union(*(r.owned for r in results.values())) if results else set()
     _, unmapped_paths = unowned(cls.rest, claimed, ignore)
     # auto selects everything for an unmapped path in every mode: nobody knows what it feeds, so the selection

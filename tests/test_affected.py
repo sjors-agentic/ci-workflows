@@ -86,10 +86,11 @@ def test_classify_checks_shared_inputs_first_and_keeps_shared_paths_when_not_for
 
 
 def test_ignore_drops_only_the_paths_no_package_owns():
-    rest = ["README.md", "crates/a/README.md", "docs/guide.md", "scripts/release.sh", "crates/a/src/lib.rs"]
-    ignored, unmapped = affected.unowned(rest, {"crates/a/README.md", "crates/a/src/lib.rs"}, affected.DEFAULT_IGNORE)
-    assert ignored == ["README.md", "docs/guide.md"]
-    assert unmapped == ["scripts/release.sh"]
+    rest = ["LICENSE", "crates/a/LICENSE", "docs/guide.md", "scripts/release.sh", "crates/a/src/lib.rs"]
+    ignored, unmapped = affected.unowned(rest, {"crates/a/LICENSE", "crates/a/src/lib.rs"}, affected.DEFAULT_IGNORE)
+    assert ignored == ["LICENSE"]
+    # Docs are not ignored by default: a test can embed them.
+    assert unmapped == ["docs/guide.md", "scripts/release.sh"]
 
 
 @pytest.mark.parametrize(
@@ -174,15 +175,24 @@ def test_rust_leaf_change_has_no_dependents_and_deleted_files_count(tmp_path):
 
 def test_docs_only_change_selects_nothing_and_runs_no_tool(tmp_path):
     tools = rust_tools(tmp_path)
-    res = run_plan(tmp_path, tools, [entry("rust")], "merge_group", ["README.md", "docs/a/b.png", "LICENSE"])
+    paths = ["README.md", "docs/a/b.png", "LICENSE"]
+    # A caller whose docs feed no test ignores them; without that a docs path outside every crate selects all.
+    res = run_plan(tmp_path, tools, [entry("rust")], "merge_group", paths, ignore=("docs/**", "**/*.md", "LICENSE*"))
     rust = res.languages["rust"]
     assert rust.empty and not rust.all and rust.args == ""
-    assert not res.all  # the docs are outside every crate, so the ignore globs drop them
+    assert run_plan(tmp_path, tools, [entry("rust")], "pr", paths).all
 
 
-def test_a_readme_inside_a_crate_selects_that_crate(tmp_path):
-    # A crate can compile its README (include_str!, doc tests): a Markdown file a package owns is not ignored.
-    res = run_plan(tmp_path, rust_tools(tmp_path), [entry("rust")], "pr", ["crates/solo/README.md"])
+@pytest.mark.parametrize("path", ["crates/solo/README.md", "crates/solo/tests/fixtures/claims/original.md"])
+def test_a_non_source_file_in_a_crate_selects_the_whole_language(tmp_path, path):
+    # Another crate can embed it (include_str!("../../x")): the graph does not name its readers.
+    res = run_plan(tmp_path, rust_tools(tmp_path), [entry("rust")], "pr", [path])
+    rust = res.languages["rust"]
+    assert rust.all and not rust.error and rust.reason.startswith(f"non-source file changed: {path}")
+
+
+def test_a_crate_manifest_stays_narrow(tmp_path):
+    res = run_plan(tmp_path, rust_tools(tmp_path), [entry("rust")], "pr", ["crates/solo/Cargo.toml"])
     assert res.languages["rust"].packages == ["solo"] and not res.all
 
 
@@ -206,6 +216,12 @@ def test_shared_input_selects_everything_on_a_pull_request_and_in_the_queue(tmp_
             shared_on=affected.DEFAULT_SHARED_ON,
         )
         assert res.all and res.languages["rust"].reason.startswith("shared input changed: Cargo.lock")
+
+
+@pytest.mark.parametrize("toolchain", ["rust-toolchain.toml", "rust-toolchain"])
+def test_a_root_toolchain_file_selects_everything_on_a_pull_request(tmp_path, toolchain):
+    res = run_plan(tmp_path, rust_tools(tmp_path), [entry("rust")], "pr", [toolchain], shared_on=affected.DEFAULT_SHARED_ON)
+    assert res.all and res.languages["rust"].reason == f"shared input changed: {toolchain}"
 
 
 def test_shared_inputs_on_is_configurable(tmp_path):
@@ -258,38 +274,16 @@ def test_a_tool_failure_makes_that_language_all_with_the_reason(tmp_path, answer
     res = run_plan(tmp_path, tools, [entry("rust")], "pr", ["crates/core/src/lib.rs"])
     rust = res.languages["rust"]
     assert rust.all and rust.error and rust.reason.startswith("rust: ")
-    assert not res.all
+    assert res.all  # a failed language claims no path, so its paths are unmapped and select everything
 
 
-def test_a_tool_failure_does_not_all_the_other_languages(tmp_path):
+def test_a_tool_failure_selects_everything_and_keeps_its_error(tmp_path):
     tools = Tools(tmp_path, {"cargo": Proc(101, "", "boom"), "go list": fixture("go-list.txt", tmp_path)})
     (tmp_path / "go").mkdir()
     tools.answers["gta"] = fixture("gta-core.json", tmp_path)
     res = run_plan(tmp_path, tools, [entry("rust", dir="rs"), entry("go", dir=".")], "pr", ["rs/a.rs", "core/core.go"])
-    assert res.languages["rust"].all
-    assert res.languages["go"].packages == ["example.com/w/core"]
-
-
-def test_a_failed_root_language_claims_every_path_and_keeps_its_error(tmp_path):
-    (tmp_path / "pnpm-workspace.yaml").write_text("packages:\n  - packages/*\n")
-    tools = Tools(tmp_path, {"cargo": Proc(101, "", "boom"), "pnpm list": fixture("pnpm-list.json", tmp_path)})
-    entries = [entry("rust"), entry("typescript")]
-    for mode in ("pr", "merge_group"):
-        res = run_plan(tmp_path, tools, entries, mode, ["scripts/build.sh"])
-        rust = res.languages["rust"]
-        assert rust.all and rust.error and rust.reason.startswith("rust: ")
-        # rust's directory is the root and it selects all of it, so scripts/ is covered: typescript stays narrow.
-        assert res.languages["typescript"].empty and not res.all
-
-
-def test_a_failed_language_claims_its_paths_so_the_others_stay_narrow(tmp_path):
-    (tmp_path / "pnpm-workspace.yaml").write_text("packages:\n  - packages/*\n")
-    tools = Tools(tmp_path, {"cargo": Proc(101, "", "boom"), "pnpm list": fixture("pnpm-list.json", tmp_path)})
-    res = run_plan(
-        tmp_path, tools, [entry("rust", dir="crates"), entry("typescript", dir="ui")], "pr", ["crates/solo/a.rs", "tools/x.sh"]
-    )
-    assert res.languages["rust"].all and res.languages["rust"].error
-    assert res.all and res.languages["typescript"].reason == "unmapped path: tools/x.sh"
+    assert res.all and res.languages["go"].all
+    assert res.languages["rust"].all and res.languages["rust"].error  # the error annotation stays
 
 
 def test_an_unavailable_tool_selects_everything_without_running_it(tmp_path):
@@ -298,8 +292,8 @@ def test_an_unavailable_tool_selects_everything_without_running_it(tmp_path):
     rust = res.languages["rust"]
     assert rust.all and rust.error and "not available" in rust.reason
     assert tools.calls == []
-    idle = run_plan(tmp_path, tools, [entry("rust", dir="crates")], "pr", ["README.md"], unavailable=["rust"])
-    assert idle.languages["rust"].empty  # nothing changed under crates/
+    idle = run_plan(tmp_path, tools, [entry("rust", dir="crates")], "pr", ["LICENSE"], unavailable=["rust"])
+    assert idle.languages["rust"].empty and not idle.all  # nothing changed under crates/, and LICENSE is ignored
 
 
 def test_cargo_metadata_with_another_format_version_fails_closed(tmp_path):

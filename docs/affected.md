@@ -53,27 +53,33 @@ Each path goes through these rules in order:
    language. A mode outside `shared-inputs-on` treats a shared path like any other path. The shared
    inputs come first, so an `ignore` glob never hides one.
 2. **Mapping** gives the path to the package whose directory is the longest prefix of it (Go: the
-   package in its own directory). A README, a fixture or an asset inside a package selects that
-   package. A crate can compile its README, and a test can read its fixtures. A package at
-   the repository root owns every path no other package owns, so `ignore` drops none of them. A deleted path
+   package in its own directory). A package at the repository root owns every path no other
+   package owns, so `ignore` drops none of them. A deleted path
    maps like a live one while its directory exists.
    When the change deletes a path, the action checks the comparison base out into a temporary
    worktree, and the tool lists its packages there. A package that exists in the base but not at
    head makes the language select everything (`package removed: <name>`). The head layout cannot say
    who owned its files, and the dependents of a removed package are unknown. That language then owns
    the path. Without a deleted path, the base is never checked out.
-3. **`ignore`** drops a path that no package owns. Default: `docs/**`, `**/*.md`, `LICENSE*`,
+3. **A non-source file** that a package owns selects its language in full: a fixture, a README or a
+   data file. Another package can embed it (`include_str!("../../x")`) or open it in a test, and the
+   package graph does not name those readers. Source is `*.rs` and `Cargo.toml` for Rust, `*.py`,
+   `*.pyi` and `pyproject.toml` for Python, and the script files and `package.json` for TypeScript.
+   Go is exempt: gta reports the packages that embed a file or read it as testdata.
+4. **`ignore`** drops a path that no package owns. Default: `LICENSE*`,
    `.github/ISSUE_TEMPLATE/**`, `.github/CODEOWNERS`, `CODEOWNERS`, `.github/dependabot.yml`,
    `renovate.json`, `.github/renovate.json`, `.gitignore`, `.gitattributes`, `.editorconfig`,
-   `.copier-answers.yml`. Setting `ignore` replaces the list.
-4. **`unmapped`** handles a path that no package owns and no `ignore` glob matches. The action
+   `.copier-answers.yml`. Docs and Markdown are not on the list, because a test can embed them. A
+   repository whose docs feed no test adds `docs/**` and `**/*.md`. Setting `ignore` replaces the
+   list.
+5. **`unmapped`** handles a path that no package owns and no `ignore` glob matches. The action
    cannot tell what such a path feeds. The default, `auto`, therefore selects everything in every
    mode, as `all` does. `ignore` drops it. To keep a pull request narrow, list the paths that feed
    no test in `ignore`. Or give them to a package with `owns`.
 
 Default `shared-inputs`, anchored at the repository root. Setting `shared-inputs` replaces the list.
 
-- Rust: `Cargo.lock`, `Cargo.toml`, `rust-toolchain.toml`, `.cargo/**`.
+- Rust: `Cargo.lock`, `Cargo.toml`, `rust-toolchain.toml`, `rust-toolchain`, `.cargo/**`.
 - Python: `uv.lock`, `pyproject.toml`, `conftest.py`, `tests/conftest.py`.
 - TypeScript: `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `bun.lock`, `bun.lockb`,
   `package-lock.json`, `yarn.lock`, `turbo.json`.
@@ -150,12 +156,10 @@ without it, as below.
 ## Fail closed
 
 A tool can exit non-zero, print something the code does not understand, or not exist. Each makes
-that language `all`, with the error as `reason` and an error annotation on the run. The other
-languages keep their selection.
+that language `all`, with the error as `reason` and an error annotation on the run.
 
-A failed language selects all of its own packages, so it claims the changed paths under its
-directory. The other languages keep their selection. A path outside every language's directory is
-still unmapped and selects everything. The failed language keeps its own reason and annotation.
+A failed language claims no path. Its changed paths are then unmapped, so every language selects
+everything. The failed language keeps its own reason and annotation.
 
 A missing base commit or a failed diff makes every language `all`.
 
