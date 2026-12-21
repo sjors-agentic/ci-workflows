@@ -213,7 +213,6 @@ jobs:
           echo "$sha  $bin/cargo-codspeed" | sha256sum -c -
           chmod +x "$bin/cargo-codspeed"
           echo "$bin" >> "$GITHUB_PATH"
-          "$bin/cargo-codspeed" --version
 
       - name: Build
         if: ${{ inputs.build != '' }}
@@ -346,7 +345,6 @@ jobs:
           echo "$sha  $bin/cargo-codspeed" | sha256sum -c -
           chmod +x "$bin/cargo-codspeed"
           echo "$bin" >> "$GITHUB_PATH"
-          "$bin/cargo-codspeed" --version
 
       - name: Build
         if: ${{ (inputs.macro-build || inputs.build) != '' }}
