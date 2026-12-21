@@ -110,6 +110,12 @@ restores it. Save it yourself after the build, on the same gate:
 The download stores are complete after the install, so setup-ci saves them itself.
 rust-cache and mise save through their own steps.
 
+## Python bytecode
+
+`uv-compile-bytecode` (default `false`; `test.yml` sets it to `true`) exports `UV_COMPILE_BYTECODE=1` for the job, so `uv sync` and
+a later `uv run` byte-compile what they install and the test run skips compiling each import. A
+`UV_COMPILE_BYTECODE` already set on the runner wins.
+
 ## Pool runners
 
 On the pool, the image points sccache, uv, pnpm and Go at host caches per org and per class.
@@ -145,6 +151,7 @@ runners only, so no test covers the pool paths.
 | `install` | string | `auto` | auto: pnpm, bun, npm, uv sync or go mod download, from the lockfiles in each install-dir. none: no project install. |
 | `install-args` | string | `""` | Extra arguments for `uv sync --locked`, for example --all-packages. |
 | `install-dirs` | string | `["."]` | JSON array of directories with lockfiles, relative to the repository root. |
+| `uv-compile-bytecode` | string | `false` | true exports UV_COMPILE_BYTECODE=1 for the job, so uv byte-compiles what it installs. The runner's own value wins. test.yml turns it on. |
 | `cargo-tools` | string | `""` | taiki-e/install-action tool list for CI-only cargo binaries, for example cargo-nextest,cargo-llvm-cov. |
 | `rust-cache` | string | `auto` | auto: Swatinem/rust-cache on hosted runners, the host's sccache on the pool. rust-cache: the same. none: no Rust cache. |
 | `cache-key` | string | `""` | Added to every cache key. A non-empty value also turns off the restore prefix, so it starts a separate cache. |

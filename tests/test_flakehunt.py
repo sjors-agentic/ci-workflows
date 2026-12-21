@@ -237,7 +237,8 @@ def test_nextest_duration_is_one_budget_for_changed_and_quarantine(tmp_path):
 def test_nightly_without_changed_tests_runs_only_the_quarantine(tmp_path):
     steps = flakehunt.plan(inputs(runner="pytest"), str(tmp_path), [], flakehunt.Quarantine(marker=True), str(tmp_path))
     assert [s.label for s in steps] == ["quarantine"]
-    assert flag(steps[0].argv, "-m") == "quarantine"
+    assert flag(steps[0].argv, "--ciwf-quarantine") == "only"
+    assert "-m" not in steps[0].argv
 
 
 def test_pytest_repeats_with_pytest_repeat(tmp_path):
@@ -247,7 +248,8 @@ def test_pytest_repeats_with_pytest_repeat(tmp_path):
     changed = steps[0]
     assert f"pytest-repeat=={flakehunt.PYTEST_REPEAT_VERSION}" in changed.argv
     assert flag(changed.argv, "--count") == "4"
-    assert flag(changed.argv, "-m") == "not quarantine"
+    assert flag(changed.argv, "--ciwf-quarantine") == "skip"
+    assert "-m" not in changed.argv
     assert changed.argv[-1] == "./tests/test_a.py"
 
 
@@ -257,6 +259,46 @@ def test_pytest_disables_the_rerun_plugin_and_reads_a_dash_path_as_a_path(tmp_pa
     )
     assert flag(steps[0].argv, "-p") == "no:rerunfailures"
     assert steps[0].argv[-1] == "./-x/test_a.py"
+
+
+def run_pytest_step(step: flakehunt.Step, project: Path) -> set[str]:
+    """Run a planned pytest step with this interpreter's pytest (no uv, no pytest-repeat); -> the ids that ran."""
+    argv = step.argv[step.argv.index("pytest") + 1 :]
+    at = argv.index("--count")
+    del argv[at : at + 2]
+    env = {**os.environ, **step.env}
+    env.pop("PYTEST_ADDOPTS", None)
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", *argv, "-rA", "--no-header", "-p", "no:cacheprovider"],
+        cwd=project,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode in (0, flakehunt.PYTEST_NO_TESTS_RC), run.stdout + run.stderr
+    return {line.split()[1] for line in run.stdout.splitlines() if line.startswith("PASSED ")}
+
+
+def test_pytest_quarantine_selection_keeps_the_repositorys_own_marker_expression(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "pytest.ini").write_text('[pytest]\naddopts = -m "not integration"\nmarkers =\n    integration\n    quarantine\n')
+    (project / "test_a.py").write_text(
+        "import pytest\n\n"
+        "def test_plain(): pass\n\n"
+        "@pytest.mark.integration\ndef test_integration(): pass\n\n"
+        "@pytest.mark.quarantine\ndef test_quarantined(): pass\n\n"
+        "@pytest.mark.quarantine\n@pytest.mark.integration\ndef test_quarantined_integration(): pass\n"
+    )
+    plan_dir = tmp_path / "plan"
+    plan_dir.mkdir()
+    steps = flakehunt.plan(inputs(runner="pytest"), str(project), ["test_a.py"], flakehunt.Quarantine(marker=True), str(plan_dir))
+    ran = {s.label: run_pytest_step(s, project) for s in steps}
+    assert ran == {
+        "changed": {"test_a.py::test_plain"},
+        "quarantine": {"test_a.py::test_quarantined"},
+    }
 
 
 def test_go_counts_and_splits_the_named_quarantine(tmp_path, monkeypatch):

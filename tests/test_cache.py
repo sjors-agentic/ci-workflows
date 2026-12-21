@@ -96,7 +96,14 @@ CACHING = sorted(p for p in WORKFLOWS.glob("*.yml") if "steps.cache.outputs" in 
 
 
 def test_every_caching_workflow_carries_the_plan_and_a_cache_input():
-    assert {p.name for p in CACHING} == {"lint.yml", "security.yml", "supply-chain.yml", "docs-publish.yml", "bench.yml"}
+    assert {p.name for p in CACHING} == {
+        "lint.yml",
+        "security.yml",
+        "supply-chain.yml",
+        "docs-publish.yml",
+        "bench.yml",
+        "hygiene.yml",
+    }
     for p in CACHING:
         text = p.read_text(encoding="utf-8")
         assert "# >>> snippet cache-plan" in text, p.name
