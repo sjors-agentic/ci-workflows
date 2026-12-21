@@ -100,6 +100,9 @@ def test_shell_without_scripts_is_not_run():
         ("Containerfile", True),
         ("app.Dockerfile", True),
         ("Dockerfile.dockerignore", False),
+        ("Dockerfile.dev.dockerignore", False),
+        ("Containerfile.prod.dockerignore", False),
+        ("Dockerfile.dev.md", False),
         ("Dockerfile.md", False),
         ("docs/Dockerfiles.txt", False),
     ],
@@ -115,6 +118,11 @@ def test_docker_passes_the_threshold_and_adds_a_sarif_run_that_never_fails():
     assert run["hadolint-sarif"][:5] == ["hadolint", "--no-color", "--failure-threshold", "warning", "--no-fail"]
     assert "sarif" in run["hadolint-sarif"]
     assert [c.get("stdout") for c in planned[0]] == [None, "out/h.sarif"]
+
+
+def test_docker_sends_a_dockerfile_but_not_its_ignore_file():
+    planned = checks.plan_docker(".", ["Dockerfile.dev", "Dockerfile.dev.dockerignore"], {}, None)
+    assert cmds(planned)["hadolint"] == ["hadolint", "--no-color", "--", "Dockerfile.dev"]
 
 
 def test_docker_without_sarif_or_dockerfiles():

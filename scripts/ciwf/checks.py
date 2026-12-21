@@ -140,8 +140,8 @@ def is_dockerfile(path: str) -> bool:
     name = os.path.basename(path)
     if name.endswith((".Dockerfile", ".Containerfile", ".dockerfile")):
         return True
-    stem, _, suffix = name.partition(".")
-    return stem in ("Dockerfile", "Containerfile") and suffix not in DOCKERFILE_SKIP
+    # The last extension decides: `Dockerfile.dev.dockerignore` is an ignore file, not a Dockerfile.
+    return name.partition(".")[0] in ("Dockerfile", "Containerfile") and name.rpartition(".")[2] not in DOCKERFILE_SKIP
 
 
 def plan_docker(root: str, files: list[str], options: dict[str, str], sarif: str | None) -> tuple[list[dict], str]:
