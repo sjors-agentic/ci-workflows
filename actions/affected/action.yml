@@ -23,9 +23,9 @@ inputs:
     default: ""
   shared-inputs-on:
     description: JSON array of the modes where a shared-inputs match selects everything.
-    default: '["merge_group"]'
+    default: '["pr","merge_group"]'
   ignore:
-    description: Newline globs. A match drops the path before any other rule. Empty uses docs/**, **/*.md, .github/ISSUE_TEMPLATE/** and LICENSE*.
+    description: Newline globs. A match drops a changed path that no package owns. Empty uses the built-in list (docs/affected.md).
     default: ""
   unmapped:
     description: "auto, ignore or all: what a changed path that no package owns does (docs/affected.md)."
@@ -39,7 +39,7 @@ inputs:
 
 outputs:
   all:
-    description: "'true' when everything is selected: a full run, a shared input or unmapped path in the queue, or an error."
+    description: "'true' when everything is selected: a full run, a shared input, an unmapped path, or an error."
     value: ${{ steps.select.outputs.all }}
   mode:
     description: The resolved mode, pr, merge_group or full.

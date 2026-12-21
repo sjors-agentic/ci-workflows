@@ -73,17 +73,23 @@ def test_glob(pattern, path, expected):
     assert affected.matches_any([pattern], path) is expected
 
 
-def test_classify_orders_ignore_before_shared_and_keeps_shared_paths_when_not_forced():
+def test_classify_checks_shared_inputs_first_and_keeps_shared_paths_when_not_forced():
     paths = [".github/ISSUE_TEMPLATE/bug.md", ".github/workflows/ci.yml", "Cargo.lock", "crates/a/src/lib.rs", "README.md"]
-    kwargs = {"ignore": affected.DEFAULT_IGNORE, "shared": affected.DEFAULT_SHARED}
-    queue = affected.classify(paths, shared_forces=True, **kwargs)
-    assert queue.ignored == [".github/ISSUE_TEMPLATE/bug.md", "README.md"]
-    assert queue.shared == [".github/workflows/ci.yml", "Cargo.lock"]
+    queue = affected.classify(paths, shared=[*affected.DEFAULT_SHARED, "**/*.md"], shared_forces=True)
+    # An ignore glob never hides a shared input: shared globs come first.
+    assert queue.shared == [".github/ISSUE_TEMPLATE/bug.md", ".github/workflows/ci.yml", "Cargo.lock", "README.md"]
     assert queue.forced
     assert queue.rest == ["crates/a/src/lib.rs"]
-    pr = affected.classify(paths, shared_forces=False, **kwargs)
+    pr = affected.classify(paths, shared=affected.DEFAULT_SHARED, shared_forces=False)
     assert not pr.forced
-    assert pr.rest == [".github/workflows/ci.yml", "Cargo.lock", "crates/a/src/lib.rs"]
+    assert pr.rest == paths
+
+
+def test_ignore_drops_only_the_paths_no_package_owns():
+    rest = ["README.md", "crates/a/README.md", "docs/guide.md", "scripts/release.sh", "crates/a/src/lib.rs"]
+    ignored, unmapped = affected.unowned(rest, {"crates/a/README.md", "crates/a/src/lib.rs"}, affected.DEFAULT_IGNORE)
+    assert ignored == ["README.md", "docs/guide.md"]
+    assert unmapped == ["scripts/release.sh"]
 
 
 @pytest.mark.parametrize(
@@ -171,7 +177,13 @@ def test_docs_only_change_selects_nothing_and_runs_no_tool(tmp_path):
     res = run_plan(tmp_path, tools, [entry("rust")], "merge_group", ["README.md", "docs/a/b.png", "LICENSE"])
     rust = res.languages["rust"]
     assert rust.empty and not rust.all and rust.args == ""
-    assert tools.calls == []
+    assert not res.all  # the docs are outside every crate, so the ignore globs drop them
+
+
+def test_a_readme_inside_a_crate_selects_that_crate(tmp_path):
+    # A crate can compile its README (include_str!, doc tests): a Markdown file a package owns is not ignored.
+    res = run_plan(tmp_path, rust_tools(tmp_path), [entry("rust")], "pr", ["crates/solo/README.md"])
+    assert res.languages["rust"].packages == ["solo"] and not res.all
 
 
 def test_empty_selection_in_a_language_with_unrelated_changes(tmp_path):
@@ -182,13 +194,18 @@ def test_empty_selection_in_a_language_with_unrelated_changes(tmp_path):
     assert [c[0] for c in tools.calls] == ["cargo"]
 
 
-def test_shared_input_selects_everything_in_the_queue_only(tmp_path):
+def test_shared_input_selects_everything_on_a_pull_request_and_in_the_queue(tmp_path):
     entries = [entry("rust")]
-    queue = run_plan(tmp_path, rust_tools(tmp_path), entries, "merge_group", ["Cargo.lock", "crates/solo/a.rs"])
-    assert queue.all and queue.languages["rust"].all
-    assert queue.languages["rust"].reason.startswith("shared input changed: Cargo.lock")
-    pr = run_plan(tmp_path, rust_tools(tmp_path), entries, "pr", ["Cargo.lock", "crates/solo/a.rs"])
-    assert not pr.all and pr.languages["rust"].packages == ["solo"]
+    for mode in ("pr", "merge_group"):
+        res = run_plan(
+            tmp_path,
+            rust_tools(tmp_path),
+            entries,
+            mode,
+            ["Cargo.lock", "crates/solo/a.rs"],
+            shared_on=affected.DEFAULT_SHARED_ON,
+        )
+        assert res.all and res.languages["rust"].reason.startswith("shared input changed: Cargo.lock")
 
 
 def test_shared_inputs_on_is_configurable(tmp_path):
@@ -196,12 +213,13 @@ def test_shared_inputs_on_is_configurable(tmp_path):
     assert res.all
 
 
-def test_unmapped_path_forces_all_in_the_queue_and_is_ignored_on_a_pull_request(tmp_path):
+def test_unmapped_path_selects_everything_unless_unmapped_is_ignore(tmp_path):
     paths = ["scripts/release.sh", "crates/solo/a.rs"]
-    queue = run_plan(tmp_path, rust_tools(tmp_path), [entry("rust")], "merge_group", paths)
-    assert queue.all and queue.languages["rust"].reason == "unmapped path: scripts/release.sh"
-    pr = run_plan(tmp_path, rust_tools(tmp_path), [entry("rust")], "pr", paths)
-    assert not pr.all and pr.languages["rust"].packages == ["solo"]
+    for mode in ("pr", "merge_group"):
+        res = run_plan(tmp_path, rust_tools(tmp_path), [entry("rust")], mode, paths)
+        assert res.all and res.languages["rust"].reason == "unmapped path: scripts/release.sh"
+    narrow = run_plan(tmp_path, rust_tools(tmp_path), [entry("rust")], "pr", paths, unmapped="ignore")
+    assert not narrow.all and narrow.languages["rust"].packages == ["solo"]
     strict = run_plan(tmp_path, rust_tools(tmp_path), [entry("rust")], "pr", paths, unmapped="all")
     assert strict.all
     lax = run_plan(tmp_path, rust_tools(tmp_path), [entry("rust")], "merge_group", paths, unmapped="ignore")
@@ -252,19 +270,26 @@ def test_a_tool_failure_does_not_all_the_other_languages(tmp_path):
     assert res.languages["go"].packages == ["example.com/w/core"]
 
 
-def test_a_failed_language_claims_no_path_and_keeps_its_error_when_the_queue_sees_an_unmapped_path(tmp_path):
+def test_a_failed_root_language_claims_every_path_and_keeps_its_error(tmp_path):
     (tmp_path / "pnpm-workspace.yaml").write_text("packages:\n  - packages/*\n")
     tools = Tools(tmp_path, {"cargo": Proc(101, "", "boom"), "pnpm list": fixture("pnpm-list.json", tmp_path)})
     entries = [entry("rust"), entry("typescript")]
-    paths = ["scripts/build.sh"]
-    queue = run_plan(tmp_path, tools, entries, "merge_group", paths)
-    assert queue.all and queue.languages["typescript"].all
-    assert queue.languages["typescript"].reason == "unmapped path: scripts/build.sh"
-    rust = queue.languages["rust"]
-    assert rust.error and rust.reason.startswith("rust: ")
-    pr = run_plan(tmp_path, tools, entries, "pr", paths)
-    assert pr.languages["rust"].all and pr.languages["rust"].error
-    assert pr.languages["typescript"].empty
+    for mode in ("pr", "merge_group"):
+        res = run_plan(tmp_path, tools, entries, mode, ["scripts/build.sh"])
+        rust = res.languages["rust"]
+        assert rust.all and rust.error and rust.reason.startswith("rust: ")
+        # rust's directory is the root and it selects all of it, so scripts/ is covered: typescript stays narrow.
+        assert res.languages["typescript"].empty and not res.all
+
+
+def test_a_failed_language_claims_its_paths_so_the_others_stay_narrow(tmp_path):
+    (tmp_path / "pnpm-workspace.yaml").write_text("packages:\n  - packages/*\n")
+    tools = Tools(tmp_path, {"cargo": Proc(101, "", "boom"), "pnpm list": fixture("pnpm-list.json", tmp_path)})
+    res = run_plan(
+        tmp_path, tools, [entry("rust", dir="crates"), entry("typescript", dir="ui")], "pr", ["crates/solo/a.rs", "tools/x.sh"]
+    )
+    assert res.languages["rust"].all and res.languages["rust"].error
+    assert res.all and res.languages["typescript"].reason == "unmapped path: tools/x.sh"
 
 
 def test_an_unavailable_tool_selects_everything_without_running_it(tmp_path):
@@ -273,8 +298,8 @@ def test_an_unavailable_tool_selects_everything_without_running_it(tmp_path):
     rust = res.languages["rust"]
     assert rust.all and rust.error and "not available" in rust.reason
     assert tools.calls == []
-    idle = run_plan(tmp_path, tools, [entry("rust")], "pr", ["README.md"], unavailable=["rust"])
-    assert idle.languages["rust"].empty
+    idle = run_plan(tmp_path, tools, [entry("rust", dir="crates")], "pr", ["README.md"], unavailable=["rust"])
+    assert idle.languages["rust"].empty  # nothing changed under crates/
 
 
 def test_cargo_metadata_with_another_format_version_fails_closed(tmp_path):
@@ -730,7 +755,7 @@ def test_owns_paths_outside_every_package_select_all_for_typescript_and_go(tmp_p
     assert ts.languages["typescript"].all and not ts.languages["typescript"].error
     go = run_plan(tmp_path, go_tools(tmp_path), [entry("go", owns=["tools/**"])], "pr", ["tools/build.go"])
     assert go.languages["go"].all and not go.languages["go"].error
-    plain = run_plan(root, ts_tools(root), [entry("typescript")], "pr", ["tools/build.ts"])
+    plain = run_plan(root, ts_tools(root), [entry("typescript")], "pr", ["tools/build.ts"], unmapped="ignore")
     assert plain.languages["typescript"].empty
 
 
@@ -965,8 +990,8 @@ def test_rust_crate_deleted_at_head_is_found_in_the_base_layout(tmp_path):
         rust = res.languages["rust"]
         assert rust.all and not rust.error and rust.reason == "package removed: solo"
         assert not res.all
-    ignored = run_plan(head, tools, [entry("rust")], "pr", sorted(deleted))
-    assert ignored.languages["rust"].empty  # without the base layout the path is unmapped and a pull request drops it
+    unknown = run_plan(head, tools, [entry("rust")], "pr", sorted(deleted))
+    assert unknown.all  # without the base layout no crate owns the path: it is unmapped and selects everything
 
 
 def test_python_member_deleted_under_an_enclosing_root_package_is_found_in_the_base_layout(tmp_path):
@@ -1017,6 +1042,7 @@ def test_main_logs_fixed_text_only_and_keeps_names_in_the_summary(git_repo, tmp_
     for key, value in {
         "CIWF_EVENT_NAME": "merge_group",
         "CIWF_LANGUAGES": '["rust"]',
+        "CIWF_SHARED_INPUTS": ".github/**",
         "CIWF_MERGE_GROUP_BASE": base,
         "CIWF_REPO_ROOT": str(git_repo.path),
         "GITHUB_OUTPUT": str(out),
