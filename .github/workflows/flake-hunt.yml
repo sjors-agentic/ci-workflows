@@ -25,7 +25,7 @@ on:
         type: string
         default: nightly
       runner:
-        description: nextest, pytest, playwright, vitest or go.
+        description: nextest, pytest or go.
         type: string
         required: true
       count:
@@ -37,7 +37,7 @@ on:
         type: string
         default: ""
       quarantine-file:
-        description: "nextest: a filterset file (default test(/::quarantine::/)). go: top-level test names, one per line. The others ignore it and use the quarantine marker or tag."
+        description: "nextest: a filterset file (default test(/::quarantine::/)). go: top-level test names, one per line. pytest ignores it and uses the quarantine marker."
         type: string
         default: ""
       root:
@@ -45,7 +45,7 @@ on:
         type: string
         default: .
       setup:
-        description: 'JSON object of actions/setup-ci inputs, for example {"tools": "rust@1.100.1", "playwright": "chromium"}. cargo-nextest is added for runner nextest.'
+        description: 'JSON object of actions/setup-ci inputs, for example {"tools": "rust@1.100.1"}. cargo-nextest is added for runner nextest.'
         type: string
         default: "{}"
       runs-on:
@@ -161,7 +161,6 @@ jobs:
           cache-key: ${{ fromJSON(inputs.setup)['cache-key'] || '' }}
           cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}
           system-packages: ${{ fromJSON(inputs.setup)['system-packages'] || '' }}
-          playwright: ${{ fromJSON(inputs.setup).playwright || '' }}
 
       - name: Hunt for flaky tests
         id: hunt
