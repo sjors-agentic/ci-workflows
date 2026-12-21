@@ -172,9 +172,12 @@ checks that every save in every workflow is gated on `save`. In `self-test-cache
 - `cache-lint-cold`, then `cache-lint-warm`, call lint on `fixtures/cache`. It holds a
   nested Rust workspace with serde, TypeScript, Go, and Python with pyright.
 - `cache-supply-cold`, then `cache-supply-warm`, call supply-chain on the same fixture;
-- `assert-cache` checks each `cache` output. On `merge_group` and `schedule`, the warm call must
-  hit every cache (a daily database may be `partial`). On `pull_request`, no call may save, and
-  the job lists the caches on `refs/pull/<n>/merge` and fails on any created during the run.
-  Every other self-test shard runs the same audit (`scripts/selftest_pr_caches.sh`) as its job
-  `assert-pr-caches`, after all its jobs and before its gate, so a cache written by any shard
-  fails that shard.
+- the gate job `self-test-cache` checks each `cache` output in its `Assert cache` step. On
+  `merge_group` and `schedule`, the warm call must hit every cache (a daily database may be
+  `partial`). On `pull_request`, no call may save: the gate lists the caches on
+  `refs/pull/<n>/merge` and fails on any created during the run. Every self-test shard's gate runs
+  the same audit (`scripts/selftest_pr_caches.sh`) after all its jobs, so a cache written by any
+  shard fails that shard.
+
+The cache cases run in a pull request or a merge group only when their lane's files change
+([README.md](README.md#self-test-selection)); the nightly run always has them.

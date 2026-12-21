@@ -45,11 +45,12 @@ major. Only the latest major gets fixes. The previous major gets security fixes 
 
 The self-test calls every workflow against `fixtures/` and checks the outputs with
 `scripts/selftest_assert.py`. It is split into four area workflows, the shards, listed in
-[Self-test shards](#self-test-shards):
+[Self-test shards](#self-test-shards). A pull request and a merge group run only the shard cases
+whose files changed ([Self-test selection](#self-test-selection)):
 
 - `self-test.yml` (core, gate `self-test`): the repository's own lint job, security, secrets,
   pr-title, docs-publish, release-please and pages-deploy. Its Scorecard case runs
-  only on the weekly schedule and on a manual dispatch.
+  only on the nightly schedule and on a manual dispatch.
 - `self-test-lint.yml` (gate `self-test-lint`): lint.yml on `fixtures/lint/`. The `tc-*` cases call
   lint with `parts: '["typecheck"]'` on a passing and a failing fixture per checker. The `cfg-*`
   and `config-direct` cases run actions/validate-config on `fixtures/config/`, through lint and as
@@ -62,7 +63,8 @@ The self-test calls every workflow against `fixtures/` and checks the outputs wi
 - `self-test-cache.yml` (gate `self-test-cache`): the cache cases call lint and supply-chain twice
   on `fixtures/cache` ([caching.md](caching.md#self-test)). The `setup-ci` matrix runs
   actions/setup-ci once per language set in `fixtures/setup/`, and once for each Cargo
-  target-directory case it must refuse.
+  target-directory case it must refuse. The job `setup-ci-macos` holds its macOS leg. It runs on the
+  nightly schedule and on dispatch only, because a hosted macOS runner can queue for 10 minutes.
 
 This repository's CodeQL and Scorecard scans run every night in `nightly.yml`.
 
@@ -117,26 +119,90 @@ per area, and each shard is its own run with its own composed size:
 | `self-test-supply.yml` | `self-test-supply` | about 2.4 MB |
 | `self-test-cache.yml` | `self-test-cache` | about 0.5 MB |
 
-Each shard's last job before its gate is `assert-pr-caches` (the cache shard's is `assert-cache`).
-It runs `scripts/selftest_pr_caches.sh`, which fails a pull request run that wrote a cache. A new
-shard needs the same job. `tests/test_selftest_paths.py` runs every gate's script on synthetic job
-results (failure, cancelled and unexpected skips fail; the event-specific skips pass).
+Each shard has three kinds of job: a `changes` job that selects the lanes, the case jobs, and one
+gate job named like the workflow. The gate needs every other job directly. It runs three kinds of
+step, in this order:
+
+1. the assertions of the lanes that ran (`scripts/selftest_assert.py <group>`);
+2. `scripts/selftest_pr_caches.sh`, which fails a pull request run that wrote a cache;
+3. the verdict, `scripts/selftest_gate.py`.
+
+A new shard needs the same three kinds of job.
 
 `tests/test_workflow_size.py` measures every `self-test*.yml` against a budget of 4,000,000 bytes
 and names the shard that is over. To add cases that would push a shard past it, add a
 `self-test-<area>.yml` instead of raising the budget:
 
 1. Copy the triggers, `permissions` and `concurrency` of a shard (`pull_request`, `merge_group`,
-   a weekly `schedule` and `workflow_dispatch`). Give the concurrency group the shard's name.
-2. Put the case jobs and their `assert-*` jobs in it, an `assert-pr-caches` job like the other
-   shards', and one gate job named like the workflow, with `if: ${{ always() }}`, that needs them.
-3. Add the shard to `SHARDS` in `tests/test_selftest_paths.py`, which checks the triggers and that
-   every job feeds the gate.
-4. Add the gate as a required check (below).
+   a nightly `schedule` and `workflow_dispatch`). Give the concurrency group the shard's name.
+2. Copy a shard's `changes` job and give it one filter per lane. Put the case jobs in it, each with
+   `needs: changes` and `if: ${{ needs.changes.outputs.<lane> == 'true' }}`.
+3. Copy a shard's gate job, named like the workflow, with `if: ${{ always() }}`. It needs every
+   other job. Add an assertion step per assertion group and list each case in the verdict's
+   `LANE_OF`.
+4. Add the shard to `SHARDS` in `tests/test_selftest_paths.py`. It checks the triggers, the lanes,
+   the filters and the verdict.
+5. Add the gate as a required check (below).
 
-The shards have no path filter, as `self-test` has none: a required check that a filter skips
-never reports, and the shards call the shared workflows that most changes touch. Only the block
-self-tests below are filtered.
+A required check that a workflow path filter skips never reports. So no shard workflow has a path
+filter, and each shard selects its cases inside the run.
+
+### Self-test selection
+
+On a pull request and in the merge queue, each shard runs only the cases whose files changed. Its
+`changes` job runs `dorny/paths-filter` with one filter per lane. It passes no token, so the
+action diffs with git and calls no API:
+
+- a pull request diffs its merge commit against the first parent;
+- a merge group diffs `merge_group.base_sha` against its head, so a group of several pull requests
+  selects the lanes of all of them;
+- a schedule and a dispatch have no diff and run every lane.
+
+| Workflow | Lanes |
+| --- | --- |
+| `self-test.yml` | `security`, `secrets`, `pr-title`, `docs`, `smoke`; the repository's own `lint` job runs on every event |
+| `self-test-lint.yml` | `lint` (every lint.yml call and `config-direct`), `typecheck-direct` |
+| `self-test-supply.yml` | `supply` |
+| `self-test-cache.yml` | `cache` (the lint and supply-chain cache calls), `setup-ci` |
+| `self-test-blocks-e.yml` | `test` (test.yml and ci-gate.yml), `e2e`, `plan`, `since`, `test-report` |
+
+Each filter lists what its cases use: the workflows and actions they call, the `scripts/ciwf/`
+modules those import, and their fixtures. It also lists the files its cases read at run time:
+
+- the tool presets and `.gitignore`;
+- the actionlint and zizmor configs;
+- a root `deny.toml` or `.cargo/config.toml`;
+- the root mise files. Every filter of a shard also holds the shared inputs:
+the shard's own workflow file, `scripts/selftest_assert.py`, `scripts/selftest_gate.py`,
+`scripts/selftest_pr_caches.sh`, `CHANGELOG.md` and `.release-please-manifest.json`. So an edit to a
+shard, and every release-please PR, runs the shard in full.
+
+The verdict, `scripts/selftest_gate.py`, judges each job by the lane outputs of `changes`:
+
+- a case that its lane and its event select must succeed;
+- any other case must be skipped;
+- `changes` must succeed and report every lane as `true` or `false`.
+
+A selected case that skipped fails the gate, and so does an unselected case that ran. Some cases
+also name events in their `if`, such as Scorecard on schedule and dispatch. The verdict lists those
+events in `ONLY_ON`.
+
+`self-test-blocks-e.yml` is a block self-test, and its workflow path filter decides
+whether it starts. Inside the run, its `changes` job selects the lanes in the same way.
+`scripts/selftest_blocks_e.py` then checks the lanes that ran, and requires every case of the other
+lanes to be skipped.
+
+`tests/test_selftest_paths.py` guards the selection:
+
+- it rebuilds each lane's file set from its case jobs and its gate steps;
+- it fails when a filter misses one of those files, or holds a pattern that matches no file;
+- it checks that each case names its lane and that the verdict lists every case;
+- it checks that each assertion step runs with exactly the cases it asserts;
+- it runs the verdict on synthetic job results.
+
+A missed file still skips a case. The nightly run selects every lane, so it is the backstop for
+every case that runs on a schedule. Two cases of `self-test-supply` run only on their own event,
+`supply-merge-group-live` and `supply-dep-review`, and blocks-e has no schedule.
 
 A required check must name the job, and a rule cannot wait on a job of another workflow, so each
 shard has its own gate. The ruleset `main` requires `self-test` (GitHub Actions, integration id
@@ -172,16 +238,20 @@ A change to a shared module such as `scripts/ciwf/gha.py` starts every block tha
 
 A release-please PR changes `CHANGELOG.md` and `.release-please-manifest.json`. Every filter
 lists both, including the one in `self-test-release.yml`, so the full matrix runs before a
-release. `merge_group` and `workflow_dispatch` have no filter and run the full matrix. Every
-block except blocks-e also runs nightly. blocks-e has no schedule: `scripts/selftest_blocks_e.py`
-checks the plan outputs of a pull request, a merge queue and a dispatch, and a schedule would fail
-that gate. A skipped block on a pull request is not a pass, so the filter is best-effort and the
-nightly run is the backstop.
+release. `workflow_dispatch` has no filter and runs the full matrix. Every block except
+blocks-e also runs nightly. blocks-e has no schedule. `scripts/selftest_blocks_e.py` knows the plan
+outputs of a pull request and a dispatch only, so a schedule would fail that gate. A skipped block on a
+pull request is not a pass, so the filter is best-effort and the nightly run is the backstop.
+
+No required check comes from a block self-test, so the merge queue never waits for one. So a block
+self-test has no `merge_group` trigger. Its cases already ran on the pull request. In the queue,
+they only took runners from the required shards. `selftest_plan.py`, which blocks-e's
+`plan-events` case runs, still plans merge groups against built git histories.
 
 The required check `self-test` comes from `self-test.yml`. It has no path filter, so it reports on
 every pull request. The deliberate failing legs `g-rust-fail` and `g-timeout` in
-`self-test-blocks-e.yml` have no change: they run on `workflow_dispatch` only, and a pull request,
-a merge queue or a schedule skips them.
+`self-test-blocks-e.yml` have no change: they run on `workflow_dispatch` only, and a pull request
+skips them.
 
 `tests/test_selftest_paths.py` guards the lists. It rebuilds each block's file set from the `uses`,
 `run` and `with` values of its workflows and from the imports of its Python scripts. It fails when

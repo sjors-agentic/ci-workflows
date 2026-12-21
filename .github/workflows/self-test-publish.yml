@@ -24,8 +24,9 @@ name: self-test-publish
 on:
   pull_request:
     # Best-effort path filter (docs/README.md#self-test-path-filters): only this block's files, or a release PR
-    # (CHANGELOG.md and the manifest change), run it. The full matrix runs on merge_group, nightly and
-    # dispatch. tests/test_selftest_paths.py keeps this list covering everything the block uses.
+    # (CHANGELOG.md and the manifest change), run it. The full matrix runs nightly and on
+    # dispatch. No check requires a block self-test, so the merge queue does not run it
+    # (docs/README.md#self-test-path-filters). tests/test_selftest_paths.py keeps this list covering everything the block uses.
     paths:
       - ".github/workflows/self-test-publish.yml"
       - "actions/publish-crates/**"
@@ -48,7 +49,6 @@ on:
       - "fixtures/publish/**"
       - "CHANGELOG.md"
       - ".release-please-manifest.json"
-  merge_group:
   schedule:
     - cron: "29 4 * * *"
   workflow_dispatch:

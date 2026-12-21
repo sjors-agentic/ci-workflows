@@ -3,6 +3,10 @@
 Checks every case job's result, the test.yml `failed` output, the gate verdicts, the live plan's
 outputs for this event, and the JUnit artifacts of the sharded cases: together the shards of a
 case must run every test exactly once, and each shard must run at least one.
+
+LANES (toJSON(needs.changes.outputs)) and LANE_OF (case job -> lane) select the cases
+(docs/README.md#self-test-selection): a lane that did not run must have every case skipped, and its
+checks are left out. `changes` must succeed and report each lane as 'true' or 'false'.
 """
 
 from __future__ import annotations
@@ -27,7 +31,7 @@ PASS = [
     "e-web-firefox",
     "plan-live",
     "plan-consumer",
-    "plan-scope",
+    "plan-action",
     "plan-events",
     "since-live",
     "since-missing",
@@ -70,7 +74,6 @@ LIVE_STAGES = {"lint": "fast", "build": "fast", "never": "slow"}
 SHARDED = {"st-rust": (3, 13), "st-python": (3, 21), "st-vitest": (3, 10), "st-bun": (3, 10), "st-go": (3, 4)}
 LIVE_LANES = {
     "pull_request": {"lint": True, "build": True, "never": False},
-    "merge_group": {"lint": True, "build": True, "never": False},
     "workflow_dispatch": {"lint": True, "build": True, "never": True},
 }
 
@@ -103,9 +106,43 @@ def check_shards(artifacts: Path) -> list[str]:
     return problems
 
 
+def check_lanes(needs: dict, lanes: dict, lane_of: dict) -> tuple[set[str], list[str]]:
+    """The lanes that ran, and the problems with the selection itself."""
+    problems = []
+    if needs.get("changes", {}).get("result") != "success":
+        problems.append(f"changes: result {needs.get('changes', {}).get('result', 'missing')}, expected success")
+    for lane in sorted(set(lane_of.values())):
+        if lanes.get(lane) not in ("true", "false"):
+            problems.append(f"lane {lane}: {lanes.get(lane)!r} from changes, expected 'true' or 'false'")
+    on = {lane for lane in lane_of.values() if lanes.get(lane) == "true"}
+    for job in sorted(set(needs) - {"changes"} - set(lane_of)):
+        problems.append(f"{job}: in needs but in no lane")
+    for job, lane in sorted(lane_of.items()):
+        got = needs.get(job, {}).get("result", "missing")
+        if lane not in on and got != "skipped":
+            problems.append(f"{job}: result {got}, expected skipped (lane {lane} did not run)")
+    return on, problems
+
+
 def main() -> int:
-    needs = json.loads(os.environ["NEEDS"])
+    try:
+        needs = json.loads(os.environ["NEEDS"])
+        lanes = json.loads(os.environ["LANES"])
+        lane_of = json.loads(os.environ["LANE_OF"])
+    except (KeyError, json.JSONDecodeError) as e:
+        print(f"::error::selftest_blocks_e: bad input: {e}")
+        return 1
     event = os.environ.get("EVENT", "pull_request")
+    on, problems = check_lanes(needs, lanes, lane_of)
+    problems += check_cases(needs, event, {job for job, lane in lane_of.items() if lane in on}, on)
+    for p in problems:
+        print(f"::error::{p}")
+    print(f"{'FAIL' if problems else 'pass'}: {len(problems)} problems (lanes run: {', '.join(sorted(on)) or 'none'})")
+    return 1 if problems else 0
+
+
+def check_cases(needs: dict, event: str, selected: set[str], on: set[str]) -> list[str]:
+    """The checks of the cases that ran."""
     problems: list[str] = []
 
     def result(job: str) -> str:
@@ -114,14 +151,29 @@ def main() -> int:
     def failed(job: str) -> str | None:
         return needs.get(job, {}).get("outputs", {}).get("failed")
 
-    for job in PASS:
+    for job in (j for j in PASS if j in selected):
         if result(job) != "success":
             problems.append(f"{job}: result {result(job)}, expected success")
         elif job.startswith(("t-", "e-")) and failed(job) != "false":
             problems.append(f"{job}: output failed is {failed(job)!r}, expected 'false'")
-    for job in RED:
+    for job in (j for j in RED if j in selected):
         if result(job) != "success" or failed(job) != "true":
             problems.append(f"{job}: result {result(job)}, failed {failed(job)!r}; expected success with failed 'true' (dry-run)")
+    if "test" in on:
+        problems += check_test_lane(needs, event, result)
+    if "plan" in on:
+        problems += check_plan(needs, event)
+    if "since" in on:
+        problems += check_since(needs, event)
+    if "test-report" in on:
+        problems += check_test_report(needs)
+    return problems
+
+
+def check_test_lane(needs: dict, event: str, result) -> list[str]:
+    """test.yml and ci-gate.yml: the skipped case, the dispatch-only failures, the gate verdicts, the stages
+    and the sharded JUnit artifacts."""
+    problems: list[str] = []
     if result("t-skipped") != "skipped":
         problems.append(f"t-skipped: result {result('t-skipped')}, expected skipped")
     dispatch = event == "workflow_dispatch"
@@ -140,7 +192,13 @@ def main() -> int:
                 problems.append(f"{job}: result {result(job)}, expected skipped outside workflow_dispatch")
 
     problems += check_stages(needs, dispatch)
+    problems += check_shards(Path(os.environ.get("ARTIFACTS", ".")))
+    return problems
 
+
+def check_plan(needs: dict, event: str) -> list[str]:
+    """plan.yml on the live lane file, and actions/plan with the same outputs."""
+    problems: list[str] = []
     out = needs.get("plan-live", {}).get("outputs", {})
     if json.loads(out.get("stages") or "{}") != LIVE_STAGES or out.get("staged") != "true":
         problems.append(f"plan-live: stages {out.get('stages')!r}, staged {out.get('staged')!r}; expected {LIVE_STAGES}, 'true'")
@@ -167,29 +225,17 @@ def main() -> int:
             problems.append(f"plan-live: wrote the removed output {key}")
     # A PR with the ci:heavy label runs the heavy tier; the assert job passes HEAVY_LABEL.
     labelled = os.environ.get("HEAVY_LABEL") == "true"
-    want_heavy = {"pull_request": str(labelled).lower(), "merge_group": "false", "workflow_dispatch": "true"}.get(event)
+    want_heavy = {"pull_request": str(labelled).lower(), "workflow_dispatch": "true"}.get(event)
     if want_heavy and out.get("heavy") != want_heavy:
         problems.append(
             f"plan-live: heavy is {out.get('heavy')!r}, expected {want_heavy!r} on {event} ({out.get('heavy-reason')})"
         )
-    problems += check_since(needs, event)
-    problems += check_test_report(needs)
-    problems += check_shards(Path(os.environ.get("ARTIFACTS", ".")))
-    for p in problems:
-        print(f"::error::{p}")
-    print(f"{'FAIL' if problems else 'pass'}: {len(problems)} problems")
-    return 1 if problems else 0
+    return problems
 
 
 def check_plan_action(needs: dict) -> list[str]:
-    """actions/plan is the code path of plan.yml: same event, same lane file, so the same outputs. plan-scope
-    skips it on a PR that touches no planner file; it must then be skipped, and otherwise it must run."""
-    scope = needs.get("plan-scope", {}).get("outputs", {}).get("planner")
+    """actions/plan is the code path of plan.yml: same event, same lane file, so the same outputs."""
     got = needs.get("plan-action", {}).get("result", "missing")
-    if scope not in ("true", "false"):
-        return [f"plan-scope: planner output is {scope!r}, expected 'true' or 'false'"]
-    if scope == "false":
-        return [] if got == "skipped" else [f"plan-action: result {got}, expected skipped (no planner file changed)"]
     if got != "success":
         return [f"plan-action: result {got}, expected success"]
     out = needs.get("plan-live", {}).get("outputs", {})

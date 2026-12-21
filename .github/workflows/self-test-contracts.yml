@@ -20,8 +20,9 @@ name: self-test-contracts
 on:
   pull_request:
     # Best-effort path filter (docs/README.md#self-test-path-filters): only this block's files, or a release PR
-    # (CHANGELOG.md and the manifest change), run it. The full matrix runs on merge_group, nightly and
-    # dispatch. tests/test_selftest_paths.py keeps this list covering everything the block uses.
+    # (CHANGELOG.md and the manifest change), run it. The full matrix runs nightly and on
+    # dispatch. No check requires a block self-test, so the merge queue does not run it
+    # (docs/README.md#self-test-path-filters). tests/test_selftest_paths.py keeps this list covering everything the block uses.
     paths:
       - ".github/workflows/contracts.yml"
       - ".github/workflows/self-test-contracts.yml"
@@ -44,7 +45,6 @@ on:
       - "contracts/breaking-allow.yml"
       - "CHANGELOG.md"
       - ".release-please-manifest.json"
-  merge_group:
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
@@ -52,7 +52,7 @@ on:
 permissions: {}
 
 # Only PR runs share a group (design §20.7, T5): a shared group replaces a pending run even
-# without cancel-in-progress, so merge_group, schedule and dispatch runs each get their own.
+# without cancel-in-progress, so schedule and dispatch runs each get their own.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('self-test-contracts-pr-{0}', github.event.pull_request.number) || format('self-test-contracts-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

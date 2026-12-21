@@ -2,7 +2,8 @@
 
 A pull request runs a block self-test only when a file that block uses changes, or a release PR
 changes CHANGELOG.md. These tests rebuild each block's file set from its workflow and keep the
-`paths` lists honest, so a new import or a new fixture cannot silently drop out of its filter.
+`paths` lists honest, so a new import or a new fixture cannot silently drop out of its filter. The
+required shards select their cases the same way, with a paths-filter filter per lane.
 """
 
 from __future__ import annotations
@@ -12,7 +13,6 @@ import functools
 import json
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -45,7 +45,7 @@ SETUP_CI_ROOT = {
     *(lock for _, locks in setup_ci.JS_LOCKS for lock in locks),
 }
 # Inputs a repository may add later: the stale-pattern check allows them.
-OPTIONAL_PATHS = SETUP_CI_ROOT | {".github/ci-lanes.yml", "contracts/breaking-allow.yml"}
+OPTIONAL_PATHS = SETUP_CI_ROOT | {".github/ci-lanes.yml", "contracts/breaking-allow.yml", "deny.toml", ".cargo/config.toml"}
 SKIP_DIRS = {".git", ".venv", ".pytest_cache", "node_modules", "__pycache__", ".ruff_cache"}
 
 
@@ -129,9 +129,9 @@ def _text_edges(text: str, out: set[str]) -> None:
         out.add("Taskfile.yml")
 
 
-def _yaml_edges(path: str) -> set[str]:
+def _node_edges(node: object) -> set[str]:
     out: set[str] = set()
-    for key, value in _strings(yaml.safe_load((REPO / path).read_text(encoding="utf-8"))):
+    for key, value in _strings(node):
         if key == "uses" and (m := _USES.match(value.split(" #")[0].strip())):
             out.add(m.group(1) if m.group(1).endswith(".yml") else m.group(1) + "/")
             continue
@@ -139,6 +139,10 @@ def _yaml_edges(path: str) -> set[str]:
             value = re.sub(r"(?m)^\s*#.*$", "", value)
         _text_edges(value, out)
     return out
+
+
+def _yaml_edges(path: str) -> set[str]:
+    return _node_edges(yaml.safe_load((REPO / path).read_text(encoding="utf-8")))
 
 
 def _py_edges(path: str) -> set[str]:
@@ -169,12 +173,11 @@ def _py_edges(path: str) -> set[str]:
     return out
 
 
-@functools.cache
-def block_files(block: str) -> frozenset[str]:
-    """Every workflow, action file, module, runner script, fixture and preset a block self-test reaches."""
+def _walk(start: set[str]) -> frozenset[str]:
+    """Every file reached from `start`: workflows and action files by their values, Python by its imports."""
     files = _repo_files()
     seen: set[str] = set()
-    todo = [f".github/workflows/self-test-{block}.yml"]
+    todo = sorted(start)
     while todo:
         item = todo.pop()
         if item in seen:
@@ -194,6 +197,12 @@ def block_files(block: str) -> frozenset[str]:
     return frozenset(found)
 
 
+@functools.cache
+def block_files(block: str) -> frozenset[str]:
+    """Every workflow, action file, module, runner script, fixture and preset a block self-test reaches."""
+    return _walk({f".github/workflows/self-test-{block}.yml"})
+
+
 # --- tests -----------------------------------------------------------------------------------
 
 
@@ -203,9 +212,9 @@ def test_filter_shape(block: str) -> None:
     assert "paths" in on["pull_request"]
     assert "types" not in on["pull_request"], "the default activity types report on open, push and reopen"
     assert "paths-ignore" not in on["pull_request"]
-    # merge_group cannot carry a path filter; the full matrix runs there, nightly and on dispatch.
-    assert "merge_group" in on
-    assert on["merge_group"] in (None, {})
+    # No check requires a block self-test, so the merge queue does not run it; nightly and dispatch
+    # run the full matrix.
+    assert "merge_group" not in on
     assert "workflow_dispatch" in on
     if block in NO_NIGHTLY:
         assert "schedule" not in on
@@ -247,7 +256,7 @@ def test_failing_legs_run_on_dispatch_only() -> None:
     the merge queue and any schedule. A filter on the workflow does not change that."""
     jobs = _load("self-test-blocks-e")["jobs"]
     for job in ("g-rust-fail", "g-timeout"):
-        assert jobs[job]["if"] == "${{ github.event_name == 'workflow_dispatch' }}"
+        assert jobs[job]["if"] == "${{ needs.changes.outputs.test == 'true' && github.event_name == 'workflow_dispatch' }}"
     for gate in ("gate-rust-fail", "gate-timeout"):
         assert gate in jobs
 
@@ -345,96 +354,365 @@ def test_release_self_test_runs_on_a_release_pr() -> None:
     assert all(any(glob_match(p, f) for p in paths) for f in RELEASE_FILES)
 
 
-# --- the area shards of self-test.yml ----------------------------------------------------------
+# --- the required shards: case selection and the gate (docs/README.md#self-test-selection) --------
 
 SHARDS = {"self-test": "self-test", "lint": "self-test-lint", "supply": "self-test-supply", "cache": "self-test-cache"}
+# Jobs that run on every event, without a lane: the repository's own lint job.
+ALWAYS = {"self-test": {"lint"}}
+ASSERT_SCRIPT = "scripts/selftest_assert.py"
+# The assertion runners hold the expectations of every lane, so a lane's walk does not follow them.
+RUNNERS = {ASSERT_SCRIPT, "scripts/selftest_blocks_e.py"}
+_CASE_IF = re.compile(
+    r"^\$\{\{ (?P<guard>!cancelled\(\) && )?needs\.changes\.outputs\.(?P<lane>[\w-]+) == 'true'"
+    r"(?: && \(?(?P<events>github\.event_name == '\w+'(?: \|\| github\.event_name == '\w+')*)\)?)? \}\}$"
+)
+_OUTPUT = "${{{{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.{lane} }}}}"
+
+
+def _parse_if(cond: str) -> tuple[str, tuple[str, ...] | None, bool]:
+    m = _CASE_IF.match(cond or "")
+    assert m, f"not a lane condition: {cond!r}"
+    events = tuple(re.findall(r"'(\w+)'", m["events"])) if m["events"] else None
+    return m["lane"], events, bool(m["guard"])
+
+
+def _jobs(gate: str) -> dict:
+    return _load(gate)["jobs"]
+
+
+# blocks-e selects its cases the same way, but its cases keep their own conditions after the lane
+# (always(), dispatch-only legs, a needed job's output), and scripts/selftest_blocks_e.py judges them.
+SELECTING = [*SHARDS.values(), "self-test-blocks-e"]
+_LANE_PREFIX = re.compile(r"^\$\{\{ needs\.changes\.outputs\.([\w-]+) == 'true'(?: && | \}\}$)")
+
+
+def _cases(gate: str) -> dict[str, tuple[str, tuple[str, ...] | None]]:
+    """Case job -> (lane, the events its `if` limits it to)."""
+    if gate == "self-test-blocks-e":
+        out = {}
+        for name, job in _jobs(gate).items():
+            if name in ("changes", gate):
+                continue
+            if job.get("uses", "").startswith("./.github/workflows/ci-gate.yml"):
+                # ci-gate judges every job in its needs against its plan, so a ci-gate case cannot need
+                # changes: it runs when gate-planner, a case of its lane, succeeded.
+                assert "changes" not in job["needs"] and "gate-planner" in job["needs"], name
+                assert job["if"].startswith("${{ needs.gate-planner.result == 'success' && "), name
+                continue
+            m = _LANE_PREFIX.match(job.get("if", ""))
+            assert m, f"{gate} {name}: its if must start with its lane, not {job.get('if')!r}"
+            out[name] = (m[1], None)
+        for name, job in _jobs(gate).items():
+            if job.get("uses", "").startswith("./.github/workflows/ci-gate.yml"):
+                out[name] = out["gate-planner"]
+        return out
+    out = {}
+    for name, job in _jobs(gate).items():
+        if name in {"changes", gate} | ALWAYS.get(gate, set()):
+            continue
+        lane, events, guard = _parse_if(job.get("if", ""))
+        assert not guard, f"{gate} {name}: a case job runs on its lane alone"
+        out[name] = (lane, events)
+    return out
+
+
+def _filter_step(gate: str) -> dict:
+    (step,) = [s for s in _jobs(gate)["changes"]["steps"] if s.get("id") == "filter"]
+    return step
+
+
+def _filters(gate: str) -> dict[str, list[str]]:
+    def flat(v: list) -> list[str]:
+        return [x for i in v for x in (flat(i) if isinstance(i, list) else [i])]
+
+    return {k: flat(v) for k, v in yaml.safe_load(_filter_step(gate)["with"]["filters"]).items()}
+
+
+def _gate_steps(gate: str) -> list[dict]:
+    return _jobs(gate)[gate]["steps"]
+
+
+def _verdict_env(gate: str) -> dict:
+    (step,) = [s for s in _gate_steps(gate) if s.get("name") == "Verdict"]
+    assert step["run"] == "python3 scripts/selftest_gate.py"
+    assert step["if"] == "${{ always() }}"
+    return step["env"]
+
+
+def _lanes(gate: str) -> list[str]:
+    return sorted({lane for lane, _ in _cases(gate).values()})
+
+
+def _starts_lane(gate: str, lane: str, changed: str) -> bool:
+    return any(glob_match(p, changed) for p in _filters(gate)[lane])
+
+
+@functools.cache
+def lane_files(gate: str, lane: str) -> frozenset[str]:
+    """What a lane's cases reach, the shard's own workflow, and what its gate steps run. The gate's
+    assertion runner is one file for every lane, so the walk does not follow it into other lanes' fixtures."""
+    jobs = _jobs(gate)
+    start: set[str] = set()
+    for name, (case_lane, _) in _cases(gate).items():
+        if case_lane == lane:
+            start |= _node_edges(jobs[name])
+    files = set(_walk(start)) | {f".github/workflows/{gate}.yml"}
+    for step in _gate_steps(gate):
+        cond = step.get("if", "")
+        if "needs.changes.outputs." in cond and f"needs.changes.outputs.{lane} ==" not in cond:
+            continue
+        edges = _node_edges(step)
+        files |= (edges & RUNNERS) | _walk(edges - RUNNERS)
+    return frozenset(files)
+
+
+SHARD_LANES = [(gate, lane) for gate in SELECTING for lane in _lanes(gate)]
 
 
 @pytest.mark.parametrize("gate", SHARDS.values())
 def test_shard_runs_on_every_event_and_has_a_gate(gate: str) -> None:
-    """Each area shard is a required-check candidate, so it has no path filter and reports on every pull
-    request, in the merge queue, weekly and on dispatch; its gate job is named like the workflow."""
+    """Each shard is a required check, so it has no path filter and reports on every pull request, in the
+    merge queue, nightly and on dispatch; its gate job is named like the workflow."""
     on = _on(gate)
     pr = on["pull_request"]
     assert pr is None or not ({"paths", "paths-ignore", "branches", "branches-ignore", "types"} & set(pr))
     assert "merge_group" in on
     assert "workflow_dispatch" in on
     assert len(on["schedule"]) == 1
-    job = _load(gate)["jobs"][gate]
+    assert re.fullmatch(r"\d+ \d+ \* \* \*", on["schedule"][0]["cron"]), "the full run is nightly"
+    job = _jobs(gate)[gate]
     assert job["if"] == "${{ always() }}"
     assert job.get("name", gate) == gate, "the required context is the job name"
 
 
-def _reached(jobs: dict, start: str) -> set[str]:
-    seen: set[str] = set()
-    todo = [start]
-    while todo:
-        needs = jobs[todo.pop()].get("needs", [])
-        for n in [needs] if isinstance(needs, str) else needs:
-            if n not in seen:
-                seen.add(n)
-                todo.append(n)
-    return seen
+@pytest.mark.parametrize("gate", SHARDS.values())
+def test_the_gate_needs_every_job_directly(gate: str) -> None:
+    """The verdict judges each job's own result, so no job may reach the gate only through another."""
+    jobs = _jobs(gate)
+    assert sorted(jobs[gate]["needs"]) == sorted(set(jobs) - {gate})
+
+
+@pytest.mark.parametrize("gate", SELECTING)
+def test_every_case_needs_changes_and_names_a_filtered_lane(gate: str) -> None:
+    jobs = _jobs(gate)
+    for name in _cases(gate):
+        needs = jobs[name]["needs"]
+        if jobs[name].get("uses", "").startswith("./.github/workflows/ci-gate.yml"):
+            continue
+        assert "changes" in ([needs] if isinstance(needs, str) else needs), f"{name} reads needs.changes"
+    lanes = _lanes(gate)
+    assert sorted(_filters(gate)) == sorted([*lanes, "shared"])
+    changes = jobs["changes"]
+    assert "needs" not in changes and "if" not in changes
+    assert changes["outputs"] == {lane: _OUTPUT.format(lane=lane) for lane in lanes}
+    step = _filter_step(gate)
+    assert step["with"]["token"] == "", "without a token paths-filter diffs with git and calls no API"
+    assert step["if"] == "${{ steps.base.outputs.full != 'true' }}"
 
 
 @pytest.mark.parametrize("gate", SHARDS.values())
-def test_every_case_job_feeds_its_shards_gate(gate: str) -> None:
-    """No case may run ungated: each job of a shard is the gate or reachable from it through `needs`."""
-    jobs = _load(gate)["jobs"]
-    assert set(jobs) - {gate} <= _reached(jobs, gate), sorted(set(jobs) - {gate} - _reached(jobs, gate))
+def test_the_verdict_knows_every_case(gate: str) -> None:
+    env = _verdict_env(gate)
+    cases = _cases(gate)
+    assert json.loads(env["LANE_OF"]) == {n: lane for n, (lane, _) in cases.items()}
+    assert json.loads(env.get("ONLY_ON", "{}")) == {n: list(ev) for n, (_, ev) in cases.items() if ev}
+    assert env["LANES"] == "${{ toJSON(needs.changes.outputs) }}"
+    assert env["NEEDS"] == "${{ toJSON(needs) }}"
+
+
+@pytest.mark.parametrize("gate", SHARDS.values())
+def test_each_assertion_step_runs_with_its_cases(gate: str) -> None:
+    """An assertion step runs exactly when its cases do, so it never asserts a skipped case."""
+    from selftest_assert import EXPECT
+
+    cases = _cases(gate)
+    asserted = set()
+    for step in _gate_steps(gate):
+        m = re.fullmatch(r"python3 scripts/selftest_assert\.py ([\w-]+)", step.get("run", ""))
+        if not m:
+            continue
+        lane, events, guard = _parse_if(step["if"])
+        assert guard, "an assertion step runs after a failed one too"
+        for job in EXPECT[m[1]]:
+            assert cases[job] == (lane, events), f"{gate}: {m[1]} asserts {job} on {lane} {events}, it runs on {cases[job]}"
+            asserted.add(job)
+    # These cases assert in their own job: the setup-ci legs and the direct typecheck run. config-direct is
+    # asserted with the config group.
+    assert set(cases) - asserted <= {"setup-ci", "setup-ci-macos", "typecheck-direct"}, set(cases) - asserted
+
+
+@pytest.mark.parametrize(("gate", "lane"), SHARD_LANES)
+def test_lane_filter_covers_its_cases(gate: str, lane: str) -> None:
+    missing = sorted(f for f in lane_files(gate, lane) if not _starts_lane(gate, lane, f))
+    assert not missing, f"{gate}.yml filter {lane} misses files its cases use: {missing}"
+
+
+@pytest.mark.parametrize("gate", SELECTING)
+def test_lane_filters_have_no_stale_pattern(gate: str) -> None:
+    files = _repo_files()
+    for lane, patterns in _filters(gate).items():
+        stale = [p for p in patterns if p not in OPTIONAL_PATHS and not any(glob_match(p, f) for f in files)]
+        assert not stale, f"{gate}.yml filter {lane} matches no file: {stale}"
+        assert "**" not in patterns
+
+
+# Files a lane's cases read at run time, which the walk cannot see: a path built in code, a root file
+# a tool falls back to, or the checkout's ignore rules.
+_TOOL_PRESETS = (
+    "presets/typos/typos.toml",
+    "presets/lychee/lychee.toml",
+    "presets/yamllint/yamllint.yml",
+    "presets/schemas/catalog.json",
+)
+# Cargo merges a root .cargo/config.toml into every fixture under it, such as a shared target-dir.
+_CARGO = ".cargo/config.toml"
+RUNTIME_INPUTS = {
+    # release-please.yml reads the repository's config by default.
+    ("self-test", "smoke"): {"release-please-config.json"},
+    # actionlint reads the repository's config for the security fixtures.
+    ("self-test", "security"): {".github/actionlint.yaml"},
+    # checks.py and validate_config.py build these preset paths; Biome reads .gitignore.
+    ("self-test-lint", "lint"): {*_TOOL_PRESETS, ".gitignore", _CARGO},
+    ("self-test-cache", "cache"): {".gitignore", "deny.toml", _CARGO},
+    # setup-ci reads the workspace's mise config and mise.lock; typecheck-direct installs from the root.
+    ("self-test-lint", "typecheck-direct"): {*SETUP_CI_ROOT, _CARGO},
+    ("self-test-cache", "setup-ci"): {*setup_ci.MISE_CONFIGS, "mise.lock", _CARGO},
+    # supply_run.py falls back to a root deny.toml for cargo-deny; zizmor reads the repository's config.
+    ("self-test-supply", "supply"): {"deny.toml", _CARGO, ".github/zizmor.yml"},
+}
+
+
+@pytest.mark.parametrize(("gate", "lane"), sorted(RUNTIME_INPUTS))
+def test_lane_filter_lists_its_runtime_inputs(gate: str, lane: str) -> None:
+    missing = sorted(f for f in RUNTIME_INPUTS[gate, lane] if not _starts_lane(gate, lane, f))
+    assert not missing, f"{gate}.yml filter {lane} misses files its cases read at run time: {missing}"
+
+
+@pytest.mark.parametrize("gate", SELECTING)
+def test_shared_inputs_select_every_lane(gate: str) -> None:
+    runner = "scripts/selftest_blocks_e.py" if gate == "self-test-blocks-e" else "scripts/selftest_gate.py"
+    for changed in (f".github/workflows/{gate}.yml", runner, *RELEASE_FILES):
+        assert all(_starts_lane(gate, lane, changed) for lane in _lanes(gate)), changed
+
+
+@pytest.mark.parametrize(
+    ("changed", "expected"),
+    [
+        ("scripts/ciwf/pr_title.py", {"self-test": {"pr-title"}}),
+        ("fixtures/secrets/gitleaks.toml", {"self-test": {"secrets"}}),
+        (".github/workflows/security.yml", {"self-test": {"security"}}),
+        ("fixtures/lint/rust/clean/Cargo.toml", {"self-test-lint": {"lint"}}),
+        (".github/workflows/lint.yml", {"self-test-lint": {"lint"}, "self-test-cache": {"cache"}}),
+        ("actions/setup-ci/action.yml", {"self-test-lint": {"typecheck-direct"}, "self-test-cache": {"setup-ci"}}),
+        ("scripts/ciwf/supply_plan.py", {"self-test-supply": {"supply"}, "self-test-cache": {"cache"}}),
+        ("fixtures/cache/uv.lock", {"self-test-cache": {"cache"}}),
+        ("scripts/ciwf/testreport.py", {}),
+        ("scripts/ciwf/plan.py", {}),
+        ("docs/lint.md", {}),
+        ("README.md", {}),
+    ],
+)
+def test_changed_file_selects_lanes(changed: str, expected: dict[str, set[str]]) -> None:
+    got = {g: {lane for lane in _lanes(g) if _starts_lane(g, lane, changed)} for g in SHARDS.values()}
+    assert {g: lanes for g, lanes in got.items() if lanes} == expected
+
+
+@pytest.mark.parametrize(("gate", "lane"), [(g, lane) for g, lane in SHARD_LANES if g == "self-test-blocks-e"])
+def test_blocks_e_lanes_that_run_setup_ci_list_the_root_inputs(gate: str, lane: str) -> None:
+    """blocks-e runs setup-ci on the repository root, which reads its manifests and lockfiles."""
+    if "actions/setup-ci/action.yml" in lane_files(gate, lane):
+        assert SETUP_CI_ROOT <= set(_filters(gate)[lane])
+
+
+def test_blocks_e_lists_every_case_for_its_checks() -> None:
+    (step,) = [s for s in _gate_steps("self-test-blocks-e") if s.get("run") == "python3 scripts/selftest_blocks_e.py"]
+    assert json.loads(step["env"]["LANE_OF"]) == {n: lane for n, (lane, _) in _cases("self-test-blocks-e").items()}
+    assert step["env"]["LANES"] == "${{ toJSON(needs.changes.outputs) }}"
+    jobs = _jobs("self-test-blocks-e")
+    assert sorted(jobs["self-test-blocks-e"]["needs"]) == sorted(set(jobs) - {"self-test-blocks-e"})
 
 
 def test_case_job_names_are_unique_across_shards() -> None:
     """Two shards with one job name would give a required check two meanings."""
-    # assert-pr-caches is the one shared job: no check requires it, each shard's gate waits for its own.
-    names = [n for gate in SHARDS.values() for n in _load(gate)["jobs"] if n != "assert-pr-caches"]
+    names = [n for gate in SHARDS.values() for n in _jobs(gate) if n != "changes"]
     assert len(names) == len(set(names)), sorted({n for n in names if names.count(n) > 1})
 
 
-# --- the gate predicate ------------------------------------------------------------------------
-# A gate is only as good as its jq filter: these run each shard's real `run` script on a synthetic
-# `needs` object, so a gate that stops failing on a bad result fails here.
+@pytest.mark.parametrize("gate", SHARDS.values())
+def test_the_pr_cache_audit_runs_in_the_gate(gate: str) -> None:
+    """The audit lists the caches written during the run; the gate waits for every job that could write one."""
+    job = _jobs(gate)[gate]
+    (step,) = [s for s in job["steps"] if s.get("run") == "bash scripts/selftest_pr_caches.sh"]
+    assert step["if"] == "${{ !cancelled() && github.event_name == 'pull_request' }}"
+    assert job["permissions"] == {"contents": "read", "actions": "read"}
+
+
+@pytest.mark.parametrize(
+    ("event", "want"),
+    [("pull_request", "base="), ("merge_group", ""), ("schedule", "full=true"), ("workflow_dispatch", "full=true")],
+)
+def test_changes_diffs_pull_requests_and_merge_groups_only(tmp_path: Path, event: str, want: str) -> None:
+    """A pull request diffs its merge commit against the first parent; a merge group leaves the base to
+    paths-filter (merge_group.base_sha); every other event runs every lane."""
+    (step,) = [s for s in _jobs("self-test")["changes"]["steps"] if s.get("id") == "base"]
+    for gate in SHARDS.values():
+        assert [s for s in _jobs(gate)["changes"]["steps"] if s.get("id") == "base"] == [step]
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(tmp_path)]
+    subprocess.run([*git[:-2], "init", "-q", str(tmp_path)], check=True)
+    for msg in ("base", "merge"):
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", msg], check=True)
+    parent = subprocess.run([*git, "rev-parse", "HEAD^1"], check=True, capture_output=True, text=True).stdout.strip()
+    out = tmp_path / "out"
+    env = {**os.environ, "EVENT": event, "GITHUB_OUTPUT": str(out)}
+    subprocess.run(["bash", "-c", step["run"]], cwd=tmp_path, env=env, check=True)
+    got = out.read_text(encoding="utf-8").strip() if out.exists() else ""
+    assert got == (f"base={parent}" if want == "base=" else want)
+
+
+# --- the gate verdict on synthetic results ---------------------------------------------------------
 
 EVENTS = ("pull_request", "merge_group", "schedule", "workflow_dispatch")
-# job -> the events on which it is skipped by design (its `if` is false), per shard gate.
-SKIPPED_BY_DESIGN = {
-    "assert-scorecard": {"pull_request", "merge_group"},
-    "assert-dep-review": {"merge_group", "schedule", "workflow_dispatch"},
-    "assert-merge-group": {"pull_request", "schedule", "workflow_dispatch"},
-}
 
 
-def _gate_run(gate: str, needs: dict[str, str], event: str) -> int:
-    job = _load(gate)["jobs"][gate]
-    (step,) = job["steps"]
-    payload = json.dumps({name: {"result": result, "outputs": {}} for name, result in needs.items()})
-    env = {**os.environ, "NEEDS": payload, "EVENT": event}
-    return subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True, check=False).returncode
+def _verdict(gate: str, needs: dict[str, str], lanes: dict[str, str], event: str) -> list[str]:
+    from selftest_gate import verdict
+
+    env = _verdict_env(gate)
+    payload = {name: {"result": result, "outputs": {}} for name, result in needs.items()}
+    return verdict(payload, lanes, json.loads(env["LANE_OF"]), json.loads(env.get("ONLY_ON", "{}")), event)
 
 
-@pytest.mark.skipif(shutil.which("jq") is None, reason="the gates run jq")
+def _selected(gate: str, lanes: dict[str, str], event: str) -> dict[str, str]:
+    """The results of a correct run: a selected job passed, any other was skipped."""
+    out = {"changes": "success", **dict.fromkeys(ALWAYS.get(gate, ()), "success")}
+    for name, (lane, events) in _cases(gate).items():
+        on = lanes[lane] == "true" and (events is None or event in events)
+        out[name] = "success" if on else "skipped"
+    return out
+
+
 @pytest.mark.parametrize("gate", SHARDS.values())
 @pytest.mark.parametrize("event", EVENTS)
-def test_gate_passes_and_fails_on_job_results(gate: str, event: str) -> None:
-    names = _load(gate)["jobs"][gate]["needs"]
-    design = {n: SKIPPED_BY_DESIGN[n] for n in names if n in SKIPPED_BY_DESIGN}
-    ok = {n: "skipped" if event in design.get(n, ()) else "success" for n in names}
-    assert _gate_run(gate, ok, event) == 0, "every job passed or was skipped by design"
-    for name in names:
-        for result in ("failure", "cancelled"):
-            assert _gate_run(gate, {**ok, name: result}, event) != 0, f"{gate} {event}: {name} {result} must fail"
-        if event not in design.get(name, ()):
-            assert _gate_run(gate, {**ok, name: "skipped"}, event) != 0, f"{gate} {event}: {name} skipped must fail"
-        else:
-            assert _gate_run(gate, {**ok, name: "success"}, event) == 0
+def test_gate_passes_a_correct_selection_and_fails_any_other(gate: str, event: str) -> None:
+    for chosen in _lanes(gate):
+        lanes = {lane: str(lane == chosen).lower() for lane in _lanes(gate)}
+        ok = _selected(gate, lanes, event)
+        assert _verdict(gate, ok, lanes, event) == []
+        for name, result in ok.items():
+            wrong = ["failure", "cancelled", "skipped"] if result == "success" else ["success", "failure"]
+            for bad in wrong:
+                assert _verdict(gate, {**ok, name: bad}, lanes, event), f"{gate} {event} {chosen}: {name} {bad} must fail"
 
 
 @pytest.mark.parametrize("gate", SHARDS.values())
-def test_the_pr_cache_audit_runs_after_every_other_job_of_its_shard(gate: str) -> None:
-    """The audit lists the caches written during the run, so it must wait for every job that could write one."""
-    jobs = _load(gate)["jobs"]
-    audit = "assert-cache" if gate == "self-test-cache" else "assert-pr-caches"
-    assert audit in jobs
-    assert "scripts/selftest_pr_caches.sh" in json.dumps(jobs[audit]["steps"])
-    assert set(jobs) - {gate, audit} <= _reached(jobs, audit), sorted(set(jobs) - {gate, audit} - _reached(jobs, audit))
-    assert audit in _reached(jobs, gate)
+def test_gate_fails_a_broken_selection(gate: str) -> None:
+    lanes = dict.fromkeys(_lanes(gate), "true")
+    ok = _selected(gate, lanes, "pull_request")
+    assert _verdict(gate, ok, lanes, "pull_request") == []
+    for lane in _lanes(gate):
+        for value in ("", "maybe"):
+            assert _verdict(gate, ok, {**lanes, lane: value}, "pull_request"), f"lane {lane} {value!r} must fail"
+    assert _verdict(gate, {**ok, "changes": "failure"}, lanes, "pull_request")
+    assert _verdict(gate, {k: v for k, v in ok.items() if k != "changes"}, lanes, "pull_request")
+    first = next(iter(_cases(gate)))
+    assert _verdict(gate, {k: v for k, v in ok.items() if k != first}, lanes, "pull_request"), "a listed case left needs"
