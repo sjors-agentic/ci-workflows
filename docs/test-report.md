@@ -133,7 +133,7 @@ rejected.
 The job fails only for a gate that `fail-on` names. An error fails it only for the gate it blocks.
 An unreadable JUnit file, a failed JUnit download or no JUnit file at all blocks the budget gate. An XML
 file whose root is not `<testsuites>` or `<testsuite>`, such as a Cobertura report that the pattern
-also matched, is not a JUnit file: the job ignores it with a notice. An unreadable coverage
+also matched (with or without its external DTD), is not a JUnit file: the job ignores it with a notice. An unreadable coverage
 file, a failed coverage download, a failed diff-cover or missing coverage blocks the coverage gate.
 An event with no base commit does not download coverage.
 `results` is compact JSON, described in the interface below.

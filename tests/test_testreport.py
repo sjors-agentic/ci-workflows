@@ -765,10 +765,29 @@ def test_a_coverage_file_in_the_junit_download_is_not_a_run_of_zero_tests(tmp_pa
     (tmp_path / "gate").mkdir()
     out = run_report(tmp_path / "gate", monkeypatch, junit_xml=cobertura, only_junit_xml=True, CIWF_BUDGET_MINUTES="1")
     assert (out["verdict"], out["rc"]) == ("error", "1")
-    # beside real JUnit files it is left out, not an error
-    (tmp_path / "mixed").mkdir()
-    out = run_report(tmp_path / "mixed", monkeypatch, junit_xml=cobertura)
-    assert (out["tests"], out["verdict"]) == ("5", "pass")  # the nextest fixture only
+    # beside real JUnit files it is left out, not an error, also with the Cobertura DTD Istanbul declares
+    istanbul = (FIXTURES / "istanbul-cobertura.xml").read_text(encoding="utf-8")
+    assert "<!DOCTYPE coverage" in istanbul
+    for case, xml in (("mixed", cobertura), ("mixed-dtd", istanbul)):
+        (tmp_path / case).mkdir()
+        out = run_report(tmp_path / case, monkeypatch, junit_xml=xml, CIWF_BUDGET_MINUTES="60")
+        assert (out["tests"], out["verdict"]) == ("5", "pass")  # the nextest fixture only
+
+
+def test_a_junit_file_with_a_dtd_is_still_refused():
+    with pytest.raises(testreport.ReportError, match="DTD") as exc:
+        testreport.parse_junit(b'<!DOCTYPE testsuite SYSTEM "x.dtd"><testsuite/>', "leg")
+    assert not isinstance(exc.value, testreport.NotJunitError)
+
+
+def test_ignored_xml_still_counts_against_the_read_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(testreport, "MAX_TOTAL_BYTES", 150)
+    (tmp_path / "junit-x").mkdir()
+    (tmp_path / "junit-x" / "a-coverage.xml").write_text("<coverage>" + " " * 100 + "</coverage>")
+    (tmp_path / "junit-x" / "b-junit.xml").write_text('<testsuite><testcase name="t"/></testsuite>' + " " * 60)
+    loaded = testreport.load_dir(str(tmp_path))
+    assert loaded.not_junit == ["junit-x/a-coverage.xml"]
+    assert any("size cap" in e for e in loaded.errors)
 
 
 def test_a_budget_gate_with_no_junit_files_is_an_error_that_fails(tmp_path, monkeypatch):

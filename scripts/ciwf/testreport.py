@@ -168,7 +168,15 @@ def parse_junit(data: bytes, source: str, max_cases: int | None = None) -> list[
             cases.append(open_case.pop()[0])
         depth -= 1
 
+    def doctype(name: str, _system_id: str | None, _public_id: str | None, has_internal_subset: bool) -> None:
+        # a DOCTYPE names the root first: a coverage report (Istanbul declares the external Cobertura DTD, which is
+        # never fetched) is not JUnit. An internal subset, and any DTD on a JUnit root, is still refused.
+        if name not in JUNIT_ROOTS and not has_internal_subset:
+            raise NotJunitError(f"its root is <{name}>, not <testsuites> or <testsuite>")
+        _reject_dtd()
+
     parser = _parser()
+    parser.StartDoctypeDeclHandler = doctype
     parser.StartElementHandler = start
     parser.EndElementHandler = end
     try:
@@ -305,8 +313,7 @@ def load_dir(root: str) -> Loaded:
         try:
             cases += parse_junit(path.read_bytes(), source, MAX_CASES - len(cases))
         except NotJunitError:
-            files -= 1
-            total -= size
+            files -= 1  # its bytes stay charged: they were read
             not_junit.append(str(rel))
         except ReportError as exc:
             errors.append(f"{rel}: {exc}")
@@ -929,9 +936,10 @@ def cmd_report() -> int:
     )
     if current.files == 0:
         gha.annotate("notice", "no JUnit files matched the pattern")
-    if current.not_junit:
-        shown_files = ", ".join(current.not_junit[:5]) + (" and more" if len(current.not_junit) > 5 else "")
-        gha.annotate("notice", f"not JUnit, ignored: {shown_files}")
+    for label, loaded in (("", current), ("baseline: ", baseline)):
+        if loaded is not None and loaded.not_junit:
+            more = " and more" if len(loaded.not_junit) > 5 else ""
+            gha.annotate("notice", f"{label}not JUnit, ignored: {', '.join(loaded.not_junit[:5])}{more}")
     for msg in decision["problems"]:
         gha.annotate("error" if msg in decision["failing_problems"] else "warning", msg)
     if decision["budget_over"]:
