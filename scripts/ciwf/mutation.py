@@ -233,6 +233,19 @@ def mutmut_source_paths(project: Path) -> list[str]:
     return [f"{name}.py"] if (project / f"{name}.py").is_file() else []
 
 
+def cargo_workspace_root(project: Path) -> bool:
+    """Whether project's Cargo.toml declares a `[workspace]`. From such a root cargo-mutants mutates only the
+    `default-members` of a virtual workspace, or only the root package of a non-virtual one, so a change in
+    another member would give `empty` and a release run would leave that member out."""
+    manifest = project / "Cargo.toml"
+    if not manifest.is_file():
+        return False
+    try:
+        return "workspace" in tomllib.loads(manifest.read_text(encoding="utf-8"))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        raise CiwfError(f"{manifest} is not valid TOML: {exc}") from exc
+
+
 def build_command(
     tool: str,
     mode: str,
@@ -241,12 +254,16 @@ def build_command(
     out_dir: str,
     diff_path: str,
     uv_lock: bool,
+    workspace: bool = False,
 ) -> list[str]:
-    """argv. pr scopes cargo-mutants to the diff; release runs the whole project. For mutmut
+    """argv. pr scopes cargo-mutants to the diff; release runs the whole project. workspace: the project is a
+    Cargo workspace root, so cargo-mutants gets `--workspace` and mutates every member. For mutmut
     this is the run without a scope: a pr run names the mutants after the first phase (mutmut_pr_command)."""
     pr = mode == "pr"
     if tool == "cargo-mutants":
         argv = ["cargo-mutants", "mutants", "--output", out_dir, "--timeout", "300", "--no-shuffle"]
+        if workspace:
+            argv.append("--workspace")
         return argv + ["--in-diff", diff_path] if pr else argv
     if tool == "mutmut":
         return [*mutmut_uv(version, uv_lock), "mutmut", "run"]
@@ -654,6 +671,7 @@ def prepare(tool: str, mode: str, root: str, gate: bool, work: Path) -> int:
         out_dir=str(work / "cargo-out"),
         diff_path=str(work / "changes.diff"),
         uv_lock=(Path(root) / "uv.lock").is_file(),
+        workspace=tool == "cargo-mutants" and cargo_workspace_root(Path(root)),
     )
     plan = {
         "tool": tool,

@@ -74,7 +74,7 @@ The run keeps no state and no cache. Every release candidate gets a fresh score.
 
 | Tool | `pr` | `release` |
 |---|---|---|
-| cargo-mutants | `cargo-mutants mutants --in-diff <patch>` | the whole workspace |
+| cargo-mutants | `cargo-mutants mutants --in-diff <patch>` (plus `--workspace` at a workspace root) | the whole workspace |
 | mutmut | `mutmut run <names of the mutants of the files>` | `mutmut run` |
 
 ## What a pull request mutates
@@ -110,7 +110,11 @@ touches or deletes, the source it covers.
   finds no mutant to run, such as a comment-only diff or, in `release`, a project without one.
   A custom `command` must leave a report instead.
 - **Cargo workspaces.** With `root` set to a workspace member, the patch names files relative to
-  the workspace root, as cargo-mutants does. The survivors' locations use the same base.
+  the workspace root, as cargo-mutants does. The survivors' locations use the same base. When
+  `root` holds the workspace's `Cargo.toml` (a `[workspace]` table), cargo-mutants gets
+  `--workspace`. Without it, cargo-mutants mutates only the `default-members` of a virtual
+  workspace, or only the root package. A change in another member would then be `empty`, and
+  `release` would leave that member out.
 - **mutmut** runs twice. The first run generates the mutants and the test statistics. Then it stops
   with an error on purpose, because its one name matches no mutant. Only that exit, with mutmut's
   "nothing matches" message, counts as generation done. Any other exit of the first run is an

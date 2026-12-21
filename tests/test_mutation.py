@@ -119,6 +119,31 @@ def test_cargo_mutants_scopes_a_pr_to_the_diff_and_a_release_to_the_project():
     assert "--in-diff" not in release
 
 
+def test_cargo_mutants_mutates_every_member_from_a_workspace_root(tmp_path):
+    """From a workspace root cargo-mutants mutates only default-members (virtual) or the root package, so
+    a change in another member would be `empty` without --workspace."""
+    virtual = tmp_path / "virtual"
+    virtual.mkdir()
+    (virtual / "Cargo.toml").write_text('[workspace]\nmembers = ["a", "b"]\ndefault-members = ["a"]\n')
+    rooted = tmp_path / "rooted"
+    rooted.mkdir()
+    (rooted / "Cargo.toml").write_text('[package]\nname = "r"\n[workspace]\nmembers = ["b"]\n')
+    member = tmp_path / "member"
+    member.mkdir()
+    (member / "Cargo.toml").write_text('[package]\nname = "b"\n')
+    assert mutation.cargo_workspace_root(virtual) and mutation.cargo_workspace_root(rooted)
+    assert not mutation.cargo_workspace_root(member) and not mutation.cargo_workspace_root(tmp_path)
+    for mode in ("pr", "release"):
+        argv = mutation.build_command(
+            "cargo-mutants", mode, version="9", out_dir="/out", diff_path="/d", uv_lock=False, workspace=True
+        )
+        assert "--workspace" in argv
+        assert "--workspace" not in command("cargo-mutants", mode)
+    (member / "Cargo.toml").write_text("[package\n")
+    with pytest.raises(CiwfError, match="not valid TOML"):
+        mutation.cargo_workspace_root(member)
+
+
 def test_mutmut_runs_the_pinned_version_and_names_no_file_itself():
     run = command("mutmut", "release", uv_lock=True)
     assert run[:4] == ["uv", "run", "--frozen", "--with"] and "mutmut==9.9.9" in run
