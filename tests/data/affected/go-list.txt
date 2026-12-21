@@ -1,0 +1,4 @@
+example.com/w/app	/ws/app
+example.com/w/core	/ws/core
+example.com/w/mid	/ws/mid
+example.com/w/solo	/ws/solo

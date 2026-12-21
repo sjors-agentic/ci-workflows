@@ -1,0 +1,75 @@
+{
+  "schema": {
+    "version": "preview"
+  },
+  "workspace_root": "/ws",
+  "workspace": {
+    "path": "/ws",
+    "id": "workspace+/ws"
+  },
+  "roots": [
+    {
+      "id": "core==0.1.0@editable+/ws/packages/core"
+    }
+  ],
+  "inverted": true,
+  "members": [
+    {
+      "name": "app",
+      "path": "/ws/packages/app",
+      "id": "app==0.1.0@editable+/ws/packages/app"
+    },
+    {
+      "name": "core",
+      "path": "/ws/packages/core",
+      "id": "core==0.1.0@editable+/ws/packages/core"
+    },
+    {
+      "name": "mid",
+      "path": "/ws/packages/mid",
+      "id": "mid==0.1.0@editable+/ws/packages/mid"
+    }
+  ],
+  "resolution": {
+    "app==0.1.0@editable+/ws/packages/app": {
+      "name": "app",
+      "version": "0.1.0",
+      "source": {
+        "editable": "/ws/packages/app"
+      },
+      "kind": "package",
+      "dependencies": []
+    },
+    "core==0.1.0@editable+/ws/packages/core": {
+      "name": "core",
+      "version": "0.1.0",
+      "source": {
+        "editable": "/ws/packages/core"
+      },
+      "kind": "package",
+      "dependencies": [
+        {
+          "id": "mid==0.1.0@editable+/ws/packages/mid"
+        }
+      ]
+    },
+    "mid==0.1.0@editable+/ws/packages/mid": {
+      "name": "mid",
+      "version": "0.1.0",
+      "source": {
+        "editable": "/ws/packages/mid"
+      },
+      "kind": "package",
+      "dependencies": [
+        {
+          "id": "app==0.1.0@editable+/ws/packages/app"
+        }
+      ]
+    },
+    "workspace+/ws": {
+      "kind": "workspace",
+      "path": "/ws",
+      "dependencies": []
+    }
+  }
+}

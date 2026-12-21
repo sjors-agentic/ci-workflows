@@ -1,0 +1,188 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# affected.yml: the packages a pull request or merge group touches, and their dependents, per language
+# (docs/affected.md, actions/affected/README.md). It only selects: the caller's test jobs read the outputs.
+#
+# One job on a hosted ubuntu-latest runner, so a broken pool cannot block the selection (the work takes
+# seconds). It checks out the caller with full history (the three-dot diff needs the base commit, and
+# persist-credentials: false rules out a later fetch), checks out this repository at job.workflow_sha into
+# .ci-workflows/, runs setup-ci without a project install, installs the pinned tools the listed
+# languages need, and runs actions/affected. Routing is not offered: the selection must not wait for a pool slot.
+name: affected
+
+on:
+  workflow_call:
+    inputs:
+      languages:
+        description: 'JSON array of language entries: "rust", "python", "typescript", "go", or objects {"id", "language", "dir", "owns", "root-tests", "collect", "collect-args", "manager"} (actions/affected).'
+        type: string
+        required: true
+      mode:
+        description: "auto, pr, merge_group or full. auto maps the event. Each mode selects different packages (docs/affected.md)."
+        type: string
+        default: auto
+      base-ref:
+        description: Commit to compare against. Empty uses the pull request's base commit, or the merge group's base_sha.
+        type: string
+        default: ""
+      shared-inputs:
+        description: Newline globs, anchored at the repository root. A match selects everything in the modes of shared-inputs-on. Empty uses the built-in list (docs/affected.md).
+        type: string
+        default: ""
+      shared-inputs-on:
+        description: JSON array of the modes where a shared-inputs match selects everything.
+        type: string
+        default: '["merge_group"]'
+      ignore:
+        description: Newline globs. A match drops the path before any other rule. Empty uses docs/**, **/*.md, .github/ISSUE_TEMPLATE/** and LICENSE*.
+        type: string
+        default: ""
+      unmapped:
+        description: "auto, ignore or all: what a changed path that no package owns does (docs/affected.md)."
+        type: string
+        default: auto
+      setup:
+        description: 'JSON object of actions/setup-ci inputs (tools, mise-toml, install, install-args, install-dirs). The default installs no project dependencies; a python entry with collect needs {"install": "auto"}.'
+        type: string
+        default: '{"install": "none"}'
+      timeout-minutes:
+        description: Job timeout.
+        type: number
+        default: 10
+    outputs:
+      all:
+        description: "'true' when everything is selected: a full run, a shared input or unmapped path in the queue, or an error."
+        value: ${{ jobs.affected.outputs.all }}
+      mode:
+        description: The resolved mode, pr, merge_group or full.
+        value: ${{ jobs.affected.outputs.mode }}
+      base:
+        description: The commit the diff started from. Empty in a full run.
+        value: ${{ jobs.affected.outputs.base }}
+      head:
+        description: The checked-out commit the diff ended at. Empty in a full run.
+        value: ${{ jobs.affected.outputs.head }}
+      changed-count:
+        description: Number of paths in the diff, before ignore rules.
+        value: ${{ jobs.affected.outputs.changed-count }}
+      selection:
+        description: 'JSON object keyed by entry id: all, empty, changed, packages, args, reason. Empty when the job failed: treat as all.'
+        value: ${{ jobs.affected.outputs.selection }}
+      rust:
+        description: The selection of the entry with id rust, as in selection. Empty when there is none.
+        value: ${{ jobs.affected.outputs.rust }}
+      python:
+        description: The selection of the entry with id python, as in selection. Empty when there is none.
+        value: ${{ jobs.affected.outputs.python }}
+      typescript:
+        description: The selection of the entry with id typescript, as in selection. Empty when there is none.
+        value: ${{ jobs.affected.outputs.typescript }}
+      go:
+        description: The selection of the entry with id go, as in selection. Empty when there is none.
+        value: ${{ jobs.affected.outputs.go }}
+
+permissions: {}
+
+env:
+  # renovate: datasource=pypi depName=uv
+  UV_VERSION: 0.14.0
+  # renovate: datasource=npm depName=pnpm
+  PNPM_VERSION: 12.30.1
+  # renovate: datasource=npm depName=turbo
+  TURBO_VERSION: 2.11.17
+  # gta publishes no release assets, so it is built from the module proxy. GTA_MODULE_SUM is the h1 hash of
+  # that module version (`go mod download -json`); bump both together.
+  # renovate: datasource=go depName=github.com/digitalocean/gta
+  GTA_VERSION: v0.3.0
+  GTA_MODULE_SUM: h1:X2MTPbZAazMBbdnqqvWB8gGlPqVKguE6AJmVWYqCUfU=
+
+jobs:
+  affected:
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    outputs:
+      all: ${{ steps.select.outputs.all }}
+      mode: ${{ steps.select.outputs.mode }}
+      base: ${{ steps.select.outputs.base }}
+      head: ${{ steps.select.outputs.head }}
+      changed-count: ${{ steps.select.outputs.changed-count }}
+      selection: ${{ steps.select.outputs.selection }}
+      rust: ${{ steps.select.outputs.rust }}
+      python: ${{ steps.select.outputs.python }}
+      typescript: ${{ steps.select.outputs.typescript }}
+      go: ${{ steps.select.outputs.go }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            scripts
+      - name: Hide the ci-workflows checkout
+        run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
+
+      - name: setup-ci
+        uses: ./.ci-workflows/actions/setup-ci # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          tools: ${{ fromJSON(inputs.setup).tools || '' }}
+          mise-toml: ${{ fromJSON(inputs.setup)['mise-toml'] || '' }}
+          install: ${{ fromJSON(inputs.setup).install || 'none' }}
+          install-args: ${{ fromJSON(inputs.setup)['install-args'] || '' }}
+          install-dirs: ${{ fromJSON(inputs.setup)['install-dirs'] && toJSON(fromJSON(inputs.setup)['install-dirs']) || '["."]' }}
+          rust-cache: none
+          cache-save: never
+
+      # setup-uv checks the uv archive against its bundled sha256. uv reads the lockfile only (--frozen).
+      - name: Install uv
+        if: ${{ contains(inputs.languages, 'python') }}
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+
+      # Installed into RUNNER_TEMP: the runner's /usr/local is not writable on every runner.
+      - name: Install pnpm and turbo
+        if: ${{ contains(inputs.languages, 'typescript') }}
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/ciwf-affected-tools"
+          npm install --prefix "$tools" --ignore-scripts --no-audit --no-fund "pnpm@$PNPM_VERSION" "turbo@$TURBO_VERSION" # adhoc-package: both at one exact version; the registry checks their integrity
+          echo "$tools/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - name: Install gta
+        if: ${{ contains(inputs.languages, 'go') }}
+        run: |
+          set -euo pipefail
+          export GOWORK=off GOFLAGS=
+          got=$(go mod download -json "github.com/digitalocean/gta@$GTA_VERSION" | jq -r .Sum)
+          if [ "$got" != "$GTA_MODULE_SUM" ]; then
+            echo "::error::gta $GTA_VERSION has the hash $got, not the pinned $GTA_MODULE_SUM"
+            exit 1
+          fi
+          bin="$RUNNER_TEMP/ciwf-affected-tools/bin"
+          GOBIN="$bin" go install "github.com/digitalocean/gta/cmd/gta@$GTA_VERSION"
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: affected
+        id: select
+        uses: ./.ci-workflows/actions/affected # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          languages: ${{ inputs.languages }}
+          mode: ${{ inputs.mode }}
+          base-ref: ${{ inputs.base-ref }}
+          shared-inputs: ${{ inputs.shared-inputs }}
+          shared-inputs-on: ${{ inputs.shared-inputs-on }}
+          ignore: ${{ inputs.ignore }}
+          unmapped: ${{ inputs.unmapped }}
