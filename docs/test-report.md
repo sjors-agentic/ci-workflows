@@ -59,16 +59,18 @@ that it also reports a failed run.
 
 The baseline is the `junit-*` artifacts of the newest successful `push` or `schedule` run of the
 caller's workflow on the default branch. The job reads them with `gh run list` and `gh run download`
-and its own `GITHUB_TOKEN`. It makes one list call per event (two) and one download per candidate,
-with two candidates at most. The job counts baseline tests as it counts current ones, once per
-artifact, so an unchanged matrix shows the same count.
+and its own `GITHUB_TOKEN`. It makes one list call per event (two) and one download, of the newest run. If that run has no
+JUnit artifacts, there is no baseline: the job does not fall back to an older run. The job counts
+baseline tests as it counts current ones, once per artifact, so an unchanged matrix shows the same
+count.
 
 A manual run cannot hide a push or schedule run. The job lists each event on its own. It takes the
 newer of the two by creation time.
 
 A test.yml leg uploads JUnit on failure only, unless it sets `junit: artifact`. Set that option on
 push and schedule runs, or the baseline stays empty. A missing or expired baseline is a notice with
-no delta. It never fails the job. Tests match by class and name, so a renamed test counts as new.
+no delta. A baseline with an unreadable file is a notice too: the job omits the comparison rather
+than count every test as new. Neither fails the job. Tests match by class and name, so a renamed test counts as new.
 
 ## Flaky and retried tests
 
@@ -110,7 +112,7 @@ caller does not grant fails to start, so this job leaves it out. Use the `test-r
 A fork pull request writes the artifacts. The job caps JUnit and coverage files at 500 files,
 20 MiB a file and 200 MiB in all. It also caps JUnit at 200,000 test cases over all files. A file or
 set over a cap is an error. The measurement is then incomplete, so no gate passes or fails on a
-subset. A streaming parser reads the JUnit files and refuses any DTD. The job never runs or
+subset. With a rejected coverage file, diff-cover does not run and `diff-coverage` stays empty. A streaming parser reads the JUnit files and refuses any DTD. The job never runs or
 evaluates anything in them. Test names reach the summary as escaped code spans.
 
 Coverage XML may carry one DTD declaration: the external Cobertura DTD that Istanbul and
@@ -128,8 +130,9 @@ rejected.
 - `empty`: no tests.
 
 The job fails only for a gate that `fail-on` names. An error fails it only for the gate it blocks.
-An unreadable JUnit file blocks the budget gate. An unreadable coverage file, a failed diff-cover or
-missing coverage blocks the coverage gate.
+An unreadable JUnit file or a failed JUnit download blocks the budget gate. An unreadable coverage
+file, a failed coverage download, a failed diff-cover or missing coverage blocks the coverage gate.
+An event with no base commit does not download coverage.
 `results` is compact JSON, described in the interface below.
 
 ## Self-test

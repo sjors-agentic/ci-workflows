@@ -1,6 +1,7 @@
 """test-report.yml: merge the JUnit files of a run, compare test cost with a baseline, add diff coverage.
 
     python -m ciwf.testreport baseline        # fetch the default-branch baseline; never fails the job
+    python -m ciwf.testreport need-coverage   # choose whether the coverage artifacts are downloaded
     python -m ciwf.testreport plan-coverage   # choose whether diff-cover runs
     python -m ciwf.testreport diff-coverage   # run diff-cover over the planned files
     python -m ciwf.testreport report          # the summary, the outputs and the exit code
@@ -246,14 +247,19 @@ def load_dir(root: str) -> Loaded:
     cases: list[Case] = []
     errors: list[str] = []
     files = total = 0
-    paths = sorted(p for p in base.rglob("*.xml") if p.is_file() and not p.is_symlink()) if base.is_dir() else []
-    for path in paths:
+    found: list[Path] = []
+    for path in base.rglob("*.xml") if base.is_dir() else ():
+        if not path.is_file() or path.is_symlink():
+            continue
+        found.append(path)
+        if len(found) > MAX_FILES:
+            errors.append(f"more than {MAX_FILES} XML files; the rest were ignored")
+            found.pop()
+            break
+    for path in sorted(found):
         rel = path.relative_to(base)
         source = rel.parts[0] if len(rel.parts) > 1 else ""
         files += 1
-        if files > MAX_FILES:
-            errors.append(f"more than {MAX_FILES} XML files; the rest were ignored")
-            break
         size = path.stat().st_size
         total += size
         if size > MAX_FILE_BYTES or total > MAX_TOTAL_BYTES:
@@ -438,11 +444,13 @@ def coverage_files(root: str) -> dict[str, list[str]]:
     return out
 
 
-def plan_coverage(*, mode: str, root: str, base: str, event: str = "") -> dict:
-    """What `diff-coverage` will do: off, skipped (no base), no-coverage (nothing to read) or ready.
+def plan_coverage(*, mode: str, root: str, base: str, event: str = "", download_failed: bool = False) -> dict:
+    """What `diff-coverage` will do: off, skipped (no base), error (the download failed), no-coverage (nothing
+    to read), incomplete (a coverage file was rejected) or ready.
 
     The event decides first. A merge group reports and never gates, so a `gate` becomes `report` there. An
-    event with no base commit is skipped before the artifacts are looked at.
+    event with no base commit is skipped before the artifacts are looked at. An incomplete input is not
+    measured: a percentage over a subset of the coverage would read as the whole.
     """
     plan: dict = {"mode": mode, "base": base, "lcov": [], "xml": [], "ignored": [], "rejected": [], "note": ""}
     if mode == "off":
@@ -451,9 +459,13 @@ def plan_coverage(*, mode: str, root: str, base: str, event: str = "") -> dict:
         plan.update(mode="report", note="A merge group reports diff coverage. Only a pull request gates on it.")
     if not base:
         return {**plan, "status": "skipped", "reason": "this event has no base commit; set compare-branch"}
+    if download_failed:
+        return {**plan, "status": "error", "reason": "the coverage artifacts could not be downloaded"}
     plan.update(coverage_files(root))
     if not plan["lcov"] and not plan["xml"]:
         return {**plan, "status": "no-coverage", "reason": "no lcov or Cobertura coverage artifacts"}
+    if plan["rejected"]:
+        return {**plan, "status": "incomplete", "reason": "a coverage file was rejected, so the diff coverage is not measured"}
     return {**plan, "status": "ready", "reason": ""}
 
 
@@ -515,7 +527,6 @@ def run_diff_cover(plan: dict, out_dir: str, run: Callable[[list[str]], int] | N
 # --- the baseline ---------------------------------------------------------------------------------
 
 Gh = Callable[[list[str]], tuple[int, str]]
-MAX_BASELINE_TRIES = 2
 BASELINE_EVENTS = ("push", "schedule")
 RUNS_PER_EVENT = 5
 
@@ -525,10 +536,10 @@ def workflow_file(workflow_ref: str) -> str:
     return workflow_ref.partition("@")[0].rpartition("/")[2]
 
 
-def baseline_runs(runs: list[dict], current_run_id: int) -> list[dict]:
-    """Successful push or schedule runs, newest first by creation time, never this run."""
+def newest_baseline_run(runs: list[dict], current_run_id: int) -> dict | None:
+    """The newest successful push or schedule run by creation time, never this run."""
     keep = [r for r in runs if r.get("event") in BASELINE_EVENTS and r.get("databaseId") != current_run_id]
-    return sorted(keep, key=lambda r: str(r.get("createdAt", "")), reverse=True)[:MAX_BASELINE_TRIES]
+    return max(keep, key=lambda r: str(r.get("createdAt", "")), default=None)
 
 
 def list_runs(gh: Gh, *, workflow: str, branch: str, event: str) -> list[dict]:
@@ -563,14 +574,16 @@ def fetch_baseline(gh: Gh, *, workflow: str, branch: str, current_run_id: int, p
     """Download the junit artifacts of the last successful default-branch push or schedule run of this workflow.
 
     One `gh run list` per event (push, schedule: a manual run cannot hide either), then one `gh run download`
-    per candidate, newest first, at most two candidates. None when there is no usable run: a missing baseline
-    is a notice, never a failure.
+    of the newest run. A newest run without junit artifacts means no baseline: an older run is not
+    substituted. None when there is no usable run: a missing baseline is a notice, never a failure.
     """
     runs = [r for event in BASELINE_EVENTS for r in list_runs(gh, workflow=workflow, branch=branch, event=event)]
-    for run in baseline_runs(runs, current_run_id):
-        rc, _ = gh(["run", "download", str(run["databaseId"]), "--pattern", pattern, "--dir", dest])
-        if rc == 0 and any(Path(dest).rglob("*.xml")):
-            return {"run": run["databaseId"], "sha": run.get("headSha", ""), "event": run["event"]}
+    run = newest_baseline_run(runs, current_run_id)
+    if run is None:
+        return None
+    rc, _ = gh(["run", "download", str(run["databaseId"]), "--pattern", pattern, "--dir", dest])
+    if rc == 0 and any(Path(dest).rglob("*.xml")):
+        return {"run": run["databaseId"], "sha": run.get("headSha", ""), "event": run["event"]}
     return None
 
 
@@ -637,7 +650,9 @@ def render(report: dict, decision: dict, diff: dict, baseline_meta: dict | None,
         "Quarantined tests stay visible here. Each carries a bead or issue ID in its marker.",
     )
     lines += ["", "#### Test cost"]
-    if not cmp["baseline"]:
+    if not cmp["baseline"] and baseline_meta:
+        lines += ["", f"The baseline run {baseline_meta['run']} could not be read, so there is no delta."]
+    elif not cmp["baseline"]:
         lines += [
             "",
             (
@@ -734,13 +749,31 @@ def cmd_baseline() -> int:
     return 0
 
 
+def coverage_base() -> str:
+    return gha.env("CIWF_COMPARE_BRANCH") or gha.env("CIWF_PR_BASE") or gha.env("CIWF_MQ_BASE")
+
+
+def cmd_need_coverage() -> int:
+    """Decide before the download whether the event reads coverage at all: a push with no base never does."""
+    mode = choice("CIWF_DIFF_COVERAGE", DIFF_MODES, "report")
+    gha.write_outputs({"needed": str(mode != "off" and bool(coverage_base())).lower()})
+    return 0
+
+
 def cmd_plan_coverage() -> int:
     mode = choice("CIWF_DIFF_COVERAGE", DIFF_MODES, "report")
-    base = gha.env("CIWF_COMPARE_BRANCH") or gha.env("CIWF_PR_BASE") or gha.env("CIWF_MQ_BASE")
-    plan = plan_coverage(mode=mode, root=gha.env("CIWF_COVERAGE_DIR"), base=base, event=gha.env("CIWF_EVENT"))
+    plan = plan_coverage(
+        mode=mode,
+        root=gha.env("CIWF_COVERAGE_DIR"),
+        base=coverage_base(),
+        event=gha.env("CIWF_EVENT"),
+        download_failed=gha.env("CIWF_COVERAGE_DOWNLOAD") == "failure",
+    )
     Path(gha.env("CIWF_DIFF_FILE")).write_text(json.dumps(plan), encoding="utf-8")
     if plan["status"] in ("no-coverage", "skipped"):
         gha.annotate("notice", f"diff coverage not run: {plan['reason']}")
+    elif plan["status"] in ("error", "incomplete"):
+        gha.annotate("warning", f"diff coverage not run: {plan['reason']}")
     gha.write_outputs({"run": str(plan["status"] == "ready").lower()})
     return 0
 
@@ -776,10 +809,13 @@ def cmd_report() -> int:
     except re.error as exc:
         raise CiwfError(f"quarantine-pattern is not a regular expression ({exc})") from exc
     current = load_dir(gha.env("CIWF_JUNIT_DIR"))
+    if gha.env("CIWF_JUNIT_DOWNLOAD") == "failure":
+        current.errors.append("the JUnit artifacts could not be downloaded")
     meta = read_json(gha.env("CIWF_BASELINE_META"))
     baseline = load_dir(gha.env("CIWF_BASELINE_DIR")) if meta else None
-    if baseline is not None and baseline.errors:
-        gha.annotate("warning", f"baseline: {len(baseline.errors)} unreadable file(s); the delta may be off")
+    if baseline is not None and (baseline.errors or not baseline.files):
+        gha.annotate("notice", "baseline unreadable: no comparison")
+        baseline = None
     report = build(current.tests, baseline.tests if baseline else None, quarantine, warn_total, warn_new)
     diff = read_json(gha.env("CIWF_DIFF_FILE")) or {"mode": "off", "status": "off"}
     decision = decide(
@@ -841,6 +877,7 @@ def cmd_report() -> int:
 
 COMMANDS = {
     "baseline": cmd_baseline,
+    "need-coverage": cmd_need_coverage,
     "plan-coverage": cmd_plan_coverage,
     "diff-coverage": cmd_diff_coverage,
     "report": cmd_report,

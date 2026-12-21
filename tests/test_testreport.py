@@ -118,6 +118,15 @@ def test_the_case_cap_counts_all_files(tmp_path, monkeypatch):
     assert sorted(t.name for t in loaded.tests) == ["a", "b"]
 
 
+def test_load_dir_stops_collecting_at_the_first_excess_file(tmp_path, monkeypatch):
+    (tmp_path / "junit-a").mkdir()
+    for i in range(6):
+        shutil.copy(FIXTURES / "vitest.xml", tmp_path / "junit-a" / f"f{i}.xml")
+    monkeypatch.setattr(testreport, "MAX_FILES", 3)
+    loaded = testreport.load_dir(str(tmp_path))
+    assert loaded.files == 3 and any("more than 3 XML files" in e for e in loaded.errors)
+
+
 def test_load_dir_skips_an_unreadable_file_and_reports_it(tmp_path, monkeypatch):
     (tmp_path / "junit-a").mkdir()
     shutil.copy(FIXTURES / "vitest.xml", tmp_path / "junit-a" / "v.xml")
@@ -273,7 +282,7 @@ def coverage_tree(tmp_path: Path) -> Path:
 
 def test_plan_reads_lcov_and_cobertura_apart_and_skips_go_and_a_dtd(tmp_path):
     plan = testreport.plan_coverage(mode="report", root=str(coverage_tree(tmp_path)), base="abc")
-    assert plan["status"] == "ready"
+    assert plan["status"] == "incomplete"
     assert [Path(p).name for p in plan["lcov"]] == ["lcov.info"]
     assert [Path(p).name for p in plan["xml"]] == ["cobertura-coverage.xml"]
     assert plan["ignored"] == ["coverage-go/cover.out"]
@@ -283,10 +292,48 @@ def test_plan_reads_lcov_and_cobertura_apart_and_skips_go_and_a_dtd(tmp_path):
 def test_a_merge_group_reports_and_never_gates(tmp_path):
     tree = coverage_tree(tmp_path)
     plan = testreport.plan_coverage(mode="gate", root=str(tree), base="abc", event="merge_group")
-    assert (plan["status"], plan["mode"]) == ("ready", "report") and plan["note"]
+    assert (plan["status"], plan["mode"]) == ("incomplete", "report") and plan["note"]
     assert testreport.plan_coverage(mode="gate", root=str(tree), base="abc", event="pull_request")["mode"] == "gate"
     out = decide(diff={"mode": plan["mode"], "status": "measured", "percent": 10.0})
     assert (out["verdict"], out["fail"]) == ("pass", False)
+
+
+def test_a_rejected_coverage_file_leaves_the_diff_coverage_unmeasured(tmp_path):
+    tree = coverage_tree(tmp_path)
+    plan = testreport.plan_coverage(mode="gate", root=str(tree), base="abc", event="pull_request")
+    assert plan["status"] == "incomplete" and plan["lcov"] and plan["rejected"]
+    out = decide(diff=plan, fail_on="coverage")
+    assert (out["verdict"], out["fail"], out["coverage_low"]) == ("error", True, False)
+    (tmp_path / "coverage-evil" / "cobertura.xml").unlink()
+    assert testreport.plan_coverage(mode="gate", root=str(tree), base="abc")["status"] == "ready"
+
+
+def test_a_failed_coverage_download_is_an_error_for_the_coverage_gate_only(tmp_path):
+    plan = testreport.plan_coverage(mode="gate", root=str(tmp_path), base="abc", event="pull_request", download_failed=True)
+    assert plan["status"] == "error"
+    assert decide(diff=plan, fail_on="coverage")["fail"] is True
+    assert decide(diff=plan, fail_on="budget")["fail"] is False
+    skipped = testreport.plan_coverage(mode="gate", root=str(tmp_path), base="", event="push", download_failed=True)
+    assert skipped["status"] == "skipped"
+
+
+@pytest.mark.parametrize(
+    ("mode", "env", "needed"),
+    [
+        ("report", {}, "false"),
+        ("report", {"CIWF_PR_BASE": "abc"}, "true"),
+        ("gate", {"CIWF_MQ_BASE": "abc"}, "true"),
+        ("gate", {"CIWF_COMPARE_BRANCH": "main"}, "true"),
+        ("off", {"CIWF_PR_BASE": "abc"}, "false"),
+    ],
+)
+def test_coverage_is_downloaded_only_when_the_event_has_a_base(tmp_path, monkeypatch, mode, env, needed):
+    for name in ("CIWF_COMPARE_BRANCH", "CIWF_PR_BASE", "CIWF_MQ_BASE"):
+        monkeypatch.delenv(name, raising=False)
+    for key, value in {"CIWF_DIFF_COVERAGE": mode, "GITHUB_OUTPUT": str(tmp_path / "out"), **env}.items():
+        monkeypatch.setenv(key, value)
+    assert testreport.cmd_need_coverage() == 0
+    assert (tmp_path / "out").read_text().strip() == f"needed={needed}"
 
 
 def test_an_event_with_no_base_skips_before_the_artifacts_are_read(tmp_path):
@@ -412,7 +459,7 @@ def test_workflow_file_comes_from_the_workflow_ref():
     assert testreport.workflow_file("o/r/.github/workflows/ci.yml@refs/pull/3/merge") == "ci.yml"
 
 
-def test_baseline_runs_are_default_branch_push_or_schedule_newest_first_and_not_this_run():
+def test_the_baseline_run_is_the_newest_default_branch_push_or_schedule_not_this_run():
     runs = [
         {"databaseId": 6, "event": "push", "createdAt": "2026-01-01T10:00:00Z"},
         {"databaseId": 8, "event": "workflow_dispatch", "createdAt": "2026-01-03T10:00:00Z"},
@@ -420,7 +467,9 @@ def test_baseline_runs_are_default_branch_push_or_schedule_newest_first_and_not_
         {"databaseId": 9, "event": "push", "createdAt": "2026-01-04T10:00:00Z"},
         {"databaseId": 5, "event": "push", "createdAt": "2025-12-31T10:00:00Z"},
     ]
-    assert [r["databaseId"] for r in testreport.baseline_runs(runs, 9)] == [7, 6]
+    newest = testreport.newest_baseline_run(runs, 9)
+    assert newest is not None and newest["databaseId"] == 7
+    assert testreport.newest_baseline_run([], 9) is None
 
 
 def fake_gh(runs_by_event: dict[str, list[dict]], artifacts: dict[int, bool], calls: list):
@@ -469,10 +518,11 @@ def test_the_baseline_is_the_newest_push_or_schedule_run_with_artifacts(tmp_path
     assert sorted(c[c.index("--event") + 1] for c in calls[:2]) == ["push", "schedule"]
 
 
-def test_an_expired_baseline_falls_back_once_then_gives_up(tmp_path):
+def test_a_newest_run_without_artifacts_is_no_baseline_and_an_older_run_is_not_used(tmp_path):
     runs = {"push": [run(n, "push", f"2026-01-0{n}T00:00:00Z") for n in (5, 4, 3)]}
-    got, calls = fetch(tmp_path, runs, {3: True})
-    assert got is None and len(calls) == 2 + testreport.MAX_BASELINE_TRIES
+    got, calls = fetch(tmp_path, runs, {3: True, 4: True})
+    assert got is None
+    assert [c[:3] for c in calls if c[:2] == ["run", "download"]] == [["run", "download", "5"]]
 
 
 def test_a_failing_run_list_is_no_baseline(tmp_path):
@@ -485,7 +535,7 @@ def test_a_failing_run_list_is_no_baseline(tmp_path):
 # --- the report step end to end ---------------------------------------------------------------------
 
 
-def run_report(tmp_path, monkeypatch, *, baseline=False, **env) -> dict[str, str]:
+def run_report(tmp_path, monkeypatch, *, baseline=False, baseline_xml=None, **env) -> dict[str, str]:
     junit = tmp_path / "junit"
     for leg, fixture in [("junit-rust", "nextest.xml"), ("junit-js", "vitest.xml")]:
         (junit / leg).mkdir(parents=True)
@@ -495,7 +545,7 @@ def run_report(tmp_path, monkeypatch, *, baseline=False, **env) -> dict[str, str
     if baseline:
         (base_dir / "junit-rust").mkdir(parents=True)
         slim = (FIXTURES / "nextest.xml").read_text().replace("tests::quarantine::slow_io", "tests::quarantine::gone")
-        (base_dir / "junit-rust" / "junit.xml").write_text(slim)
+        (base_dir / "junit-rust" / "junit.xml").write_text(baseline_xml if baseline_xml is not None else slim)
         meta.write_text(json.dumps({"run": 7, "sha": "abc", "event": "push"}))
     out = tmp_path / "out"
     values = {
@@ -528,6 +578,30 @@ def test_report_with_a_baseline_and_a_budget_gate(tmp_path, monkeypatch):
     out = run_report(tmp_path, monkeypatch, baseline=True, CIWF_BUDGET_MINUTES="0.01", CIWF_FAIL_ON="budget")
     assert out["new-tests"] == "4" and out["delta-pct"] != ""
     assert (out["verdict"], out["rc"]) == ("fail", "1")
+
+
+def test_report_omits_the_comparison_for_an_unreadable_baseline(tmp_path, monkeypatch):
+    out = run_report(tmp_path, monkeypatch, baseline=True, baseline_xml="<testsuites><oops>")
+    assert out["new-tests"] == "" and out["delta-pct"] == ""
+    assert (out["verdict"], out["rc"]) == ("pass", "0")
+    assert "could not be read" in (tmp_path / "summary.md").read_text()
+
+
+def test_a_failed_junit_download_is_an_error_that_blocks_only_the_budget_gate(tmp_path, monkeypatch):
+    out = run_report(tmp_path, monkeypatch, CIWF_JUNIT_DOWNLOAD="failure", CIWF_BUDGET_MINUTES="60", CIWF_FAIL_ON="budget")
+    assert (out["verdict"], out["rc"]) == ("error", "1")
+    (tmp_path / "again").mkdir()
+    out = run_report(tmp_path / "again", monkeypatch, CIWF_JUNIT_DOWNLOAD="failure", CIWF_FAIL_ON="coverage")
+    assert (out["verdict"], out["rc"]) == ("error", "0")
+
+
+def test_report_publishes_no_percentage_for_an_incomplete_measurement(tmp_path, monkeypatch):
+    (tmp_path / "diff.json").write_text(
+        json.dumps({"mode": "gate", "status": "incomplete", "rejected": ["x.xml: bad"], "reason": "a coverage file was rejected"})
+    )
+    out = run_report(tmp_path, monkeypatch, CIWF_FAIL_ON="never")
+    assert out["diff-coverage"] == "" and out["verdict"] == "error"
+    assert json.loads(out["results"])["diff_coverage"]["percent"] is None
 
 
 def test_report_reads_the_diff_coverage_result(tmp_path, monkeypatch):
