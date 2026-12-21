@@ -266,8 +266,8 @@ def test_the_walk_sees_runner_scripts_and_ignores_prose() -> None:
     assert "scripts/selftest_build.py" in block_files("build")
     assert "scripts/selftest_plan.py" in block_files("blocks-e")
     assert "scripts/preset_selftest.py" in block_files("presets")
-    # contracts_plan.py is named only in a comment of plan.py and a docstring; no block reaches it through plan.
-    assert "scripts/ciwf/contracts_plan.py" not in block_files("blocks-e")
+    # plan.py imports the contracts plan's matcher and diff; plan itself is not a contracts input.
+    assert "scripts/ciwf/contracts_plan.py" in block_files("blocks-e")
     assert "scripts/ciwf/plan.py" not in block_files("contracts")
     assert "Taskfile.yml" in block_files("contracts")
 
@@ -300,7 +300,7 @@ def test_pr_touching_one_block_runs_that_block_only() -> None:
         ("presets/ruff/ruff.toml", {"presets"}),
         ("fixtures/e2e/web/package.json", {"blocks-e"}),
         ("scripts/ciwf/plan.py", {"blocks-e"}),
-        ("scripts/ciwf/contracts_plan.py", {"contracts"}),
+        ("scripts/ciwf/contracts_plan.py", {"blocks-e", "contracts"}),
         ("Taskfile.yml", {"contracts"}),
         ("presets/schemas/openrpc-meta-schema.json", {"contracts", "presets"}),
         ("presets/schemas/json-schema-tools-meta-schema.json", {"contracts", "presets"}),

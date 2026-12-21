@@ -140,7 +140,7 @@ def test_parity_with_plan():
             plan.contract_exclude(doc),
             [],
             [],
-            [plan.Change(c.status, c.old, c.new) for c in changes],
+            changes,
             fires_always=True,
         )["digest"]
         assert mine == theirs, json.dumps(doc)
