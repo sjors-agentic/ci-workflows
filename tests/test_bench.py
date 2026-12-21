@@ -53,7 +53,7 @@ def test_a_report_only_run_may_use_a_low_threshold():
 
 
 def test_codspeed_is_not_a_runner_of_this_script():
-    """The workflow runs codspeed in its own hosted job; a call that reached the script would carry the caller's routing."""
+    """CodSpeed has its own workflow, codspeed.yml; it is not a runner of bench.yml."""
     with pytest.raises(CiwfError, match="runner must be one of"):
         bench.plan(inputs(runner="codspeed", command="cargo codspeed run"))
 

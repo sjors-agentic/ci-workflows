@@ -23,7 +23,8 @@ against intentionally broken fixtures first (`self-test.yml` and its area shards
 | `nightly-since.yml` | skip the nightly heavy tier when the default branch has no commit since the last successful nightly | schedule | `contents: read, actions: read` | none | [doc](docs/nightly-since.md) |
 | `test.yml` | one test runner (nextest, pytest, vitest, bun, go, playwright, custom) over an `os` by shard matrix | any | `contents: read` | none | [doc](docs/test.md) |
 | `e2e.yml` | web (Playwright), desktop (Tauri WebDriver) or cli (golden) end-to-end tests against the built artifact | any | `contents: read` | none | [doc](docs/e2e.md) |
-| `bench.yml` | one benchmark tool (criterion, gungraun, pytest-benchmark, go, vitest, hyperfine, codspeed) on the head and the base commit or a stored baseline; report-only, a gate only for instruction counts | any | `contents: read` | `codspeed-token` (codspeed only, optional) | [doc](docs/bench.md) |
+| `bench.yml` | one benchmark tool (criterion, gungraun, pytest-benchmark, go, vitest, hyperfine) on the head and the base commit or a stored baseline; report-only, a gate only for instruction counts | any | `contents: read` | none | [doc](docs/bench.md) |
+| `codspeed.yml` | upload benchmarks to CodSpeed (simulation on hosted runners, walltime on macro runners); report-only, never required | push, pull_request, schedule, workflow_dispatch, rc-gate (not merge_group) | `contents: read, id-token: write` | none | [doc](docs/codspeed.md) |
 | `codecov.yml` | send coverage artifacts to Codecov with OIDC from one hosted job | any | `contents: read, id-token: write` | none | [doc](docs/codecov.md) |
 | `pr-title.yml` | Conventional Commits title check | pull_request, merge_group | none | none | [doc](docs/pr-title.md) |
 | `release-please.yml` | release PR and releases | push | `contents, pull-requests: write` | `app-private-key` (with `app-client-id`) | [doc](docs/release-please.md) |

@@ -19,23 +19,22 @@
 #
 # Routing is best-effort: `runs-on` decides where the `bench` job lands, and wall times differ per
 # machine. The pool image has mise, uv, node and pnpm, rustup, go and just; this workflow never
-# assumes root or a writable /usr/local. The `codspeed` job holds the CodSpeed token. It runs on a
-# fixed GitHub-hosted runner and ignores `runs-on`, so the secret never reaches the caller's runner.
+# assumes root or a writable /usr/local. CodSpeed has its own workflow, codspeed.yml.
 name: bench
 
 on:
   workflow_call:
     inputs:
       runner:
-        description: "criterion, gungraun, pytest-benchmark, go, vitest, hyperfine or codspeed. Only gungraun may gate. codspeed uploads the run to CodSpeed and compares nothing here."
+        description: "criterion, gungraun, pytest-benchmark, go, vitest or hyperfine. Only gungraun may gate. CodSpeed has its own workflow, codspeed.yml."
         type: string
         required: true
       command:
-        description: 'Replaces the default command. Runs in root with $CIWF_BENCH_OUT set. Hyperfine and codspeed need one. Runners that write JSON write it to $CIWF_BENCH_OUT.'
+        description: 'Replaces the default command. Runs in root with $CIWF_BENCH_OUT set. Hyperfine needs one. Runners that write JSON write it to $CIWF_BENCH_OUT.'
         type: string
         default: ""
       compare:
-        description: "base: benchmark the base commit, then the head, in this job. baseline: compare with the baseline a trusted run saved (needs cache: true). codspeed ignores it."
+        description: "base: benchmark the base commit, then the head, in this job. baseline: compare with the baseline a trusted run saved (needs cache: true)."
         type: string
         default: base
       threshold-pct:
@@ -43,7 +42,7 @@ on:
         type: number
         default: 10
       gate:
-        description: Fail the job on a regression of a benchmark marked `gating`. gungraun only; codspeed is refused a gate.
+        description: Fail the job on a regression of a benchmark marked `gating`. gungraun only.
         type: boolean
         default: false
       root:
@@ -51,7 +50,7 @@ on:
         type: string
         default: .
       runs-on:
-        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). Best-effort routing. codspeed always runs on a GitHub-hosted runner and refuses a runs-on that is not an ubuntu-* label."
+        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). Best-effort routing."
         type: string
         default: ubuntu-latest
       timeout-minutes:
@@ -62,17 +61,13 @@ on:
         description: Restore and save the baseline cache (compare baseline). Only trusted runs save it (docs/caching.md). false disables every GitHub cache.
         type: boolean
         default: true
-    secrets:
-      codspeed-token:
-        description: CodSpeed upload token. Optional for a public repository. Reaches the codspeed job only, never the bench job.
-        required: false
     outputs:
       verdict:
-        description: pass, fail (a regression at or above threshold-pct; the job still passes unless the gate trips), error (no readable head results, or a setup step failed) or empty (nothing compared; always the case for codspeed).
-        value: ${{ jobs.bench.outputs.verdict || jobs.codspeed.outputs.verdict }}
+        description: pass, fail (a regression at or above threshold-pct; the job still passes unless the gate trips), error (no readable head results, or a setup step failed) or empty (nothing compared).
+        value: ${{ jobs.bench.outputs.verdict }}
       regressions:
-        description: 'JSON array of {"name", "base", "head", "unit", "pct", "gating"} for each regression. Empty for codspeed: CodSpeed reports its own.'
-        value: ${{ jobs.bench.outputs.regressions || jobs.codspeed.outputs.regressions }}
+        description: 'JSON array of {"name", "base", "head", "unit", "pct", "gating"} for each regression.'
+        value: ${{ jobs.bench.outputs.regressions }}
 
 permissions: {}
 
@@ -90,7 +85,6 @@ env:
 jobs:
   bench:
     name: bench (${{ inputs.runner }})
-    if: ${{ inputs.runner != 'codspeed' }}
     runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -951,78 +945,3 @@ jobs:
         with:
           path: ${{ env.CIWF_BASELINE }}
           key: bench-${{ steps.plan.outputs.baseline-id }}-${{ runner.os }}-${{ runner.arch }}-${{ runner.environment }}-${{ github.run_id }}-${{ github.run_attempt }}
-
-  # The CodSpeed token lives in this job only. It runs on a fixed GitHub-hosted runner whatever
-  # `runs-on` says, so the secret is never dispatched to the caller's pool. CodSpeed compares the
-  # run on its side: this job gets no results back, so it reports verdict `empty` and cannot gate.
-  # OIDC login needs `id-token: write`, a grant this workflow does not take (untested).
-  codspeed:
-    name: bench (codspeed)
-    if: ${{ inputs.runner == 'codspeed' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
-    permissions:
-      contents: read
-    outputs:
-      verdict: ${{ steps.report.outputs.verdict || 'error' }}
-      regressions: ${{ steps.report.outputs.regressions || '[]' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          # The pull request head, not GitHub's synthetic merge commit.
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-
-      - name: Check the inputs
-        id: check
-        env:
-          CIWF_COMMAND: ${{ inputs.command }}
-          CIWF_GATE: ${{ inputs.gate }}
-          CIWF_RUNS_ON: ${{ inputs.runs-on }}
-        run: |
-          set -euo pipefail
-          # This job holds the token and stays on a hosted runner. Refuse a route to another runner
-          # instead of running somewhere the caller did not ask for.
-          case "$CIWF_RUNS_ON" in
-            ubuntu-*) ;;
-            *) echo "::error::codspeed runs on a GitHub-hosted ubuntu runner to keep the token off other runners: runs-on '$CIWF_RUNS_ON' cannot be honoured. Leave runs-on at its default or use an ubuntu-* label."; exit 1 ;;
-          esac
-          if [ -z "${CIWF_COMMAND//[[:space:]]/}" ]; then
-            echo "::error::codspeed has no default command: set \`command\`"; exit 1
-          fi
-          if [ "$CIWF_GATE" = true ]; then
-            echo "::error::gate: true is not allowed for codspeed: CodSpeed compares the run on its side and returns no result to gate on. Make the CodSpeed status check a required check."; exit 1
-          fi
-
-      - name: CodSpeed
-        id: codspeed
-        continue-on-error: true
-        uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
-        with:
-          mode: simulation
-          # The action's own actions/cache would save on any run, including a pull request.
-          cache-instruments: "false"
-          run: ${{ inputs.command }}
-          working-directory: ${{ inputs.root }}
-          token: ${{ secrets.codspeed-token }}
-
-      - name: Report
-        id: report
-        if: ${{ !cancelled() && steps.check.outcome == 'success' }}
-        env:
-          CIWF_OUTCOME: ${{ steps.codspeed.outcome }}
-        run: |
-          set -euo pipefail
-          if [ "$CIWF_OUTCOME" = success ]; then
-            verdict=empty
-            note="CodSpeed ran in simulation mode and uploaded the run. It compares on its side: read its PR comment and check. Nothing was compared here."
-          else
-            verdict=error
-            note="The CodSpeed step failed; see its log. Nothing was uploaded or compared."
-            echo "::warning::bench: the CodSpeed step failed"
-          fi
-          printf '### bench (codspeed): %s\n\n%s\n' "$verdict" "$note" >> "$GITHUB_STEP_SUMMARY"
-          {
-            echo "verdict=$verdict"
-            echo "regressions=[]"
-          } >> "$GITHUB_OUTPUT"

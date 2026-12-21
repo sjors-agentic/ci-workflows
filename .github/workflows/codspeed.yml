@@ -1,0 +1,310 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# codspeed.yml: upload the benchmarks of one repository to CodSpeed (docs/codspeed.md). CodSpeed
+# compares the run with the base branch on its side and posts its own check and PR comment, so this
+# workflow is report-only: it writes a job summary and returns nothing. It never belongs in a
+# ruleset or a ci-gate need.
+#
+# Two kinds of job:
+#   simulation  hosted runners (ubuntu-24.04, ubuntu-24.04-arm), free of CodSpeed credits. One job
+#               per `arch`. Triggers: push to main (the baseline), pull_request (the report),
+#               schedule, workflow_dispatch (CodSpeed backtests) and a call from the rc-gate.
+#   macro       CodSpeed bare-metal runners (Gen 1 arm64, Gen 2 x64), walltime mode. They cost
+#               credits, so they run only on schedule, on workflow_dispatch with `macro-test: true`,
+#               on a pull request carrying the label `bench:macro`, or when the caller passes
+#               `release: true`.
+#
+# merge_group is not supported by the CodSpeed runner (CodSpeedHQ/action#126): both jobs skip it.
+# Routing is best-effort and does not apply here: simulation runs on fixed GitHub-hosted
+# runners, macro on CodSpeed's own labels, because the upload authenticates with OIDC (a write
+# grant) and wall times only compare on one machine.
+#
+# The caller grants `id-token: write` (OIDC login for public and private repositories). A fork
+# pull request gets no token and CodSpeed falls back to a tokenless upload (untested).
+name: codspeed
+
+on:
+  workflow_call:
+    inputs:
+      command:
+        description: 'Benchmark command, run by the CodSpeed action under the profiler, for example `cargo codspeed run`, `uv run pytest tests/benchmarks --codspeed` or `npx vitest bench --run`.'
+        type: string
+        required: true
+      build:
+        description: 'Command run before the benchmarks, in root, for example `cargo codspeed build`. Empty for none.'
+        type: string
+        default: ""
+      root:
+        description: Directory the build and the benchmark command run in, relative to the repository root.
+        type: string
+        default: .
+      setup:
+        description: 'JSON object of actions/setup-ci inputs, for example {"tools": "rust", "install": "none"} or {"install-args": "--all-packages"}. Empty installs the tools in mise.toml and the project dependencies.'
+        type: string
+        default: "{}"
+      cargo-codspeed:
+        description: 'Version of cargo-codspeed to install with the CI cargo tools, for example 6.2.0. Keep it equal to the codspeed-*-compat crate in Cargo.lock. Empty for none.'
+        type: string
+        default: ""
+      python-version-file:
+        description: 'A file actions/setup-python reads (for example .python-version). CodSpeed traces the interpreter that setup-python installs, not one uv downloaded, so uv is told to use it. Empty for none.'
+        type: string
+        default: ""
+      mode:
+        description: 'CodSpeed mode of the hosted jobs: simulation, memory or simulation,memory.'
+        type: string
+        default: simulation
+      arch:
+        description: 'JSON list of architectures for the simulation jobs: ["x64"] or ["x64","arm64"]. Arm runs on ubuntu-24.04-arm (free on public repositories, billed on private ones).'
+        type: string
+        default: '["x64"]'
+      macro:
+        description: 'Walltime jobs on CodSpeed macro runners: none, gen1 (arm64 Graviton, $0.032/min), gen2 (x64 Ryzen 9950X, $0.064/min) or both. Run only when a trigger below allows it.'
+        type: string
+        default: none
+      macro-command:
+        description: Benchmark command for the macro jobs. Empty uses `command`.
+        type: string
+        default: ""
+      macro-build:
+        description: Build command for the macro jobs. Empty uses `build`.
+        type: string
+        default: ""
+      macro-test:
+        description: 'The caller passes its workflow_dispatch input here: true lets a manual dispatch run the macro jobs. A dispatch without it runs simulation only, because CodSpeed backtests use dispatch and would spend credits.'
+        type: boolean
+        default: false
+      release:
+        description: True when the rc-gate calls this workflow on a release candidate. Allows the macro jobs.
+        type: boolean
+        default: false
+      timeout-minutes:
+        description: Timeout of each simulation job.
+        type: number
+        default: 30
+      macro-timeout-minutes:
+        description: Timeout of each macro job. It caps the credits one run can spend at the rate times this.
+        type: number
+        default: 15
+
+permissions: {}
+
+env:
+  UV_NO_PROGRESS: "1"
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+
+jobs:
+  simulation:
+    name: codspeed ${{ inputs.mode }} (${{ matrix.arch }})
+    # No merge_group. A relabel of a pull request that is not `bench:macro` has nothing new to measure.
+    if: ${{ github.event_name != 'merge_group' && !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'bench:macro') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.arch) }}
+    env:
+      # Benchmark names may carry the architecture (docs/codspeed.md, "Duplicate benchmarks").
+      CODSPEED_BENCH_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            scripts
+      - name: Hide the ci-workflows checkout
+        run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
+
+      - name: Python for the profiler
+        if: ${{ inputs.python-version-file != '' }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: ${{ inputs.python-version-file }}
+      - name: Keep uv on that Python
+        if: ${{ inputs.python-version-file != '' }}
+        run: |
+          echo "UV_PYTHON_PREFERENCE=only-system" >> "$GITHUB_ENV"
+          echo "UV_PYTHON_DOWNLOADS=never" >> "$GITHUB_ENV"
+
+      - name: Plan the setup
+        id: prep
+        env:
+          SETUP: ${{ inputs.setup }}
+          CARGO_CODSPEED: ${{ inputs.cargo-codspeed }}
+        run: |
+          set -euo pipefail
+          jq -e 'type == "object"' <<<"$SETUP" >/dev/null || { echo "::error::setup must be a JSON object, not $SETUP"; exit 1; }
+          tools=$(jq -r '."cargo-tools" // ""' <<<"$SETUP")
+          if [ -n "$CARGO_CODSPEED" ]; then tools="${tools:+$tools,}cargo-codspeed@$CARGO_CODSPEED"; fi
+          dirs=$(jq -c '."install-dirs" // ["."] | if type == "string" then fromjson else . end' <<<"$SETUP")
+          { echo "cargo-tools=$tools"; echo "install-dirs=$dirs"; } >> "$GITHUB_OUTPUT"
+      - name: setup-ci
+        uses: ./.ci-workflows/actions/setup-ci # zizmor: ignore[self-repository] (checked out at job.workflow_sha)
+        with:
+          tools: ${{ fromJSON(inputs.setup).tools || '' }}
+          mise-toml: ${{ fromJSON(inputs.setup)['mise-toml'] || '' }}
+          install: ${{ fromJSON(inputs.setup).install || 'auto' }}
+          install-args: ${{ fromJSON(inputs.setup)['install-args'] || '' }}
+          install-dirs: ${{ steps.prep.outputs.install-dirs }}
+          cargo-tools: ${{ steps.prep.outputs.cargo-tools }}
+          rust-cache: ${{ fromJSON(inputs.setup)['rust-cache'] || 'auto' }}
+          cache-key: ${{ fromJSON(inputs.setup)['cache-key'] || '' }}
+          cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}
+          system-packages: ${{ fromJSON(inputs.setup)['system-packages'] || '' }}
+
+      - name: Build
+        if: ${{ inputs.build != '' }}
+        working-directory: ${{ inputs.root }}
+        env:
+          CMD: ${{ inputs.build }}
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: CodSpeed
+        id: codspeed
+        uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
+        with:
+          mode: ${{ inputs.mode }}
+          # The action's own actions/cache would save on any run, including a pull request.
+          cache-instruments: "false"
+          run: ${{ inputs.command }}
+          working-directory: ${{ inputs.root }}
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        env:
+          OUTCOME: ${{ steps.codspeed.outcome }}
+          RUN_ID: ${{ steps.codspeed.outputs.run-id }}
+          ARCH: ${{ matrix.arch }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          {
+            printf '### codspeed %s (%s): %s\n\n' "$MODE" "$ARCH" "$OUTCOME"
+            printf 'CodSpeed compares on its side: read its PR comment and the check "CodSpeed Performance Analysis". This job compares nothing.\n'
+            if [ -n "$RUN_ID" ]; then printf '\nRun id: %s\n' "$RUN_ID"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  macro:
+    name: codspeed walltime (${{ matrix.gen }})
+    # Walltime spends credits: schedule, a manual dispatch that says so, the `bench:macro` label on a
+    # pull request from this repository (a fork cannot reach the runner), or a release candidate.
+    if: >-
+      ${{ inputs.macro != 'none' && github.event_name != 'merge_group' && (
+        github.event_name == 'schedule'
+        || inputs.release
+        || (github.event_name == 'workflow_dispatch' && inputs.macro-test)
+        || (github.event_name == 'pull_request'
+            && github.event.pull_request.head.repo.full_name == github.repository
+            && contains(github.event.pull_request.labels.*.name, 'bench:macro'))) }}
+    runs-on: ${{ matrix.gen == 'gen1' && 'codspeed-macro-arm64-graviton-ubuntu-22-04' || 'codspeed-macro-x64-ryzen-9950x-ubuntu-24-04' }}
+    timeout-minutes: ${{ inputs.macro-timeout-minutes }}
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      # Hobby runs one macro job at a time; the rest queue at CodSpeed.
+      max-parallel: 1
+      matrix:
+        gen: ${{ fromJSON(inputs.macro == 'both' && '["gen1","gen2"]' || format('["{0}"]', inputs.macro)) }}
+    env:
+      CODSPEED_BENCH_ARCH: ${{ matrix.gen == 'gen1' && 'arm64' || 'x64' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            scripts
+      - name: Hide the ci-workflows checkout
+        run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
+
+      - name: Python for the profiler
+        if: ${{ inputs.python-version-file != '' }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: ${{ inputs.python-version-file }}
+      - name: Keep uv on that Python
+        if: ${{ inputs.python-version-file != '' }}
+        run: |
+          echo "UV_PYTHON_PREFERENCE=only-system" >> "$GITHUB_ENV"
+          echo "UV_PYTHON_DOWNLOADS=never" >> "$GITHUB_ENV"
+
+      - name: Plan the setup
+        id: prep
+        env:
+          SETUP: ${{ inputs.setup }}
+          CARGO_CODSPEED: ${{ inputs.cargo-codspeed }}
+        run: |
+          set -euo pipefail
+          jq -e 'type == "object"' <<<"$SETUP" >/dev/null || { echo "::error::setup must be a JSON object, not $SETUP"; exit 1; }
+          tools=$(jq -r '."cargo-tools" // ""' <<<"$SETUP")
+          if [ -n "$CARGO_CODSPEED" ]; then tools="${tools:+$tools,}cargo-codspeed@$CARGO_CODSPEED"; fi
+          dirs=$(jq -c '."install-dirs" // ["."] | if type == "string" then fromjson else . end' <<<"$SETUP")
+          { echo "cargo-tools=$tools"; echo "install-dirs=$dirs"; } >> "$GITHUB_OUTPUT"
+      - name: setup-ci
+        uses: ./.ci-workflows/actions/setup-ci # zizmor: ignore[self-repository] (checked out at job.workflow_sha)
+        with:
+          tools: ${{ fromJSON(inputs.setup).tools || '' }}
+          mise-toml: ${{ fromJSON(inputs.setup)['mise-toml'] || '' }}
+          install: ${{ fromJSON(inputs.setup).install || 'auto' }}
+          install-args: ${{ fromJSON(inputs.setup)['install-args'] || '' }}
+          install-dirs: ${{ steps.prep.outputs.install-dirs }}
+          cargo-tools: ${{ steps.prep.outputs.cargo-tools }}
+          rust-cache: ${{ fromJSON(inputs.setup)['rust-cache'] || 'auto' }}
+          cache-key: ${{ fromJSON(inputs.setup)['cache-key'] || '' }}
+          cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}
+          system-packages: ${{ fromJSON(inputs.setup)['system-packages'] || '' }}
+
+      - name: Build
+        if: ${{ (inputs.macro-build || inputs.build) != '' }}
+        working-directory: ${{ inputs.root }}
+        env:
+          CMD: ${{ inputs.macro-build || inputs.build }}
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: CodSpeed
+        id: codspeed
+        uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
+        with:
+          mode: walltime
+          cache-instruments: "false"
+          run: ${{ inputs.macro-command || inputs.command }}
+          working-directory: ${{ inputs.root }}
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        env:
+          OUTCOME: ${{ steps.codspeed.outcome }}
+          RUN_ID: ${{ steps.codspeed.outputs.run-id }}
+          GEN: ${{ matrix.gen }}
+        run: |
+          set -euo pipefail
+          {
+            printf '### codspeed walltime (%s): %s\n\n' "$GEN" "$OUTCOME"
+            printf 'Walltime on a CodSpeed macro runner spends credits: Gen 1 costs 0.032 USD a minute, Gen 2 0.064 USD. CodSpeed compares on its side; this job compares nothing.\n'
+            if [ -n "$RUN_ID" ]; then printf '\nRun id: %s\n' "$RUN_ID"; fi
+          } >> "$GITHUB_STEP_SUMMARY"

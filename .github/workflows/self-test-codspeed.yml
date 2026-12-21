@@ -1,0 +1,52 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# self-test-codspeed.yml: calls codspeed.yml on fixtures/codspeed, a tiny pytest-codspeed project,
+# and uploads it to CodSpeed on x64 and arm64 (simulation). A workflow_dispatch with `macro_test`
+# also runs the walltime job on both CodSpeed macro generations. Report-only: this self-test is
+# not a required check, and merge_group is not supported by CodSpeed.
+name: self-test-codspeed
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - ".github/workflows/codspeed.yml"
+      - ".github/workflows/self-test-codspeed.yml"
+      - "actions/setup-ci/**"
+      - "scripts/ciwf/setup_ci.py"
+      - "fixtures/codspeed/**"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/codspeed.yml"
+      - "fixtures/codspeed/**"
+  workflow_dispatch:
+    inputs:
+      macro_test:
+        description: Also run the walltime job on the CodSpeed macro runners (spends credits).
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('self-test-codspeed-pr-{0}', github.event.pull_request.number) || format('self-test-codspeed-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  codspeed:
+    uses: ./.github/workflows/codspeed.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      root: fixtures/codspeed
+      setup: '{"tools": "uv@0.13.16", "install-dirs": ["fixtures/codspeed"]}'
+      python-version-file: fixtures/codspeed/.python-version
+      command: uv run --frozen pytest --codspeed
+      arch: '["x64","arm64"]'
+      macro: both
+      macro-test: ${{ inputs.macro_test || false }}

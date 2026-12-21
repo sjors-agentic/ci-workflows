@@ -6,8 +6,8 @@
 
 Every runner is reduced to `{benchmark name: {"value", "unit"}}`, lower is better: wall-time tools to
 nanoseconds (the median), gungraun to instructions (Ir under Valgrind). Only instruction counts may
-gate, and only for benchmarks whose name has a segment that starts with `gating`. The codspeed runner
-is not handled here: it runs in its own hosted job, and CodSpeed does the comparison.
+gate, and only for benchmarks whose name has a segment that starts with `gating`. CodSpeed is not a runner
+here: it has its own workflow, codspeed.yml.
 """
 
 from __future__ import annotations
