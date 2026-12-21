@@ -43,7 +43,7 @@ The action installs each tool with `mise exec` from `$RUNNER_TEMP`, so the repos
 | `oasdiff` | 1.40.0 | `github:oasdiff/oasdiff` (the aqua registry has no entry) |
 | `buf` | 1.75.0 | `aqua:bufbuild/buf` |
 | Node, for `@redocly/cli` 2.83.0 and `json-schema-diff` 1.0.0 through npx | 24.24.0 | core |
-| `just`, when the repository has none on `PATH` | 1.59.0 | `aqua:casey/just` |
+| `task`, when the repository has none on `PATH` | 3.55.0 | `aqua:go-task/task` |
 | `cosign`, `slsa-verifier` (for `cel-expr`) | 3.1.6, 2.7.1 | `aqua:sigstore/cosign`, `aqua:slsa-framework/slsa-verifier` |
 | `uv`, which runs the script on Python 3.11 or later, with PyYAML 6.0.4 | 0.13.16 | core |
 
@@ -71,7 +71,7 @@ The action verifies `cel-expr` as `business-rules-ci` describes, with three chec
 | `allow-file` | string | `contracts/breaking-allow.yml` | The allow-file for intentional breaks: allow: [{schema \| operation, rule, reason, version, expires}]. An entry without a reason fails. |
 | `typespec-projects` | string | `""` | JSON list of TypeSpec project directories. Empty uses the manifest, else every directory with a tspconfig.yaml. |
 | `generated-dirs` | string | `""` | JSON list of the TypeSpec generated directories that gate 3 checks with git status --porcelain. |
-| `generate-command` | string | `""` | JSON map of kind to the command that regenerates its outputs before gate 3, for example {"jsonschema": "just check-contracts-ts"}. |
+| `generate-command` | string | `""` | JSON map of kind to the command that regenerates its outputs before gate 3, for example {"jsonschema": "task check-contracts-ts"}. |
 | `conformance-command` | string | `""` | Gate 10 for TypeSpec, the repository's labeled corpus harness. Required unless the allow-file records conformance-exempt. |
 | `docs-output` | string | `""` | Gate 9, the generated reference docs of a published JSON Schema. Required in a TypeSpec repository that publishes JSON Schema. generate-command writes it, and gate 3 checks it. |
 | `typespec-version` | string | `1.18.0` | The @typespec/compiler version that tsp --version must print (toolchain-api pin). |
@@ -87,7 +87,7 @@ The action verifies `cel-expr` as `business-rules-ci` describes, with three chec
 | `openrpc-paths` | string | `""` | JSON list of OpenRPC document globs. |
 | `mcp-snapshots` | string | `""` | JSON list of committed MCP tools/list snapshot globs. |
 | `jsonrpc-test-command` | string | `""` | The repository's scripted-peer test over its committed frame corpus. |
-| `cel-recipes` | string | `""` | JSON map from step (drift, check, bundle, suite, conformance, cli-tests) to a just recipe; an empty value skips the step. Defaults: the business-rules-ci names (rules-drift, ...). |
+| `cel-tasks` | string | `""` | JSON map from step (drift, check, bundle, suite, conformance, cli-tests) to a task name. Every step needs a task. Defaults: the business-rules-ci names (rules-drift, ...). |
 | `cel-engines` | string | `""` | JSON list of CEL engines. Empty uses the manifest's engines; none at all fails no-engines. |
 | `cel-engine` | string | `""` | Run only the supported-profile suite on this engine (a cel-engines matrix cell). |
 | `cel-expr-version` | string | `0.4.0` | The cel-expr release that the cli-tests step runs. The action verifies its checksum, cosign bundle and SLSA provenance first. |

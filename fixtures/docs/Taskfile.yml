@@ -1,0 +1,8 @@
+# Docs fixture: `task build` writes a one-page site to out/.
+version: '3.55'
+
+tasks:
+  build:
+    cmds:
+      - mkdir -p out
+      - printf "<!doctype html><title>ci-workflows fixture</title><p>ok</p>\n" > out/index.html

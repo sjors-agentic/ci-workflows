@@ -93,14 +93,13 @@ def _module(name: str) -> str | None:
     return f"scripts/ciwf/{name}.py" if (MODULES / f"{name}.py").is_file() else None
 
 
-def _recipes() -> set[str]:
-    text = (REPO / "justfile").read_text(encoding="utf-8")
-    return set(re.findall(r"^([a-z][\w-]*)[^\n:=]*:(?!=)", text, re.MULTILINE))
+def _tasks() -> set[str]:
+    return set(yaml.safe_load((REPO / "Taskfile.yml").read_text(encoding="utf-8"))["tasks"])
 
 
-def _names_recipe(path: str) -> bool:
+def _names_task(path: str) -> bool:
     text = (REPO / path).read_text(encoding="utf-8", errors="replace")
-    return any(re.search(rf"(?<![\w-]){re.escape(r)}(?![\w-])", text) for r in _recipes() if "-" in r)
+    return any(re.search(rf"(?<![\w-]){re.escape(r)}(?![\w-])", text) for r in _tasks() if "-" in r)
 
 
 def _strings(node: object, key: str = "") -> list[tuple[str, str]]:
@@ -126,8 +125,8 @@ def _text_edges(text: str, out: set[str]) -> None:
             out.add(ref)
         elif (REPO / ref).is_dir():
             out.add(ref + "/")
-    if re.search(r"(?:^|[;&|(]\s*|\n\s*)just\s+[a-z]", text):
-        out.add("justfile")
+    if re.search(r"(?:^|[;&|(]\s*|\n\s*)task\s+[a-z]", text):
+        out.add("Taskfile.yml")
 
 
 def _yaml_edges(path: str) -> set[str]:
@@ -190,8 +189,8 @@ def block_files(block: str) -> frozenset[str]:
     found = {f for f in seen if not f.endswith("/") and (REPO / f).is_file()}
     if any(f.startswith("scripts/ciwf/") for f in found):
         found.add("scripts/ciwf/__init__.py")
-    if any(_names_recipe(f) for f in found if f.startswith("fixtures/") and f.endswith((".yml", ".yaml", ".json", ".toml"))):
-        found.add("justfile")  # a fixture names a justfile recipe (the CEL stand-ins)
+    if any(_names_task(f) for f in found if f.startswith("fixtures/") and f.endswith((".yml", ".yaml", ".json", ".toml"))):
+        found.add("Taskfile.yml")  # a fixture names a Taskfile task (the CEL stand-ins)
     return frozenset(found)
 
 
@@ -270,7 +269,7 @@ def test_the_walk_sees_runner_scripts_and_ignores_prose() -> None:
     # contracts_plan.py is named only in a comment of plan.py and a docstring; no block reaches it through plan.
     assert "scripts/ciwf/contracts_plan.py" not in block_files("blocks-e")
     assert "scripts/ciwf/plan.py" not in block_files("contracts")
-    assert "justfile" in block_files("contracts")
+    assert "Taskfile.yml" in block_files("contracts")
 
 
 def test_pr_touching_one_block_runs_that_block_only() -> None:
@@ -302,7 +301,7 @@ def test_pr_touching_one_block_runs_that_block_only() -> None:
         ("fixtures/e2e/web/package.json", {"blocks-e"}),
         ("scripts/ciwf/plan.py", {"blocks-e"}),
         ("scripts/ciwf/contracts_plan.py", {"contracts"}),
-        ("justfile", {"contracts"}),
+        ("Taskfile.yml", {"contracts"}),
         ("presets/schemas/openrpc-meta-schema.json", {"contracts", "presets"}),
         ("presets/schemas/json-schema-tools-meta-schema.json", {"contracts", "presets"}),
         ("tests/test_hooks.py", {"presets"}),
