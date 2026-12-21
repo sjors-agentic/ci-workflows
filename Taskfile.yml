@@ -1,0 +1,107 @@
+# Local checks for sjors-agentic/ci-workflows. `task check` runs what self-test's lint job runs.
+# Tasks without a `desc` are CI stand-ins: `task --list-all` shows them.
+version: '3.55'
+
+vars:
+  renovate_version: "45.35.2"
+
+tasks:
+  default:
+    silent: true
+    cmds:
+      - task --list
+
+  check:
+    desc: Run every local check.
+    cmds:
+      - task: test
+      - task: generated
+      - task: lint
+      - task: renovate
+      - task: taskfiles
+
+  test:
+    desc: Unit tests for scripts/ciwf.
+    cmds:
+      - uv run --frozen pytest
+
+  generate:
+    desc: Regenerate the embedded scripts, the paths list and the interface docs.
+    cmds:
+      - python3 scripts/embed.py
+      - python3 scripts/gen_paths.py
+      - uv run --frozen scripts/gen_docs.py
+
+  generated:
+    desc: Fail when a generated file is out of date.
+    cmds:
+      - python3 scripts/embed.py --check
+      - python3 scripts/gen_paths.py --check
+      - uv run --frozen scripts/gen_docs.py --check
+      - python3 scripts/vendor_schemas.py --check
+
+  lint:
+    desc: actionlint, zizmor, ruff and pyright.
+    cmds:
+      - actionlint .github/workflows/*.yml
+      - zizmor --offline --min-severity low .github/workflows/
+      - uvx ruff@0.17.7 check scripts tests hooks
+      - uvx ruff@0.17.7 format --check scripts tests hooks
+      - uv run --frozen --with pyright==1.1.414 pyright
+
+  taskfiles:
+    desc: Every shared Taskfile loads, and the entry points run in order against fixtures/taskfiles.
+    dir: fixtures/taskfiles
+    cmds:
+      - |
+        out=$(task --color=false --dry ci 2>&1) || { echo "$out"; exit 1; }
+        order=$(echo "$out" | sed -n 's/^task: \[\(lint\|check-[a-z]*\|test-[a-z]*\)\].*/\1/p' | uniq | tr '\n' ' ')
+        want="lint check-rust check-python check-ts check-go check-shell check-terraform test-rust test-python test-ts test-go test-shell test-terraform "
+        [ "$order" = "$want" ] || { echo "ci ran: $order"; echo "wanted: $want"; exit 1; }
+      - task --dry check-terraform
+      - task --dry docs-build
+      - |
+        out=$(task --color=false --taskfile bun/Taskfile.yml --dry test 2>&1) || { echo "$out"; exit 1; }
+        echo "$out" | grep -q 'bun test' || { echo "Bun tasks missing"; exit 1; }
+
+  renovate:
+    desc: Validate the Renovate files, then run the preset's package rules through Renovate's own evaluator.
+    cmds:
+      - npx --yes --package renovate@{{.renovate_version}} -- renovate-config-validator --strict renovate.json renovate/default.json renovate/ci-workflows.json
+      - LOG_LEVEL=fatal RENOVATE_VERSION={{.renovate_version}} npx --yes --package renovate@{{.renovate_version}} -- node scripts/renovate_rules_check.mjs
+
+  presets:
+    desc: Self-test the shared config presets and the prek hooks against their fixtures (`task presets -- ruff deny` runs some cases).
+    summary: |
+      Needs the tools in fixtures/presets/mise.toml (`mise install -C fixtures/presets`), cargo with
+      clippy, npx, uvx. The hook cases install the hooks from HEAD, so commit first.
+    cmds:
+      - uv run --frozen scripts/preset_selftest.py {{.CLI_ARGS}}
+
+  # Stand-ins for the business-rules-ci tasks, for self-test-contracts.yml's workflow-cel job.
+  # The bundle is built in CI and never committed, so each cel-engines cell must receive it.
+  selftest-cel-drift:
+    cmds:
+      - test -f fixtures/contracts/workflow/rules/a.cel
+
+  selftest-cel-check:
+    cmds:
+      - '! grep -rn BAD fixtures/contracts/workflow/rules'
+
+  selftest-cel-bundle:
+    cmds:
+      - mkdir -p .ciwf-cel-bundle && sha256sum fixtures/contracts/workflow/rules/a.cel > .ciwf-cel-bundle/sources.txt
+
+  selftest-cel-suite:
+    cmds:
+      - test -s .ciwf-cel-bundle/sources.txt
+      - |
+        case "{{.CLI_ARGS}}" in python) echo "suite on {{.CLI_ARGS}}" ;; *) echo "no {{.CLI_ARGS}} engine"; exit 2 ;; esac
+
+  selftest-cel-conformance:
+    cmds:
+      - "true"
+
+  selftest-cel-cli-tests:
+    cmds:
+      - command -v cel-expr

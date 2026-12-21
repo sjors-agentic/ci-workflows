@@ -12,7 +12,7 @@ steps:
     with:
       install-dirs: '[".", "ui"]'
       install-args: --all-packages
-  - run: just test
+  - run: task test
 ```
 
 The job needs `permissions: contents: read`. The action takes no secrets.

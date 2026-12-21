@@ -1,0 +1,14 @@
+# The Bun variant of the TypeScript tasks. ts.yml (pnpm) and ts-bun.yml define the same task names,
+# so a repository includes one of them; the pnpm one is in ../Taskfile.yml.
+version: '3.55'
+
+vars:
+  LANGS: ts
+
+includes:
+  ci:
+    taskfile: ../../../taskfiles/ci.yml
+    flatten: true
+  ts:
+    taskfile: ../../../taskfiles/ts-bun.yml
+    flatten: true

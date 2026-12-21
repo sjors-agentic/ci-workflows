@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.0](https://github.com/sjors-agentic/ci-workflows/compare/v2.0.0...v2.1.0) (2026-12-21)
+
+
+### Features
+
+* **codeql:** run on published releases, skip private repositories, detect languages ([#123](https://github.com/sjors-agentic/ci-workflows/issues/123)) ([0386a9a](https://github.com/sjors-agentic/ci-workflows/commit/0386a9a28d42ecc6609b5c193d34053d844f0dc7))
+
 ## [2.0.0](https://github.com/sjors-agentic/ci-workflows/compare/v1.9.1...v2.0.0) (2026-12-21)
 
 

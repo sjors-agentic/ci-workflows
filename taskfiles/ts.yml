@@ -1,0 +1,21 @@
+# TypeScript tasks with pnpm: sjors-agentic/ci-workflows taskfiles/ts.yml. Include it flattened;
+# see ci.yml. Use ts-bun.yml instead for a Bun project; include only one of the two.
+version: '3.55'
+
+tasks:
+  ts-install:
+    desc: Install from the lockfile (it pins every package, so cached metadata is enough).
+    cmds:
+      - pnpm install --frozen-lockfile --prefer-offline
+
+  check-ts:
+    desc: Type-check.
+    cmds:
+      - task: ts-install
+      - pnpm exec tsc --noEmit
+
+  test-ts:
+    desc: TypeScript tests.
+    cmds:
+      - task: ts-install
+      - pnpm exec vitest run
