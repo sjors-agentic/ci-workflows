@@ -319,9 +319,10 @@ def test_collect_marks_a_truncated_listing_and_boundary_groups_have_unknown_wall
     responses.update(one_attempt([job(1, "j", t(0), t(0), t(6, 40))], run_id=1))
     _jobs, attempts, cutoffs = ci_wall.collect(REPO, ["pull_request"], None, None, 1, FakeGh(responses))
     assert [a.run_id for a in attempts] == [2]  # the attempt figures respect the limit
-    assert cutoffs == {(REPO, "pull_request"): datetime(2025, 1, 1, 10, 0, 1, tzinfo=UTC)}
+    assert cutoffs == {(REPO, "pull_request"): ci_wall.Edges(lower=[datetime(2025, 1, 1, 10, 0, 1, tzinfo=UTC)], upper=[])}
     (update,) = ci_wall.group_updates(attempts, cutoffs)
     assert update.boundary and update.wall_s is None
+    assert update.outcome == "partial"  # the visible sibling succeeded; the unseen one may not have
     text = ci_wall.summary(attempts, [update])
     assert "| Update, success | 0 | | | | |" in text
     assert "Updates with a wall unknown at the listing boundary: 1" in text
@@ -333,12 +334,99 @@ def test_collect_marks_a_truncated_listing_and_boundary_groups_have_unknown_wall
 def test_groups_far_from_the_cutoff_keep_their_wall() -> None:
     old = make_attempt(1, t(0), t(1))
     new = make_attempt(2, t(30), t(31), sha="b" * 40)
-    cutoffs: ci_wall.Cutoffs = {(REPO, "pull_request"): parse(t(0))}
+    cutoffs: ci_wall.Cutoffs = {(REPO, "pull_request"): ci_wall.Edges(lower=[parse(t(0))], upper=[])}
     by_runs = {tuple(u.run_ids): u for u in ci_wall.group_updates([old, new], cutoffs)}
     assert by_runs[(1,)].boundary and by_runs[(1,)].wall_s is None
     assert not by_runs[(2,)].boundary and by_runs[(2,)].wall_s == 60
-    unknown_cutoff = ci_wall.group_updates([new], {(REPO, "pull_request"): None})
+    unknown_cutoff = ci_wall.group_updates([new], {(REPO, "pull_request"): ci_wall.Edges(lower=[None], upper=[])})
     assert unknown_cutoff[0].boundary
+
+
+def test_a_cutoff_cannot_regroup_the_runs_next_to_it() -> None:
+    """Runs created at 0, 1, 121 and 122 s group as (0, 1) and (121, 122). --limit 3 drops the run at 0 s, which
+    would leave (1, 121) and 122 alone; the 122 s run must not pass the 300 s budget beside a 400 s sibling."""
+    created = [t(0), t(0, 1), t(2, 1), t(2, 2)]
+    walls = [(t(0), t(1)), (t(0, 1), t(1, 1)), (t(2, 1), t(8, 41)), (t(2, 2), t(3, 2))]
+    runs = [run(i + 1, name=f"wf{i + 1}", created=created[i]) for i in range(4)]
+    runs_endpoint = f"repos/{REPO}/actions/runs?event=pull_request&per_page=100&page=1"
+    responses: dict[str, Any] = {runs_endpoint: [{"workflow_runs": runs[::-1]}]}
+    for i, (start, end) in enumerate(walls):
+        responses.update(one_attempt([job(i + 1, "j", start, start, end)], run_id=i + 1))
+    _jobs, attempts, cutoffs = ci_wall.collect(REPO, ["pull_request"], None, None, 3, FakeGh(responses))
+    assert sorted(a.run_id for a in attempts) == [2, 3, 4]
+    updates = ci_wall.group_updates(attempts, cutoffs)
+    assert sorted(u.run_ids for u in updates) == [[2, 3], [4]]
+    assert all(u.boundary and u.wall_s is None and u.outcome == "partial" for u in updates)
+    text = ci_wall.summary(attempts, updates)
+    assert "| Update, success | 0 | | | | |" in text
+    # the full listing has no edge: the same runs form the two plain updates
+    full = ci_wall.group_updates(attempts + ci_wall.collect_attempts(REPO, runs[0], FakeGh(responses))[0])
+    assert {tuple(u.run_ids): u.wall_s for u in full} == {(1, 2): 61, (3, 4): 400}
+
+
+def test_a_chain_of_runs_is_one_boundary_until_a_gap_over_120s() -> None:
+    near = [make_attempt(i + 1, t(*divmod(100 * i, 60)), t(*divmod(100 * i + 30, 60))) for i in range(3)]  # 0, 100, 200 s
+    far = make_attempt(9, t(10), t(11))  # 400 s after the chain: free
+    cutoffs: ci_wall.Cutoffs = {(REPO, "pull_request"): ci_wall.Edges(lower=[parse(t(0))], upper=[])}
+    updates = ci_wall.group_updates([*near, far], cutoffs)
+    assert [(u.run_ids, u.boundary) for u in updates] == [([1, 2], True), ([3], True), ([9], False)]
+    assert updates[2].wall_s == 60 and updates[2].outcome == "success"
+
+
+def test_since_start_of_day_splits_siblings_so_the_early_group_is_a_boundary() -> None:
+    """A 400 s workflow created at 23:59:59 is outside --since 2025-01-02; its 60 s sibling created at midnight is not."""
+    runs_endpoint = f"repos/{REPO}/actions/runs?event=pull_request&per_page=100&created=>=2025-01-02&page=1"
+    midnight = "2025-01-02T00:00:00Z"
+    midday = "2025-01-02T12:00:00Z"
+    runs = [
+        run(1, name="wf1", created=midnight),
+        run(2, name="wf2", created=midday, sha="b" * 40),
+    ]
+    responses: dict[str, Any] = {runs_endpoint: [{"workflow_runs": runs}]}
+    responses.update(one_attempt([job(1, "j", midnight, midnight, "2025-01-02T00:01:00Z")], run_id=1))
+    responses.update(one_attempt([job(2, "j", midday, midday, "2025-01-02T12:01:00Z")], run_id=2))
+    _jobs, attempts, cutoffs = ci_wall.collect(REPO, ["pull_request"], date(2025, 1, 2), None, None, FakeGh(responses))
+    assert cutoffs == {(REPO, "pull_request"): ci_wall.Edges(lower=[datetime(2025, 1, 2, tzinfo=UTC)], upper=[])}
+    by_runs = {tuple(u.run_ids): u for u in ci_wall.group_updates(attempts, cutoffs)}
+    assert by_runs[(1,)].boundary and by_runs[(1,)].wall_s is None and by_runs[(1,)].outcome == "partial"
+    assert not by_runs[(2,)].boundary and by_runs[(2,)].wall_s == 60
+    assert [a.run_id for a in attempts] == [1, 2]  # attempt figures keep the requested dates
+
+
+def test_until_end_of_day_splits_siblings_so_the_late_group_is_a_boundary() -> None:
+    """--until 2025-01-01 omits a sibling created at 2025-01-02T00:00:00."""
+    runs_endpoint = f"repos/{REPO}/actions/runs?event=pull_request&per_page=100&created=<=2025-01-01&page=1"
+    late = "2025-01-01T23:59:59Z"
+    responses: dict[str, Any] = {runs_endpoint: [{"workflow_runs": [run(1, name="wf1", created=late)]}]}
+    responses.update(one_attempt([job(1, "j", late, late, "2025-01-02T00:00:59Z")], run_id=1))
+    _jobs, attempts, cutoffs = ci_wall.collect(REPO, ["pull_request"], None, date(2025, 1, 1), None, FakeGh(responses))
+    assert cutoffs == {(REPO, "pull_request"): ci_wall.Edges(lower=[], upper=[datetime(2025, 1, 2, tzinfo=UTC)])}
+    (update,) = ci_wall.group_updates(attempts, cutoffs)
+    assert update.boundary and update.wall_s is None and update.outcome == "partial"
+    (earlier,) = ci_wall.group_updates([make_attempt(2, t(0), t(1))], cutoffs)
+    assert not earlier.boundary and earlier.wall_s == 60
+
+
+def test_a_boundary_group_reports_partial_not_success_but_keeps_a_visible_failure() -> None:
+    cutoffs: ci_wall.Cutoffs = {(REPO, "pull_request"): ci_wall.Edges(lower=[parse(t(0))], upper=[])}
+    ok = make_attempt(1, t(0), t(1))
+    bad = make_attempt(2, t(0), t(1), sha="b" * 40, conclusion="failure")
+    updates = ci_wall.group_updates([ok, bad], cutoffs)
+    assert [(u.run_ids, u.outcome, u.boundary) for u in updates] == [([1], "partial", True), ([2], "failure", True)]
+    text = ci_wall.summary([ok, bad], updates)
+    assert "| Updates | 2 | 0 | 1 | 0 | 0 | 1 | 2 |" in text
+
+
+def test_action_required_run_without_jobs_stays_in_the_update_with_an_unknown_wall() -> None:
+    done = make_attempt(1, t(0), t(1))  # a 60 s sibling
+    approval = ci_wall.build_attempt(
+        REPO, run(2, name="wf2", created=t(0, 5)), 1, {"conclusion": "action_required", "status": "completed"}, []
+    )
+    assert not approval.idle
+    (update,) = ci_wall.group_updates([done, approval])
+    assert update.run_ids == [1, 2] and update.wall_s is None and update.outcome == "other"
+    harmless = ci_wall.build_attempt(REPO, run(3), 1, {"conclusion": "success", "status": "completed"}, [])
+    assert harmless.idle
 
 
 def test_list_runs_marks_the_api_cap_and_an_exact_fit_as_truncated() -> None:
@@ -378,7 +466,7 @@ def test_over_budget_counts_only_successes_and_shows_other_outcomes() -> None:
     text = ci_wall.summary(attempts, ci_wall.group_updates(attempts))
     assert "| Attempt, success | 2 | 250.5 | 301 | 301 | 1/2 |" in text
     assert "| Attempt, not success | 2 | 305 | 600 | 600 | not judged |" in text
-    assert "| Attempts | 5 | 3 | 1 | 1 | 0 | 1 |" in text  # the no-jobs success has an unknown wall
+    assert "| Attempts | 5 | 3 | 1 | 1 | 0 | 0 | 1 |" in text  # the no-jobs success has an unknown wall
     assert "Budget: 300 s" in text
 
 

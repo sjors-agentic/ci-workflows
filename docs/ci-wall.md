@@ -29,17 +29,34 @@ The `grouping` column of `updates.csv` says `head_sha+120s` so readers know.
 
 A group's wall is `unknown` when a member is incomplete, has missing timestamps or failed to load.
 A sibling with no jobs yet, because it waits in the queue, stays in the group. So does a sibling that
-fails to start. Either one makes the wall `unknown`, so a finished 60 s sibling never stands in for the
-update wall. A group is also `unknown` when a member has no run creation time to place it.
+fails to start, and one that needs approval (`action_required`, as a fork run does). Any of them makes
+the wall `unknown`, so a finished 60 s sibling never stands in for the update wall. Only a run with no
+job and a `success` or `skipped` conclusion leaves the group. A group is also `unknown` when a member
+has no run creation time to place it.
 
 ### Boundary groups
 
-`--limit` and the 1,000-run API cap cut the run listing at its oldest run. A sibling of a group near
-that cut may sit just outside the listing. The collector marks every group whose earliest run starts
-within 120 s of the oldest listed run as a **boundary group**. It sets `boundary` to `true` in
-`updates.csv`, gives an `unknown` wall, and leaves the group out of the budget counts. The summary
-counts these groups. Their outcome is partial, because an unseen sibling may fail. Attempt
-figures still respect the limit, and they do not depend on grouping.
+A run listing has edges, and the listing omits a sibling beyond an edge. The edges are:
+
+- the oldest run of a listing cut by `--limit` or the 1,000-run API cap;
+- the start of the `--since` day (00:00 UTC);
+- the end of the `--until` day (00:00 UTC of the next day).
+
+An omitted run can also change which group its neighbors join. Take same-event, same-SHA runs created
+at 0, 1, 121 and 122 s. The full listing gives the groups (0, 1) and (121, 122). With `--limit 3` the
+run at 0 s is gone, and the groups become (1, 121) and (122). The run at 122 s would then stand
+alone and look like a 60 s update, although its real sibling at 121 s took 400 s.
+
+The collector therefore chains runs of one event and SHA whose creation times are at most 120 s apart
+from the next. A chain that comes within 120 s of an edge makes every group in it a **boundary group**.
+The chain, not the single group, carries the uncertainty, until two consecutive runs are more than
+120 s apart.
+
+A boundary group has `boundary` set to `true` in `updates.csv`, an `unknown` wall, and no place in the
+budget counts. Its outcome is `partial` when the visible runs succeeded, because an unseen sibling can
+fail. A visible failure or cancellation keeps its outcome. The summary counts these groups and
+has a `partial` column. Attempt figures respect the limit and the dates, and they do not depend on
+grouping.
 
 ## Usage
 
@@ -59,7 +76,7 @@ python -m ciwf.ci_wall --repo sjors-agentic/ci-workflows \
   --event pull_request --event merge_group --out /tmp/ci-workflows-wall
 ```
 
-`--since` and `--until` are `YYYY-MM-DD` and apply to the run creation date. `--limit` caps the runs
+`--since` and `--until` are `YYYY-MM-DD` (UTC) and apply to the run creation date. `--limit` caps the runs
 read per event. Python standard library only; every read goes through `gh api`.
 
 ## Outputs
@@ -100,5 +117,5 @@ reader did not request has no section.
   the script goes on. There are no retries.
 - Updates use first attempts. A later retry does not extend the update wall. The script does not
   collect event actions, pull request identity or time to a final green result.
-- Updates leave out attempts that finished with no non-skipped job and did not fail or get cancelled.
+- Updates leave out attempts that finished with no non-skipped job and the conclusion `success` or `skipped`.
 - Only the REST API is used, never GraphQL.

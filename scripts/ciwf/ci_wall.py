@@ -27,7 +27,7 @@ import statistics
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +45,10 @@ FLAG_INCOMPLETE = "incomplete"
 FLAG_MISSING_TIMESTAMPS = "missing-timestamps"
 FLAG_API_ERROR = "api-error"
 FLAG_NO_JOBS = "no-jobs"
+
+# Conclusions of a run with no job that mean nothing was left to wait for. Any other one, such as
+# action_required (a fork run waiting for approval), keeps its place in the update.
+HARMLESS_NO_JOB_CONCLUSIONS = ("success", "skipped")
 
 ATTEMPT_COLUMNS = [
     "repo",
@@ -148,13 +152,14 @@ class AttemptRow:
 
     @property
     def idle(self) -> bool:
-        """Finished with no non-skipped job and no failure or cancellation: nothing ran, and nothing went wrong.
-        A queued run that has no jobs yet, a startup failure and a cancellation are not idle: they belong to the update."""
+        """Finished with no non-skipped job and a conclusion known to be harmless (success or skipped).
+        A queued run that has no jobs yet, a startup failure, a cancellation and a run that needs approval
+        are not idle: they belong to the update."""
         return (
             FLAG_NO_JOBS in self.flags
             and FLAG_API_ERROR not in self.flags
             and FLAG_INCOMPLETE not in self.flags
-            and self.outcome not in ("failure", "cancelled")
+            and self.conclusion in HARMLESS_NO_JOB_CONCLUSIONS
         )
 
     @property
@@ -173,7 +178,7 @@ class UpdateRow:
     outcome: str
     run_ids: list[int]
     workflows: list[str]
-    boundary: bool = False  # the run listing was cut near this group, so an unseen sibling may exist
+    boundary: bool = False  # the listing ends near this group, so an unseen sibling may exist
 
 
 @dataclass
@@ -362,8 +367,29 @@ def list_runs(repo: str, event: str, since: date | None, until: date | None, lim
     return RunListing(runs, truncated=True)
 
 
-# (repo, event) of a truncated listing -> creation time of its oldest run; None when that is unknown.
-Cutoffs = dict[tuple[str, str], datetime | None]
+@dataclass
+class Edges:
+    """Where the run listing of one (repo, event) ends, so a sibling beyond an edge is missing from it."""
+
+    lower: list[datetime | None]  # runs created at or before one of these may be missing; None: unknown, so everywhere
+    upper: list[datetime]  # runs created at or after one of these may be missing
+
+
+# (repo, event) -> the edges of its listing; a listing with no edge has no entry.
+Cutoffs = dict[tuple[str, str], Edges]
+
+
+def listing_edges(since: date | None, until: date | None, listing: RunListing) -> Edges | None:
+    """The `--since` start of day and `--until` end of day (UTC, exclusive) can split siblings, as can the
+    oldest run of a truncated listing."""
+    edges = Edges(lower=[], upper=[])
+    if since:
+        edges.lower.append(datetime.combine(since, time.min, tzinfo=UTC))
+    if until:
+        edges.upper.append(datetime.combine(until + timedelta(days=1), time.min, tzinfo=UTC))
+    if listing.truncated:
+        edges.lower.append(oldest_created(listing.runs))
+    return edges if edges.lower or edges.upper else None
 
 
 def oldest_created(runs: list[dict[str, Any]]) -> datetime | None:
@@ -379,8 +405,9 @@ def collect(
     cutoffs: Cutoffs = {}
     for event in events:
         listing = list_runs(repo, event, since, until, limit, gh)
-        if listing.truncated:
-            cutoffs[(repo, event)] = oldest_created(listing.runs)
+        edges = listing_edges(since, until, listing)
+        if edges:
+            cutoffs[(repo, event)] = edges
         for run in listing.runs:
             a, j = collect_attempts(repo, run, gh)
             attempts += a
@@ -401,6 +428,9 @@ def make_update(members: list[AttemptRow], *, known: bool, boundary: bool = Fals
     last = max((m.last_completed for m in members if m.last_completed), default="")
     known = known and not boundary
     wall = seconds(parse_ts(first), parse_ts(last)) if known and first and last else None
+    result = update_outcome(members)
+    if boundary and result == "success":
+        result = "partial"  # an unseen sibling may have failed
     return UpdateRow(
         repo=members[0].repo,
         event=members[0].event,
@@ -408,7 +438,7 @@ def make_update(members: list[AttemptRow], *, known: bool, boundary: bool = Fals
         first_created=first,
         last_completed=last,
         wall_s=wall,
-        outcome=update_outcome(members),
+        outcome=result,
         run_ids=[m.run_id for m in members],
         workflows=sorted({m.workflow for m in members}),
         boundary=boundary,
@@ -421,39 +451,51 @@ def group_updates(attempts: list[AttemptRow], cutoffs: Cutoffs | None = None) ->
     the listing, so one unreadable jobs page does not merge a push with a later retitle. The wall runs
     from the earliest job creation to the latest job completion across the group, and is unknown when
     any member lacks a trustworthy wall, including a run that is still queued or that failed to start.
-    A group near the oldest run of a truncated listing may have an unseen sibling: it is a boundary
-    group and its wall is unknown."""
+    A listing ends at its edges (see Edges). A sibling beyond an edge is missing, and a missing run
+    can also change which group its neighbours join, so the uncertainty chains: runs of one event and
+    SHA with consecutive creation gaps of at most GROUP_WINDOW_S form a chain, and a chain that comes
+    within GROUP_WINDOW_S of an edge makes all its groups boundary groups. A boundary group has an
+    unknown wall, and its outcome is partial when the visible runs succeeded."""
     cutoffs = cutoffs or {}
     keys: dict[tuple[str, str, str], list[AttemptRow]] = {}
     for a in attempts:
         if a.attempt == 1 and not a.idle:
             keys.setdefault((a.repo, a.event, a.head_sha), []).append(a)
 
-    def near_cutoff(members: list[AttemptRow]) -> bool:
-        key = (members[0].repo, members[0].event)
-        if key not in cutoffs:
+    def at_edge(repo: str, event: str, created: list[datetime]) -> bool:
+        edges = cutoffs.get((repo, event))
+        if edges is None:
             return False
-        cutoff = cutoffs[key]
-        earliest = min((t for t in (parse_ts(m.run_created) for m in members) if t), default=None)
-        return cutoff is None or earliest is None or (earliest - cutoff).total_seconds() <= GROUP_WINDOW_S
+        if any(low is None or (min(created) - low).total_seconds() <= GROUP_WINDOW_S for low in edges.lower):
+            return True
+        return any((up - max(created)).total_seconds() <= GROUP_WINDOW_S for up in edges.upper)
 
     updates: list[UpdateRow] = []
-    for members in keys.values():
-        if any(parse_ts(m.run_created) is None for m in members):
-            updates.append(make_update(members, known=False, boundary=near_cutoff(members)))
+    for (repo, event, _sha), members in keys.items():
+        placed = [(t, m) for m in members if (t := parse_ts(m.run_created))]
+        if len(placed) < len(members):
+            # Unplaceable: its position against an edge is unknown.
+            updates.append(make_update(members, known=False, boundary=(repo, event) in cutoffs))
             continue
-        members.sort(key=lambda m: parse_ts(m.run_created) or datetime.min)
-        group: list[AttemptRow] = []
-        origin = datetime.min
-        for m in members:
-            created = parse_ts(m.run_created) or origin
-            if group and (created - origin).total_seconds() > GROUP_WINDOW_S:
-                updates.append(make_update(group, known=all(g.wall_s is not None for g in group), boundary=near_cutoff(group)))
-                group = []
-            if not group:
-                origin = created
-            group.append(m)
-        updates.append(make_update(group, known=all(g.wall_s is not None for g in group), boundary=near_cutoff(group)))
+        placed.sort(key=lambda p: p[0])
+        chains: list[list[tuple[datetime, AttemptRow]]] = []
+        for item in placed:
+            if chains and (item[0] - chains[-1][-1][0]).total_seconds() <= GROUP_WINDOW_S:
+                chains[-1].append(item)
+            else:
+                chains.append([item])
+        for chain in chains:
+            boundary = at_edge(repo, event, [c for c, _ in chain])
+            group: list[AttemptRow] = []
+            origin = chain[0][0]
+            for created, m in chain:
+                if group and (created - origin).total_seconds() > GROUP_WINDOW_S:
+                    updates.append(make_update(group, known=all(g.wall_s is not None for g in group), boundary=boundary))
+                    group = []
+                if not group:
+                    origin = created
+                group.append(m)
+            updates.append(make_update(group, known=all(g.wall_s is not None for g in group), boundary=boundary))
     return updates
 
 
@@ -481,7 +523,7 @@ def stats_row(label: str, walls: list[int], budget: int | None, *, judge: bool) 
 
 
 def outcome_counts(items: list[Any]) -> list[int]:
-    return [sum(i.outcome == k for i in items) for k in ("success", "failure", "cancelled", "other")]
+    return [sum(i.outcome == k for i in items) for k in ("success", "failure", "cancelled", "other", "partial")]
 
 
 def summary(attempts: list[AttemptRow], updates: list[UpdateRow], requested: list[tuple[str, str]] | None = None) -> str:
@@ -492,7 +534,8 @@ def summary(attempts: list[AttemptRow], updates: list[UpdateRow], requested: lis
         "Wall is in seconds. Budget compliance counts successful attempts and updates with a known wall only;",
         "failed, cancelled and never-started ones are listed beside them and never count as passing.",
         f"Update grouping is a heuristic (`{GROUPING}`). Retries (attempt > 1) are counted apart and left out of every wall figure.",
-        "An update whose run listing was cut by --limit or the 1,000-run API cap may miss a sibling; its wall is unknown.",
+        "An update near the end of the run listing (--limit, the 1,000-run API cap, --since, --until) may miss a sibling;",
+        "its wall is unknown and a success there is shown as partial.",
     ]
     for repo, event in sorted({(a.repo, a.event) for a in attempts} | set(requested or [])):
         budget = BUDGET_S.get(event)
@@ -503,7 +546,10 @@ def summary(attempts: list[AttemptRow], updates: list[UpdateRow], requested: lis
         if not any((a.repo, a.event) == (repo, event) for a in attempts):
             lines += ["Unverified: 0 runs observed in the window. This is no queue or CI data, not a passing result.", ""]
             continue
-        lines += ["| | total | success | failure | cancelled | other | unknown wall |", "|---|---:|---:|---:|---:|---:|---:|"]
+        lines += [
+            "| | total | success | failure | cancelled | other | partial | unknown wall |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|",
+        ]
         lines.append(
             "| Attempts | "
             + " | ".join(str(n) for n in [len(fresh), *outcome_counts(fresh), sum(a.wall_s is None for a in fresh)])
