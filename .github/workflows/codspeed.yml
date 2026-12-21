@@ -30,9 +30,9 @@ on:
   workflow_call:
     inputs:
       command:
-        description: 'Benchmark command, run by the CodSpeed action under the profiler, for example `cargo codspeed run`, `uv run pytest tests/benchmarks --codspeed` or `npx vitest bench --run`.'
+        description: 'Benchmark command, run by the CodSpeed action under the profiler, for example `cargo codspeed run`, `uv run pytest tests/benchmarks --codspeed` or `npx vitest bench --run`. Empty runs the `exec` benchmarks of the codspeed.yml in root (CodSpeed CLI).'
         type: string
-        required: true
+        default: ""
       build:
         description: 'Command run before the benchmarks, in root, for example `cargo codspeed build`. Empty for none.'
         type: string

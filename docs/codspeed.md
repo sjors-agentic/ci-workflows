@@ -130,6 +130,16 @@ project install, caches. Language notes:
 - **TypeScript:** `@codspeed/vitest-plugin` (5.2.0 or later for Memory), and `npx vitest bench --run` as the command. Run the
   benchmarks under Node.
 
+## Executables
+
+Leave `command` empty to benchmark programs instead of a test framework. The CodSpeed action then
+runs the `exec` entries of a `codspeed.yml` in `root` ([CLI](https://codspeed.io/docs/benchmarks/cli-commands)):
+`build` makes the executable first, with its debug symbols kept (for Rust,
+`CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --release`)
+and linked dynamically, because simulation rejects a static executable. The command must exit 0,
+and the measured time includes process start-up. The macro jobs run the same entries unless
+`macro-command` names another run.
+
 ## Duplicate benchmarks
 
 CodSpeed does not support the same benchmark running twice in one workflow. A matrix over `mode` is
@@ -162,7 +172,7 @@ The action is pinned by digest (`CodSpeedHQ/action`, v5.8.3). Group it with `car
 
 | Input | Type | Default | Description |
 |---|---|---|---|
-| `command` | string | required | Benchmark command, run by the CodSpeed action under the profiler, for example `cargo codspeed run`, `uv run pytest tests/benchmarks --codspeed` or `npx vitest bench --run`. |
+| `command` | string | `""` | Benchmark command, run by the CodSpeed action under the profiler, for example `cargo codspeed run`, `uv run pytest tests/benchmarks --codspeed` or `npx vitest bench --run`. Empty runs the `exec` benchmarks of the codspeed.yml in root (CodSpeed CLI). |
 | `build` | string | `""` | Command run before the benchmarks, in root, for example `cargo codspeed build`. Empty for none. |
 | `root` | string | `.` | Directory the build and the benchmark command run in, relative to the repository root. |
 | `setup` | string | `{}` | JSON object of actions/setup-ci inputs, for example {"tools": "rust", "install": "none"} or {"install-args": "--all-packages"}. Empty installs the tools in mise.toml and the project dependencies. |
