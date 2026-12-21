@@ -10,6 +10,10 @@ repository takes a preset in one of these ways:
   root.
 - **verified:** the repository owns the file, and the `ciwf-presets-drift` hook checks that it
   holds the preset's keys.
+- **copy:** the tool reads one config and merges nothing, so the template copies the preset once.
+  The repository edits its copy, and the manifest records it as `local`.
+- **template:** the preset is a Jinja or JSONC file that names the repository's own packages or
+  paths. The template renders it once, and the repository owns the result.
 
 [srobroek/repo-template](https://github.com/srobroek/repo-template) owns the copier side. It
 copies these files into a repository and writes `.config/ciwf/MANIFEST.json`.
@@ -29,9 +33,28 @@ copies these files into a repository and writes `.config/ciwf/MANIFEST.json`.
 | `editorconfig/.editorconfig` | `.editorconfig` | synced | [editorconfig.md](editorconfig.md) |
 | `golangci/golangci.yml` | `.golangci.yml` | synced | [golangci.md](golangci.md) |
 | `mypy/mypy.ini` | `mypy.ini` | synced | [mypy.md](mypy.md) |
+| `shellcheck/shellcheckrc` | `.shellcheckrc` | synced | [shellcheck.md](shellcheck.md) |
+| `lychee/lychee.toml` | `.config/ciwf/lychee.toml` + `lychee.toml` | extends (repeated `--config`) | [lychee.md](lychee.md) |
+| `typos/typos.toml` | `.config/ciwf/typos.toml` + `_typos.toml` | extends (`--config`) | [typos.md](typos.md) |
+| `ast-grep/sgconfig.yml` | `sgconfig.yml` | copy | [ast-grep.md](ast-grep.md) |
+| `ast-grep/rules/*.yml`, `ast-grep/tests/*.yml` | `.config/ciwf/ast-grep/rules/`, `.config/ciwf/ast-grep/tests/` | extends (`ruleDirs`) | [ast-grep.md](ast-grep.md) |
+| `hadolint/hadolint.yaml` | `.hadolint.yaml` | copy | [hadolint.md](hadolint.md) |
+| `templates/importlinter.jinja` | `.importlinter` | template (variable `package_name`) | [Templates](#templates) |
+| `templates/markdownlint-cli2.jsonc` | `.markdownlint-cli2.jsonc` | template | [Templates](#templates) |
 | `zizmor/zizmor.yml` | `.github/zizmor.yml` | verified | [zizmor.md](zizmor.md) |
 
 The remote prek hooks that check these files are in [hooks.md](hooks.md).
+
+## Templates
+
+A template names things only the repository knows. The template cannot sync or verify it.
+
+- `templates/importlinter.jinja` renders `.importlinter` from one variable, `package_name`, the
+  top-level Python package. It holds a commented `layers` contract to edit. The `imports` part of
+  [lint.yml](../lint.md#tool-parts) runs the contracts.
+- `templates/markdownlint-cli2.jsonc` is the repository's `.markdownlint-cli2.jsonc`. It extends
+  `.config/ciwf/markdownlint.yaml` ([markdownlint.md](markdownlint.md)) and ignores `CHANGELOG.md`
+  and `node_modules/`. The `markdown` part runs markdownlint-cli2 with this config.
 
 ## Manifest
 

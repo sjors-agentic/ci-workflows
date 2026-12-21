@@ -1,0 +1,12 @@
+id: rust-coverage-off-reason
+valid:
+  - "// Needs a TTY.\n#[coverage(off)]\nfn f() {}"
+  - "// Needs a TTY.\n#[coverage( off )]\nfn f() {}"
+  - "#[test]\nfn f() {}"
+  - "#[doc = \"This module documents coverage(off).\"]\nfn f() {}"
+  - "#[coverage(on)]\nfn f() {}"
+invalid:
+  - "#[coverage(off)]\nfn f() {}"
+  - "#[coverage( off )]\nfn f() {}"
+  - "#[cfg_attr(coverage_nightly, coverage(off))]\nfn f() {}"
+  - "#[cfg_attr(coverage_nightly, coverage( off ), inline)]\nfn f() {}"

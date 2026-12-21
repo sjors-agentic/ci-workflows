@@ -1,0 +1,11 @@
+// Copy to .markdownlint-cli2.jsonc (docs/presets/README.md#templates). The rules come from the shared
+// base, which the template copies to .config/ciwf/markdownlint.yaml. Rule settings under "config" win.
+{
+  "config": {
+    "extends": ".config/ciwf/markdownlint.yaml"
+  },
+  // Generated files and vendored trees. release-please writes CHANGELOG.md.
+  "ignores": ["CHANGELOG.md", "node_modules/**"],
+  // Skip what .gitignore skips.
+  "gitignore": true
+}

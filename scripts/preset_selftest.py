@@ -109,6 +109,20 @@ def _append_lints(repo: Path, variant: str) -> None:
         fh.write("\n" + body + "\n")
 
 
+def _copy_ast_grep_rules(repo: Path, variant: str) -> None:
+    """The template copies the shared rules and their tests to .config/ciwf/ast-grep/."""
+    del variant
+    for sub in ("rules", "tests"):
+        shutil.copytree(PRESETS / "ast-grep" / sub, repo / ".config" / "ciwf" / "ast-grep" / sub)
+
+
+def _check_ast_grep_tests(repo: Path, variant: str) -> str:
+    """The shared rules' own tests: every rule fires on its invalid snippets and not on its valid ones."""
+    del variant
+    proc = subprocess.run(["ast-grep", "test", "--skip-snapshot-tests"], cwd=repo, capture_output=True, text=True, check=False)
+    return "" if proc.returncode == 0 else f"ast-grep test failed:\n{proc.stdout}{proc.stderr}"
+
+
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=False)
 
@@ -311,6 +325,58 @@ CASES = [
         ("no-untyped-def",),
         sync={"mypy/mypy.ini": "mypy.ini"},
         controls=(Control("bad", True, drop=("mypy/mypy.ini",)),),  # mypy is not strict by default
+    ),
+    Case(
+        "shellcheck",
+        ["shellcheck", "run.sh"],
+        ("SC2312",),
+        sync={"shellcheck/shellcheckrc": ".shellcheckrc"},
+        # bad: check-extra-masked-returns is an optional check; clean: the sourced file is followed
+        # only with external-sources.
+        controls=(
+            Control("bad", True, drop=("shellcheck/shellcheckrc",)),
+            Control("clean", False, drop=("shellcheck/shellcheckrc",), expect=("SC1091",)),
+        ),
+    ),
+    Case(
+        "typos",
+        ["typos", "--hidden", "--format", "brief", "--config", ".config/ciwf/typos.toml"],
+        ("`teh` should be `the`",),
+        sync={"typos/typos.toml": ".config/ciwf/typos.toml"},
+        # The base only relaxes: without it, the changelog's typo is an error. The clean fixture also
+        # passes only because typos merges --config with the repository's _typos.toml (recieve).
+        controls=(Control("clean", False, drop=("typos/typos.toml",), base="", expect=("CHANGELOG.md",)),),
+    ),
+    Case(
+        "hadolint",
+        ["hadolint", "--no-color", "Dockerfile"],
+        ("DL3026",),
+        sync={"hadolint/hadolint.yaml": ".hadolint.yaml"},
+        # bad: DL3026 needs trustedRegistries; clean: the info-level DL3059 passes only under the
+        # warning threshold (hadolint's default is info).
+        controls=(
+            Control("bad", True, drop=("hadolint/hadolint.yaml",)),
+            Control("clean", False, drop=("hadolint/hadolint.yaml",), expect=("DL3059",)),
+        ),
+    ),
+    Case(
+        "lychee",
+        ["lychee", "--offline", "--no-progress", "--config", ".config/ciwf/lychee.toml", "--config", "lychee.toml", "."],
+        ("missing.md",),
+        sync={"lychee/lychee.toml": ".config/ciwf/lychee.toml"},
+        # The base only relaxes: without it, the broken link under vendor/ is an error. The clean
+        # fixture's lychee.toml adds docs-old/ to the base's excludes (arrays are appended).
+        controls=(Control("clean", False, drop=("lychee/lychee.toml",), base="", expect=("vendor/theirs.md",)),),
+    ),
+    Case(
+        "ast-grep",
+        ["ast-grep", "scan", "--format", "github"],
+        ("python-pragma-no-cover-reason", "rust-coverage-off-reason"),
+        sync={"ast-grep/sgconfig.yml": "sgconfig.yml"},
+        prepare=_copy_ast_grep_rules,
+        check=_check_ast_grep_tests,
+        # Without the shared rules, the same sources pass.
+        controls=(Control("bad", True, drop=("ast-grep/sgconfig.yml",), base="ruleDirs:\n  - rules\n", skip_prepare=True),),
     ),
     Case(
         "zizmor",
