@@ -11,11 +11,13 @@
 # Two kinds of job:
 #   simulation  hosted runners (ubuntu-24.04, ubuntu-24.04-arm), free of CodSpeed credits. One job
 #               per `arch`. Triggers: push to main (the baseline), pull_request (the report),
-#               schedule, workflow_dispatch (CodSpeed backtests) and a call from the rc-gate.
+#               schedule, workflow_dispatch (CodSpeed backtests) and a call from the rc-gate. A pull
+#               request runs `pr-mode` on `pr-arch` (simulation on x64), and with `paths` only when
+#               a benchmarked file changed.
 #   macro       CodSpeed bare-metal runners (Gen 1 arm64, Gen 2 x64), walltime mode. They are
 #               billed from CodSpeed credits, so they run only on the schedule named by
-#               `macro-schedule`, on workflow_dispatch with `macro-test: true`, on a pull request
-#               carrying the label `bench:macro`, or when the caller passes `release: true`.
+#               `macro-schedule`, on workflow_dispatch with `macro-test: true`, or when the caller
+#               passes `release: true`. A pull request never runs them.
 #
 # merge_group is not supported by the CodSpeed runner (CodSpeedHQ/action#126): both jobs skip it.
 # Routing is best-effort and does not apply here: simulation runs on fixed GitHub-hosted
@@ -61,8 +63,20 @@ on:
         description: 'JSON list of architectures for the simulation jobs: ["x64"] or ["x64","arm64"]. Arm runs on ubuntu-24.04-arm (free on public repositories, billed on private ones).'
         type: string
         default: '["x64"]'
+      pr-mode:
+        description: 'The mode on a pull request, in place of mode: simulation (default), memory or simulation,memory. Each mode adds a benchmark run.'
+        type: string
+        default: simulation
+      pr-arch:
+        description: 'JSON list of architectures on a pull request, in place of arch. The default runs x64 only.'
+        type: string
+        default: '["x64"]'
+      paths:
+        description: 'JSON list of globs (dorny/paths-filter). A pull request runs the benchmarks only when a changed file matches one. Empty: every pull request runs them.'
+        type: string
+        default: ""
       macro:
-        description: 'Walltime jobs on CodSpeed macro runners: none, gen1 (arm64 Graviton, $0.032/min), gen2 (x64 Ryzen 9950X, $0.064/min) or both. The automatic triggers (schedule, release candidate, label) run only Gen 1. Gen 2 runs on a workflow_dispatch with macro-test.'
+        description: 'Walltime jobs on CodSpeed macro runners: none, gen1 (arm64 Graviton, $0.032/min), gen2 (x64 Ryzen 9950X, $0.064/min) or both. Schedule and release candidate run Gen 1 only; a dispatch with macro-test runs what macro names. Never on a pull request.'
         type: string
         default: none
       macro-schedule:
@@ -109,24 +123,77 @@ jobs:
       contents: read
     outputs:
       macro: ${{ steps.plan.outputs.macro }}
+      mode: ${{ steps.inputs.outputs.mode }}
+      arch: ${{ steps.inputs.outputs.arch }}
+      run: ${{ steps.inputs.outputs.filtered != 'true' && 'true' || steps.filter.outputs.bench }}
     steps:
       - name: Check the inputs
+        id: inputs
         env:
           MODE: ${{ inputs.mode }}
           ARCH: ${{ inputs.arch }}
+          PR_MODE: ${{ inputs.pr-mode }}
+          PR_ARCH: ${{ inputs.pr-arch }}
+          PATHS: ${{ inputs.paths }}
           MACRO: ${{ inputs.macro }}
+          IS_PR: ${{ github.event_name == 'pull_request' }}
         run: |
           set -euo pipefail
-          case "$MODE" in
-            simulation | memory | simulation,memory) ;;
-            *) echo "::error::mode must be simulation, memory or simulation,memory, not '$MODE': walltime runs through macro"; exit 1 ;;
-          esac
-          jq -se 'length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; . == "x64" or . == "arm64"))' <<<"$ARCH" >/dev/null \
-            || { echo "::error::arch must be a JSON list of x64 and arm64, not '$ARCH'"; exit 1; }
+          for pair in "mode:$MODE" "pr-mode:$PR_MODE"; do
+            case "${pair#*:}" in
+              simulation | memory | simulation,memory) ;;
+              *) echo "::error::${pair%%:*} must be simulation, memory or simulation,memory, not '${pair#*:}': walltime runs through macro"; exit 1 ;;
+            esac
+          done
+          for pair in "arch:$ARCH" "pr-arch:$PR_ARCH"; do
+            jq -se 'length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; . == "x64" or . == "arm64"))' <<<"${pair#*:}" >/dev/null \
+              || { echo "::error::${pair%%:*} must be a JSON list of x64 and arm64, not '${pair#*:}'"; exit 1; }
+          done
           case "$MACRO" in
             none | gen1 | gen2 | both) ;;
             *) echo "::error::macro must be none, gen1, gen2 or both, not '$MACRO'"; exit 1 ;;
           esac
+          if [ -n "$PATHS" ]; then
+            jq -se 'length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; type == "string" and . != ""))' <<<"$PATHS" >/dev/null \
+              || { echo "::error::paths must be a JSON list of globs, not '$PATHS'"; exit 1; }
+          fi
+          if [ "$IS_PR" = true ]; then mode=$PR_MODE arch=$PR_ARCH; else mode=$MODE arch=$ARCH; fi
+          filtered=false
+          if [ "$IS_PR" = true ] && [ -n "$PATHS" ]; then filtered=true; fi
+          {
+            echo "mode=$mode"
+            echo "arch=$(jq -c . <<<"$arch")"
+            echo "filtered=$filtered"
+            echo "filters=$(jq -c '{bench: .}' <<<"${PATHS:-[]}")"
+          } >> "$GITHUB_OUTPUT"
+      # paths: a pull request runs the benchmarks only when a changed file matches. The checkout is the
+      # merge commit at depth 2, and paths-filter diffs it against the base with git, not the REST API.
+      - name: Check out the pull request
+        if: ${{ steps.inputs.outputs.filtered == 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Find the base
+        id: base
+        if: ${{ steps.inputs.outputs.filtered == 'true' }}
+        run: |
+          set -euo pipefail
+          # HEAD is the merge commit; its first parent is the base the PR merges into.
+          [ "$(git rev-list --parents -n 1 HEAD | wc -w)" = 3 ] \
+            || { echo "::error::paths needs the pull request's merge commit checked out"; exit 1; }
+          echo "sha=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
+      - name: Match the changed files
+        id: filter
+        if: ${{ steps.inputs.outputs.filtered == 'true' }}
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: ${{ steps.inputs.outputs.filters }}
+          base: ${{ steps.base.outputs.sha }}
+          token: ""
+      - name: No benchmarked path changed
+        if: ${{ steps.inputs.outputs.filtered == 'true' && steps.filter.outputs.bench != 'true' }}
+        run: echo "::notice::no changed file matches paths; the benchmarks run on the next push to the default branch"
       # Which walltime legs this event starts (scripts/ciwf/codspeed.py, tested in tests/test_codspeed.py).
       - name: Check out ci-workflows
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -145,17 +212,14 @@ jobs:
           CIWF_RELEASE: ${{ inputs.release }}
           CIWF_EVENT: ${{ github.event_name }}
           CIWF_SCHEDULE: ${{ github.event.schedule }}
-          CIWF_ACTION: ${{ github.event.action }}
-          CIWF_LABEL: ${{ github.event.label.name }}
-          CIWF_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-          CIWF_SAME_REPO: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         run: PYTHONPATH=.ci-workflows/scripts python3 -P -m ciwf.codspeed plan
 
   simulation:
     needs: check
-    name: codspeed ${{ inputs.mode }} (${{ matrix.arch }})
-    # No merge_group. A relabel of a pull request that is not `bench:macro` has nothing new to measure.
-    if: ${{ github.event_name != 'merge_group' && !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'bench:macro') }}
+    name: codspeed ${{ needs.check.outputs.mode }} (${{ matrix.arch }})
+    # No merge_group. A label added to a pull request changes no code, so it starts no benchmark run.
+    # On a pull request with `paths`, the check job says whether a benchmarked file changed.
+    if: ${{ github.event_name != 'merge_group' && !(github.event_name == 'pull_request' && github.event.action == 'labeled') && needs.check.outputs.run == 'true' }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -164,7 +228,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: ${{ fromJSON(inputs.arch) }}
+        arch: ${{ fromJSON(needs.check.outputs.arch) }}
     env:
       # Benchmark names may carry the architecture (docs/codspeed.md, "Duplicate benchmarks").
       CODSPEED_BENCH_ARCH: ${{ matrix.arch }}
@@ -251,7 +315,7 @@ jobs:
         id: codspeed
         uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
         with:
-          mode: ${{ inputs.mode }}
+          mode: ${{ needs.check.outputs.mode }}
           # The action's own actions/cache would save on any run, including a pull request.
           cache-instruments: "false"
           run: ${{ inputs.command }}
@@ -263,7 +327,7 @@ jobs:
           OUTCOME: ${{ steps.codspeed.outcome }}
           RUN_ID: ${{ steps.codspeed.outputs.run-id }}
           ARCH: ${{ matrix.arch }}
-          MODE: ${{ inputs.mode }}
+          MODE: ${{ needs.check.outputs.mode }}
         run: |
           set -euo pipefail
           {
@@ -276,10 +340,8 @@ jobs:
     needs: check
     name: codspeed walltime (${{ matrix.gen }})
     # Walltime is billed. needs.check.outputs.macro lists the legs this event starts, from
-    # scripts/ciwf/codspeed.py: Gen 1 on the `macro-schedule` cron, a release candidate and the
-    # `bench:macro` label of a pull request from this repository; Gen 2 only on a manual dispatch
-    # with `macro-test`. A fork pull request never reaches a macro runner, and a label other than
-    # `bench:macro` does not requeue the paid jobs.
+    # scripts/ciwf/codspeed.py: Gen 1 on the `macro-schedule` cron and a release candidate; Gen 2
+    # only on a manual dispatch with `macro-test`. A pull request and the merge queue never run them.
     if: ${{ needs.check.outputs.macro != '[]' }}
     runs-on: ${{ matrix.gen == 'gen1' && 'codspeed-macro-arm64-graviton-ubuntu-22-04' || 'codspeed-macro-x64-ryzen-9950x-ubuntu-24-04' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}

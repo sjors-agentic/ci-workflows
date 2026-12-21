@@ -9,8 +9,8 @@ Two kinds of job:
 
 | Job | Runner | Mode | Cost | Runs on |
 |---|---|---|---|---|
-| `simulation`, one per `arch` | `ubuntu-24.04`, `ubuntu-24.04-arm` | `mode` (`simulation,memory` by default) | no CodSpeed credits; arm is free on public repositories and billed on private ones | push to the default branch, pull_request, schedule, workflow_dispatch, a release candidate |
-| `macro`, one per generation | CodSpeed bare metal, Gen 1 `codspeed-macro-arm64-graviton-ubuntu-22-04`, Gen 2 `codspeed-macro-x64-ryzen-9950x-ubuntu-24-04` | `walltime` | Gen 1 $0.032/min, Gen 2 $0.064/min, from the org's credits | the `macro-schedule` cron, workflow_dispatch with `macro-test: true`, a pull request labeled `bench:macro`, `release: true` |
+| `simulation`, one per `arch` (`pr-arch` on a pull request) | `ubuntu-24.04`, `ubuntu-24.04-arm` | `mode` (`simulation,memory` by default); `pr-mode` on a pull request (`simulation` by default) | no CodSpeed credits; arm is free on public repositories and billed on private ones | push to the default branch, pull_request, schedule, workflow_dispatch, a release candidate |
+| `macro`, one per generation | CodSpeed bare metal, Gen 1 `codspeed-macro-arm64-graviton-ubuntu-22-04`, Gen 2 `codspeed-macro-x64-ryzen-9950x-ubuntu-24-04` | `walltime` | Gen 1 $0.032/min, Gen 2 $0.064/min, from the org's credits | the `macro-schedule` cron, workflow_dispatch with `macro-test: true`, `release: true`; never a pull request |
 
 Routing is best-effort everywhere else in this repository. It does not apply here: the upload
 authenticates with OIDC (a write grant), so both jobs stay on fixed runners, and a wall time only
@@ -24,7 +24,7 @@ name: codspeed
 on:
   push: { branches: [main] }          # the baseline
   pull_request:
-    types: [opened, synchronize, reopened, labeled]   # `labeled` for bench:macro
+    types: [opened, synchronize, reopened]
   schedule: [{ cron: "17 3 * * *" }]  # nightly; `macro-schedule` below names the cron that runs walltime
   workflow_dispatch:                  # CodSpeed backtests; macro only with macro_test
     inputs:
@@ -42,7 +42,9 @@ jobs:
       build: cargo codspeed build -m simulation -m memory
       command: cargo codspeed run
       arch: '["x64"]'
-      mode: simulation,memory          # the default: Memory costs no credits
+      mode: simulation,memory          # the default off pull requests: Memory costs no credits
+      pr-mode: simulation              # the default on a pull request
+      paths: '["src/**", "benches/**", "Cargo.toml", "Cargo.lock"]'  # a pull request runs only when one matches
       macro: none                      # none, gen1, gen2 or both
       macro-schedule: "17 3 * * *"     # only this cron runs the macro jobs
       macro-test: ${{ inputs.macro_test || false }}
@@ -51,9 +53,30 @@ jobs:
 Never add `merge_group`. The CodSpeed runner rejects it ([CodSpeedHQ/action#126](https://github.com/CodSpeedHQ/action/issues/126)),
 and a required check that never reports would stall the queue. Both jobs skip it.
 
-All CodSpeed jobs of a repository belong in one caller workflow, and the caller must not use a
-`paths:` filter that skips a run. Keep `cancel-in-progress` for pull requests only: a push to the
-default branch is the baseline.
+All CodSpeed jobs of a repository belong in one caller workflow. The caller must not use a
+workflow-level `paths:` filter: a push to the default branch must always record the baseline. Pass
+the `paths` input instead, which applies to pull requests only. Keep `cancel-in-progress` for pull
+requests only.
+
+## The pull-request budget
+
+A benchmark run on a pull request is report-only, but it still holds the PR open until it ends. A
+PR targets 5 minutes or less of wall time. So on a pull request:
+
+- **`pr-mode`** (default `simulation`) replaces `mode`. Simulation is the mode CodSpeed compares
+  against the baseline. Each extra mode reruns every benchmark.
+- **`pr-arch`** (default `["x64"]`) replaces `arch`. An arm leg runs on the default branch, the
+  schedule and the release candidate.
+- **`paths`**: a JSON list of globs ([dorny/paths-filter](https://github.com/dorny/paths-filter)
+  syntax). The benchmarks run only when a changed file matches one. Name the benchmarked code, the
+  benchmarks, their fixtures and the manifests. A pull request that matches none writes a notice
+  and starts no benchmark job. Without `paths`, every pull request runs them.
+- **No walltime.** The macro jobs never run on a pull request, whatever the labels say.
+- **A label** added to a pull request starts no benchmark run. Drop `labeled` from the caller's
+  `pull_request` types.
+
+When even that run exceeds the budget, keep the benchmark family off pull requests. It then runs on
+the default branch, the schedule and the release candidate only.
 
 ## The four triggers
 
@@ -91,7 +114,13 @@ walltime set gets its baseline from the `macro-schedule` run.
 
 ## Inputs are checked
 
-A first job rejects `mode` values other than `simulation`, `memory` and `simulation,memory` (walltime is the macro jobs' mode), an `arch` list with anything but `x64` and `arm64`, and a `macro` value other than `none`, `gen1`, `gen2` and `both`. Both jobs need it.
+A first job checks the inputs. Both jobs need it. It rejects:
+
+- a `mode` or `pr-mode` other than `simulation`, `memory` and `simulation,memory` (walltime is the
+  macro jobs' mode);
+- an `arch` or `pr-arch` list with anything but `x64` and `arm64`;
+- a `macro` value other than `none`, `gen1`, `gen2` and `both`;
+- a `paths` value that is not a non-empty JSON list of globs.
 
 ## Walltime on macro runners
 
@@ -101,9 +130,8 @@ run other benchmarks than the simulation. Which legs an event starts is decided 
 
 - **Gen 1** (arm64) is the automatic leg, when `macro` is `gen1` or `both`:
   - a `schedule` event whose cron equals a non-empty `macro-schedule`;
-  - `release: true`;
-  - a `pull_request` from this repository with the label `bench:macro`. A fork cannot reach the
-    runner, `release: true` too, and another label does not start another run.
+  - `release: true`.
+- A pull request and the merge queue never start a macro job, also with `release: true`.
 - **Gen 2** (x64) runs only on a `workflow_dispatch` with `macro-test: true`, when `macro` is `gen2`
   or `both`. `macro: gen2` alone starts nothing on the automatic triggers.
 - A plain dispatch runs simulation only, because CodSpeed uses dispatch for backtests.
@@ -114,7 +142,7 @@ jobs have the same `timeout-minutes` as the simulation jobs.
 
 Macro runners need an organization (not a personal account) and public repositories allowed in the
 org's Default runner group. Require approval for workflows from outside contributors, because a fork
-pull request could otherwise run its own workflow on the label.
+pull request could otherwise run its own workflow on the macro runners.
 
 ## Authentication
 
@@ -190,7 +218,10 @@ The action is pinned by digest (`CodSpeedHQ/action`, v5.8.3). Group it with `car
 | `python-version-file` | string | `""` | A file actions/setup-python reads (for example .python-version). CodSpeed traces the interpreter that setup-python installs, not one uv downloaded, so uv is told to use it. Empty for none. |
 | `mode` | string | `simulation,memory` | CodSpeed mode of the hosted jobs: simulation, memory or simulation,memory. Memory costs no credits, so both are the default. A Rust build needs the same modes: `cargo codspeed build -m simulation -m memory`. |
 | `arch` | string | `["x64"]` | JSON list of architectures for the simulation jobs: ["x64"] or ["x64","arm64"]. Arm runs on ubuntu-24.04-arm (free on public repositories, billed on private ones). |
-| `macro` | string | `none` | Walltime jobs on CodSpeed macro runners: none, gen1 (arm64 Graviton, $0.032/min), gen2 (x64 Ryzen 9950X, $0.064/min) or both. The automatic triggers (schedule, release candidate, label) run only Gen 1. Gen 2 runs on a workflow_dispatch with macro-test. |
+| `pr-mode` | string | `simulation` | The mode on a pull request, in place of mode: simulation (default), memory or simulation,memory. Each mode adds a benchmark run. |
+| `pr-arch` | string | `["x64"]` | JSON list of architectures on a pull request, in place of arch. The default runs x64 only. |
+| `paths` | string | `""` | JSON list of globs (dorny/paths-filter). A pull request runs the benchmarks only when a changed file matches one. Empty: every pull request runs them. |
+| `macro` | string | `none` | Walltime jobs on CodSpeed macro runners: none, gen1 (arm64 Graviton, $0.032/min), gen2 (x64 Ryzen 9950X, $0.064/min) or both. Schedule and release candidate run Gen 1 only; a dispatch with macro-test runs what macro names. Never on a pull request. |
 | `macro-schedule` | string | `""` | The cron expression (the exact string in the caller's on.schedule) on which the macro jobs run. Another cron of the caller runs simulation only. Empty: no scheduled walltime. |
 | `macro-command` | string | `""` | Benchmark command for the macro jobs. Empty uses `command`. |
 | `macro-build` | string | `""` | Build command for the macro jobs. Empty uses `build`. |
