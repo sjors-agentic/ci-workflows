@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="5" failures="1" errors="0" uptime="2.101" timestamp="2026-01-12T10:00:00.000+00:00" time="2.101">
+    <testsuite name="demo::bin/demo" tests="5" disabled="0" errors="0" failures="1">
+        <testcase name="tests::adds" classname="demo::bin/demo" timestamp="2026-01-12T10:00:00.010+00:00" time="0.010"/>
+        <testcase name="tests::fetches" classname="demo::bin/demo" timestamp="2026-01-12T10:00:00.020+00:00" time="0.900">
+            <flakyFailure timestamp="2026-01-12T10:00:00.020+00:00" time="0.450" type="test failure" message="connection reset">
+                <system-err>connection reset</system-err>
+            </flakyFailure>
+        </testcase>
+        <testcase name="tests::quarantine::slow_io" classname="demo::bin/demo" timestamp="2026-01-12T10:00:00.030+00:00" time="1.500"/>
+        <testcase name="tests::broken" classname="demo::bin/demo" timestamp="2026-01-12T10:00:00.040+00:00" time="0.020">
+            <failure type="test failure" message="assertion failed: left == right"/>
+            <rerunFailure timestamp="2026-01-12T10:00:00.050+00:00" time="0.010" type="test failure" message="assertion failed: left == right"/>
+        </testcase>
+        <testcase name="tests::not_yet" classname="demo::bin/demo" timestamp="2026-01-12T10:00:00.060+00:00" time="0.000">
+            <skipped message="ignored"/>
+        </testcase>
+    </testsuite>
+</testsuites>

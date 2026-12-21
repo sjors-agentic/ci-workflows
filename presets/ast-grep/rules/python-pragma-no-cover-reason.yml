@@ -1,0 +1,7 @@
+id: python-pragma-no-cover-reason
+language: python
+severity: error
+message: "`# pragma: no cover` needs a reason after it: `# pragma: no cover - why`."
+rule:
+  kind: comment
+  regex: '^#\s*pragma:\s*no\s*cover\s*$'

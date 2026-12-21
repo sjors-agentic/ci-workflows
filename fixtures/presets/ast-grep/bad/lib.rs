@@ -1,0 +1,2 @@
+#[coverage(off)]
+fn tty() {}

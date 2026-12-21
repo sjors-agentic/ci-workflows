@@ -1,0 +1,9 @@
+id: python-pragma-no-cover-reason
+valid:
+  - "x = 1  # pragma: no cover - only reachable on windows"
+  - "x = 1  # no cover"
+  - "def f():\n    pass  # pragma: no cover  # needs a display"
+invalid:
+  - "x = 1  # pragma: no cover"
+  - "x = 1  # pragma:no cover  "
+  - "# pragma: no cover"

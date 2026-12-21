@@ -1,0 +1,9 @@
+# ci-workflows ast-grep config (docs/presets/ast-grep.md). Copy it to sgconfig.yml in the repository.
+# The shared rules sit in .config/ciwf/ast-grep/rules and the repository's own in rules/. Both
+# directories must exist: ast-grep fails on a missing rule directory.
+ruleDirs:
+  - .config/ciwf/ast-grep/rules
+  - rules
+# `ast-grep test --skip-snapshot-tests` proves each shared rule fires. Add your own test directory here.
+testConfigs:
+  - testDir: .config/ciwf/ast-grep/tests

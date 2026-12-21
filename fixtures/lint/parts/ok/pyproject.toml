@@ -1,0 +1,16 @@
+[project]
+name = "pkgok"
+version = "0.0.0"
+requires-python = ">=3.11"
+
+[tool.uv]
+package = false
+
+[tool.importlinter]
+root_package = "pkgok"
+
+[[tool.importlinter.contracts]]
+name = "low does not import high"
+type = "forbidden"
+source_modules = ["pkgok.low"]
+forbidden_modules = ["pkgok.high"]

@@ -33,7 +33,7 @@ major. Only the latest major gets fixes. The previous major gets security fixes 
 ## Inside this repository
 
 - Renovate bumps the action pins and the `env` tool versions marked `# renovate:`.
-- gitleaks, actionlint, trivy, scorecard and golangci-lint carry hand-copied sha256 values.
+- gitleaks, actionlint, trivy, scorecard, golangci-lint, hadolint and lychee carry hand-copied sha256 values.
   Renovate skips them. Bump them by hand with the values from the release's checksums file.
 - A tool that taiki-e/install-action installs needs the taiki-e pin bumped first when the new
   version does not appear in its manifest.
@@ -53,6 +53,9 @@ The self-test calls every workflow against `fixtures/` and checks the outputs wi
   lint with `parts: '["typecheck"]'` on a passing and a failing fixture per checker. The `cfg-*`
   and `config-direct` cases run actions/validate-config on `fixtures/config/`, through lint and as
   a direct composite call. `typecheck-direct` runs the typecheck module without lint.yml.
+- `self-test-hygiene.yml` (gate `self-test-hygiene`, a path-filtered block, not a shard): hygiene.yml on
+  `fixtures/hygiene/{bad,clean,control}`, each with a Rust, Python, TypeScript and Go project
+  ([hygiene.md](hygiene.md)). It is not a required check: hygiene.yml is off by default.
 - `self-test-supply.yml` (gate `self-test-supply`): supply-chain.yml on `fixtures/supply/`, and this
   repository's own merge queue and dependency review.
 - `self-test-cache.yml` (gate `self-test-cache`): the cache cases call lint and supply-chain twice
@@ -62,8 +65,8 @@ The self-test calls every workflow against `fixtures/` and checks the outputs wi
 
 This repository's CodeQL and Scorecard scans run every night in `nightly.yml`.
 
-`self-test-blocks-e.yml` calls test.yml, e2e.yml, plan.yml and ci-gate.yml on
-`fixtures/test/`, `fixtures/e2e/` and `fixtures/plan/`, and checks the results with
+`self-test-blocks-e.yml` calls test.yml, test-report.yml, e2e.yml, plan.yml and ci-gate.yml on
+`fixtures/test/`, `fixtures/test-report/`, `fixtures/e2e/` and `fixtures/plan/`, and checks the results with
 `scripts/selftest_blocks_e.py`. Each runner has a passing case and a failing case. A failing
 case runs with `dry-run`, so the run stays green and the `failed` output must be `true`. The
 sharded cases use 3 shards, and the JUnit artifacts must run every test once. Four ci-gate cases
@@ -154,7 +157,7 @@ jq '{name, target, enforcement, conditions, rules: (.rules | map(
 ### Self-test path filters
 
 On a pull request, each block self-test (`self-test-blocks-e`, `-build`, `-contracts`, `-homebrew`,
-`-presets`, `-publish` and `-sign`) starts only when a file that block uses changes. Those files are:
+`-hygiene`, `-presets`, `-publish` and `-sign`) starts only when a file that block uses changes. Those files are:
 
 - its own workflow and runner (`scripts/selftest_*.py`);
 - the workflows and actions it calls;
