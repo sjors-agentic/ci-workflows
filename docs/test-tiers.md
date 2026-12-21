@@ -175,6 +175,76 @@ jobs:
 - A caller without `stage` in its lane file, `stage-gate` and a fast gate keeps the behavior from
   before stages.
 
+## Triggers and concurrency
+
+A caller's triggers decide which events start code CI and which runs cancel each other. The shared
+workflows take `workflow_call` only, so the caller sets both. Code CI and the title check are two
+caller workflows:
+
+```yaml
+# .github/workflows/ci.yml: code CI
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-{0}-{1}-{2}', github.event_name, github.sha, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+```
+
+```yaml
+# .github/workflows/pr-title.yml: the title check
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('title-pr-{0}', github.event.pull_request.number) || format('title-{0}-{1}', github.sha, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  pr-title:
+    if: ${{ github.event.pull_request.draft != true }}
+    uses: sjors-agentic/ci-workflows/.github/workflows/pr-title.yml@<40-hex> # vX.Y.Z
+    permissions: {}
+```
+
+- **Code CI** starts on a new head (`opened`, `synchronize`, `reopened`) and when a draft is
+  marked ready (`ready_for_review`). A title or body edit (`edited`), a label (`labeled`) and a
+  closed PR start no code run. Each such event would also cancel the code run in flight, because
+  it shares the PR's concurrency group.
+- **The title check:** the workflow starts on every edit and on every new head. Its job skips a
+  draft, and `ready_for_review` checks the title once the draft is ready, without another push. It
+  needs no checkout and ends in seconds. On `merge_group` it passes at once ([pr-title.md](pr-title.md)).
+- **Concurrency:** a PR run cancels the older run of the same PR in the same workflow only
+  (`ci-pr-<number>`, `title-pr-<number>`). A merge-group, push, schedule or dispatch run gets a
+  group of its own, with the commit and the run ID, so no run cancels it. Concurrency groups are
+  repository-wide: give each workflow its own prefix. A copied `ci-pr-` stanza in a second workflow
+  would cancel the PR runs of `ci.yml`.
+- **The required checks:** the ruleset requires the code gate and `pr-title / check`.
+  - A caller job that calls ci-gate.yml reports as `<caller job> / verdict`, for example
+    `ci-gate / verdict`. A job that runs actions/ci-gate reports under its own name
+    ([ci-gate.md](ci-gate.md#composite-action)).
+  - The caller job `pr-title` gives `pr-title / check`, the same name a `pr-title` job inside code
+    CI gave.
+- **Moving the title check out of code CI:** add `pr-title / check` to the ruleset first. Then
+  make one change that removes:
+  - the `pr-title` lane from the lane file and from every explicit lane list (`release-pr-lanes`,
+    `force`);
+  - the `pr-title` job from `ci.yml`, and from every `needs` list that names it (the gate, and
+    `fast-gate` in a staged caller).
+- **A base retarget** is an `edited` event, and it changes the merge tree without a new head.
+  Without `edited`, no code run tests the new tree. A merge queue tests it only for the lanes the
+  queue runs, and PR-tier lanes such as lint do not run there. When the repository's PRs get
+  retargeted, for example stacked PRs, keep `edited` in the code CI types. Every title edit then
+  runs code CI again.
+- **The heavy label:** `labeled` in the code CI types makes every label addition restart code CI.
+  For a PR from a branch of the same repository, prefer a dispatch on the PR branch. The dispatch
+  resolves the branch in the repository it runs in, so it cannot test a fork PR. Where people start
+  the heavy tier with the label, or need it on fork PRs, keep `labeled`. Where no caller uses the label, pass `heavy-label: ""` to plan.
+
 ## One heavy workflow, three callers
 
 Each repository owns one reusable workflow, `.github/workflows/heavy.yml`. It holds every T3 job
@@ -231,20 +301,13 @@ jobs:
 In `ci.yml`, the lane file holds a lane `heavy: {tier: heavy, class: heavy, jobs: <n>}`. With it,
 plan selects it on the heavy tier only, and `ci-gate` accepts the skipped `heavy` job on other runs.
 
-`ci.yml` needs `labeled` among its `pull_request` types for the label to start a run:
-
-```yaml
-on:
-  pull_request:
-    types: [opened, synchronize, reopened, labeled]
-  merge_group:
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-```
+`ci.yml` starts a run on the `ci:heavy` label only when its `pull_request` types list `labeled`
+([Triggers and concurrency](#triggers-and-concurrency) has the cost). Without it, start the heavy
+tier with a dispatch on the PR branch: `gh workflow run ci.yml --ref <head branch>`. A dispatch
+cannot run a fork PR's branch.
 
 release-please updates the release PR each time the default branch moves. The heavy tier then
-runs again on the new head, and the concurrency group above cancels the run on the old head.
+runs again on the new head, and the concurrency group cancels the run on the old head.
 
 ## The heavy tier blocks every release
 
