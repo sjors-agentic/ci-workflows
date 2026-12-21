@@ -275,6 +275,7 @@ def main() -> int:
         gha.write_outputs({"workspaces": cache_workspaces(rust_workspaces(root, files))})
         return 0
     if sys.argv[1:] == ["parts"]:
+        skip_hooks(gha.env("CIWF_SKIP_HOOKS"))  # a bad value fails before any tool is set up
         parts, elsewhere = leg_parts(parse_parts(gha.env("CIWF_PARTS")), gha.env("CIWF_GROUP", "all"))
         out = {p: str(p in parts).lower() for p in PARTS}
         out["parts"] = json.dumps(parts, separators=(",", ":"))
@@ -367,6 +368,9 @@ def main() -> int:
         "|---|---|---|",
     ]
     lines += [f"| {k} | {v['status']} | `{v['cwd']}` |" for k, v in results.items()]
+    skipped = skip_hooks(cfg["skip_hooks"]) if "prek" in results else []
+    if skipped:
+        lines += ["", f"prek skipped these hooks (skip-hooks): {', '.join(f'`{h}`' for h in skipped)}."]
     gha.write_summary("\n".join(lines))
     print("\n".join(lines))
     return 1 if verdict in ("fail", "error") and enforce else 0

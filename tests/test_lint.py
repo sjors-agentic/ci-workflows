@@ -154,6 +154,20 @@ def test_no_skip_hooks_leaves_the_environment_alone(tmp_path):
     assert prek is not None and "env" not in prek
 
 
+def test_the_parts_step_refuses_a_bad_skip_hooks_before_any_setup(tmp_path, monkeypatch):
+    # A JSON list (the format parts uses) is not a hook id; the parts step runs first, prek config or not.
+    for k, v in {
+        "CIWF_ROOT": str(tmp_path),
+        "CIWF_PARTS": "",
+        "CIWF_SKIP_HOOKS": '["lychee"]',
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+    }.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(lint.sys, "argv", ["lint", "parts"])
+    with pytest.raises(CiwfError, match="skip-hooks"):
+        lint.main()
+
+
 @pytest.mark.parametrize("bad", ["a;b", "$(x)", "-x"])
 def test_skip_hooks_refuses_what_is_not_a_hook_id(bad):
     with pytest.raises(CiwfError, match="skip-hooks"):
