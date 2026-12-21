@@ -255,9 +255,11 @@ the new one instead of reporting a removal.
 
 ## Self-test
 
-`self-test-contracts.yml` runs one job per case in `fixtures/contracts/cases/<case>/`. Each case
-holds a base tree, a head tree and the expected result. `scripts/selftest_contracts.py` builds
-the two commits, runs the action, and compares the outputs with the expectation. Each kind has a
+`self-test-contracts.yml` runs one job per group of cases (`cel`, `jsonrpc`, `jsonschema`, `openapi`
+and `other`) in `fixtures/contracts/cases/<case>/`. Each case holds a base tree, a head tree and
+the expected result. `scripts/selftest_contracts.py` builds the two commits, runs the check step
+of the action, and compares the outputs with the expectation. The `with:` plumbing of the composite
+itself is covered by the `contracts.yml` calls below. Each kind has a
 passing case and a failing case. The breaking checks compare the head with the base commit.
 The workflow also calls `contracts.yml` on this repository four times:
 
