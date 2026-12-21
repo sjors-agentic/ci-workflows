@@ -8,24 +8,29 @@ Each case is a directory fixtures/contracts/cases/<case>/ with:
     base/       the tree of the base commit
     head/       the tree of the head commit (a full tree: a file missing here is deleted)
 
-`build` turns a case into a two-commit git repository under $RUNNER_TEMP and writes the step
-outputs `dir`, `base-sha`, `head-sha` and `inputs` (case inputs, plus `plan-digest` computed by
-ciwf.contracts_plan when the case asks for it). `assert` checks the composite's outputs against
+`build` turns a case into a two-commit git repository under $RUNNER_TEMP and returns `dir`,
+`base-sha`, `head-sha` and `inputs` (case inputs, plus `plan-digest` computed by
+ciwf.contracts_plan when the case asks for it). `check` compares the action's outputs with
 `expect`:
 
     {"verdict": "pass|fail", "problems": [substrings], "kinds": {kind: {"status", "gates": {gate:
      status}, "rules": [rules that must fail], "allowed": [rules the allow-file must accept],
      "head_paths": [paths], "base_paths": [paths], "message": substring of some finding}}}
 
-    python3 scripts/selftest_contracts.py list
+A job runs one group of cases (`GROUPS`): for each case `run_check` runs the step that
+actions/contracts/action.yml runs, with the environment that step's `env` block builds from the case
+inputs and the action's input defaults, then compares the outputs with `expect`. The composite itself
+(its `with:` plumbing) is exercised by the workflow-* jobs, which call contracts.yml.
+
     python3 scripts/selftest_contracts.py build <case>
-    VERDICT=.. RESULTS=.. PROBLEMS=.. python3 scripts/selftest_contracts.py assert <case>
+    python3 scripts/selftest_contracts.py run-group <group>
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -34,6 +39,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 CASES = REPO / "fixtures" / "contracts" / "cases"
+ACTION = REPO / "actions" / "contracts" / "action.yml"
+# A case belongs to the group of its name prefix; every other prefix (proto, plan, required,
+# typespec) falls in "other". self-test-contracts.yml lists the same groups in its matrix.
+GROUPS = ("cel", "jsonrpc", "jsonschema", "openapi", "other")
 sys.path.insert(0, str(REPO / "scripts"))
 
 
@@ -139,31 +148,122 @@ def check(case: str, verdict: str, results: dict, problems: list[str]) -> list[s
     return errs
 
 
+def all_cases() -> list[str]:
+    return sorted(p.name for p in CASES.iterdir() if (p / "case.json").is_file())
+
+
+def group_of(case: str) -> str:
+    prefix = case.split("-", 1)[0]
+    return prefix if prefix in GROUPS else "other"
+
+
+def check_step() -> tuple[dict[str, str], dict[str, str], str]:
+    """The composite's check step: its env block, the input defaults and the run script."""
+    import yaml
+
+    action = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+    defaults = {name: str(spec.get("default", "")) for name, spec in action["inputs"].items()}
+    step = next(s for s in action["runs"]["steps"] if s.get("id") == "run")
+    return {k: str(v) for k, v in step["env"].items()}, defaults, step["run"]
+
+
+def step_env(env: dict[str, str], defaults: dict[str, str], inputs: dict[str, str]) -> dict[str, str]:
+    """Resolve the step's `${{ inputs.x }}` and `${{ github.action_path }}` the way the runner does."""
+    out = {}
+    for key, value in env.items():
+        match = re.fullmatch(r"\$\{\{ (inputs\.([\w-]+)|github\.action_path) \}\}", value)
+        if match is None:
+            if "${{" in value:
+                raise ValueError(f"{ACTION.name}: env {key} uses an expression this harness does not resolve: {value}")
+            out[key] = value
+        elif match.group(2) is None:
+            out[key] = str(ACTION.parent)
+        else:
+            out[key] = inputs.get(match.group(2)) or defaults[match.group(2)]
+    return out
+
+
+def read_outputs(path: Path) -> dict[str, str]:
+    """Parse a $GITHUB_OUTPUT file: `key=value` lines and `key<<DELIM` blocks."""
+    outputs: dict[str, str] = {}
+    lines = path.read_text(encoding="utf-8").split("\n")
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        if "<<" in line.split("=", 1)[0]:
+            key, delim = line.split("<<", 1)
+            block = []
+            while i < len(lines) and lines[i] != delim:
+                block.append(lines[i])
+                i += 1
+            i += 1
+            outputs[key] = "\n".join(block)
+        elif "=" in line:
+            key, value = line.split("=", 1)
+            outputs[key] = value
+    return outputs
+
+
+def run_check(case: str) -> list[str]:
+    """Build the case, run the action's check step on it, and return the assertion errors."""
+    built = build(case)
+    env, defaults, script = check_step()
+    inputs = json.loads(built["inputs"])
+    inputs["working-directory"] = built["dir"]
+    inputs["enforce"] = "false"
+    with tempfile.TemporaryDirectory() as tmp:
+        output = Path(tmp) / "output"
+        output.touch()
+        proc_env = {
+            **os.environ,
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_WORKSPACE": os.environ.get("GITHUB_WORKSPACE", str(REPO)),
+            "RUNNER_TEMP": os.environ.get("RUNNER_TEMP", tmp),
+            **step_env(env, defaults, inputs),
+        }
+        proc = subprocess.run(["bash", "-c", script], env=proc_env, check=False)
+        if proc.returncode != 0:
+            return [f"the check step exited {proc.returncode}"]
+        outputs = read_outputs(output)
+    return check(
+        case,
+        outputs.get("verdict", ""),
+        json.loads(outputs.get("results") or "{}"),
+        json.loads(outputs.get("problems") or "[]"),
+    )
+
+
+def run_group(group: str) -> int:
+    cases = [c for c in all_cases() if group_of(c) == group]
+    if not cases:
+        print(f"::error::selftest_contracts: no cases in group {group!r} (groups: {', '.join(GROUPS)})")
+        return 1
+    failed = []
+    for case in cases:
+        print(f"::group::contracts case {case}")
+        errs = run_check(case)
+        print("::endgroup::")
+        for e in errs:
+            print(f"::error::contracts case {case}: {e}")
+        if errs:
+            failed.append(case)
+        else:
+            print(f"contracts case {case}: {load(case).get('description', '')}: as expected")
+    if failed:
+        print(f"::error::contracts cases failed in group {group}: {', '.join(failed)}")
+    return 1 if failed else 0
+
+
 def main(argv: list[str]) -> int:
-    if argv == ["list"]:
-        print(json.dumps(sorted(p.name for p in CASES.iterdir() if (p / "case.json").is_file())))
+    if len(argv) == 2 and argv[0] == "build":
+        out = build(argv[1])
+        print("\n".join(f"{k}={v}" for k, v in out.items()))
         return 0
-    if len(argv) != 2 or argv[0] not in ("build", "assert"):
-        print(__doc__, file=sys.stderr)
-        return 2
-    case = argv[1]
-    if argv[0] == "build":
-        out = build(case)
-        lines = "\n".join(f"{k}={v}" for k, v in out.items())
-        if os.environ.get("GITHUB_OUTPUT"):
-            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-                f.write(lines + "\n")
-        print(lines)
-        return 0
-    verdict = os.environ.get("VERDICT", "")
-    results = json.loads(os.environ.get("RESULTS") or "{}")
-    problems = json.loads(os.environ.get("PROBLEMS") or "[]")
-    errs = check(case, verdict, results, problems)
-    for e in errs:
-        print(f"::error::contracts case {case}: {e}")
-    if not errs:
-        print(f"contracts case {case}: {load(case).get('description', '')}: as expected ({verdict})")
-    return 1 if errs else 0
+    if len(argv) == 2 and argv[0] == "run-group":
+        return run_group(argv[1])
+    print(__doc__, file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":
