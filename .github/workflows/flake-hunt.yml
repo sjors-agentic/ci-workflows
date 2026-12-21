@@ -85,6 +85,20 @@ jobs:
       run:
         shell: bash
     steps:
+      # First step, before the checkout and any install: a pull_request or merge_group call stops here with verdict error.
+      - name: Refuse gating events
+        id: guard
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          case "$EVENT" in
+            pull_request | pull_request_target | merge_group)
+              echo "::error::flake-hunt reports flaky tests and never gates a change: it does not run on $EVENT. Call it from a schedule or workflow_dispatch job, and do not make it a required check"
+              { echo "verdict=error"; echo "flaky=[]"; echo "results={}"; } >> "$GITHUB_OUTPUT"
+              exit 1
+              ;;
+          esac
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -114,13 +128,6 @@ jobs:
           fi
           if [ -z "$py" ]; then echo "::error::ci-workflows needs Python 3.11+ or uv on the runner"; exit 1; fi
           echo "CIWF_PYTHON=$py" >> "$GITHUB_ENV"
-
-      # Before anything is installed: a pull_request or merge_group call stops here with verdict error.
-      - name: Refuse gating events
-        id: guard
-        env:
-          CIWF_EVENT: ${{ github.event_name }}
-        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.flakehunt guard
 
       - name: Plan the setup
         id: prep

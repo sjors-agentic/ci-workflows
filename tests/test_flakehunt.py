@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 from datetime import UTC, datetime, timedelta
@@ -204,7 +205,7 @@ def test_nextest_nightly_stresses_the_changed_packages_apart_from_the_quarantine
         assert flag(step.argv, "--retries") == "0"
         assert "--no-fail-fast" in step.argv
     assert "--ignore-default-filter" in quarantined.argv
-    assert "--ignore-default-filter" not in changed.argv
+    assert "--ignore-default-filter" in changed.argv
     assert f'path = "{changed.junit}"' in (tmp_path / "nextest-changed.toml").read_text()
 
 
@@ -217,7 +218,7 @@ def test_nextest_duration_and_weekly_scope(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("duration", "parts", "want"), [("3h", 2, "5400s"), ("90m", 1, "5400s"), ("45s", 2, "22s"), ("1s", 2, "1s")]
+    ("duration", "parts", "want"), [("3h", 2, "5400s"), ("90m", 1, "5400s"), ("45s", 2, "22500ms"), ("1s", 2, "500ms")]
 )
 def test_a_duration_is_shared_between_the_runs(duration, parts, want):
     assert flakehunt.split_duration(duration, parts) == want
@@ -267,6 +268,8 @@ def test_playwright_repeats_each_test_and_escapes_the_paths(tmp_path):
     assert flag(quarantined.argv, "--grep") == "@quarantine"
     assert changed.env["PLAYWRIGHT_JUNIT_OUTPUT_FILE"] == changed.junit
     assert changed.env["PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME"] == "1"
+    assert "--reporter=line,junit,json" in changed.argv
+    assert changed.env["PLAYWRIGHT_JSON_OUTPUT_FILE"] == changed.json_report != quarantined.json_report
     assert "--config" not in changed.argv and "--config" not in quarantined.argv
 
 
@@ -288,6 +291,15 @@ def test_playwright_quarantine_runs_with_a_config_that_drops_the_grep_invert(tmp
     text = (tmp_path / wrapper).read_text()
     assert import_line in text
     assert "grepInvert: undefined" in text
+
+
+def test_vitest_reports_the_project_name_through_a_reporter_written_next_to_the_config(tmp_path):
+    steps = flakehunt.plan(
+        inputs(runner="vitest", count=1), str(tmp_path), ["a.test.ts"], flakehunt.Quarantine(marker=True), str(tmp_path)
+    )
+    assert f"--reporter=./{flakehunt.VITEST_REPORTER}" in steps[0].argv
+    text = (tmp_path / flakehunt.VITEST_REPORTER).read_text()
+    assert 'classnameTemplate: "{displayName}:{filename}"' in text
 
 
 def test_vitest_reads_a_dash_path_as_a_path(tmp_path):
@@ -384,6 +396,17 @@ def test_the_same_playwright_test_on_two_projects_is_two_tests(tmp_path):
     )
     assert classes["flaky"] == []
     assert [e["test"] for e in classes["failing"]] == ["a.spec.ts.[firefox] loads"]
+
+
+def test_the_same_vitest_file_and_title_in_two_projects_are_two_tests(tmp_path):
+    path = tmp_path / "j.xml"
+    path.write_text(
+        '<testsuite><testcase classname="one:a.test.ts" name="loads"/>'
+        '<testcase classname="two:a.test.ts" name="loads"><failure/></testcase>'
+        '<testcase classname=":b.test.ts" name="solo"/></testsuite>'
+    )
+    outcomes = flakehunt.read_outcomes(str(path), "vitest", 1)
+    assert outcomes == [("one:a.test.ts.loads", True), ("two:a.test.ts.loads", False), ("b.test.ts.solo", True)]
 
 
 def test_flaky_failing_and_quarantined_are_told_apart():
@@ -487,6 +510,50 @@ def test_the_runners_own_test_failure_exit_is_not_an_error(tmp_path, monkeypatch
     outcomes, errors, _ = collect_exits(tmp_path, monkeypatch, runner, {"changed": rc}, xml=xml)
     assert outcomes == [("t.a", False, False)]
     assert errors == []
+
+
+@pytest.mark.parametrize("runner", ["playwright", "vitest", "go", "nextest", "pytest"])
+@pytest.mark.parametrize("xml", ['<testsuite><testcase classname="t" name="a"/></testsuite>', "<testsuites/>"])
+def test_a_failure_exit_with_no_failed_test_in_the_report_is_an_error(tmp_path, monkeypatch, runner, xml):
+    rc = 100 if runner == "nextest" else 1
+    _, errors, _ = collect_exits(tmp_path, monkeypatch, runner, {"changed": rc}, xml=xml)
+    assert errors == [f"changed: {runner} exited {rc} but its report lists no failed test; the run itself failed"]
+
+
+def test_pytest_exit_5_with_an_empty_report_is_not_an_error(tmp_path, monkeypatch):
+    _, errors, _ = collect_exits(tmp_path, monkeypatch, "pytest", {"changed": 5}, xml="<testsuites/>")
+    assert errors == []
+
+
+PLAYWRIGHT_JSON = {
+    "suites": [
+        {
+            "specs": [{"file": "a.spec.ts", "title": "steady", "tests": [{"results": [{"retry": 0}]}]}],
+            "suites": [
+                {"specs": [{"file": "b.spec.ts", "title": "retried", "tests": [{"results": [{"retry": 0}, {"retry": 1}]}]}]}
+            ],
+        }
+    ]
+}
+
+
+def test_retried_playwright_tests_are_found_in_nested_suites(tmp_path):
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps(PLAYWRIGHT_JSON))
+    assert flakehunt.retried_tests(str(path)) == ["b.spec.ts: retried"]
+    assert flakehunt.retried_tests(str(tmp_path / "missing.json")) == []
+
+
+def test_a_playwright_test_that_retried_to_green_is_an_error(tmp_path, monkeypatch):
+    report = tmp_path / "changed.json"
+    report.write_text(json.dumps(PLAYWRIGHT_JSON))
+    monkeypatch.setattr(flakehunt, "run_step", lambda step, cwd: 0)
+    xml = tmp_path / "changed.xml"
+    xml.write_text('<testsuite><testcase classname="b.spec.ts" name="retried"/></testsuite>')
+    step = flakehunt.Step("changed", [], str(xml), json_report=str(report))
+    _, errors, _ = flakehunt.collect(inputs(runner="playwright"), [step], str(tmp_path))
+    assert len(errors) == 1
+    assert "retried" in errors[0] and "b.spec.ts: retried" in errors[0]
 
 
 def test_quarantined_outcomes_carry_the_step_flag(tmp_path, monkeypatch):

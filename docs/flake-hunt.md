@@ -39,7 +39,7 @@ jobs:
 | `weekly` | Every test | 5 |
 
 `count` replaces the default. `duration` (nextest only) runs until the time is up instead. The
-changed tests and the quarantine share it: with both, each gets half.
+changed tests and the quarantine share it: with both, each gets half, down to the millisecond.
 
 | Runner | Repeat | Scope of a changed file |
 |---|---|---|
@@ -51,6 +51,9 @@ changed tests and the quarantine share it: with both, each gets half.
 
 Vitest has `--repeats`, but it reports one result per test and gives no pass and failure counts.
 The workflow runs Vitest once per iteration and counts across the JUnit reports.
+Vitest's JUnit report names a test by file and title, so the run writes a small reporter
+(`ciwf-flake-hunt.vitest-reporter.mjs`, next to your config, never committed) that adds the project
+name. A Vitest too old to know `{displayName}` keeps the file and title only.
 
 "Changed in the last day" is `git diff --name-only` from the newest commit older than 24 hours
 to `HEAD`. Deleted files are left out. A repository younger than 24 hours counts every file.
@@ -63,7 +66,7 @@ Both modes run the quarantined tests in a step of their own, so the summary can 
 
 - **nextest:** `quarantine-file` holds a filterset (`#` comments allowed), for example
   `test(/::quarantine::/) | test(parser_race)`. Without the file the default is `test(/::quarantine::/)`.
-  The quarantine run ignores the profile's `default-filter`.
+  Both runs ignore the profile's `default-filter`.
 - **pytest:** the `quarantine` marker. Register it in `pyproject.toml`.
 - **playwright, vitest:** the `@quarantine` tag in the test title. The Playwright quarantine run
   uses a generated config next to yours (`ciwf-flake-hunt.playwright.config.*`) that drops
@@ -91,12 +94,14 @@ Flaky: the test passes and fails in one run. Failing: the test fails every time.
 - It does not run on `pull_request`, `pull_request_target` or `merge_group`. It stops with
   `error` before it installs anything. Do not make it a required check.
 - It does not retry to pass. nextest and Playwright run with `--retries 0`, and vitest with
-  `--retry=0`. Go has no rerun. pytest runs with `-p no:rerunfailures`, so a `flaky` mark does not
+  `--retry=0`. A Playwright `test.describe.configure({ retries })` overrides `--retries 0`, so the
+  hunt reads Playwright's JSON report and a retried test makes the verdict `error`. Go has no rerun. pytest runs with `-p no:rerunfailures`, so a `flaky` mark does not
   retry. A `--reruns` in `addopts` is then an unknown option: pytest exits 4 and the verdict is `error`.
   Keep `--reruns` out of `addopts` and use it on `merge_group` runs only.
 - It does not fail the job for a flaky test. Only an error does: no JUnit report, or a runner
   that did not finish (an exit status other than the runner's pass, test-failure or no-tests codes,
-  such as a pytest collection error or a missing binary), or a step before the hunt that failed.
+  such as a pytest collection error or a missing binary), a test-failure exit with no failed test in
+  the report (a Playwright global teardown that threw), or a step before the hunt that failed.
   The `verdict` output is then `error`.
 
 `setup` is the same JSON as in [test.yml](test.md). setup-ci saves the caches on trusted runs

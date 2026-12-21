@@ -1,14 +1,16 @@
 """flake-hunt.yml: repeat tests to find flaky ones (docs/flake-hunt.md).
 
-`python -m ciwf.flakehunt guard` refuses the events a flake hunt must never run on. `run` scopes the
-tests, builds one command per runner that repeats them, reads the JUnit reports, counts passes and
-failures per test, and writes the outputs and the step summary.
+`python -m ciwf.flakehunt run` refuses the events a flake hunt must never run on (the workflow
+refuses them first, before any install), scopes the tests, builds one command per runner that repeats
+them, reads the JUnit reports, counts passes and failures per test, and writes the outputs and the
+step summary.
 
 Rules:
 
 - A test is flaky when it passed and failed in the same run. A test that failed every time is
   failing, not flaky. The run reports both and never fails on either; only an error fails the job.
-- Nothing retries to pass: every runner's own retries are forced to 0.
+- Nothing retries to pass: every runner's own retries are forced to 0. Playwright's suite-level
+  `describe.configure({ retries })` overrides that, so a retried Playwright test is an error.
 - nightly scopes to the tests in files changed in the last 24 hours, plus the quarantined tests.
   weekly runs every test. Both run the quarantined tests apart from the rest, so a quarantined
   test is always listed as quarantined.
@@ -50,10 +52,13 @@ NEXTEST_QUARANTINE = "test(/::quarantine::/)"
 PYTEST_NO_TESTS_RC = 5
 # Exit statuses that mean the runner ran the tests, whatever the outcome (pytest 5: nothing collected;
 # nextest 100: a test failed). Any other status is an execution error, with or without a JUnit report:
-# a pytest collection error is exit 2 and still writes a report that holds one failing "test".
+# a pytest collection error is exit 2 and still writes a report that holds one failing "test". A
+# failure status (not 0, not pytest 5) must also be explained by a failed test in the report: a
+# Playwright global teardown fails the run after every test passed.
 RUN_EXITS = {"nextest": (0, 100), "pytest": (0, 1, PYTEST_NO_TESTS_RC), "playwright": (0, 1), "vitest": (0, 1), "go": (0, 1)}
 PLAYWRIGHT_CONFIG = re.compile(r"^playwright\.config\.(ts|mts|cts|js|mjs|cjs)$")
 PLAYWRIGHT_WRAPPER = "ciwf-flake-hunt.playwright.config"
+VITEST_REPORTER = "ciwf-flake-hunt.vitest-reporter.mjs"
 DURATION = re.compile(r"^[1-9][0-9]*[smh]$")
 PY_TEST = re.compile(r"(^|/)(test_[^/]*|[^/]*_test)\.py$")
 JS_TEST = re.compile(r"(^|/)[^/]*\.(test|spec)\.[cm]?[jt]sx?$")
@@ -90,6 +95,7 @@ class Step:
     junit: str
     env: dict[str, str] = field(default_factory=dict)
     quarantine: bool = False  # selects the quarantined tests
+    json_report: str = ""  # Playwright's JSON report, read to find tests that retried
 
 
 @dataclass
@@ -265,9 +271,9 @@ def nextest_expression(packages: list[str], q: Quarantine, quarantined: bool) ->
 
 
 def split_duration(duration: str, parts: int) -> str:
-    """A duration such as 3h shared by `parts` runs, in whole seconds (at least 1s each)."""
-    seconds = int(duration[:-1]) * {"s": 1, "m": 60, "h": 3600}[duration[-1]]
-    return f"{max(1, seconds // parts)}s"
+    """A duration such as 3h shared by `parts` runs: whole seconds when they divide evenly, else milliseconds."""
+    millis = int(duration[:-1]) * {"s": 1000, "m": 60_000, "h": 3_600_000}[duration[-1]] // parts
+    return f"{millis // 1000}s" if millis % 1000 == 0 else f"{millis}ms"
 
 
 def plan_nextest(inp: Inputs, selectors: list[str], q: Quarantine, tmp: str) -> list[Step]:
@@ -286,11 +292,10 @@ def plan_nextest(inp: Inputs, selectors: list[str], q: Quarantine, tmp: str) -> 
             *["cargo", "nextest", "run", "--workspace", "--locked", "--profile", NEXTEST_PROFILE],
             *["--tool-config-file", f"ciwf:{config}", "--no-fail-fast", "--retries", "0", "--no-tests=pass"],
             *repeat,
-            *["-E", expr],
+            # The repository's profile.default.default-filter may exclude slow or quarantined tests, and our profile
+            # inherits it; both selections here are explicit.
+            *["--ignore-default-filter", "-E", expr],
         ]
-        if quarantined:
-            # The repository's profile.default.default-filter may exclude the quarantine; our profile inherits it.
-            argv.append("--ignore-default-filter")
         steps.append(Step(label, argv, junit, quarantine=quarantined))
     return steps
 
@@ -354,13 +359,41 @@ def plan_playwright(inp: Inputs, cwd: str, selectors: list[str], tmp: str) -> li
         # Positional arguments are regular expressions over the test file path.
         paths = [] if quarantined or inp.mode == "weekly" else [re.escape(s) for s in selectors]
         # Without the project in the test name, one test on two projects reads as one flaky test.
-        env = {"PLAYWRIGHT_JUNIT_OUTPUT_FILE": junit, "PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME": "1"}
-        steps.append(Step(label, [*base, "--reporter=line,junit", *tag, *paths], junit, env, quarantine=quarantined))
+        json_report = os.path.join(tmp, f"playwright-{label}.json")
+        env = {
+            "PLAYWRIGHT_JUNIT_OUTPUT_FILE": junit,
+            "PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME": "1",
+            "PLAYWRIGHT_JSON_OUTPUT_FILE": json_report,
+        }
+        argv = [*base, "--reporter=line,junit,json", *tag, *paths]
+        steps.append(Step(label, argv, junit, env, quarantine=quarantined, json_report=json_report))
     return steps
 
 
+def vitest_write_reporter(cwd: str) -> str:
+    """Write the JUnit reporter that puts the project name in the classname, and return its file name. Vitest's own
+    classname is the file and its test name is the title, so one test in two projects would read as one test.
+    It sits in the repository so that `vitest/node` (`vitest/reporters` before v5) resolves to the repository's."""
+    body = (
+        "let JUnitReporter;\n"
+        'for (const spec of ["vitest/node", "vitest/reporters"]) {\n'
+        "  JUnitReporter = (await import(/* @vite-ignore */ spec).catch(() => ({}))).JUnitReporter;\n"
+        "  if (JUnitReporter) break;\n"
+        "}\n"
+        "export default class extends JUnitReporter {\n"
+        "  constructor(options) {\n"
+        '    super({ ...options, classnameTemplate: "{displayName}:{filename}" });\n'
+        "  }\n"
+        "}\n"
+    )
+    with open(os.path.join(cwd, VITEST_REPORTER), "w", encoding="utf-8") as f:
+        f.write(body)
+    return VITEST_REPORTER
+
+
 def plan_vitest(inp: Inputs, cwd: str, selectors: list[str], tmp: str) -> list[Step]:
-    base = [*js_exec(cwd), "vitest", "run", "--retry=0", "--passWithNoTests", "--reporter=dot", "--reporter=junit"]
+    reporter = vitest_write_reporter(cwd)
+    base = [*js_exec(cwd), "vitest", "run", "--retry=0", "--passWithNoTests", "--reporter=dot", f"--reporter=./{reporter}"]
     steps = []
     for label, quarantined in (("changed", False), ("quarantine", True)):
         if inp.mode == "nightly" and not quarantined and not selectors:
@@ -422,7 +455,10 @@ def read_outcomes(path: str, runner: str, count: int) -> list[tuple[str, bool]]:
         name = case.get("name", "")
         if runner == "pytest":
             name = strip_repeat(name, count)
-        test_id = ".".join(p for p in (case.get("classname", ""), name) if p)
+        classname = case.get("classname", "")
+        if runner == "vitest":
+            classname = classname.removeprefix(":")  # no project: the reporter's `{displayName}:` is empty
+        test_id = ".".join(p for p in (classname, name) if p)
         out.append((test_id, case.find("failure") is None and case.find("error") is None))
     return out
 
@@ -507,6 +543,28 @@ def run_step(step: Step, cwd: str) -> int:
         return 127
 
 
+def retried_tests(path: str) -> list[str]:
+    """Playwright tests that ran more than once in one iteration. `--retries 0` is only the project default, and
+    a suite's `describe.configure({ retries })` wins; a retry turns a failed iteration into a pass in the report."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            report = json.load(f)
+    except (OSError, ValueError):
+        return []
+    found: list[str] = []
+
+    def walk(suite: dict) -> None:
+        for spec in suite.get("specs", []):
+            found.extend(
+                f"{spec.get('file', '')}: {spec.get('title', '')}" for t in spec.get("tests", []) if len(t.get("results", [])) > 1
+            )
+        for child in suite.get("suites", []):
+            walk(child)
+
+    walk(report)
+    return sorted(set(found))
+
+
 def collect(inp: Inputs, steps: list[Step], cwd: str) -> tuple[list[tuple[str, bool, bool]], list[str], list[str]]:
     """Run each step. -> (outcomes, problems that make the verdict `error`, notices)."""
     outcomes: list[tuple[str, bool, bool]] = []
@@ -524,9 +582,19 @@ def collect(inp: Inputs, steps: list[Step], cwd: str) -> tuple[list[tuple[str, b
                 errors.append(f"{step.label}: no JUnit report was written (exit {rc})")
             continue
         try:
-            outcomes += [(i, ok, step.quarantine) for i, ok in read_outcomes(step.junit, inp.runner, inp.count)]
+            read = read_outcomes(step.junit, inp.runner, inp.count)
         except ET.ParseError as exc:
             errors.append(f"{step.label}: the JUnit report is not valid XML ({exc})")
+            continue
+        outcomes += [(i, ok, step.quarantine) for i, ok in read]
+        failure_exit = rc != 0 and not (inp.runner == "pytest" and rc == PYTEST_NO_TESTS_RC)
+        if failure_exit and not bad_exit and not any(not ok for _, ok in read):
+            errors.append(f"{step.label}: {inp.runner} exited {rc} but its report lists no failed test; the run itself failed")
+        if step.json_report and (retried := retried_tests(step.json_report)):
+            errors.append(
+                f"{step.label}: {len(retried)} test(s) retried, which hides a failed iteration; a suite-level "
+                f"`retries` overrides --retries 0 (first: {retried[0]})"
+            )
     return outcomes, errors, notices
 
 
@@ -575,25 +643,13 @@ def run() -> int:
     return 1 if result == "error" else 0
 
 
-def guard() -> int:
-    """Refuse a pull_request or merge_group call before the job installs anything."""
+def main() -> int:
+    if sys.argv[1:] != ["run"]:
+        raise CiwfError("usage: python -m ciwf.flakehunt run")
     try:
-        refuse_event(gha.env("CIWF_EVENT"))
+        return run()
     except CiwfError:
         gha.write_outputs({"verdict": "error", "flaky": "[]", "results": "{}"})
-        raise
-    return 0
-
-
-def main() -> int:
-    commands = {"guard": guard, "run": run}
-    if len(sys.argv) != 2 or sys.argv[1] not in commands:
-        raise CiwfError("usage: python -m ciwf.flakehunt guard|run")
-    try:
-        return commands[sys.argv[1]]()
-    except CiwfError:
-        if sys.argv[1] == "run":
-            gha.write_outputs({"verdict": "error", "flaky": "[]", "results": "{}"})
         raise
 
 
