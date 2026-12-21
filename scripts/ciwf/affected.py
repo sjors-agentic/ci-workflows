@@ -6,14 +6,18 @@ language entry: `all`, `empty`, `changed`, `packages`, `args`, `reason`.
 
 The decisions are made here, not by the tools:
 
-- a path is ignored, then checked against the shared inputs, then mapped to a package, then reported as
-  unmapped. The mapping is the same for every language, so a deleted or renamed path behaves alike;
+- a path is checked against the shared inputs, then mapped to a package. A path no package owns is ignored
+  when an `ignore` glob matches it, and is unmapped otherwise; an unmapped path selects everything. So a
+  README or a fixture inside a package selects that package. The mapping is the same for every language, so
+  a deleted or renamed path behaves alike;
 - the tools supply the package list and the dependents: `cargo metadata --no-deps` (Rust), `uv tree --invert`
   (Python), `pnpm --filter ...{dir}` or `turbo ls --filter` (TypeScript) and gta (Go);
 - `pr` selects the modified packages; `merge_group` selects them plus every transitive dependent; `full` selects all;
 - a tool error, a missing tool, a missing base commit or an output the code does not understand makes that language
   `all`, with the reason, and prints an error annotation. The selection never narrows after an error, and a failed
-  language does not claim any path: the unmapped rule still applies to it.
+  language does not claim any path: the unmapped rule still applies to it;
+- a file a package owns that is not source (a fixture, a README, a data file) selects that language in full: its
+  readers are unknown. Go is exempt, because gta reports the packages that embed a file or read it as testdata.
 """
 
 from __future__ import annotations
@@ -39,13 +43,24 @@ from ciwf.gha import CiwfError
 LANGUAGES = ("rust", "python", "typescript", "go")
 MODES = ("pr", "merge_group", "full")
 
-# Evaluated first: a match drops the path.
-DEFAULT_IGNORE = ("docs/**", "**/*.md", ".github/ISSUE_TEMPLATE/**", "LICENSE*")
-# A match selects everything when the mode is in shared-inputs-on. Globs are anchored at the repository root.
+# A match drops a path that no package owns. Every other unowned path is unmapped and selects everything. Docs,
+# Markdown and root config such as renovate.json are not on the list: a test can embed or read them
+# (include_str!, a contract doc, a pin check), so a repository whose tests read none of them lists them in
+# `ignore` itself.
+DEFAULT_IGNORE = (
+    "LICENSE*",
+    "CODEOWNERS",
+    ".gitignore",
+    ".editorconfig",
+    ".copier-answers.yml",
+)
+# Evaluated first: a match selects everything when the mode is in shared-inputs-on (default: pr and merge_group).
+# Globs are anchored at the repository root.
 DEFAULT_SHARED = (
     "Cargo.lock",
     "Cargo.toml",
     "rust-toolchain.toml",
+    "rust-toolchain",
     ".cargo/**",
     "uv.lock",
     "pyproject.toml",
@@ -71,12 +86,15 @@ DEFAULT_SHARED = (
     "**/*.schema.json",
     "**/*.proto",
     "**/*.tsp",
+    # A test can read any .github file (an issue form it regenerates), and a workflow change can change any run.
     ".github/**",
+    # Line endings and filters change the bytes a test reads.
+    ".gitattributes",
     "Taskfile.yml",
     "Taskfile.yaml",
     "taskfiles/**",
 )
-DEFAULT_SHARED_ON = ("merge_group",)
+DEFAULT_SHARED_ON = ("pr", "merge_group")
 DEFAULT_OWNS = {"python": ("tests/**", "tools/**")}
 UV_TREE = [
     *("uv", "tree", "--locked", "--universal", "--all-groups", "--invert"),
@@ -183,25 +201,56 @@ def relative_to(path: str, directory: str) -> str:
 
 @dataclass(frozen=True)
 class Classified:
-    ignored: list[str]
     shared: list[str]  # paths that matched a shared glob
     forced: bool  # the shared match selects everything in this mode
-    rest: list[str]  # paths that are mapped to packages
+    rest: list[str]  # paths that are mapped to packages; `ignore` applies to the ones no package owns
 
 
-def classify(paths: Iterable[str], *, ignore: Iterable[str], shared: Iterable[str], shared_forces: bool) -> Classified:
-    ignore, shared = tuple(ignore), tuple(shared)
-    ignored, shared_hits, rest = [], [], []
+def classify(paths: Iterable[str], *, shared: Iterable[str], shared_forces: bool) -> Classified:
+    """Shared inputs come first, so an `ignore` glob never hides one (a shared `**/*.md` input still counts)."""
+    shared = tuple(shared)
+    shared_hits, rest = [], []
     for path in paths:
-        if matches_any(ignore, path):
-            ignored.append(path)
-        elif matches_any(shared, path):
+        if matches_any(shared, path):
             shared_hits.append(path)
             if not shared_forces:
                 rest.append(path)
         else:
             rest.append(path)
-    return Classified(ignored, shared_hits, shared_forces and bool(shared_hits), rest)
+    return Classified(shared_hits, shared_forces and bool(shared_hits), rest)
+
+
+# The files a language's own graph accounts for. Any other file a package owns selects the language in full. Go is
+# not listed: gta reports the packages that embed a file or read it as testdata.
+SOURCE_SUFFIXES = {
+    "rust": (".rs",),
+    "python": (".py", ".pyi"),
+    "typescript": (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"),
+}
+SOURCE_NAMES = {
+    "rust": ("Cargo.toml",),
+    "python": ("pyproject.toml",),
+    "typescript": ("package.json",),
+}
+
+
+def is_source(language: str, path: str) -> bool:
+    if language not in SOURCE_SUFFIXES:
+        return True
+    name = posixpath.basename(path)
+    return name.endswith(SOURCE_SUFFIXES[language]) or name in SOURCE_NAMES[language]
+
+
+def unowned(rest: Iterable[str], claimed: set[str], ignore: Iterable[str]) -> tuple[list[str], list[str]]:
+    """The paths no package claimed, split into (ignored, unmapped): an `ignore` glob drops a path only when no
+    package owns it, so a README a crate compiles or a fixture a package reads still selects that package."""
+    ignore = tuple(ignore)
+    ignored, unmapped = [], []
+    for path in rest:
+        if path in claimed:
+            continue
+        (ignored if matches_any(ignore, path) else unmapped).append(path)
+    return ignored, unmapped
 
 
 def owner(path: str, dirs: dict[str, str]) -> str | None:
@@ -845,7 +894,7 @@ def plan(
     when a path changed under them, and their tool never runs."""
     if mode == "full":
         return all_selection(entries, mode, "full run: every package")
-    cls = classify(paths, ignore=ignore, shared=shared, shared_forces=mode in tuple(shared_on))
+    cls = classify(paths, shared=shared, shared_forces=mode in tuple(shared_on))
     if cls.forced:
         return all_selection(entries, mode, f"shared input changed: {', '.join(cls.shared[:3])}")
     base_tree = base_tree or BaseTree()
@@ -856,6 +905,7 @@ def plan(
         if not files:
             results[entry.id] = Result(reason="nothing changed under " + entry.dir)
         elif entry.language in missing:
+            # A missing tool claims no path: it cannot say what it owns, so the unmapped rule still applies.
             results[entry.id] = forced(f"{entry.language}: its tool is not available", error=True)
         else:
             try:
@@ -863,9 +913,24 @@ def plan(
             except ToolError as exc:
                 # A failed language claims no path: it cannot say what it owns, so the unmapped rule still applies.
                 results[entry.id] = forced(f"{entry.language}: {exc}", error=True)
+        res = results[entry.id]
+        asset = next((p for p in files if p in res.owned and not is_source(entry.language, p)), None)
+        if asset is not None and not res.all:
+            # A fixture, a README or a data file can be read by any package (include_str!("../../x"), a test that
+            # opens a path): the graph does not name its readers, so the language runs in full.
+            results[entry.id] = forced(f"non-source file changed: {asset}; its readers are unknown", owned=res.owned)
+    failed = [key for key, res in results.items() if res.error]
+    if failed:
+        # A failed selector cannot say what its change feeds in the other languages (a generated client, a shared
+        # fixture), so every language runs in full. The failed ones keep their error annotation.
+        everything = all_selection(entries, mode, f"selector error in {', '.join(failed)}: every language runs")
+        everything.languages |= {key: results[key] for key in failed}
+        return everything
     claimed = set().union(*(r.owned for r in results.values())) if results else set()
-    unmapped_paths = [p for p in cls.rest if p not in claimed]
-    if unmapped_paths and (unmapped == "all" or (unmapped == "auto" and mode == "merge_group")):
+    _, unmapped_paths = unowned(cls.rest, claimed, ignore)
+    # auto selects everything for an unmapped path in every mode: nobody knows what it feeds, so the selection
+    # fails safe. `ignore` (globs, or unmapped: ignore) is how a repository says a path feeds no test.
+    if unmapped_paths and unmapped in ("auto", "all"):
         everything = all_selection(entries, mode, f"unmapped path: {', '.join(unmapped_paths[:3])}")
         everything.languages |= {key: res for key, res in results.items() if res.error}  # keep the error annotation
         return everything

@@ -64,7 +64,7 @@ Every input here is off by default except `durations` and `uv-compile-bytecode`.
 | `retries` | 1 to 10, default 2 | Retries per failing test. |
 | `quarantine` | `include`, `exclude`, `only` | `exclude` skips the quarantined tests (the gate run), `only` runs just them (the nightly). `include` runs everything. |
 | `quarantine-file` | path | nextest only: a file holding the filterset. |
-| `affected` | `off`, `auto` | On a pull request, vitest gets `--changed <base>` and Playwright `--only-changed=<base>`, with the pull request's base sha. The action turns it off on `merge_group`, `push`, `schedule` and the heavy tier (`heavy-tier: true`). Other runners have no native mode. |
+| `affected` | `off`, `auto` | On a pull request, vitest and Bun get `--changed=<base>` (Bun 1.3.13 or later) and Playwright `--only-changed=<base>`, with the pull request's base sha. vitest and Bun run every test instead when the diff holds a file that is not a script or holds an entry-point script (under `bin/` or `scripts/`, executable, or with a shebang), when the base commit or Bun version is unknown, or on a sharded Bun run; the step prints a notice. The action turns it off on `merge_group`, `push`, `schedule` and the heavy tier (`heavy-tier: true`). `affected: auto` with `--changed` (or Playwright's `--only-changed`) already in `args` or `command` is an error. Other runners have no native mode. |
 | `xdist` | `off`, `auto` | pytest `-n auto --dist <xdist-dist>`. `xdist-dist` is `load`, `loadgroup`, `loadscope` or `worksteal`. |
 | `uv-compile-bytecode` | `true`, `false` | Sets `UV_COMPILE_BYTECODE=1` for the run unless the runner already sets it. setup-ci has the same input, off by default; test.yml turns both on. |
 
@@ -161,7 +161,7 @@ CPU quota, that is more than the quota. There, pass `args: -n 2` and leave `xdis
 | `retries` | string | `2` | Retries per failing test when flaky is not off, 1 to 10. |
 | `quarantine` | string | `include` | include: run every test. exclude: skip the quarantined tests. only: run just them. With nothing configured, nothing happens. nextest needs quarantine-file. The other runners use the quarantine marker or the @quarantine tag. |
 | `quarantine-file` | string | `""` | nextest only. A file holding the nextest filterset that selects the quarantined tests, relative to working-directory. Lines starting with # are comments. |
-| `affected` | string | `off` | off, or auto. On a pull request, vitest and playwright run only what changed since the base sha. merge_group, push, schedule and the heavy tier run everything. The checkout needs the base commit (fetch-depth: 0). |
+| `affected` | string | `off` | off, or auto. On a pull request, vitest, bun and playwright run only what changed since the base sha; vitest and bun run everything when a changed file is not a script (.ts, .js and the like), playwright has no such check. merge_group, push, schedule and the heavy tier run everything. Needs fetch-depth: 0. |
 | `heavy-tier` | string | `false` | Set true on a heavy-tier lane (needs.plan.outputs.heavy). affected is then off. |
 | `xdist` | string | `off` | pytest only. off, or auto: pytest -n auto --dist <xdist-dist> (needs pytest-xdist). |
 | `xdist-dist` | string | `load` | pytest only. load, loadgroup, loadscope or worksteal. |

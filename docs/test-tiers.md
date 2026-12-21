@@ -257,7 +257,8 @@ jobs:
 ## One heavy workflow, three callers
 
 Each repository owns one reusable workflow, `.github/workflows/heavy.yml`. It holds every T3 job
-and a gate job called `heavy-gate`. Three workflows call it, each from a job with the id `heavy`.
+and a gate job called `heavy-gate`. A repository whose T3 tier is one sharded suite calls the shared
+[heavy.yml](heavy.md) instead. Three workflows call it, each from a job with the id `heavy`.
 GitHub therefore names the gate job `heavy / heavy-gate` in every run.
 
 ```yaml

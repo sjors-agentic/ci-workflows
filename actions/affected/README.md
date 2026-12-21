@@ -55,8 +55,8 @@ its outputs and the step summary.
 | `mode` | string | `auto` | auto, pr, merge_group or full. auto maps the event. Each mode selects different packages (docs/affected.md). |
 | `base-ref` | string | `""` | Commit to compare against. Empty uses the pull request's base commit, or the merge group's base_sha. |
 | `shared-inputs` | string | `""` | Newline globs, anchored at the repository root. A match selects everything in the modes of shared-inputs-on. Empty uses the built-in list (docs/affected.md). |
-| `shared-inputs-on` | string | `["merge_group"]` | JSON array of the modes where a shared-inputs match selects everything. |
-| `ignore` | string | `""` | Newline globs. A match drops the path before any other rule. Empty uses docs/**, **/*.md, .github/ISSUE_TEMPLATE/** and LICENSE*. |
+| `shared-inputs-on` | string | `["pr","merge_group"]` | JSON array of the modes where a shared-inputs match selects everything. |
+| `ignore` | string | `""` | Newline globs. A match drops a changed path that no package owns. Empty uses the built-in list (docs/affected.md). |
 | `unmapped` | string | `auto` | auto, ignore or all: what a changed path that no package owns does (docs/affected.md). |
 | `lanes` | string | `""` | The plan's lanes JSON (one boolean per lane). When set, the lanes output has each lane that names an entry id and has an empty selection switched off. |
 | `tools-unavailable` | string | `""` | Space-separated languages whose tool could not be installed or verified. Each selects everything when a path changed under it, and its tool does not run. |
@@ -65,7 +65,7 @@ its outputs and the step summary.
 
 | Output | Description |
 |---|---|
-| `all` | 'true' when everything is selected: a full run, a shared input or unmapped path in the queue, or an error. |
+| `all` | 'true' when everything is selected: a full run, a shared input, an unmapped path, or an error. |
 | `mode` | The resolved mode, pr, merge_group or full. |
 | `base` | The commit the diff started from. Empty in a full run. |
 | `head` | The checked-out commit the diff ended at. Empty in a full run. |

@@ -29,6 +29,7 @@ on:
     branches-ignore: ["ciwf-selftest/**"]
     paths:
       - ".github/workflows/self-test-release*.yml"
+      - ".github/workflows/heavy.yml"
       - ".github/workflows/rc-gate.yml"
       - ".github/workflows/release-candidate.yml"
       - "actions/attest/**"
