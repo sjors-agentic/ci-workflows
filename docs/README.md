@@ -182,5 +182,5 @@ a merge queue or a schedule skips them.
 `tests/test_selftest_paths.py` guards the lists. It rebuilds each block's file set from the `uses`,
 `run` and `with` values of its workflows and from the imports of its Python scripts. It fails when
 a listed `paths` pattern misses a file, or matches no file. It also checks which blocks a given
-changed file starts, such as `scripts/ciwf/plan.py` (blocks-e only) and `justfile` (contracts only).
+changed file starts, such as `scripts/ciwf/plan.py` (blocks-e only) and `Taskfile.yml` (contracts only).
 Inputs built from path parts, such as `presets/schemas/*.json`, are listed by hand and checked there.

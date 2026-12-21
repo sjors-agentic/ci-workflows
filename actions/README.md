@@ -33,6 +33,7 @@ actions/
 | `publish-npm` | npm trusted publishing to the tag's dist-tag | [README](publish-npm/README.md) |
 | `publish-crates` | crates.io trusted publishing in dependency order | [README](publish-crates/README.md) |
 | `publish-homebrew` | render a formula or cask and open a tap PR | [README](publish-homebrew/README.md) |
+| `changed-files` | the changed files of a pull request, merge group or push, as a JSON array | [README](changed-files/README.md) |
 
 A caller pins one the same way as a workflow:
 

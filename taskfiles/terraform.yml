@@ -1,0 +1,16 @@
+# Terraform and OpenTofu tasks: sjors-agentic/ci-workflows taskfiles/terraform.yml. Include it
+# flattened; see ci.yml. Set TF in the including Taskfile for OpenTofu (`TF: tofu`; default terraform).
+version: '3.55'
+
+tasks:
+  check-terraform:
+    desc: Validate infra/ without a backend.
+    cmds:
+      - '{{.TF | default "terraform"}} -chdir=infra init -backend=false -input=false'
+      - '{{.TF | default "terraform"}} -chdir=infra validate'
+
+  test-terraform:
+    desc: Run the native tests in infra/.
+    cmds:
+      - '{{.TF | default "terraform"}} -chdir=infra init -backend=false -input=false'
+      - '{{.TF | default "terraform"}} -chdir=infra test'

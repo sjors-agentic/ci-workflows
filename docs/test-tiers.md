@@ -201,7 +201,7 @@ jobs:
           # On a PR, test the head commit: rc-gate compares the head's tree, not the merge commit's.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - run: just test-heavy
+      - run: task test-heavy
   heavy-gate:
     if: ${{ always() }}
     needs: [cad-kernel]
@@ -309,7 +309,7 @@ only a weekly `nightly.yml` with the secrets scan.
 | Heavy tier (T3) | schedule, dispatch, the `ci:heavy` label, the release flow | dispatch and the release flow only |
 | plan inputs | defaults | `heavy-events: '["workflow_dispatch"]'`, `heavy-label: ""`, `merge-queue: false` |
 | `nightly.yml` | a nightly cron, with the heavy tier | a weekly cron, with no `since`, `plan` or `heavy` job |
-| CodeQL | nightly, on public repositories | none: private repositories on Free have no code scanning (X3) |
+| CodeQL | nightly and on published non-prerelease releases, on public repositories | none: private repositories on Free have no code scanning (X3) |
 | Runners | GitHub-hosted | `vars.CI_RUNNER` (self-hosted) in a private org repository, else GitHub-hosted |
 
 - **Test lanes:** with `merge-queue: false`, a pull request runs T1 and T2 (`active_tiers` in

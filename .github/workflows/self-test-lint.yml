@@ -195,7 +195,7 @@ jobs:
       root: fixtures/setup/target-outside
       enforce: false
       toolchain: builtin
-      recipe: lint
+      task: lint
       parts: '["prek","lang","typecheck"]'
 
   # typecheck-job: lint and typecheck in two legs; the verdict and results cover both. The lint

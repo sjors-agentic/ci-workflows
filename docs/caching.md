@@ -31,7 +31,7 @@ trusted-write rule. Each cache enforces the decision in its own way:
 - `Swatinem/rust-cache` gets `save-if: <save>`.
 - jdx/mise-action gets `cache_save: <save>`.
 - codeql-action gets `dependency-caching: full` on the default branch's schedule, `restore` on a
-  dispatch and `none` with `cache: false`. Its TRAP cache has no restore-only mode, so
+  dispatch or release and `none` with `cache: false`. Its TRAP cache has no restore-only mode, so
   `trap-caching` is on only for the default branch's schedule.
 - sccache gets `SCCACHE_GHA_RW_MODE=READ_ONLY` (GitHub backend) or `SCCACHE_LOCAL_RW_MODE=READ_ONLY`
   (the pool's host directory) unless the run saves.
