@@ -73,18 +73,22 @@ still reports it. It needs one leg: `shards: 1` and one `os`.
 - **Xdist.** Sharding picks the files of each job first. Then xdist spreads that subset over the
   CPUs of the runner. `loadgroup` keeps the tests of one `xdist_group` on one worker. Use it for
   tests that share a resource. Coverage keeps working with pytest-cov. The repository needs `pytest-xdist`.
-- **uv bytecode.** setup-ci and the test step set `UV_COMPILE_BYTECODE=1` unless the runner sets
-  it, so `uv sync` byte-compiles. Pass `uv-compile-bytecode: false` to turn it off.
+- **uv bytecode.** test.yml passes `uv-compile-bytecode` to setup-ci and the test step, and both
+  set `UV_COMPILE_BYTECODE=1` unless the runner sets it, so `uv sync` byte-compiles. Pass
+  `uv-compile-bytecode: false` to turn it off. setup-ci on its own leaves uv's default.
 
 ### Flaky tests
 
 `flaky` is a stopgap, not a way to live with a flaky test:
 
 - It retries on `merge_group` only. On a pull request it is forced off with a notice, so the author
-  sees the flake.
-- The step summary lists every retried test, with a note that each needs a bead. The `flaky`
-  output of actions/test holds the same list.
-- `fail` fails the step when any test was retried, for a nightly flake hunt.
+  sees the flake. The runner also gets a zero-retry flag (`--retries 0`, `--reruns 0`,
+  `--retry 0`, `--retries=0`), so a retry count in the repository's own config cannot apply.
+- The step summary lists every retried test, with a note that each needs a bead, however many
+  there are and whatever `junit` says. The `flaky` output of actions/test holds the same list.
+- `fail` fails the step when any test was retried, for a nightly flake hunt. For vitest and
+  Playwright it also fails when their JSON retry report is absent or unreadable. A retried pass would
+  otherwise go unseen.
 - nextest, pytest, gotestsum, vitest and Playwright retry per test. bun and `custom` do not.
 
 ### Quarantine
@@ -92,7 +96,9 @@ still reports it. It needs one leg: `shards: 1` and one `os`.
 - Mark a test: a nextest filterset in a file (`quarantine-file`), a `quarantine` pytest marker, or
   an `@quarantine` tag in the title for vitest and Playwright. Give each a bead in the reason.
 - `exclude` in the gate run, `only` in a nightly run, `include` to run everything.
-- The summary lists the quarantined tests every time, so they stay visible.
+- The summary lists the quarantined tests in every mode, `include` too, so tagged tests that still
+  run stay visible. It prints no section when nothing is tagged. Each run pays one listing command
+  (`pytest --collect-only`, `vitest list`, `playwright test --list`, `cargo nextest list`).
 - Without a configured quarantine the input does nothing.
 
 ### Changed-only runs
@@ -135,7 +141,7 @@ and actions/test from its own steps instead, because a reusable workflow cannot 
 | `artifact` | string | `""` | Name of a build artifact to download before testing, for example a nextest archive. |
 | `archive` | string | `nextest-archive.tar.zst` | nextest with artifact - the archive's file name inside the artifact. |
 | `working-directory` | string | `.` | Directory to test in, relative to the repository root. |
-| `durations` | number | `20` | List the N slowest tests in the step summary. A positive N also uploads the JUnit file on trusted default-branch runs, for test-report. 0 turns both off. |
+| `durations` | number | `20` | List the N slowest tests in the step summary. On trusted default-branch runs, a positive N also uploads JUnit for test-report. 0 turns both off. |
 | `flaky` | string | `off` | off, report or fail. Per-test retries, on merge_group only. The summary lists every retried test. A retry is a stopgap; each test needs a bead. |
 | `retries` | number | `2` | Retries per failing test when flaky is not off, 1 to 10. |
 | `quarantine` | string | `include` | include (run everything), exclude or only. nextest needs quarantine-file; pytest, vitest and playwright use the quarantine marker or the @quarantine tag. |

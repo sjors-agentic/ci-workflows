@@ -29,8 +29,8 @@ inputs:
     description: JSON array of directories with lockfiles, relative to the repository root.
     default: '["."]'
   uv-compile-bytecode:
-    description: "true exports UV_COMPILE_BYTECODE=1 for the job, so uv byte-compiles what it installs. A value already set on the runner wins."
-    default: "true"
+    description: "true exports UV_COMPILE_BYTECODE=1 for the job, so uv byte-compiles what it installs. The runner's own value wins. test.yml turns it on."
+    default: "false"
   cargo-tools:
     description: taiki-e/install-action tool list for CI-only cargo binaries, for example cargo-nextest,cargo-llvm-cov.
     default: ""

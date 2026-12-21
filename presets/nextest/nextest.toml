@@ -14,12 +14,12 @@ path = "junit.xml"
 
 # Per-test overrides. Copy one into the repository's .config/nextest.toml and edit the filter.
 #
-# A test that is flaky for a known reason, under a bead. nextest still retries it only when the
-# run has retries, and JUnit reports it as a pass:
+# A test that is flaky for a known reason, under a bead. JUnit reports a retried pass as a pass.
+# Do not set `retries` here: a per-test `retries` retries on every pull request too, and the action
+# only overrides it with `--retries 0` when `flaky` was asked for and forced off:
 #
 #   [[profile.ci.overrides]]
 #   filter = 'test(/::flaky_/)'
-#   retries = 3
 #   junit.flaky-fail-status = "success"
 #
 # A test that needs a longer budget:

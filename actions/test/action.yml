@@ -56,7 +56,7 @@ inputs:
     description: custom only. Where the command writes its coverage file, relative to working-directory.
     default: ""
   durations:
-    description: "List the N slowest tests in the step summary. A positive N also uploads the JUnit file on trusted default-branch runs, for test-report. 0 turns both off."
+    description: "List the N slowest tests in the step summary. On trusted default-branch runs, a positive N also uploads JUnit for test-report. 0 turns both off."
     default: "20"
   flaky:
     description: "off, report or fail. Use the runner's own per-test retry, on merge_group only. Elsewhere a notice says it is off. fail also fails the step after any retry. The summary lists every retried test."

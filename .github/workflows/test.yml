@@ -82,7 +82,7 @@ on:
         type: string
         default: .
       durations:
-        description: List the N slowest tests in the step summary. A positive N also uploads the JUnit file on trusted default-branch runs, for test-report. 0 turns both off.
+        description: List the N slowest tests in the step summary. On trusted default-branch runs, a positive N also uploads JUnit for test-report. 0 turns both off.
         type: number
         default: 20
       flaky:

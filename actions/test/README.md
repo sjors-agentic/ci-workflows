@@ -60,27 +60,31 @@ Every input here is off by default except `durations` and `uv-compile-bytecode`.
 | Input | Values | Effect |
 |---|---|---|
 | `durations` | N, default 20 | Lists the N slowest tests in the step summary, from the JUnit `time`. pytest also gets `--durations=N`. A positive N uploads `junit-<id>` on a trusted default-branch run, even when the tests pass. A trusted run is a push to that branch, or a schedule. The file is the baseline for a test report. `0` turns both off. |
-| `flaky` | `off`, `report`, `fail` | The runner's own per-test retry, on `merge_group` only. Elsewhere the action turns it off and prints a notice. `fail` also fails the step after any retry. |
+| `flaky` | `off`, `report`, `fail` | The runner's own per-test retry, on `merge_group` only. Elsewhere the action turns it off and prints a notice. It also passes the runner a zero-retry flag (`--retries 0`, `--reruns 0`, `--retry 0`, `--retries=0`). A retry count in the repository's config then cannot apply. `fail` also fails the step after any retry. |
 | `retries` | 1 to 10, default 2 | Retries per failing test. |
 | `quarantine` | `include`, `exclude`, `only` | `exclude` skips the quarantined tests (the gate run), `only` runs just them (the nightly). `include` runs everything. |
 | `quarantine-file` | path | nextest only: a file holding the filterset. |
 | `affected` | `off`, `auto` | On a pull request, vitest gets `--changed <base>` and Playwright `--only-changed=<base>`, with the pull request's base sha. The action turns it off on `merge_group`, `push`, `schedule` and the heavy tier (`heavy-tier: true`). Other runners have no native mode. |
 | `xdist` | `off`, `auto` | pytest `-n auto --dist <xdist-dist>`. `xdist-dist` is `load`, `loadgroup`, `loadscope` or `worksteal`. |
-| `uv-compile-bytecode` | `true`, `false` | Sets `UV_COMPILE_BYTECODE=1` for the run unless the runner already sets it. |
+| `uv-compile-bytecode` | `true`, `false` | Sets `UV_COMPILE_BYTECODE=1` for the run unless the runner already sets it. setup-ci has the same input, off by default; test.yml turns both on. |
 
 Retries per runner:
 
 | Runner | Flags | Retried tests are found in |
 |---|---|---|
 | `nextest` | `--retries N`; `fail` adds `--flaky-result fail` | JUnit `flakyFailure`, `flakyError`, `rerunFailure`, `rerunError` |
-| `pytest` | `--reruns N` (pytest-rerunfailures) | JUnit: one `testcase` per attempt, the last attempt is the result |
+| `pytest` | `--reruns N` (pytest-rerunfailures), plus `-p ciwf_rerun_events` | a small pytest plugin the action writes to the runner temp dir. It records each rerun event. The rerun plugin's JUnit output differs by version: 16.1 writes one `testcase` for a fail-then-pass test, 16.7 two. Repeated `testcase` entries are collapsed to the last attempt. |
 | `go` | gotestsum `--rerun-fails=N --rerun-fails-max-failures=10 --packages <targets>` | JUnit: one `testcase` per attempt (`untested` against gotestsum) |
-| `vitest` | `--retry N` | a JSON report, because vitest's JUnit does not mark a retry (a pass with failure messages) |
-| `playwright` | `--retries=N`; `fail` adds `--fail-on-flaky-tests` | a JSON report (status `flaky`), because the JUnit report has no mark |
+| `vitest` | `--retry N` | a JSON report, because vitest's JUnit does not mark a retry: a pass with a failure message, or a failure with several (retries used up). An id is the file, relative to the working directory, plus the full test name. |
+| `playwright` | `--retries=N`; `fail` adds `--fail-on-flaky-tests` | a JSON report: any test with more than one attempt, which covers `flaky` and retries used up. Ids are file, describe titles, title and `[project]`. |
 | `bun`, `custom` | none | none: the notice says no test is retried |
 
 Every retried test goes to the step summary and the `flaky` output (a JSON list), under a note
-that each needs a bead. A retry is a stopgap.
+that each needs a bead. The summary list is never cut at 50 and is written with `junit: off` too.
+A retry is a stopgap.
+
+With `flaky: fail`, a missing or unreadable vitest or Playwright JSON report fails the step. With
+`report` it is a warning, and the list may be incomplete.
 
 Quarantine per runner:
 
@@ -94,16 +98,17 @@ Quarantine per runner:
 - Nothing configured means nothing happens, and a notice says so. That covers nextest without
   `quarantine-file`, and a runner with no filter. `only` is an error for such a runner.
 - `args` must not carry its own `-E` (nextest) or `-m` (pytest).
-- The summary lists the quarantined tests: `cargo nextest list`, `pytest --collect-only`,
-  `vitest list` and `playwright test --list`. It lists nothing when `command` replaces the
-  default command of vitest or playwright, and says so.
+- The summary lists the quarantined tests in every mode, `include` too: `cargo nextest list`
+  (with `quarantine-file`), `pytest --collect-only`, `vitest list` and `playwright test --list`.
+  With `include` it prints a section only when a test is tagged. It lists nothing when `command`
+  replaces the default command of vitest or playwright, and says so for `exclude` and `only`.
 - A `quarantine: only` or changed-only run may select no test. That is not a failure for it, and
   nextest gets `--no-tests=pass`, vitest `--passWithNoTests` and Playwright `--pass-with-no-tests`.
 
 `affected` needs the base commit in the checkout (`fetch-depth: 0`). test.yml fetches it when
 `affected` is `auto`. Without the commit, the step turns `affected` off and prints a notice.
 
-The action does not pass pnpm `--filter "...[<base>]"`. That filter runs the tests once per
+The action does not pass pnpm `--filter "...[<base>]"`; the owner approved leaving it out. That filter runs the tests once per
 package and writes one JUnit report per package. This action keeps one report. vitest's
 `--changed` follows imports across workspace projects.
 
@@ -145,7 +150,7 @@ CPU quota, that is more than the quota. There, pass `args: -n 2` and leave `xdis
 | `archive` | string | `""` | nextest only. Path of a `cargo nextest archive` file to run instead of building. |
 | `junit-path` | string | `""` | custom only. Where the command writes its JUnit report, relative to working-directory. |
 | `coverage-path` | string | `""` | custom only. Where the command writes its coverage file, relative to working-directory. |
-| `durations` | string | `20` | List the N slowest tests in the step summary. A positive N also uploads the JUnit file on trusted default-branch runs, for test-report. 0 turns both off. |
+| `durations` | string | `20` | List the N slowest tests in the step summary. On trusted default-branch runs, a positive N also uploads JUnit for test-report. 0 turns both off. |
 | `flaky` | string | `off` | off, report or fail. Use the runner's own per-test retry, on merge_group only. Elsewhere a notice says it is off. fail also fails the step after any retry. The summary lists every retried test. |
 | `retries` | string | `2` | Retries per failing test when flaky is not off, 1 to 10. |
 | `quarantine` | string | `include` | include: run every test. exclude: skip the quarantined tests. only: run just them. With nothing configured, nothing happens. nextest needs quarantine-file. The other runners use the quarantine marker or the @quarantine tag. |

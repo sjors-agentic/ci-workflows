@@ -183,9 +183,9 @@ def test_vitest_exclude_pattern_rejects_only_names_with_the_tag():
     assert re.search(flag, "suite fast test") and not re.search(flag, "suite slow @quarantine test")
 
 
-def test_affected_flags_pass_the_base_and_allow_an_empty_selection():
-    assert testrun.affected_flags("vitest", "abc1234") == ["--changed=abc1234", "--passWithNoTests"]
-    assert testrun.affected_flags("playwright", "abc1234") == ["--only-changed=abc1234", "--pass-with-no-tests"]
+def test_affected_flags_pass_the_base():
+    assert testrun.affected_flags("vitest", "abc1234") == ["--changed=abc1234"]
+    assert testrun.affected_flags("playwright", "abc1234") == ["--only-changed=abc1234"]
     assert testrun.affected_flags("pytest", "abc1234") == []
 
 
@@ -353,6 +353,14 @@ def test_empty_selection_is_allowed_for_changed_only_and_quarantine_only_runs():
     assert not testrun.empty_run_allowed(inp(runner="nextest", quarantine="only"))  # no quarantine-file: not active
 
 
+def test_quarantine_only_runs_may_select_nothing_in_the_planned_commands(tmp_path: Path):
+    vitest = testrun.plan_vitest(inp(runner="vitest", quarantine="only"), str(tmp_path), str(tmp_path))[0].argv
+    playwright = testrun.plan_playwright(inp(runner="playwright", quarantine="only"), str(tmp_path), str(tmp_path))[0].argv
+    assert "--passWithNoTests" in vitest and "--pass-with-no-tests" in playwright
+    gate = testrun.plan_playwright(inp(runner="playwright", quarantine="exclude"), str(tmp_path), str(tmp_path))[0].argv
+    assert "--pass-with-no-tests" not in gate
+
+
 NEXTEST_JUNIT = """<testsuites><testsuite name="proj">
 <testcase name="a::ok" classname="proj" time="0.5"/>
 <testcase name="a::flaky" classname="proj" time="2.5"><flakyFailure message="x"/></testcase>
@@ -391,38 +399,67 @@ def test_slowest_skips_zero_times_and_breaks_ties_by_name():
     assert testrun.slowest(times, 3) == [("c", 3.0), ("a", 1.0), ("b", 1.0)]
 
 
-def test_flaky_from_playwright_json_reads_nested_suites():
+def pw_test(project: str, *statuses: str) -> dict:
+    return {"projectName": project, "status": "x", "results": [{"status": s} for s in statuses]}
+
+
+def test_flaky_from_playwright_json_counts_attempts_and_keeps_ids_distinct():
     report = {
         "suites": [
             {
+                "title": "a.spec.ts",
+                "file": "a.spec.ts",
+                "specs": [{"file": "a.spec.ts", "title": "fine", "tests": [pw_test("one", "passed")]}],
                 "suites": [
                     {
+                        "title": "grp",
+                        "file": "a.spec.ts",
                         "specs": [
-                            {"file": "a.spec.ts", "title": "fine", "tests": [{"status": "expected"}]},
-                            {"file": "a.spec.ts", "title": "shaky", "tests": [{"status": "flaky"}]},
-                        ]
-                    }
-                ]
-            }
-        ]
-    }
-    assert testrun.flaky_from_playwright_json(json.dumps(report)) == ["a.spec.ts.shaky"]
-
-
-def test_flaky_from_vitest_json_is_a_pass_with_failure_messages():
-    report = {
-        "testResults": [
-            {
-                "name": "/w/v.test.js",
-                "assertionResults": [
-                    {"fullName": "fine", "status": "passed", "failureMessages": []},
-                    {"fullName": "shaky", "status": "passed", "failureMessages": ["boom"]},
-                    {"fullName": "broken", "status": "failed", "failureMessages": ["boom"]},
+                            # flaky in one project, out of retries in the other
+                            {
+                                "file": "a.spec.ts",
+                                "title": "shaky",
+                                "tests": [pw_test("one", "failed", "passed"), pw_test("two", "failed", "failed", "failed")],
+                            },
+                            {"file": "a.spec.ts", "title": "steady", "tests": [pw_test("one", "passed")]},
+                        ],
+                    },
+                    {
+                        "title": "other",
+                        "file": "a.spec.ts",
+                        "specs": [{"file": "a.spec.ts", "title": "shaky", "tests": [pw_test("one", "failed", "passed")]}],
+                    },
                 ],
             }
         ]
     }
-    assert testrun.flaky_from_vitest_json(json.dumps(report)) == ["v.test.js.shaky"]
+    assert testrun.flaky_from_playwright_json(json.dumps(report)) == [
+        "a.spec.ts › grp › shaky [one]",
+        "a.spec.ts › grp › shaky [two]",
+        "a.spec.ts › other › shaky [one]",
+    ]
+
+
+def test_flaky_from_vitest_json_counts_passes_after_a_retry_and_exhausted_retries():
+    def file(name: str) -> dict:
+        return {
+            "name": f"/w/{name}",
+            "assertionResults": [
+                {"fullName": "fine", "status": "passed", "failureMessages": []},
+                {"fullName": "shaky", "status": "passed", "failureMessages": ["boom"]},
+                {"fullName": "dead", "status": "failed", "failureMessages": ["boom", "boom", "boom"]},
+                {"fullName": "broken", "status": "failed", "failureMessages": ["boom"]},
+            ],
+        }
+
+    # the same basename in two directories stays two ids
+    text = json.dumps({"testResults": [file("a/v.test.js"), file("b/v.test.js")]})
+    assert testrun.flaky_from_vitest_json(text, "/w") == [
+        "a/v.test.js.dead",
+        "a/v.test.js.shaky",
+        "b/v.test.js.dead",
+        "b/v.test.js.shaky",
+    ]
 
 
 def test_list_parsers():
@@ -463,3 +500,126 @@ def test_list_parsers():
 )
 def test_the_junit_baseline_comes_from_trusted_default_branch_runs(event, ref, want):
     assert testrun.baseline_run(event, ref, "main") is want
+
+
+@pytest.mark.parametrize(
+    ("runner", "want"),
+    [
+        ("nextest", ["--retries", "0"]),
+        ("pytest", ["--reruns", "0"]),
+        ("vitest", ["--retry", "0"]),
+        ("playwright", ["--retries=0"]),
+        ("go", []),
+    ],
+)
+def test_a_retry_mode_forced_off_asks_the_runner_for_zero_retries(runner, want):
+    policy, _ = testrun.apply_policy(inp(runner=runner, flaky="fail", event="pull_request"))
+    assert policy.flaky == "off" and testrun.retry_args(policy, runner) == want
+
+
+def test_retry_args_add_nothing_when_flaky_was_never_asked_for():
+    policy, notes = testrun.apply_policy(inp(runner="nextest", event="pull_request"))
+    assert notes == [] and testrun.retry_args(policy, "nextest") == []
+
+
+def test_nextest_plan_on_a_pull_request_overrides_the_repository_retry_setting(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(testrun, "nextest_junit_dir", lambda cwd: "")
+    policy, _ = testrun.apply_policy(inp(flaky="report", event="pull_request"))
+    argv = testrun.plan_nextest(policy, str(tmp_path), str(tmp_path))[0].argv
+    assert argv[argv.index("--retries") : argv.index("--retries") + 2] == ["--retries", "0"]
+
+
+def test_quarantined_tests_are_listed_in_include_mode_without_a_filter(tmp_path: Path):
+    step = testrun.plan_pytest(inp(runner="pytest", quarantine="include"), str(tmp_path), str(tmp_path), has_split=False)[0]
+    assert step.list_argv[-2:] == ["-m", "quarantine"]
+    assert "-m" not in step.argv  # the run itself is not filtered
+    pw = testrun.plan_playwright(inp(runner="playwright"), str(tmp_path), str(tmp_path))[0]
+    assert pw.list_argv and not any(a.startswith("--grep") for a in pw.argv)
+    include = inp(runner="pytest")
+    assert "Quarantined tests (1)" in "\n".join(testrun.extra_blocks(include, [], [], ["t.py::test_q"], True))
+    assert testrun.extra_blocks(include, [], [], [], True) == []  # nothing tagged: no section
+
+
+def test_the_retry_section_lists_every_test_not_just_the_first_fifty():
+    ids = [f"t{i:03}" for i in range(75)]
+    block = testrun.flaky_block(ids)
+    assert "(75)" in block and "`t074`" in block and "more" not in block and "bead" in block
+
+
+def test_pytest_plan_records_reruns_through_a_plugin(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    step = testrun.plan_pytest(inp(runner="pytest", flaky="report"), str(tmp_path), str(tmp_path), has_split=False)[0]
+    assert step.argv[step.argv.index("-p") + 1] == testrun.RERUN_PLUGIN
+    assert step.env["PYTHONPATH"] == str(tmp_path / "pytest-plugin") and step.env["CIWF_RERUN_FILE"] == step.rerun_file
+    assert "-p" not in testrun.plan_pytest(inp(runner="pytest"), str(tmp_path), str(tmp_path), has_split=False)[0].argv
+
+
+def test_the_rerun_plugin_records_a_node_id_for_each_rerun_outcome(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
+    plugin_dir, rerun_file = testrun.rerun_plugin(str(tmp_path))
+    namespace: dict = {}
+    exec((Path(plugin_dir) / f"{testrun.RERUN_PLUGIN}.py").read_text(), namespace)  # noqa: S102
+    module = SimpleNamespace(pytest_runtest_logreport=namespace["pytest_runtest_logreport"])
+    monkeypatch.setenv("CIWF_RERUN_FILE", rerun_file)
+    for outcome, nodeid in (("rerun", "t.py::a"), ("passed", "t.py::b"), ("rerun", "t.py::a"), ("rerun", "t.py::c")):
+        module.pytest_runtest_logreport(SimpleNamespace(outcome=outcome, nodeid=nodeid))
+    assert testrun.read_rerun_events(rerun_file) == ["t.py::a", "t.py::c"]  # one id per test
+    assert testrun.read_rerun_events(str(tmp_path / "none.txt")) == []
+
+
+def test_a_missing_or_unreadable_json_report_is_not_a_clean_run(tmp_path: Path):
+    step = testrun.Step("vitest", ["vitest"], flaky_json=str(tmp_path / "vitest.json"))
+    assert testrun.read_retry_report(step, str(tmp_path)) is None
+    (tmp_path / "vitest.json").write_text("{not json")
+    assert testrun.read_retry_report(step, str(tmp_path)) is None
+    (tmp_path / "vitest.json").write_text('{"testResults": []}')
+    assert testrun.read_retry_report(step, str(tmp_path)) == []
+    assert testrun.read_retry_report(testrun.Step("nextest", ["x"]), str(tmp_path)) == []
+
+
+def run_vitest(tmp_path: Path, monkeypatch, flaky: str, junit: str, report: dict | None) -> tuple[int, dict[str, str], str]:
+    """run() for vitest on a merge_group with a stubbed vitest that writes a JUnit file and maybe a JSON report."""
+    out, summary = tmp_path / "out", tmp_path / "summary.md"
+    for k, v in {
+        "CIWF_RUNNER": "vitest",
+        "CIWF_FLAKY": flaky,
+        "CIWF_JUNIT": junit,
+        "CIWF_EVENT": "merge_group",
+        "GITHUB_WORKSPACE": str(tmp_path),
+        "RUNNER_TEMP": str(tmp_path / "tmp"),
+        "GITHUB_OUTPUT": str(out),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }.items():
+        monkeypatch.setenv(k, v)
+
+    def fake_run_step(step: testrun.Step, cwd: str) -> int:
+        Path(step.junit).write_text('<testsuite><testcase classname="v" name="a" time="1"/></testsuite>')
+        if report is not None:
+            Path(step.flaky_json).write_text(json.dumps(report))
+        return 0
+
+    monkeypatch.setattr(testrun, "run_step", fake_run_step)
+    rc = testrun.run()
+    outputs = dict(line.split("=", 1) for line in out.read_text().splitlines() if "=" in line)
+    return rc, outputs, summary.read_text() if summary.exists() else ""
+
+
+def test_flaky_fail_fails_without_a_json_report_but_report_mode_only_warns(tmp_path: Path, monkeypatch, capsys):
+    rc, _, _ = run_vitest(tmp_path, monkeypatch, "fail", "summary", None)
+    assert rc == 1 and "cannot confirm no test was retried" in capsys.readouterr().out
+    rc, _, _ = run_vitest(tmp_path, monkeypatch, "report", "summary", None)
+    assert rc == 0
+
+
+def test_flaky_fail_passes_on_a_valid_report_with_no_retried_test(tmp_path: Path, monkeypatch):
+    rc, outputs, _ = run_vitest(tmp_path, monkeypatch, "fail", "summary", {"testResults": []})
+    assert rc == 0 and outputs["flaky"] == "[]"
+
+
+def test_junit_off_still_writes_every_retried_test_to_the_summary(tmp_path: Path, monkeypatch):
+    cases = [{"fullName": f"t{i:03}", "status": "passed", "failureMessages": ["x"]} for i in range(60)]
+    report = {"testResults": [{"name": str(tmp_path / "v.test.js"), "assertionResults": cases}]}
+    rc, outputs, summary = run_vitest(tmp_path, monkeypatch, "report", "off", report)
+    assert rc == 0 and len(json.loads(outputs["flaky"])) == 60
+    assert "v.test.js.t059" in summary and "### test:" not in summary

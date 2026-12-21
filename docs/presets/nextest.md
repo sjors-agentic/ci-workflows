@@ -21,7 +21,9 @@ Repository settings go in `.config/nextest.toml`, which needs no `extends`.
 
 The preset ends with commented examples to copy into `.config/nextest.toml`:
 
-- a known-flaky test with its own `retries` and `junit.flaky-fail-status = "success"`;
+- a known-flaky test with `junit.flaky-fail-status = "success"` (no `retries`: a per-test
+  `retries` retries on pull requests, and only the action's `flaky` input limits retries to
+  `merge_group`);
 - a test with a longer `slow-timeout`;
 - a quarantine filterset, kept in a file that `quarantine-file` names.
 
