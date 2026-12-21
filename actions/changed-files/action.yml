@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/changed-files: the files a change touched, as a JSON array (README.md beside this file).
+# A wrapper of tj-actions/changed-files, pinned by SHA: the March 2025 supply-chain incident
+# (CVE-2025-30066) moved its tags, so the pin moves only through a Renovate PR after the release
+# was read. plan.yml stays the lane selector; this action feeds the blocks that need file paths.
+name: changed-files
+description: List the files a pull request, merge group or push changed, as a JSON array, with one pinned tool.
+
+inputs:
+  files:
+    description: Newline list of glob patterns that narrow the list. Empty means every changed file.
+    default: ""
+  base-sha:
+    description: "Commit to compare against. Empty picks the event's base commit, or the previous commit for events without one."
+    default: ""
+  head-sha:
+    description: Commit to compare. HEAD is the checked-out commit.
+    default: HEAD
+
+outputs:
+  files:
+    description: JSON array of the changed files, relative to the repository root. Deleted files are not in it.
+    value: ${{ steps.result.outputs.files }}
+  any-changed:
+    description: "'true' when the list has at least one file, otherwise 'false'."
+    value: ${{ steps.result.outputs.any-changed }}
+  count:
+    description: Number of files in the list.
+    value: ${{ steps.result.outputs.count }}
+
+runs:
+  using: composite
+  steps:
+    - name: changed-files / base
+      id: base
+      shell: bash
+      env:
+        CIWF_EVENT_NAME: ${{ github.event_name }}
+        CIWF_INPUT_BASE: ${{ inputs.base-sha }}
+        CIWF_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        CIWF_MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        CIWF_PUSH_BEFORE: ${{ github.event.before }}
+      run: |
+        set -euo pipefail
+        if ! git rev-parse --git-dir >/dev/null 2>&1; then
+          echo "::error::changed-files needs a checkout; run actions/checkout first"
+          exit 1
+        fi
+        base="$CIWF_INPUT_BASE"
+        if [ -z "$base" ]; then
+          case "$CIWF_EVENT_NAME" in
+            pull_request) base="$CIWF_PR_BASE" ;;
+            merge_group) base="$CIWF_MERGE_GROUP_BASE" ;;
+            push) base="$CIWF_PUSH_BEFORE" ;;
+          esac
+        fi
+        # An empty or all-zero sha (a new branch) leaves the choice to the tool.
+        case "$base" in *[!0]*) ;; *) base="" ;; esac
+        echo "sha=$base" >> "$GITHUB_OUTPUT"
+
+    # skip_initial_fetch: the tool's own fetch needs credentials left in the checkout, and callers check out
+    # with persist-credentials: false. The caller supplies the history (README.md, "The checkout").
+    - name: changed-files / list
+      id: list
+      uses: tj-actions/changed-files@9426d40962ed5378910ee2e21d5f8c6fcbf2dd96 # v47.0.6
+      with:
+        files: ${{ inputs.files }}
+        base_sha: ${{ steps.base.outputs.sha }}
+        sha: ${{ inputs.head-sha }}
+        json: true
+        escape_json: false
+        skip_initial_fetch: true
+        skip_same_sha: true
+
+    - name: changed-files / result
+      id: result
+      shell: bash
+      env:
+        CIWF_FILES: ${{ steps.list.outputs.all_changed_files }}
+        CIWF_COUNT: ${{ steps.list.outputs.all_changed_files_count }}
+      run: |
+        set -euo pipefail
+        files="${CIWF_FILES:-[]}"
+        count="${CIWF_COUNT:-0}"
+        any=false
+        if [ "$count" -gt 0 ]; then any=true; fi
+        # The list can hold any file name, so it goes to the output file with a random delimiter.
+        delim="ciwf_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+        {
+          echo "files<<$delim"
+          echo "$files"
+          echo "$delim"
+          echo "any-changed=$any"
+          echo "count=$count"
+        } >> "$GITHUB_OUTPUT"
