@@ -53,19 +53,7 @@ jobs:
         id: files
         run: |
           set -euo pipefail
-          # Codecov splits files on commas. Copy each report to <stage>/<n>/<name> with commas
-          # in the name replaced, so the list cannot change which files it reads.
-          stage() {
-            local n=0 f base list=""
-            rm -rf "$2"; mkdir -p "$2"
-            while IFS= read -r -d '' f; do
-              n=$((n + 1)); base=${f##*/}; base=${base//[$',\n']/_}
-              mkdir -p "$2/$n"; cp "$f" "$2/$n/$base"
-              list="${list:+$list,}$2/$n/$base"
-            done < <(find "$1" -type f -print0 | sort -z)
-            printf '%s' "$list"
-          }
-          files=$(stage "$RUNNER_TEMP/ciwf-coverage" "$RUNNER_TEMP/ciwf-coverage-stage")
+          files=$(find "$RUNNER_TEMP/ciwf-coverage" -type f | sort | paste -sd, -)
           if [ -z "$files" ]; then echo "::error::no coverage artifacts match the pattern"; exit 1; fi
           echo "files=$files" >> "$GITHUB_OUTPUT"
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
@@ -106,20 +94,18 @@ jobs:
         run: |
           set -euo pipefail
           # Codecov splits files on commas. Copy each report to <stage>/<n>/<name> with commas
-          # in the name replaced, so the list cannot change which files it reads.
-          stage() {
-            local n=0 f base list=""
-            rm -rf "$2"; mkdir -p "$2"
-            while IFS= read -r -d '' f; do
-              n=$((n + 1)); base=${f##*/}; base=${base//[$',\n']/_}
-              mkdir -p "$2/$n"; cp "$f" "$2/$n/$base"
-              list="${list:+$list,}$2/$n/$base"
-            done < <(find "$1" -type f -print0 | sort -z)
-            printf '%s' "$list"
-          }
+          # in the name replaced, so the list cannot change which files it reads. The loop runs in
+          # this shell, not in a command substitution, so a failed copy stops the step.
           files=""
           if [ -d "$RUNNER_TEMP/ciwf-junit" ]; then
-            files=$(stage "$RUNNER_TEMP/ciwf-junit" "$RUNNER_TEMP/ciwf-junit-stage")
+            stage="$RUNNER_TEMP/ciwf-junit-stage"
+            rm -rf "$stage"; mkdir -p "$stage"
+            n=0
+            while IFS= read -r -d '' f; do
+              n=$((n + 1)); base=${f##*/}; base=${base//[$',\n']/_}
+              mkdir -p "$stage/$n"; cp "$f" "$stage/$n/$base"
+              files="${files:+$files,}$stage/$n/$base"
+            done < <(find "$RUNNER_TEMP/ciwf-junit" -type f -print0 | sort -z)
           fi
           if [ -z "$files" ]; then echo "::notice::no junit-* artifacts to upload"; fi
           echo "files=$files" >> "$GITHUB_OUTPUT"
