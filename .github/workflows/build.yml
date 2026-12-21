@@ -35,7 +35,7 @@ on:
         type: string
         default: ""
       stamp-command:
-        description: Passed to version-stamp. A repo recipe that replaces the built-in writers.
+        description: Passed to version-stamp. A repo task that replaces the built-in writers.
         type: string
         default: ""
       extra:

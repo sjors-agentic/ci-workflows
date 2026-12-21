@@ -1,0 +1,7 @@
+# The Cargo target guard must stop this task: it would build into ../shared-target.
+version: '3.55'
+
+tasks:
+  lint:
+    cmds:
+      - cargo build
