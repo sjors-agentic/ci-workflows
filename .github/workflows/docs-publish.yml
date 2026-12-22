@@ -123,9 +123,13 @@ jobs:
         with:
           persist-credentials: false
       # >>> snippet cache-plan
-      # Trusted runs save: merge_group, and push or schedule on the default branch. Every other
-      # run restores only (docs/caching.md). On the pool, the image's host caches serve cargo,
-      # sccache, uv, pnpm and Go, so `hosted` is false there and those GitHub caches are skipped.
+      # Trusted runs save: push or schedule on the default branch, and merge_group on the pool. Every
+      # other run restores only (docs/caching.md). A hosted merge group restores only: no pull request
+      # reads a cache saved on gh-readonly-queue/*. The pool's host caches have no ref scope, so a merge
+      # group there saves. bench.yml and hygiene.yml set CIWF_CACHE_QUEUE_SAVE, so a hosted merge group
+      # saves there too: a queue run seeds its own bench baseline for later jobs and reruns. On the
+      # pool, the image's host caches serve cargo, sccache, uv, pnpm and Go,
+      # so `hosted` is false there and those GitHub caches are skipped.
       - name: Cache plan
         id: cache
         env:
@@ -138,16 +142,16 @@ jobs:
         run: |
           set -euo pipefail
           save=false pool=false hosted=false
-          if [ "$CIWF_CACHE" = true ]; then
-            case "$CIWF_EVENT" in
-              merge_group) save=true ;;
-              push | schedule) if [ "$CIWF_REF" = "refs/heads/$CIWF_DEFAULT_BRANCH" ]; then save=true; fi ;;
-            esac
-          fi
           # The pool image mounts its host caches at /pool-cache; another self-hosted runner is not the pool.
           if [ "$CIWF_RUNNER_ENVIRONMENT" = self-hosted ] && [ -d "${CIWF_POOL_CACHE:-/pool-cache}" ]; then
             pool=true
             echo "UV_LINK_MODE=copy" >> "$GITHUB_ENV"
+          fi
+          if [ "$CIWF_CACHE" = true ]; then
+            case "$CIWF_EVENT" in
+              merge_group) if [ "$pool" = true ] || [ "${CIWF_CACHE_QUEUE_SAVE:-}" = true ]; then save=true; fi ;;
+              push | schedule) if [ "$CIWF_REF" = "refs/heads/$CIWF_DEFAULT_BRANCH" ]; then save=true; fi ;;
+            esac
           fi
           if [ "$CIWF_CACHE" = true ] && [ "$pool" = false ]; then hosted=true; fi
           root=${CIWF_ROOT#./}; root=${root%/}

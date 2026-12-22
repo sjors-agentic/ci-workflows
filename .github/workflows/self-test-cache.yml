@@ -6,8 +6,8 @@
 # and supply-chain.yml twice on fixtures/cache, and runs the actions/setup-ci matrix. `self-test-cache`
 # is the gate job; list it as a required check next to `self-test` (docs/README.md#self-test-shards).
 #
-# The cache rule for this file's own steps (docs/caching.md): self-test has no push trigger,
-# so merge_group and the nightly schedule save, and pull_request restores only.
+# The cache rule for this file's own steps (docs/caching.md): self-test has no push trigger, so
+# the nightly schedule saves, and pull_request and a hosted merge_group restore only.
 
 name: self-test-cache
 
@@ -73,6 +73,7 @@ jobs:
               - *shared
               - ".github/workflows/lint.yml"
               - ".github/workflows/supply-chain.yml"
+              - ".github/workflows/warm-cache.yml"
               - Taskfile.yml
               - "actions/validate-config/**"
               - scripts/ciwf/__init__.py
@@ -90,6 +91,7 @@ jobs:
               - scripts/ciwf/supply_verdict.py
               - scripts/ciwf/typecheck.py
               - scripts/ciwf/validate_config.py
+              - scripts/ciwf/warm_cache.py
               - "fixtures/cache/**"
               - ".gitignore"
               - deny.toml
@@ -117,9 +119,9 @@ jobs:
               - ".config/mise/config.toml"
               - ".cargo/config.toml"
 
-  # Caching (docs/caching.md): the same call twice, the second after the first. On merge_group and
-  # schedule the first saves and the second must hit; on pull_request neither saves, which the
-  # gate's Assert cache step also checks against the cache list. cache-off is the uncached baseline.
+  # Caching (docs/caching.md): the same call twice, the second after the first. On the schedule
+  # the first saves and the second must hit; on pull_request and merge_group neither saves, which
+  # the gate's audit step also checks against the cache list. cache-off is the uncached baseline.
   cache-off:
     needs: changes
     if: ${{ needs.changes.outputs.cache == 'true' }}
@@ -174,6 +176,32 @@ jobs:
       enforce: false
       dependency-review: off
       sarif: false
+
+  # warm-cache.yml (docs/warm-cache.md): probe, mark, then probe again, which must hit the marker
+  # saved under the first probe's key. The block refuses every event but push and schedule on the
+  # default branch, and self-test has no push, so these run on the schedule only. The block also
+  # refuses forks, so a fork's schedule skips them (the gate's UPSTREAM_ONLY); tests/test_warm_cache.py
+  # covers that refusal.
+  warm-probe:
+    needs: changes
+    if: ${{ needs.changes.outputs.cache == 'true' && github.event_name == 'schedule' && !github.event.repository.fork }}
+    uses: ./.github/workflows/warm-cache.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+
+  warm-mark:
+    needs: [changes, warm-probe]
+    if: ${{ needs.changes.outputs.cache == 'true' && github.event_name == 'schedule' && !github.event.repository.fork }}
+    uses: ./.github/workflows/warm-cache.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      mark: true
+      key: ${{ needs.warm-probe.outputs.key }}
+
+  warm-probe-again:
+    needs: [changes, warm-mark]
+    if: ${{ needs.changes.outputs.cache == 'true' && github.event_name == 'schedule' && !github.event.repository.fork }}
+    uses: ./.github/workflows/warm-cache.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
 
   # setup-ci (actions/setup-ci): one leg per language set, then the CARGO_TARGET_DIR guard and an
   # input check, which must fail. Each leg uses the tools it installed and asserts its outputs.
@@ -316,7 +344,7 @@ jobs:
   # pull request's caches, and judges the selection: a selected case must pass and any other must be
   # skipped (scripts/selftest_gate.py).
   self-test-cache:
-    needs: [changes, cache-off, cache-lint-cold, cache-lint-warm, cache-supply-cold, cache-supply-warm, setup-ci, setup-ci-macos]
+    needs: [changes, cache-off, cache-lint-cold, cache-lint-warm, cache-supply-cold, cache-supply-warm, warm-probe, warm-mark, warm-probe-again, setup-ci, setup-ci-macos]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -334,14 +362,21 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
         run: python3 scripts/selftest_assert.py cache
-      - name: A pull_request run saves no cache
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+      - name: Assert warm-cache
+        if: ${{ !cancelled() && needs.changes.outputs.cache == 'true' && github.event_name == 'schedule' && !github.event.repository.fork }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py warm-cache
+      - name: A pull_request or merge_group run saves no cache
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           ATTEMPT: ${{ github.run_attempt }}
+          EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
+          REF: ${{ github.event_name == 'merge_group' && github.ref || '' }}
         run: bash scripts/selftest_pr_caches.sh
       - name: Verdict
         if: ${{ always() }}
@@ -349,8 +384,10 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           LANES: ${{ toJSON(needs.changes.outputs) }}
           EVENT: ${{ github.event_name }}
+          FORK: ${{ github.event.repository.fork }}
+          UPSTREAM_ONLY: '["warm-probe", "warm-mark", "warm-probe-again"]'
           LANE_OF: >-
-            {"cache-off": "cache", "cache-lint-cold": "cache", "cache-lint-warm": "cache", "cache-supply-cold": "cache", "cache-supply-warm": "cache", "setup-ci": "setup-ci", "setup-ci-macos": "setup-ci"}
+            {"cache-off": "cache", "cache-lint-cold": "cache", "cache-lint-warm": "cache", "cache-supply-cold": "cache", "cache-supply-warm": "cache", "warm-probe": "cache", "warm-mark": "cache", "warm-probe-again": "cache", "setup-ci": "setup-ci", "setup-ci-macos": "setup-ci"}
           ONLY_ON: >-
-            {"setup-ci-macos": ["schedule", "workflow_dispatch"]}
+            {"setup-ci-macos": ["schedule", "workflow_dispatch"], "warm-probe": ["schedule"], "warm-mark": ["schedule"], "warm-probe-again": ["schedule"]}
         run: python3 scripts/selftest_gate.py

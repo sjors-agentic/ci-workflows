@@ -187,7 +187,9 @@ The verdict, `scripts/selftest_gate.py`, judges each job by the lane outputs of 
 
 A selected case that skipped fails the gate, and so does an unselected case that ran. Some cases
 also name events in their `if`, such as Scorecard on schedule and dispatch. The verdict lists those
-events in `ONLY_ON`.
+events in `ONLY_ON`. A case that calls a block that refuses forks ends its `if` with
+`!github.event.repository.fork`. The verdict lists it in `UPSTREAM_ONLY` and reads `FORK`, so a
+fork's run expects it skipped.
 
 `self-test-blocks-e.yml` is a block self-test, and its workflow path filter decides
 whether it starts. Inside the run, its `changes` job selects the lanes in the same way.

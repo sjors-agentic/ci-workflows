@@ -394,7 +394,8 @@ ASSERT_SCRIPT = "scripts/selftest_assert.py"
 RUNNERS = {ASSERT_SCRIPT, "scripts/selftest_blocks_e.py"}
 _CASE_IF = re.compile(
     r"^\$\{\{ (?P<guard>!cancelled\(\) && )?needs\.changes\.outputs\.(?P<lane>[\w-]+) == 'true'"
-    r"(?: && \(?(?P<events>github\.event_name == '\w+'(?: \|\| github\.event_name == '\w+')*)\)?)? \}\}$"
+    r"(?: && \(?(?P<events>github\.event_name == '\w+'(?: \|\| github\.event_name == '\w+')*)\)?)?"
+    r"(?P<upstream> && !github\.event\.repository\.fork)? \}\}$"
 )
 _OUTPUT = "${{{{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.{lane} }}}}"
 
@@ -408,6 +409,12 @@ def _parse_if(cond: str) -> tuple[str, tuple[str, ...] | None, bool]:
 
 def _jobs(gate: str) -> dict:
     return _load(gate)["jobs"]
+
+
+def _upstream_only(gate: str) -> frozenset[str]:
+    """Case jobs whose `if` skips them in a fork: they call a block that refuses forks."""
+    matches = {n: _CASE_IF.match(_jobs(gate)[n].get("if", "")) for n in _cases(gate)}
+    return frozenset(n for n, m in matches.items() if m and m["upstream"])
 
 
 # blocks-e selects its cases the same way, but its cases keep their own conditions after the lane
@@ -546,6 +553,10 @@ def test_the_verdict_knows_every_case(gate: str) -> None:
     cases = _cases(gate)
     assert json.loads(env["LANE_OF"]) == {n: lane for n, (lane, _) in cases.items()}
     assert json.loads(env.get("ONLY_ON", "{}")) == {n: list(ev) for n, (_, ev) in cases.items() if ev}
+    assert set(json.loads(env.get("UPSTREAM_ONLY", "[]"))) == _upstream_only(gate)
+    assert ("FORK" in env) == bool(_upstream_only(gate))
+    if "FORK" in env:
+        assert env["FORK"] == "${{ github.event.repository.fork }}"
     assert env["LANES"] == "${{ toJSON(needs.changes.outputs) }}"
     assert env["NEEDS"] == "${{ toJSON(needs) }}"
 
@@ -670,10 +681,13 @@ def test_case_job_names_are_unique_across_shards() -> None:
 
 @pytest.mark.parametrize("gate", SHARDS.values())
 def test_the_pr_cache_audit_runs_in_the_gate(gate: str) -> None:
-    """The audit lists the caches written during the run; the gate waits for every job that could write one."""
+    """The audit lists the caches written during the run; the gate waits for every job that could write one.
+    self-test-cache also audits a merge group, which restores only on hosted runners (docs/caching.md)."""
     job = _jobs(gate)[gate]
     (step,) = [s for s in job["steps"] if s.get("run") == "bash scripts/selftest_pr_caches.sh"]
-    assert step["if"] == "${{ !cancelled() && github.event_name == 'pull_request' }}"
+    events = "(github.event_name == 'pull_request' || github.event_name == 'merge_group')"
+    want = events if gate == "self-test-cache" else "github.event_name == 'pull_request'"
+    assert step["if"] == f"${{{{ !cancelled() && {want} }}}}"
     assert job["permissions"] == {"contents": "read", "actions": "read"}
 
 
@@ -704,21 +718,35 @@ def test_changes_diffs_pull_requests_and_merge_groups_only(tmp_path: Path, event
 EVENTS = ("pull_request", "merge_group", "schedule", "workflow_dispatch")
 
 
-def _verdict(gate: str, needs: dict[str, str], lanes: dict[str, str], event: str) -> list[str]:
+def _verdict(gate: str, needs: dict[str, str], lanes: dict[str, str], event: str, *, fork: bool = False) -> list[str]:
     from selftest_gate import verdict
 
     env = _verdict_env(gate)
     payload = {name: {"result": result, "outputs": {}} for name, result in needs.items()}
-    return verdict(payload, lanes, json.loads(env["LANE_OF"]), json.loads(env.get("ONLY_ON", "{}")), event)
+    upstream = frozenset(json.loads(env.get("UPSTREAM_ONLY", "[]")))
+    return verdict(payload, lanes, json.loads(env["LANE_OF"]), json.loads(env.get("ONLY_ON", "{}")), event, upstream, fork)
 
 
-def _selected(gate: str, lanes: dict[str, str], event: str) -> dict[str, str]:
+def _selected(gate: str, lanes: dict[str, str], event: str, *, fork: bool = False) -> dict[str, str]:
     """The results of a correct run: a selected job passed, any other was skipped."""
     out = {"changes": "success", **dict.fromkeys(ALWAYS.get(gate, ()), "success")}
+    upstream = _upstream_only(gate)
     for name, (lane, events) in _cases(gate).items():
-        on = lanes[lane] == "true" and (events is None or event in events)
+        on = lanes[lane] == "true" and (events is None or event in events) and not (fork and name in upstream)
         out[name] = "success" if on else "skipped"
     return out
+
+
+def test_a_fork_schedule_skips_the_upstream_only_warm_cases() -> None:
+    """warm-cache.yml refuses forks, so a fork's nightly skips the warm cases and the gate passes."""
+    gate = "self-test-cache"
+    assert _upstream_only(gate) == {"warm-probe", "warm-mark", "warm-probe-again"}
+    lanes = dict.fromkeys(_lanes(gate), "true")
+    fork_run = _selected(gate, lanes, "schedule", fork=True)
+    assert fork_run["warm-probe"] == "skipped"
+    assert _verdict(gate, fork_run, lanes, "schedule", fork=True) == []
+    assert _verdict(gate, fork_run, lanes, "schedule"), "upstream, a skipped warm case fails the gate"
+    assert _verdict(gate, _selected(gate, lanes, "schedule"), lanes, "schedule", fork=True), "a fork must not run them"
 
 
 @pytest.mark.parametrize("gate", SHARDS.values())

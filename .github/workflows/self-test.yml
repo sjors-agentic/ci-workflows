@@ -48,8 +48,8 @@ env:
   # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
   TASK_VERSION: 3.55.0
   # The cache rule for this file's own steps (docs/caching.md): self-test has no push trigger,
-  # so merge_group and the nightly schedule save, and pull_request restores only.
-  CIWF_SELFTEST_SAVE: ${{ github.event_name == 'merge_group' || github.event_name == 'schedule' }}
+  # so the nightly schedule saves, and pull_request and a hosted merge_group restore only.
+  CIWF_SELFTEST_SAVE: ${{ github.event_name == 'schedule' }}
 
 jobs:
   # Case selection (docs/README.md#self-test-selection): a pull request and a merge group run the lanes
