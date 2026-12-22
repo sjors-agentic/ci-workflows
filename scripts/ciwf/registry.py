@@ -491,10 +491,12 @@ def npm_config(key: str) -> str | None:
 
 @dataclass(frozen=True)
 class Destination:
-    """The registry `npm publish` writes to, and the scopes whose `@scope:registry` could override it."""
+    """The registry `npm publish` writes to, the scopes whose `@scope:registry` could override it, and the
+    default `scope` npm publishes with (publishConfig over the configuration), which a read must repeat."""
 
     url: str
     scopes: tuple[str, ...]
+    default_scope: str | None = None
 
 
 def npm_registry(meta: dict[str, Any], name: str) -> Destination:
@@ -510,21 +512,26 @@ def npm_registry(meta: dict[str, Any], name: str) -> Destination:
     if name.startswith("@") and "/" in name:
         scopes.append(name.split("/")[0])
     default_scope = setting("scope")
-    if default_scope:
-        scopes.append("@" + default_scope.removeprefix("@"))
+    pinned_default = "@" + default_scope.removeprefix("@") if default_scope else None
+    if pinned_default:
+        scopes.append(pinned_default)
     pinned = tuple(dict.fromkeys(scopes))
     for key in [f"{scope}:registry" for scope in pinned] + ["registry"]:
         value = setting(key)
         if value:
-            return Destination(str(value), pinned)
+            return Destination(str(value), pinned, pinned_default)
     raise CiwfError("npm has no registry configured; set registry in .npmrc or publishConfig")
 
 
 def registry_flags(destination: Destination) -> list[str]:
     """Flags that make an npm read use the publish registry. `--registry` alone loses to a configured
     `@scope:registry`, for the package scope and for the default `scope` (npm `pickRegistry`, which applies
-    the default scope to unscoped packages too), so both scopes are pinned."""
-    return ["--registry", destination.url, *(f"--{scope}:registry={destination.url}" for scope in destination.scopes)]
+    the default scope to unscoped packages too). So both scopes are pinned, and the default `scope` is set to
+    the one publish uses, so an ambient `scope` in `.npmrc` cannot select another registry for the read."""
+    flags = ["--registry", destination.url, *(f"--{scope}:registry={destination.url}" for scope in destination.scopes)]
+    if destination.default_scope:
+        flags.append(f"--scope={destination.default_scope}")
+    return flags
 
 
 @dataclass(frozen=True)
@@ -538,7 +545,7 @@ class LatestRead:
     latest: str | None
 
 
-TAG_LINE = re.compile(r"([\w.~-]+): (\S+)", re.ASCII)
+TAG_LINE = re.compile(r"([\w.~-]+): (.*)", re.ASCII)
 
 
 def npm_latest(name: str, destination: Destination) -> LatestRead:
@@ -547,24 +554,27 @@ def npm_latest(name: str, destination: Destination) -> LatestRead:
     That command fetches `/-/package/<name>/dist-tags`, which is the registry's own map. `npm view` overlays
     the resolved version's manifest on the metadata, and a manifest-level `dist-tags` could hide a higher
     `latest`. The read uses an empty npm cache of its own, because npm serves cached metadata when the
-    network fails. npm prints one `tag: version` line per tag and fails on an empty map, so success without
-    a parsed line, an unparsable line, and any failure other than an E404 all fail the check."""
+    network fails. npm prints one `tag: version` line per tag and fails on an empty map. Every line must be
+    exactly `<tag>: <SemVer version>` with a tag that appears once. Any other output, and any failure other
+    than an E404, fails the check."""
     with tempfile.TemporaryDirectory(prefix="ciwf-npm-cache-") as cache:
         cmd = ["npm", "dist-tag", "ls", name, "--json", "--cache", cache, *registry_flags(destination)]
         r = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if r.returncode == 0:
-        lines = r.stdout.splitlines()
+        # Only `\n` ends a line: npm prints tag names unescaped, so any other separator is part of a bad line.
+        if not r.stdout.endswith("\n"):
+            raise CiwfError(f"npm dist-tag ls {name} printed no complete dist-tag lines: {r.stdout.strip()[:200]!r}")
+        lines = r.stdout.removesuffix("\n").split("\n")
         tags: dict[str, str] = {}
         for line in lines:
             m = TAG_LINE.fullmatch(line)
             if not m:
                 raise CiwfError(f"npm dist-tag ls {name} printed a line that is no 'tag: version': {line[:200]}")
+            if m[1] in tags:
+                raise CiwfError(f"npm dist-tag ls {name} printed the tag {m[1]} twice, so the map is not trustworthy")
+            semver_core(m[2])  # every version, not only latest
             tags[m[1]] = m[2]
-        if not tags:
-            raise CiwfError(f"npm dist-tag ls {name} printed no dist-tags: {r.stdout.strip()[:200]}")
         latest = tags.get("latest")
-        if latest is not None:
-            semver_core(latest)
         return LatestRead(found=True, latest=latest)
     try:
         code = (json.loads(r.stdout or "{}").get("error") or {}).get("code")

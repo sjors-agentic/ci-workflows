@@ -787,6 +787,14 @@ def test_npm_latest_reads_the_registry_dist_tags(monkeypatch, result, want):
         NpmResult(0, "latest: 1.0.0\nnext:\n"),
         NpmResult(0, "latest: invalid (1.0.0)\n"),
         NpmResult(0, "latest: 1.0.0-\n"),
+        NpmResult(0, "latest: 1.0.0"),  # no final newline: the output was cut
+        NpmResult(0, "latest: 1.0.0\nlatest: 9.9.9\n"),  # a tag name with a line break can print as a second latest
+        NpmResult(0, "next: nonsense\n"),  # a malformed answer is no proof that latest is absent
+        NpmResult(0, "latest: 1.0.0\nnext: nonsense\n"),  # every version is checked, not only latest
+        NpmResult(0, "latest: 1.0.0\n\nnext: 2.0.0-rc.1\n"),
+        NpmResult(0, "latest: 1.0.0\r\n"),
+        NpmResult(0, "latest:  1.0.0\n"),
+        NpmResult(0, " latest: 1.0.0\n"),
     ],
 )
 def test_npm_latest_fails_unless_npm_gives_a_tag_map_or_e404(monkeypatch, result):
@@ -894,6 +902,28 @@ def test_npm_registry_follows_npm_precedence(monkeypatch, name, meta, config, wa
     assert registry.npm_registry(meta, name).url == want
 
 
+def test_npm_registry_returns_the_scope_publish_uses(monkeypatch):
+    """.npmrc `scope=@read` loses to publishConfig `scope=@write`; the read must repeat the one publish uses."""
+    config = {"scope": "@read", "@read:registry": "https://read-mirror/", "@write:registry": "https://write/"}
+    monkeypatch.setattr(registry, "npm_config", lambda key: config.get(key))
+    dest = registry.npm_registry({"publishConfig": {"scope": "@write"}}, "demo")
+    assert dest == registry.Destination("https://write/", ("@write",), "@write")
+    assert "--scope=@write" in registry.registry_flags(dest)
+
+
+def test_npm_reads_set_the_publish_default_scope(monkeypatch):
+    seen = []
+    monkeypatch.setattr(registry.subprocess, "run", lambda cmd, **k: seen.append(cmd) or NpmResult(0, "latest: 1.0.0\n"))
+    dest = registry.Destination("https://write/", ("@write",), "@write")
+    registry.npm_latest("demo", dest)
+    registry.npm_has_version("demo", "1.0.0", dest)
+    assert all("--scope=@write" in cmd for cmd in seen) and len(seen) == 2
+
+
+def test_npm_reads_leave_the_scope_alone_without_a_default_scope():
+    assert not [f for f in registry.registry_flags(registry.Destination("https://write/", ())) if f.startswith("--scope")]
+
+
 @pytest.mark.parametrize(
     ("name", "meta", "config", "want", "pinned"),
     [
@@ -938,7 +968,9 @@ def test_npm_registry_follows_npm_precedence(monkeypatch, name, meta, config, wa
 def test_npm_registry_uses_the_default_scope_before_the_registry(monkeypatch, name, meta, config, want, pinned):
     """npm-registry-fetch pickRegistry: package scope, then the configured `scope`, then `registry`."""
     monkeypatch.setattr(registry, "npm_config", lambda key: config.get(key))
-    assert registry.npm_registry(meta, name) == registry.Destination(want, pinned)
+    assert registry.npm_registry(meta, name) == registry.Destination(
+        want, pinned, pinned[-1] if "scope" in config or "scope" in meta.get("publishConfig", {}) else None
+    )
 
 
 @pytest.mark.parametrize(("out", "want"), [("undefined\n", None), ("\n", None), ("https://default/\n", "https://default/")])
