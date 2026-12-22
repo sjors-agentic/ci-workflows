@@ -17,7 +17,8 @@
 #   macro       CodSpeed bare-metal runners (Gen 1 arm64, Gen 2 x64), walltime mode. They are
 #               billed from CodSpeed credits, so they run only on the schedule named by
 #               `macro-schedule`, on workflow_dispatch with `macro-test: true`, or when the caller
-#               passes `release: true`. A pull request never runs them.
+#               passes `release: true`, or on a same-repository pull request that carries the
+#               `macro-label` label (default bench:macro). A fork pull request never runs them.
 #
 # merge_group is not supported by the CodSpeed runner (CodSpeedHQ/action#126): both jobs skip it.
 # Routing is best-effort and does not apply here: simulation runs on fixed GitHub-hosted
@@ -80,7 +81,7 @@ on:
         type: string
         default: auto
       macro:
-        description: 'Walltime jobs on CodSpeed macro runners: none, gen1 (arm64 Graviton, $0.032/min), gen2 (x64 Ryzen 9950X, $0.064/min) or both. Schedule and release candidate run Gen 1 only; a dispatch with macro-test runs what macro names. Never on a pull request.'
+        description: 'Walltime jobs on CodSpeed macro runners: none, gen1 (arm64 Graviton, $0.032/min), gen2 (x64 Ryzen 9950X, $0.064/min) or both. Schedule and release candidate run Gen 1 only; a dispatch with macro-test runs what macro names. On a pull request only with macro-label, from the same repository.'
         type: string
         default: none
       macro-schedule:
@@ -99,6 +100,10 @@ on:
         description: 'The caller passes its workflow_dispatch input here: true lets a manual dispatch run the macro jobs. A dispatch without it runs simulation only, because CodSpeed backtests use dispatch.'
         type: boolean
         default: false
+      macro-label:
+        description: 'A pull request from the same repository that carries this label runs the macro jobs (what macro names; the caller keeps `labeled` in its pull_request types). A fork pull request never does, and neither does one whose changed files miss `paths`. The name is matched exactly, without trimming. Empty: no label path.'
+        type: string
+        default: bench:macro
       release:
         description: True when the rc-gate calls this workflow on a release candidate. Allows the macro jobs.
         type: boolean
@@ -269,6 +274,12 @@ jobs:
           CIWF_RELEASE: ${{ inputs.release }}
           CIWF_EVENT: ${{ github.event_name }}
           CIWF_SCHEDULE: ${{ github.event.schedule }}
+          CIWF_MACRO_LABEL: ${{ inputs.macro-label }}
+          CIWF_PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          CIWF_SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          CIWF_ACTION: ${{ github.event.action }}
+          CIWF_LABEL_NAME: ${{ github.event.label.name }}
+          CIWF_PATHS_MATCH: ${{ steps.inputs.outputs.filtered != 'true' || steps.filter.outputs.bench == 'true' }}
         run: PYTHONPATH=.ci-workflows/scripts python3 -P -m ciwf.codspeed plan
 
   simulation:
@@ -433,9 +444,11 @@ jobs:
     needs: check
     name: codspeed walltime (${{ matrix.gen }})
     # Walltime is billed. needs.check.outputs.macro lists the legs this event starts, from
-    # scripts/ciwf/codspeed.py: Gen 1 on the `macro-schedule` cron and a release candidate; Gen 2
-    # only on a manual dispatch with `macro-test`. A pull request and the merge queue never run them.
-    if: ${{ needs.check.outputs.macro != '[]' }}
+    # scripts/ciwf/codspeed.py: Gen 1 on the `macro-schedule` cron and a release candidate; what `macro`
+    # names on a manual dispatch with `macro-test` and on a same-repository pull request that carries
+    # `macro-label`. A fork pull request and the merge queue never run them. A pull request whose changed
+    # files miss `paths` starts no job, so `run` must be true as well.
+    if: ${{ needs.check.outputs.macro != '[]' && needs.check.outputs.run == 'true' }}
     runs-on: ${{ matrix.gen == 'gen1' && 'codspeed-macro-arm64-graviton-ubuntu-22-04' || 'codspeed-macro-x64-ryzen-9950x-ubuntu-24-04' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
