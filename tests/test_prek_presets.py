@@ -2,6 +2,8 @@
 
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -243,3 +245,42 @@ def test_the_pre_push_hook_must_stay_on_pre_push():
     assert errors == ["c.yaml: local hook generated-drift must have stages ['pre-push']"]
     cfg["repos"][0]["hooks"][0]["stages"] = ["pre-push"]
     assert drift.check_prek("c.yaml", cfg, base, "v2.1.0") == []
+
+
+def consumer_config(entry: str) -> dict:
+    """What docs/presets/hooks.md#baseline tells a consumer to build: the base's top-level keys and the repos of every
+    fragment, with the ciwf `rev` set and the pre-push hook's `entry` supplied."""
+    merged = {k: v for k, v in load("base").items() if k != "repos"}
+    merged["repos"] = []
+    for fragment in FRAGMENTS:
+        for repo in load(fragment.stem)["repos"]:
+            if repo["repo"].endswith("/ci-workflows"):
+                repo["rev"] = "v3.3.0"
+            for hook in repo["hooks"]:
+                if hook["id"] == "generated-drift":
+                    hook["entry"] = entry
+            merged["repos"].append(repo)
+    return merged
+
+
+@pytest.mark.skipif(shutil.which("prek") is None, reason="prek is not installed")
+def test_a_push_runs_the_generated_drift_hook_and_no_formatter(tmp_path):
+    (tmp_path / ".pre-commit-config.yaml").write_text(yaml.safe_dump(consumer_config("true")), encoding="utf-8")
+    unformatted = {"format_me.py": "a = 1   \n", "notes.md": "trailing  \nno final newline"}
+    for name, text in unformatted.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+
+    run = subprocess.run(
+        ["prek", "run", "--hook-stage", "pre-push", "--all-files", "--verbose"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert set(re.findall(r"^- hook id: (\S+)$", run.stdout, re.MULTILINE)) == {"generated-drift"}
+    for name, text in unformatted.items():
+        assert (tmp_path / name).read_text(encoding="utf-8") == text
