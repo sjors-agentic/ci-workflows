@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.2.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.1.0...v3.2.0) (2026-12-22)
+
+
+### Features
+
+* **blocks:** exact-head checkout in test-report, plan, contracts, codspeed and homebrew-tap-test ([#188](https://github.com/sjors-agentic/ci-workflows/issues/188)) ([99aaf3b](https://github.com/sjors-agentic/ci-workflows/commit/99aaf3b8674f26e9802769d3e5bd1623d0d74d0e))
+* **codspeed:** run walltime on PRs labelled bench:macro (opt-in, same-repo only) ([#187](https://github.com/sjors-agentic/ci-workflows/issues/187)) ([5f9b3d8](https://github.com/sjors-agentic/ci-workflows/commit/5f9b3d8161bd6b2473a5697ca44f941b6228adb3))
+
 ## [3.1.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.0.0...v3.1.0) (2026-12-22)
 
 
