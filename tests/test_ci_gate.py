@@ -714,3 +714,52 @@ def test_the_composite_action_turns_the_folds_off_whatever_the_caller_sets(tmp_p
     proc = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "verdict=pass" in out.read_text(encoding="utf-8")
+
+
+# --- the folded title check judges the same events as pr-title.yml (#214) -------------------------
+
+
+def folded_title(tmp_path: Path, event: str, pr: dict | None) -> tuple[str, list[str]]:
+    """ci-gate's verdict with pr-title true: the title step's `if`, the step itself when it runs, and the gate."""
+    import sys
+
+    on = yaml.safe_load(GATE.read_text(encoding="utf-8"))[True]["workflow_call"]["inputs"]
+    defaults = {f"inputs.{k}": v.get("default") for k, v in on.items()}
+    ctx = {**defaults, **_ctx(event, pr_title=True), "github.event.pull_request.number": (pr or {}).get("number"),
+           "github.event.pull_request.title": (pr or {}).get("title")}  # fmt: skip
+    title_verdict = ""
+    if condition(STEPS["title"]["if"], ctx):
+        out = tmp_path / "title-out"
+        env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "CIWF_LIB": str(REPO_ROOT / "scripts"),
+               "CIWF_PYTHON": sys.executable,
+               **{k: "" if render(v, ctx) is None else str(render(v, ctx)).lower() if isinstance(render(v, ctx), bool)
+                  else str(render(v, ctx)) for k, v in STEPS["title"]["env"].items()}}  # fmt: skip
+        subprocess.run(["bash", "-c", STEPS["title"]["run"]], env=env, capture_output=True, text=True, check=False)
+        title_verdict = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())["verdict"]
+    pr_title = str(render(STEPS["gate"]["env"]["PR_TITLE"], ctx)).lower()
+    return gate(tmp_path, NONE_OK, adapter="none", pr_title=pr_title, title_verdict=title_verdict)
+
+
+BAD_PR = {"number": 7, "title": "Fold the title check"}
+GOOD_PR = {"number": 7, "title": "feat(ci-gate): fold the title check"}
+
+
+@pytest.mark.parametrize(
+    ("event", "pr", "verdict"),
+    [
+        ("push", None, "pass"),
+        ("schedule", None, "pass"),
+        ("merge_group", None, "pass"),
+        ("workflow_dispatch", None, "pass"),
+        ("pull_request", BAD_PR, "fail"),
+        ("pull_request_review", BAD_PR, "fail"),
+        ("pull_request_review_comment", BAD_PR, "fail"),
+        ("pull_request_target", BAD_PR, "fail"),
+        ("pull_request", GOOD_PR, "pass"),
+        ("pull_request_review", GOOD_PR, "pass"),
+    ],
+    ids=["push", "schedule", "queue", "dispatch", "pr-bad", "review-bad", "review-comment-bad", "target-bad",
+         "pr-good", "review-good"],
+)  # fmt: skip
+def test_the_folded_title_check_judges_the_events_pr_title_yml_judges(tmp_path, event, pr, verdict):
+    assert folded_title(tmp_path, event, pr)[0] == verdict

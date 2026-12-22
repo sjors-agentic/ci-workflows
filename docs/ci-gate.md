@@ -96,7 +96,7 @@ default. Neither is in `actions/ci-gate`.
 
 ### pr-title
 
-`pr-title: true` checks `github.event.pull_request.title` on `pull_request`. The rules and the code are
+`pr-title: true` checks `github.event.pull_request.title` on the events pr-title.yml checks. The rules and the code are
 pr-title.yml's (`ciwf.pr_title`). Each pr-title.yml input has a `pr-title-` twin with the same default:
 
 - `pr-title-types`;
@@ -104,13 +104,15 @@ pr-title.yml's (`ciwf.pr_title`). Each pr-title.yml input has a `pr-title-` twin
 - `pr-title-require-scope`;
 - `pr-title-allow-breaking`;
 - `pr-title-max-length`.
- A bad title fails the verdict,
-and so does a title step that did not finish, such as one with a bad `pr-title-scope-pattern`. Other events
-skip the check: a `merge_group` run passes without it, as pr-title.yml does.
+
+The checked events are `pull_request`, `pull_request_target`, and any event with a pull request payload,
+such as `pull_request_review`. A bad title fails the verdict, and so does a title step that did not
+finish, such as one with a bad `pr-title-scope-pattern`. `merge_group`, `push`, `schedule` and
+`workflow_dispatch` carry no title. They skip the check and pass without it, as pr-title.yml does.
 
 `pr-title-test-override` exists only for this repository's self-test. Callers must not set it. It
 replaces the title only with `dry-run: true`. Without `dry-run` it fails the verdict. The title step and
-its Python setup run on `pull_request`, or in a dry-run self-test with the override.
+its Python setup run on the checked events, or in a dry-run self-test with the override.
 
 To adopt it, make these changes in one PR:
 
@@ -206,7 +208,7 @@ jobs:
 | `stages` | string | `""` | plan.yml's stages output. Required with stage fast. |
 | `stage-gate` | string | `""` | The required gate's fast gate job id in `needs`. It must succeed. |
 | `retries` | string | `""` | JSON object, plan key to {"job", "plan", "retry"}: the job counts as passed when the plan job says retry and the retry job passed. The three jobs fold into the plan key (docs/ci-gate.md#retries). |
-| `pr-title` | boolean | `false` | Check the PR title as pr-title.yml does, on pull_request only (merge_group skips it); a bad title fails the verdict. Drop `pr-title / check` from the ruleset in the same change, and keep `edited` in the PR types (docs/ci-gate.md#pr-title). |
+| `pr-title` | boolean | `false` | Check the PR title as pr-title.yml does, on the events it checks (pull_request, pull_request_target and any event with a pull request payload; merge_group, push and schedule skip it); a bad title fails the verdict. Drop `pr-title / check` from the ruleset in the same change, and keep `edited` in the PR types (docs/ci-gate.md#pr-title). |
 | `pr-title-types` | string | `feat fix perf refactor docs chore test ci build style revert` | With pr-title, pr-title.yml's types. |
 | `pr-title-scope-pattern` | string | `[a-z0-9._/-]+` | With pr-title, pr-title.yml's scope-pattern. |
 | `pr-title-require-scope` | boolean | `false` | With pr-title, pr-title.yml's require-scope. |
