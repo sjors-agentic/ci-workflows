@@ -18,7 +18,8 @@ runners, bench and hygiene still save in a merge group.
 
 - A caller that needs an earlier job's files in the same queue group should pass them as an
   artifact, not through the cache.
-- A caller that checks `save` for a hosted merge group must expect `false`.
+- Callers of lint, security, or supply-chain that check `cache.save` on hosted merge groups must
+  now expect `false`.
 - A cache miss only costs time. No job fails because a queue run found no cache.
 
 ## Who saves

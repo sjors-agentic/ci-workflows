@@ -119,8 +119,10 @@ publish:
 - `protect-latest` is off by default (`"false"`). With `protect-latest: "true"`, the action refuses a
   stable publish that would move `latest` backward, such as a late re-run of an older release. It
   also refuses a dist-tag E404 unless `first-publish: "true"`, which the initial publish of a new
-  package sets. `first-publish` and `protect-latest` accept only `true` or `false` (any case; empty
-  means `false`). Any other value, such as `auto`, fails validation even when the guard is off. It is a preflight, not a lock; see the
+  package sets. `first-publish` and `protect-latest` accept only `true` or `false`. Both default to
+  `false` when omitted. Case and surrounding whitespace are ignored; an explicitly empty value is
+  invalid. Any other value, such as `auto`, fails validation even when the guard is off.
+  It is a preflight, not a lock; see the
   [action README](../actions/publish-npm/README.md).
   Accepted gaps: the guard rejects a malformed reply (a duplicate tag, a line that is not exactly
   `<tag>: <SemVer version>`, a version that is not SemVer, an empty or truncated map), but it cannot

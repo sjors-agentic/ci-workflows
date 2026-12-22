@@ -44,8 +44,9 @@ publish-npm:
 3. `npm-check` requires npm 11.5.1 and later, and Node 22.14.0 and later.
 4. `npm publish <path> --access <access> --tag <dist-tag>` runs for each package.
    - `protect-latest` is off by default. `protect-latest` and `first-publish` accept only `true` or
-     `false` (any case; empty means `false`). Any other value, such as `auto`, fails validation
-     even when the guard is off.
+     `false`. Both default to `false` when omitted. Case and surrounding whitespace are ignored; an
+     explicitly empty value is invalid. Any other value, such as `auto`, fails validation even when
+     the guard is off.
    - With `protect-latest: true`, the action reads the registry's dist-tag map of `<name>`
      (`npm dist-tag ls`, which fetches `/-/package/<name>/dist-tags`) before a stable publish. It
      fails when `latest` points at a higher version. A sequential re-run of an older release
