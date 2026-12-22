@@ -682,6 +682,52 @@ def test_reconcile_discards_a_retained_head_whose_ref_is_gone():
     assert w.f.statuses == []
 
 
+def test_reconcile_fails_loudly_when_the_release_pr_listing_fails(tmp_path, monkeypatch):
+    w = World()
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    w.f.fail.add(r"/pulls$")
+    assert certify.run_reconcile(w.gate(), "workflow_dispatch", {}) == 1
+    assert w.f.statuses == []
+    assert "- read error: release PRs:" in summary.read_text()
+
+
+def test_reconcile_fails_loudly_when_the_queue_listing_fails():
+    w = World()
+    w.f.fail.add(r"/graphql")
+    assert certify.run_reconcile(w.gate(), "workflow_dispatch", {}) == 1
+
+
+def test_reconcile_keeps_exit_0_when_every_target_still_gets_a_status(tmp_path, monkeypatch):
+    w = World()
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    w.f.fail.add(r"/pulls/7$")
+    assert certify.run_reconcile(w.gate(), "workflow_dispatch", {}) == 0
+    assert must(w.f.status_of(w.head))["state"] == "failure"
+    assert "unresolved: re-read of the target failed" in summary.read_text()
+
+
+def test_reconcile_keeps_exit_0_when_the_queue_listing_recovers_on_retry(monkeypatch):
+    w = World()
+    w.f.branches["gh-readonly-queue/main/pr-7-abc"] = w.head
+    w.f.queue.append({"position": 1, "headCommit": {"oid": w.head}, "baseCommit": {"oid": w.base}, "pullRequest": {"number": 7}})
+    event = {"merge_group": {"base_sha": w.base, "head_sha": w.head, "head_ref": "refs/heads/gh-readonly-queue/main/pr-7-abc"}}
+    real = certify.list_queue
+    calls = []
+
+    def fails_once(gate):
+        calls.append(1)
+        if len(calls) == 1:
+            raise certify.ApiError("POST", "/graphql", 500, "boom")
+        return real(gate)
+
+    monkeypatch.setattr(certify, "list_queue", fails_once)
+    assert certify.run_reconcile(w.gate(), "merge_group", event) == 0
+    assert len(calls) > 1
+    assert must(w.f.status_of(w.head))
+
+
 def test_w1_never_writes_a_release_pr_head():
     w = World()
     certify.run_pr(w.gate(), {"pull_request": w.pr})

@@ -54,11 +54,13 @@ def all_files(tap_dir: str) -> list[str]:
 
 
 def changed_files(tap_dir: str, base: str) -> list[str]:
-    """Paths relative to tap-dir that changed from `base` to HEAD and still exist."""
+    """Paths relative to tap-dir that changed from the merge base of `base` and HEAD to HEAD and still exist.
+    Three dots: on an exact-head checkout HEAD is the PR head, and a base that moved on would list its own
+    changes."""
     try:
-        out = gha.git("diff", "--name-only", "-z", "--relative", "--diff-filter=ACMR", base, "HEAD", "--", ".", cwd=tap_dir)
+        out = gha.git("diff", "--name-only", "-z", "--relative", "--diff-filter=ACMR", f"{base}...HEAD", "--", ".", cwd=tap_dir)
     except (subprocess.CalledProcessError, OSError) as exc:
-        raise CiwfError(f"cannot diff {base}..HEAD ({exc}); check out with fetch-depth: 0") from None
+        raise CiwfError(f"cannot diff {base}...HEAD ({exc}); check out with fetch-depth: 0") from None
     return sorted(p for p in out.split("\0") if p.endswith(".rb"))
 
 

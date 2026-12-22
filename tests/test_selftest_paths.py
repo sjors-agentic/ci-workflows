@@ -203,6 +203,36 @@ def block_files(block: str) -> frozenset[str]:
     return _walk({f".github/workflows/self-test-{block}.yml"})
 
 
+DEFAULT_PULL_REQUEST_TYPES = {"opened", "synchronize", "reopened"}
+
+
+def _reports_on_every_pr(pr: dict | None) -> bool:
+    """A `pull_request` trigger reports on every PR when it has no path or branch filter and its `types`
+    list, if any, holds GitHub's three default activity types (extra types such as `ready_for_review`
+    only add runs)."""
+    if pr is None:
+        return True
+    if {"paths", "paths-ignore", "branches", "branches-ignore"} & set(pr):
+        return False
+    return "types" not in pr or DEFAULT_PULL_REQUEST_TYPES <= set(pr["types"])
+
+
+@pytest.mark.parametrize(
+    ("pr", "reports"),
+    [
+        (None, True),
+        ({}, True),
+        ({"types": ["opened", "synchronize", "reopened", "ready_for_review"]}, True),
+        ({"types": ["opened"]}, False),
+        ({"types": ["opened", "synchronize"]}, False),
+        ({"paths": ["a/**"]}, False),
+        ({"branches-ignore": ["x"]}, False),
+    ],
+)
+def test_reports_on_every_pr_rule(pr: dict | None, reports: bool) -> None:
+    assert _reports_on_every_pr(pr) is reports
+
+
 # --- tests -----------------------------------------------------------------------------------
 
 
@@ -244,7 +274,7 @@ def test_required_check_reports_on_every_pr() -> None:
     """`self-test` is the required, strict check: its workflow has no filter and the job always runs."""
     doc = _load("self-test")
     pr = _on("self-test")["pull_request"]
-    assert pr is None or not ({"paths", "paths-ignore", "branches", "branches-ignore", "types"} & set(pr))
+    assert _reports_on_every_pr(pr)
     job = doc["jobs"]["self-test"]
     assert job["if"] == "${{ always() }}"
     assert job.get("name", "self-test") == "self-test", "the required context is the job name"
@@ -475,7 +505,7 @@ def test_shard_runs_on_every_event_and_has_a_gate(gate: str) -> None:
     merge queue, nightly and on dispatch; its gate job is named like the workflow."""
     on = _on(gate)
     pr = on["pull_request"]
-    assert pr is None or not ({"paths", "paths-ignore", "branches", "branches-ignore", "types"} & set(pr))
+    assert _reports_on_every_pr(pr)
     assert "merge_group" in on
     assert "workflow_dispatch" in on
     assert len(on["schedule"]) == 1

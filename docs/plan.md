@@ -133,8 +133,9 @@ jobs:
 
 The caller checks out the repository with `persist-credentials: false`. It uses a `fetch-depth` of 2
 on a pull request, where the base is the merge commit's first parent, and 1 on every other event.
-A pull request must keep the default merge ref checked out: if `HEAD` is not a merge commit (for example `ref:` is the PR head),
-the step fails instead of comparing only the last commit.
+A pull request keeps the default merge ref checked out. The other accepted checkout is the PR head with the full history
+and its blobs (`fetch-depth: 0`, no filter; [exact-head](rc-gate.md#exact-head-checkouts)): the base is then the merge base of
+the payload's `base.sha` and `HEAD`. Any other `HEAD` that is not a merge commit fails the step instead of comparing only the last commit.
 A merge group and a push with a known `before` commit have a base commit. The action checks it out
 into a directory it creates in the workspace (`.ciwf-plan-base.XXXXXX`), excludes it through
 `.git/info/exclude` and removes it at the end. A directory of the caller's own stays as it is.
@@ -207,7 +208,7 @@ workflow (`jobs.<id>.uses`) cannot run a step first. A repository with two or mo
 
 | Event | Base | Head |
 |---|---|---|
-| `pull_request` | the merge commit's first parent (checked out at depth 2) | the merge commit |
+| `pull_request` | the merge commit's first parent (checked out at depth 2); on an exact-head checkout, the merge base of the PR base and the head | the merge commit; on an exact-head checkout, the PR head |
 | `merge_group` | `merge_group.base_sha`, checked out beside the head | the queue's commit |
 | `push` | `before`, the same way; none for a new branch (`before` all zeros) or a forced push | the pushed commit |
 | `schedule`, `workflow_dispatch`, others | none | the checked-out commit |
@@ -457,6 +458,7 @@ Every scenario also checks that plan writes none of the routing outputs that v2 
 | `release-pr-files` | string | `["CHANGELOG.md","**/CHANGELOG.md",".release-please-manifest.json"]` | JSON list of globs a release-please PR may change and still run only release-pr-lanes. |
 | `release-pr-head-ref` | string | `release-please--*` | Glob of a release PR's head branch, as the families file's release-pr.head-ref. |
 | `bot-login` | string | `""` | The release App's login; a release PR must be authored by it. Callers pass vars.RELEASE_APP_BOT_LOGIN. |
+| `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. |
 | `contracts` | string | `auto` | auto: the lane file's contracts section, or the default kind globs. none: no contracts. |
 | `github-plan` | string | `free` | free, team or enterprise. GITHUB_TOKEN cannot read the account plan. |
 | `lane` | string | `""` | Single-lane fast path: the lane whose job runs the planner and is its own required gate. The planner then fails on a draft PR, on a lane the lane file lacks and on a second lane, and writes run. A caller usually runs actions/plan as a step for this instead. |

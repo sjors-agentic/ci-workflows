@@ -450,6 +450,9 @@ jobs:
              f.write(markdown.rstrip("\n") + "\n")
           def env(name: str, default: str = "") -> str:
            return os.environ.get(name, default).strip()
+          def env_raw(name: str, default: str = "") -> str:
+           """The value as set, without `env`'s trimming, for a name that must match exactly (a label)."""
+           return os.environ.get(name, default)
           def env_bool(name: str, default: bool = False) -> bool:
            value = env(name, "true" if default else "false").lower()
            if value not in ("true", "false"):

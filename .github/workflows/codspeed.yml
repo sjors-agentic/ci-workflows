@@ -17,7 +17,8 @@
 #   macro       CodSpeed bare-metal runners (Gen 1 arm64, Gen 2 x64), walltime mode. They are
 #               billed from CodSpeed credits, so they run only on the schedule named by
 #               `macro-schedule`, on workflow_dispatch with `macro-test: true`, or when the caller
-#               passes `release: true`. A pull request never runs them.
+#               passes `release: true`, or on a same-repository pull request that carries the
+#               `macro-label` label (default bench:macro). A fork pull request never runs them.
 #
 # merge_group is not supported by the CodSpeed runner (CodSpeedHQ/action#126): both jobs skip it.
 # Routing is best-effort and does not apply here: simulation runs on fixed GitHub-hosted
@@ -75,8 +76,12 @@ on:
         description: 'JSON list of globs (dorny/paths-filter). A pull request runs the benchmarks only when a changed file matches one. Empty: every pull request runs them.'
         type: string
         default: ""
+      exact-head:
+        description: "auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it."
+        type: string
+        default: auto
       macro:
-        description: 'Walltime jobs on CodSpeed macro runners: none, gen1 (arm64 Graviton, $0.032/min), gen2 (x64 Ryzen 9950X, $0.064/min) or both. Schedule and release candidate run Gen 1 only; a dispatch with macro-test runs what macro names. Never on a pull request.'
+        description: 'Walltime jobs on CodSpeed macro runners: none, gen1 (arm64 Graviton, $0.032/min), gen2 (x64 Ryzen 9950X, $0.064/min) or both. Schedule and release candidate run Gen 1 only; a dispatch with macro-test runs what macro names. On a pull request only with macro-label, from the same repository.'
         type: string
         default: none
       macro-schedule:
@@ -95,6 +100,10 @@ on:
         description: 'The caller passes its workflow_dispatch input here: true lets a manual dispatch run the macro jobs. A dispatch without it runs simulation only, because CodSpeed backtests use dispatch.'
         type: boolean
         default: false
+      macro-label:
+        description: 'A pull request from the same repository that carries this label runs the macro jobs (what macro names; the caller keeps `labeled` in its pull_request types). A fork pull request never does, and neither does one whose changed files miss `paths`. The name is matched exactly, without trimming. Empty: no label path.'
+        type: string
+        default: bench:macro
       release:
         description: True when the rc-gate calls this workflow on a release candidate. Allows the macro jobs.
         type: boolean
@@ -125,7 +134,7 @@ jobs:
       macro: ${{ steps.plan.outputs.macro }}
       mode: ${{ steps.inputs.outputs.mode }}
       arch: ${{ steps.inputs.outputs.arch }}
-      run: ${{ steps.inputs.outputs.filtered != 'true' && 'true' || steps.filter.outputs.bench }}
+      run: ${{ (steps.inputs.outputs.filtered != 'true' || steps.base.outputs.unfiltered == 'true') && 'true' || steps.filter.outputs.bench }}
     steps:
       - name: Check the inputs
         id: inputs
@@ -166,33 +175,86 @@ jobs:
             echo "filtered=$filtered"
             echo "filters=$(jq -c '{bench: .}' <<<"${PATHS:-[]}")"
           } >> "$GITHUB_OUTPUT"
+      # >>> snippet exact-head
+      # Which commit the job checks out (docs/rc-gate.md#exact-head-checkouts). On pull_request, `ref` is the
+      # PR head when exact-head is true, or auto on a release-please branch of this repository (not a fork);
+      # empty keeps the merge commit. Other events ignore the input.
+      - name: Exact head
+        id: exact-head
+        env:
+          CIWF_EXACT_HEAD: ${{ inputs.exact-head }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_HEAD_REF: ${{ github.head_ref }}
+          CIWF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CIWF_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          CIWF_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ref=""
+          if [ "$CIWF_EVENT" = pull_request ]; then
+            case "$CIWF_EXACT_HEAD" in
+              true) ref="$CIWF_HEAD_SHA" ;;
+              auto)
+                # A fork branch named release-please--* keeps the merge commit.
+                if [[ "$CIWF_HEAD_REF" == release-please--* && "$CIWF_HEAD_REPO" == "$CIWF_REPO" ]]; then
+                  ref="$CIWF_HEAD_SHA"
+                fi
+                ;;
+              false) ;;
+              *) echo "::error::exact-head must be auto, true or false, not '$CIWF_EXACT_HEAD'"; exit 1 ;;
+            esac
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if [ -n "$ref" ]; then
+            echo "::notice::exact-head: checking out the PR head $ref, not the merge commit"
+          fi
+      # <<< snippet
       # paths: a pull request runs the benchmarks only when a changed file matches. The checkout is the
       # merge commit at depth 2, and paths-filter diffs it against the base with git, not the REST API.
+      # An exact-head checkout is the PR head with the full history, without blobs (a diff of names needs
+      # none), and the base is its merge base with the PR base.
       - name: Check out the pull request
         if: ${{ steps.inputs.outputs.filtered == 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          ref: ${{ steps.exact-head.outputs.ref }}
+          fetch-depth: ${{ steps.exact-head.outputs.ref != '' && '0' || '2' }}
+          filter: ${{ steps.exact-head.outputs.ref != '' && 'blob:none' || '' }}
       - name: Find the base
         id: base
         if: ${{ steps.inputs.outputs.filtered == 'true' }}
+        env:
+          EXACT_HEAD_REF: ${{ steps.exact-head.outputs.ref }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
+          if [ -n "$EXACT_HEAD_REF" ]; then
+            # HEAD is the PR head: the PR's own changes start at its merge base with the base. Without one,
+            # the changed files are unknown: run the benchmarks unfiltered, never with an empty base, which
+            # paths-filter would replace with the payload base to compare the two tips.
+            if ! base=$(git merge-base "$PR_BASE" HEAD) || [ -z "$base" ]; then
+              echo "::warning::no merge base with the PR base; the benchmarks run without the paths filter"
+              echo "unfiltered=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "sha=$base" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # HEAD is the merge commit; its first parent is the base the PR merges into.
           [ "$(git rev-list --parents -n 1 HEAD | wc -w)" = 3 ] \
             || { echo "::error::paths needs the pull request's merge commit checked out"; exit 1; }
           echo "sha=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
       - name: Match the changed files
         id: filter
-        if: ${{ steps.inputs.outputs.filtered == 'true' }}
+        if: ${{ steps.inputs.outputs.filtered == 'true' && steps.base.outputs.unfiltered != 'true' }}
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           filters: ${{ steps.inputs.outputs.filters }}
           base: ${{ steps.base.outputs.sha }}
           token: ""
       - name: No benchmarked path changed
-        if: ${{ steps.inputs.outputs.filtered == 'true' && steps.filter.outputs.bench != 'true' }}
+        if: ${{ steps.inputs.outputs.filtered == 'true' && steps.base.outputs.unfiltered != 'true' && steps.filter.outputs.bench != 'true' }}
         run: echo "::notice::no changed file matches paths; the benchmarks run on the next push to the default branch"
       # Which walltime legs this event starts (scripts/ciwf/codspeed.py, tested in tests/test_codspeed.py).
       - name: Check out ci-workflows
@@ -212,6 +274,12 @@ jobs:
           CIWF_RELEASE: ${{ inputs.release }}
           CIWF_EVENT: ${{ github.event_name }}
           CIWF_SCHEDULE: ${{ github.event.schedule }}
+          CIWF_MACRO_LABEL: ${{ inputs.macro-label }}
+          CIWF_PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          CIWF_SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          CIWF_ACTION: ${{ github.event.action }}
+          CIWF_LABEL_NAME: ${{ github.event.label.name }}
+          CIWF_PATHS_MATCH: ${{ steps.inputs.outputs.filtered != 'true' || steps.filter.outputs.bench == 'true' }}
         run: PYTHONPATH=.ci-workflows/scripts python3 -P -m ciwf.codspeed plan
 
   simulation:
@@ -233,9 +301,45 @@ jobs:
       # Benchmark names may carry the architecture (docs/codspeed.md, "Duplicate benchmarks").
       CODSPEED_BENCH_ARCH: ${{ matrix.arch }}
     steps:
+      # >>> snippet exact-head
+      # Which commit the job checks out (docs/rc-gate.md#exact-head-checkouts). On pull_request, `ref` is the
+      # PR head when exact-head is true, or auto on a release-please branch of this repository (not a fork);
+      # empty keeps the merge commit. Other events ignore the input.
+      - name: Exact head
+        id: exact-head
+        env:
+          CIWF_EXACT_HEAD: ${{ inputs.exact-head }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_HEAD_REF: ${{ github.head_ref }}
+          CIWF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CIWF_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          CIWF_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ref=""
+          if [ "$CIWF_EVENT" = pull_request ]; then
+            case "$CIWF_EXACT_HEAD" in
+              true) ref="$CIWF_HEAD_SHA" ;;
+              auto)
+                # A fork branch named release-please--* keeps the merge commit.
+                if [[ "$CIWF_HEAD_REF" == release-please--* && "$CIWF_HEAD_REPO" == "$CIWF_REPO" ]]; then
+                  ref="$CIWF_HEAD_SHA"
+                fi
+                ;;
+              false) ;;
+              *) echo "::error::exact-head must be auto, true or false, not '$CIWF_EXACT_HEAD'"; exit 1 ;;
+            esac
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if [ -n "$ref" ]; then
+            echo "::notice::exact-head: checking out the PR head $ref, not the merge commit"
+          fi
+      # <<< snippet
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # exact-head: the PR head, so a release PR's evidence names the commit rc-gate certifies.
+          ref: ${{ steps.exact-head.outputs.ref }}
       - name: Check out ci-workflows
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -340,9 +444,11 @@ jobs:
     needs: check
     name: codspeed walltime (${{ matrix.gen }})
     # Walltime is billed. needs.check.outputs.macro lists the legs this event starts, from
-    # scripts/ciwf/codspeed.py: Gen 1 on the `macro-schedule` cron and a release candidate; Gen 2
-    # only on a manual dispatch with `macro-test`. A pull request and the merge queue never run them.
-    if: ${{ needs.check.outputs.macro != '[]' }}
+    # scripts/ciwf/codspeed.py: Gen 1 on the `macro-schedule` cron and a release candidate; what `macro`
+    # names on a manual dispatch with `macro-test` and on a same-repository pull request that carries
+    # `macro-label`. A fork pull request and the merge queue never run them. A pull request whose changed
+    # files miss `paths` starts no job, so `run` must be true as well.
+    if: ${{ needs.check.outputs.macro != '[]' && needs.check.outputs.run == 'true' }}
     runs-on: ${{ matrix.gen == 'gen1' && 'codspeed-macro-arm64-graviton-ubuntu-22-04' || 'codspeed-macro-x64-ryzen-9950x-ubuntu-24-04' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
