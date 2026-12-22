@@ -145,9 +145,9 @@ checks the inputs in its own first step. That step runs the check job's script
 than `none` fails every simulation job, so the workflow never ignores an input. A bad `arch` fails the
 matrix before any job starts.
 
-On a labeled pull request, only the check job runs. With `static-matrix` it runs there too, and
-refuses `paths` or a `macro` other than `none`. Without `static-matrix`, the simulation job starts only
-after the check job succeeded.
+With `static-matrix`, a labeled pull request runs only the check job. The check job then refuses `paths`
+or a `macro` other than `none`. Without `static-matrix`, the simulation job starts only after the check
+job succeeded.
 
 ## Walltime on macro runners
 

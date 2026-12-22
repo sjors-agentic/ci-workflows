@@ -140,8 +140,9 @@ A release PR follows plan.yml's rule, with the same code (`ciwf.release_pr`). It
 `bot-login`. With `bot-login` empty, no PR counts as a release PR, so pass
 `bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}`.
 
-The step trims both inputs, and a blank `release-pr-head-ref` takes the default. When the step cannot read
-the event payload, it fails, and so does the verdict.
+The step trims both inputs, and a blank `release-pr-head-ref` takes the default. Only a `pull_request`
+event can be a release PR: a review or a merge group never is. On a `pull_request` event, a payload
+without the head ref or the author login of the PR fails the step, and so does the verdict.
 
 The step `heavy-gate` runs only when the heavy job ran. On a release PR, rc-gate reads that step in
 place of `heavy / heavy-gate` ([rc-gate.md](rc-gate.md#the-heavy-tier)). A skipped or missing step fails

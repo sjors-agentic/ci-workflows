@@ -629,18 +629,23 @@ def test_the_title_check_and_its_python_run_only_where_the_title_is_checked(even
     assert render(STEPS["gate"]["env"]["PR_TITLE"], ctx) == title_runs
 
 
-def release_step(tmp_path: Path, pr: dict | None, glob: str, bot: str) -> tuple[int, str]:
-    """The Release PR step's exit code and output, with ciwf from scripts/ as the unpack step leaves it."""
+def release_step(
+    tmp_path: Path, pr: dict | None, glob: str, bot: str, *, event: str = "pull_request", raw: object = None
+) -> tuple[int, str]:
+    """The Release PR step's exit code and output, with ciwf from scripts/ as the unpack step leaves it.
+    `raw` is the whole event payload, in place of {"pull_request": pr}."""
     import sys
 
     payload = tmp_path / "event.json"
-    if pr is not None:
+    if raw is not None:
+        payload.write_text(json.dumps(raw), encoding="utf-8")
+    elif pr is not None:
         payload.write_text(json.dumps({"pull_request": pr}), encoding="utf-8")
-    ctx = {"github.event_name": "pull_request", "github.head_ref": (pr or {}).get("head", {}).get("ref", ""),
+    ctx = {"github.event_name": event, "github.head_ref": (pr or {}).get("head", {}).get("ref", ""),
            "github.event.pull_request.user.login": (pr or {}).get("user", {}).get("login", ""),
            "inputs.bot-login": bot, "inputs.release-pr-head-ref": glob}  # fmt: skip
     out = tmp_path / "rel-out"
-    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "GITHUB_EVENT_NAME": "pull_request",
+    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "GITHUB_EVENT_NAME": event,
            "GITHUB_EVENT_PATH": str(payload), "CIWF_LIB": str(REPO_ROOT / "scripts"), "CIWF_PYTHON": sys.executable,
            **{k: str(render(v, ctx)) for k, v in STEPS["release-pr"]["env"].items()}}  # fmt: skip
     proc = subprocess.run(["bash", "-c", STEPS["release-pr"]["run"]], env=env, capture_output=True, text=True, check=False)
@@ -660,6 +665,32 @@ def test_release_pr_detection_normalizes_its_inputs_as_plan_does(tmp_path, glob,
 
     assert release_pr(Event("pull_request", {"pull_request": RELEASE_PR}), bot, glob)
     assert release_step(tmp_path, RELEASE_PR, glob, bot) == (0, "release-pr=true\n")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {},
+        {"pull_request": {}},
+        {"pull_request": {"user": {"login": "app[bot]"}}},
+        {"pull_request": {"head": {"ref": ""}, "user": {"login": "app[bot]"}}},
+        {"pull_request": {"head": {"ref": "release-please--branches--main"}}},
+        {"pull_request": {"head": {"ref": "release-please--branches--main"}, "user": {"login": ""}}},
+        {"pull_request": "release-please--branches--main"},
+    ],
+    ids=["no-pull-request", "empty-pull-request", "no-head", "empty-head-ref", "no-user", "empty-login", "not-an-object"],
+)
+def test_release_pr_detection_fails_on_a_pull_request_payload_missing_what_it_judges(tmp_path, raw):
+    # A readable payload without the head ref or the author must not read as "no release PR".
+    code, out = release_step(tmp_path, None, "", "app[bot]", raw=raw)
+    assert code != 0
+    assert "release-pr=" not in out
+
+
+@pytest.mark.parametrize("event", ["pull_request_review", "pull_request_target", "merge_group", "push"])
+def test_release_pr_detection_counts_only_a_pull_request_event(tmp_path, event):
+    # A review payload carries the same pull_request object, but the rule is pull_request only.
+    assert release_step(tmp_path, RELEASE_PR, "", "app[bot]", event=event) == (0, "release-pr=false\n")
 
 
 def test_release_pr_detection_fails_the_step_when_it_cannot_judge(tmp_path):
