@@ -338,3 +338,47 @@ def test_osv_sarif_drops_results_under_exclude_paths(tmp_path):
     assert results.drop_excluded_results(str(sarif), ["fixtures/**"], str(tmp_path)) == 2
     [kept] = json.loads(sarif.read_text())["runs"][0]["results"]
     assert kept["locations"][0]["physicalLocation"]["artifactLocation"]["uri"].endswith("/app/package-lock.json")
+
+
+def test_sarif_locations_under_the_scan_root_lose_the_checkout_directory(tmp_path):
+    """The checks run in caller/ beside .ci-workflows/: an absolute URI would name caller/, which the
+    uploader's checkout lacks. Under the root it becomes repository-relative; anything else stays."""
+    from ciwf import results
+
+    caller = tmp_path / "ws" / "caller"
+    (caller / "app dir").mkdir(parents=True)
+
+    def loc(uri):
+        return {"physicalLocation": {"artifactLocation": {"uri": uri, "uriBaseId": "ROOT"}}}
+
+    sarif = tmp_path / "osv.sarif"
+    sarif.write_text(
+        json.dumps(
+            {
+                "version": "2.1.0",
+                "runs": [
+                    {
+                        "results": [
+                            {"ruleId": "A", "locations": [loc(f"file://{caller}/app%20dir/package-lock.json")]},
+                            {"ruleId": "B", "locations": [loc(f"{caller}/Cargo.lock")]},
+                            {"ruleId": "C", "locations": [loc("fixtures/b/uv.lock")]},
+                            {"ruleId": "D", "locations": [loc("file:///home/runner/.cargo/registry/x/Cargo.toml")]},
+                        ],
+                        "artifacts": [{"location": {"uri": f"file://{caller}/Cargo.lock"}}],
+                    }
+                ],
+            }
+        )
+    )
+    assert results.rebase_sarif_locations(str(sarif), str(caller)) == 3
+    run_ = json.loads(sarif.read_text())["runs"][0]
+    uris = [r["locations"][0]["physicalLocation"]["artifactLocation"] for r in run_["results"]]
+    assert [u["uri"] for u in uris] == [
+        "app%20dir/package-lock.json",
+        "Cargo.lock",
+        "fixtures/b/uv.lock",
+        "file:///home/runner/.cargo/registry/x/Cargo.toml",
+    ]
+    assert "uriBaseId" not in uris[0] and uris[2]["uriBaseId"] == "ROOT"
+    assert run_["artifacts"][0]["location"]["uri"] == "Cargo.lock"
+    assert all("caller" not in u["uri"] for u in uris[:3])

@@ -36,6 +36,9 @@ actions/
 | `affected` | the changed packages and their dependents, per language, from one three-dot diff | [README](affected/README.md) |
 | `plan` | the plan.yml planner as a step: lanes, stages, tiers and the contracts plan, matched with dorny/paths-filter | [README](plan/README.md) |
 | `changed-files` | the changed files of a pull request, merge group or push, as a JSON array | [README](changed-files/README.md) |
+| `supply-chain` | the supply-chain.yml audit as steps, shared by supply-chain.yml and static-checks.yml | [README](supply-chain/README.md) |
+| `security` | the security.yml checks as steps, shared by security.yml and static-checks.yml | [README](security/README.md) |
+| `secrets-scan` | the secrets-scan.yml gitleaks scan as a step, shared by secrets-scan.yml and static-checks.yml | [README](secrets-scan/README.md) |
 
 A caller pins one the same way as a workflow:
 

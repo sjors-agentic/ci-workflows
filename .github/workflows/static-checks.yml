@@ -1,0 +1,553 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# static-checks.yml: supply-chain.yml, security.yml and secrets-scan.yml as three parts of one job
+# (docs/static-checks.md). Each part runs the same composite action as its own workflow
+# (actions/supply-chain, actions/security, actions/secrets-scan), with the same inputs under a
+# `supply-chain-`, `security-` or `secrets-scan-` prefix, so one setup serves all three.
+#
+# Every enabled part runs even when an earlier one failed; the last step writes one summary row per part
+# and fails the job when any enabled part did not succeed. A disabled part shows `off`, never pass.
+#
+# One job means one checkout: `exact-head` and `timeout-minutes` are shared. With the secrets part on,
+# the checkout holds the full history (the range needs its base commit), and on a pull request the part
+# scans a worktree of the PR head, so it reads the same commits and the same .gitleaks.toml as
+# secrets-scan.yml. Each part keeps its own SARIF artifact: sarif-supply-chain, sarif-security,
+# sarif-secrets-scan.
+name: static-checks
+
+on:
+  workflow_call:
+    inputs:
+      supply-chain:
+        description: Run the supply-chain part.
+        type: boolean
+        default: true
+      security:
+        description: Run the security part.
+        type: boolean
+        default: true
+      secrets-scan:
+        description: Run the secrets-scan part.
+        type: boolean
+        default: true
+      supply-chain-languages:
+        description: "auto, or a JSON array to force (\"rust\"), exclude (\"!go\"), detect (\"auto\"). Names: rust, python, js, go, ruby, actions. Others are ignored with a notice."
+        type: string
+        default: "auto"
+      supply-chain-mode:
+        description: "auto: diff on pull_request and merge_group, full otherwise; an exact-head checkout is full too. full: every resolved auditor. A merge group with no audited file is a no-op."
+        type: string
+        default: "auto"
+      supply-chain-full-scan-reason:
+        description: "Non-empty forces full mode on a PR or merge group, for example when your CI classifier saw a .github/actions or mise.toml change."
+        type: string
+        default: ""
+      supply-chain-dependency-review:
+        description: "auto: run actions/dependency-review-action on pull_request when the repository is public or code-security is true. off: never. It compares the whole PR, not only root."
+        type: string
+        default: "auto"
+      supply-chain-code-security:
+        description: "Set true for a private repository with GitHub Code Security (dependency graph). Public repositories have it."
+        type: boolean
+        default: false
+      supply-chain-report-only:
+        description: "Auditor names (space or comma separated) or `all` whose findings are reported but never fail. Errors still fail."
+        type: string
+        default: ""
+      supply-chain-enforce:
+        description: "false computes and outputs the verdict but never fails the job (self-test, adoption dry runs)."
+        type: boolean
+        default: true
+      supply-chain-severity:
+        description: "Lowest severity that fails: low, moderate, high or critical. Applies to osv-scanner (CVSS), dependency-review and zizmor; the other auditors fail on any finding."
+        type: string
+        default: "high"
+      supply-chain-ignore-file:
+        description: "Optional osv-scanner.toml-format file of global waivers. Per-directory osv-scanner.toml files always apply, each to its own subtree, for every auditor."
+        type: string
+        default: ""
+      supply-chain-exclude-paths:
+        description: "Newline-separated fnmatch globs (repository-relative, `*` crosses `/`) that no auditor reads; osv-scanner results under them are dropped."
+        type: string
+        default: ""
+      supply-chain-root:
+        description: "Directory to audit, relative to the repository root."
+        type: string
+        default: "."
+      supply-chain-go-version:
+        description: "Go toolchain for govulncheck and osv-scanner's Go call analysis."
+        type: string
+        default: "1.27.5"
+      supply-chain-osv-call-analysis:
+        description: "true: osv-scanner runs Go call analysis, which needs the Go toolchain to load every package (cgo packages need their system libraries). A tool error from osv-scanner is retried once without it, with a warning. false: never run it; Go vulnerabilities then count without a reachability check."
+        type: boolean
+        default: true
+      supply-chain-goos:
+        description: "JSON array of GOOS values; govulncheck runs once per value, for example [\"linux\",\"windows\"]."
+        type: string
+        default: "[\"linux\"]"
+      supply-chain-zizmor-online:
+        description: "Run zizmor's online audits with the GITHUB_TOKEN. Costs REST calls; use it weekly."
+        type: boolean
+        default: false
+      supply-chain-sarif:
+        description: "Off pull_request, write SARIF per tool and workspace into the `sarif-supply-chain` artifact. Upload it with sarif-upload.yml."
+        type: boolean
+        default: true
+      supply-chain-cache:
+        description: "Restore the auditors' caches. Only trusted runs save them (docs/caching.md). false disables every GitHub cache."
+        type: boolean
+        default: true
+      security-languages:
+        description: "auto, or a JSON array to force (\"docker\"), exclude (\"!k8s\") or detect (\"auto\"). Names: actions, docker, terraform, k8s. Others are ignored with a notice."
+        type: string
+        default: "auto"
+      security-root:
+        description: "Directory to check, relative to the repository root."
+        type: string
+        default: "."
+      security-exclude-paths:
+        description: "Newline-separated fnmatch globs (repository-relative) that no check reads."
+        type: string
+        default: ""
+      security-actionlint:
+        description: "Run actionlint on workflow files. The pin check covers action.yml files."
+        type: boolean
+        default: true
+      security-pins:
+        description: "Run the SHA-pin check on `uses:` and `FROM` references."
+        type: boolean
+        default: true
+      security-scorecard:
+        description: "Run the OpenSSF Scorecard CLI, report-only. It runs only for a public repository on schedule or workflow_dispatch."
+        type: boolean
+        default: true
+      security-trivy:
+        description: "Run trivy config on Dockerfiles, Kubernetes manifests and Helm charts."
+        type: boolean
+        default: true
+      security-checkov:
+        description: "Run checkov on Terraform."
+        type: boolean
+        default: true
+      security-enforce:
+        description: "false reports the verdict but never fails the job."
+        type: boolean
+        default: true
+      security-severity:
+        description: "Lowest severity that fails trivy: low, moderate, high or critical. actionlint, the pin check and checkov fail on any finding."
+        type: string
+        default: "high"
+      security-sarif:
+        description: "Off pull_request, save SARIF per tool in the `sarif-security` artifact for sarif-upload.yml."
+        type: boolean
+        default: true
+      security-cache:
+        description: "Restore the uv cache that holds checkov. Only trusted runs save it (docs/caching.md). false disables it."
+        type: boolean
+        default: true
+      secrets-scan-mode:
+        description: "auto: range on pull_request and merge_group, history otherwise. range or history forces one."
+        type: string
+        default: "auto"
+      secrets-scan-config:
+        description: "gitleaks config path. Empty means .gitleaks.toml when present, else the gitleaks defaults."
+        type: string
+        default: ""
+      secrets-scan-baseline:
+        description: "gitleaks baseline report (JSON) of accepted historical findings. Empty means none."
+        type: string
+        default: ""
+      secrets-scan-enforce:
+        description: "false reports the verdict but never fails the job."
+        type: boolean
+        default: true
+      secrets-scan-sarif:
+        description: "Off pull_request, save the redacted SARIF as the `sarif-secrets-scan` artifact for sarif-upload.yml."
+        type: boolean
+        default: true
+      exact-head:
+        description: "auto, true or false, for the one checkout every part reads. true checks out the PR head commit, not the merge commit. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it."
+        type: string
+        default: auto
+      runs-on:
+        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Ruby needs a runner with Ruby (hosted has it)."
+        type: string
+        default: ubuntu-latest
+      timeout-minutes:
+        description: Job timeout, for all three parts. The default is the sum of the three workflows' defaults.
+        type: number
+        default: 45
+    outputs:
+      supply-chain-sarif:
+        description: "'true' when the run saved SARIF in the `sarif-supply-chain` artifact. A caller uploads it only then."
+        value: ${{ jobs.static-checks.outputs.supply-chain-sarif }}
+      supply-chain-verdict:
+        description: "pass, fail, error, empty (nothing to audit) or skipped (a merge group that changed no audited file)."
+        value: ${{ jobs.static-checks.outputs.supply-chain-verdict }}
+      supply-chain-findings:
+        description: "Findings at or above the threshold, summed over every auditor (report-only included)."
+        value: ${{ jobs.static-checks.outputs.supply-chain-findings }}
+      supply-chain-failed:
+        description: "Comma-separated auditors that failed the verdict."
+        value: ${{ jobs.static-checks.outputs.supply-chain-failed }}
+      supply-chain-languages:
+        description: "The resolved languages, as a JSON array."
+        value: ${{ jobs.static-checks.outputs.supply-chain-languages }}
+      supply-chain-mode:
+        description: "The plan the run follows: full, diff (pull_request or merge_group) or no-op (a merge group that changed no audited file)."
+        value: ${{ jobs.static-checks.outputs.supply-chain-mode }}
+      supply-chain-mode-reason:
+        description: "The reason for the plan in mode."
+        value: ${{ jobs.static-checks.outputs.supply-chain-mode-reason }}
+      supply-chain-results:
+        description: "JSON: auditor -> {\"status\": ran|empty|skipped|error, \"count\", \"ids\", \"waived\", \"report_only\", \"reason\", \"targets\"}."
+        value: ${{ jobs.static-checks.outputs.supply-chain-results }}
+      supply-chain-cache:
+        description: "JSON: {\"enabled\", \"save\", \"pool\", \"caches\": {name: hit|partial|miss|off}} (docs/caching.md)."
+        value: ${{ jobs.static-checks.outputs.supply-chain-cache }}
+      security-sarif:
+        description: "'true' when the run saved SARIF in the `sarif-security` artifact. A caller uploads it only then."
+        value: ${{ jobs.static-checks.outputs.security-sarif }}
+      security-verdict:
+        description: "pass, fail, error or empty."
+        value: ${{ jobs.static-checks.outputs.security-verdict }}
+      security-findings:
+        description: "Findings that count toward the verdict, summed over the checks."
+        value: ${{ jobs.static-checks.outputs.security-findings }}
+      security-languages:
+        description: "The resolved languages, as a JSON array."
+        value: ${{ jobs.static-checks.outputs.security-languages }}
+      security-results:
+        description: "JSON: check -> {\"status\": ran|empty|skipped|error, \"count\", \"ids\", \"reason\", \"report_only\"}."
+        value: ${{ jobs.static-checks.outputs.security-results }}
+      security-cache:
+        description: "JSON: {\"enabled\", \"save\", \"pool\", \"caches\": {name: hit|partial|miss|off}} (docs/caching.md)."
+        value: ${{ jobs.static-checks.outputs.security-cache }}
+      secrets-scan-sarif:
+        description: "'true' when the run saved SARIF in the `sarif-secrets-scan` artifact. A caller uploads it only then."
+        value: ${{ jobs.static-checks.outputs.secrets-scan-sarif }}
+      secrets-scan-verdict:
+        description: "pass, fail (leaks found) or error."
+        value: ${{ jobs.static-checks.outputs.secrets-scan-verdict }}
+      secrets-scan-findings:
+        description: "Number of leaks found."
+        value: ${{ jobs.static-checks.outputs.secrets-scan-findings }}
+
+permissions: {}
+
+jobs:
+  static-checks:
+    name: static-checks
+    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+      actions: read # the security part's scorecard reads workflow runs
+    outputs:
+      supply-chain-sarif: ${{ steps.supply-chain.outputs.sarif }}
+      supply-chain-verdict: ${{ steps.supply-chain.outputs.verdict }}
+      supply-chain-findings: ${{ steps.supply-chain.outputs.findings }}
+      supply-chain-failed: ${{ steps.supply-chain.outputs.failed }}
+      supply-chain-languages: ${{ steps.supply-chain.outputs.languages }}
+      supply-chain-mode: ${{ steps.supply-chain.outputs.mode }}
+      supply-chain-mode-reason: ${{ steps.supply-chain.outputs.mode-reason }}
+      supply-chain-results: ${{ steps.supply-chain.outputs.results }}
+      supply-chain-cache: ${{ steps.supply-chain.outputs.cache }}
+      security-sarif: ${{ steps.security.outputs.sarif }}
+      security-verdict: ${{ steps.security.outputs.verdict }}
+      security-findings: ${{ steps.security.outputs.findings }}
+      security-languages: ${{ steps.security.outputs.languages }}
+      security-results: ${{ steps.security.outputs.results }}
+      security-cache: ${{ steps.security.outputs.cache }}
+      secrets-scan-sarif: ${{ steps.secrets-scan.outputs.sarif }}
+      secrets-scan-verdict: ${{ steps.secrets-scan.outputs.verdict }}
+      secrets-scan-findings: ${{ steps.secrets-scan.outputs.findings }}
+    steps:
+      # >>> snippet exact-head
+      # Which commit the job checks out (docs/rc-gate.md#exact-head-checkouts). On pull_request, `ref` is the
+      # PR head when exact-head is true, or auto on a release-please branch of this repository (not a fork);
+      # empty keeps the merge commit. Other events ignore the input.
+      - name: Exact head
+        id: exact-head
+        env:
+          CIWF_EXACT_HEAD: ${{ inputs.exact-head }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_HEAD_REF: ${{ github.head_ref }}
+          CIWF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CIWF_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          CIWF_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ref=""
+          if [ "$CIWF_EVENT" = pull_request ]; then
+            case "$CIWF_EXACT_HEAD" in
+              true) ref="$CIWF_HEAD_SHA" ;;
+              auto)
+                # A fork branch named release-please--* keeps the merge commit.
+                if [[ "$CIWF_HEAD_REF" == release-please--* && "$CIWF_HEAD_REPO" == "$CIWF_REPO" ]]; then
+                  ref="$CIWF_HEAD_SHA"
+                fi
+                ;;
+              false) ;;
+              *) echo "::error::exact-head must be auto, true or false, not '$CIWF_EXACT_HEAD'"; exit 1 ;;
+            esac
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if [ -n "$ref" ]; then
+            echo "::notice::exact-head: checking out the PR head $ref, not the merge commit"
+          fi
+      # <<< snippet
+      # The supply-chain part's depths (2 on a pull request, a blob-less full clone in a merge group), or the
+      # full history when the secrets part runs: its range needs the base commit and every blob in it.
+      - name: Check out the caller
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # caller/ and .ci-workflows/ are siblings in the workspace: every check runs in caller/, so it
+          # reads only the caller's tree, and no caller path can overlay this repository's actions.
+          path: caller
+          persist-credentials: false
+          fetch-depth: ${{ inputs.secrets-scan && '0' || github.event_name == 'pull_request' && '2' || github.event_name == 'merge_group' && '0' || '1' }}
+          filter: ${{ !inputs.secrets-scan && github.event_name == 'merge_group' && 'blob:none' || '' }}
+          ref: ${{ steps.exact-head.outputs.ref }}
+
+      # One cache plan per part with caches: each part has its own root and cache input.
+      # >>> snippet cache-plan prefix=supply-chain
+      # Trusted runs save: push or schedule on the default branch, and merge_group on the pool. Every
+      # other run restores only (docs/caching.md). A hosted merge group restores only: no pull request
+      # reads a cache saved on gh-readonly-queue/*. The pool's host caches have no ref scope, so a merge
+      # group there saves. bench.yml and hygiene.yml set CIWF_CACHE_QUEUE_SAVE, so a hosted merge group
+      # saves there too: a queue run seeds its own bench baseline for later jobs and reruns. On the
+      # pool, the image's host caches serve cargo, sccache, uv, pnpm and Go,
+      # so `hosted` is false there and those GitHub caches are skipped.
+      - name: Cache plan
+        id: cache-supply-chain
+        env:
+          CIWF_CACHE: ${{ inputs.supply-chain-cache }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_REF: ${{ github.ref }}
+          CIWF_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CIWF_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          CIWF_ROOT: ${{ inputs.supply-chain-root }}
+        run: |
+          set -euo pipefail
+          # root reaches GITHUB_OUTPUT as `glob`: a CR or LF in it could start another record and override `save`.
+          case "$CIWF_ROOT" in
+            *$'\n'* | *$'\r'*) echo "::error::root must be one line: it holds a line break"; exit 1 ;;
+          esac
+          save=false pool=false hosted=false
+          # The pool image mounts its host caches at /pool-cache; another self-hosted runner is not the pool.
+          if [ "$CIWF_RUNNER_ENVIRONMENT" = self-hosted ] && [ -d "${CIWF_POOL_CACHE:-/pool-cache}" ]; then
+            pool=true
+            echo "UV_LINK_MODE=copy" >> "$GITHUB_ENV"
+          fi
+          if [ "$CIWF_CACHE" = true ]; then
+            case "$CIWF_EVENT" in
+              merge_group) if [ "$pool" = true ] || [ "${CIWF_CACHE_QUEUE_SAVE:-}" = true ]; then save=true; fi ;;
+              push | schedule) if [ "$CIWF_REF" = "refs/heads/$CIWF_DEFAULT_BRANCH" ]; then save=true; fi ;;
+            esac
+          fi
+          if [ "$CIWF_CACHE" = true ] && [ "$pool" = false ]; then hosted=true; fi
+          root=${CIWF_ROOT#./}; root=${root%/}
+          case "$root" in "" | .) glob="" ;; *) glob="$root/" ;; esac
+          {
+            echo "enabled=$CIWF_CACHE"
+            echo "save=$save"
+            echo "pool=$pool"
+            echo "hosted=$hosted"
+            echo "glob=$glob"
+            echo "day=$(date -u +%Y%m%d)"
+          } >> "$GITHUB_OUTPUT"
+      # <<< snippet
+      # >>> snippet cache-plan prefix=security
+      # Trusted runs save: push or schedule on the default branch, and merge_group on the pool. Every
+      # other run restores only (docs/caching.md). A hosted merge group restores only: no pull request
+      # reads a cache saved on gh-readonly-queue/*. The pool's host caches have no ref scope, so a merge
+      # group there saves. bench.yml and hygiene.yml set CIWF_CACHE_QUEUE_SAVE, so a hosted merge group
+      # saves there too: a queue run seeds its own bench baseline for later jobs and reruns. On the
+      # pool, the image's host caches serve cargo, sccache, uv, pnpm and Go,
+      # so `hosted` is false there and those GitHub caches are skipped.
+      - name: Cache plan
+        id: cache-security
+        env:
+          CIWF_CACHE: ${{ inputs.security-cache }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_REF: ${{ github.ref }}
+          CIWF_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CIWF_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          CIWF_ROOT: ${{ inputs.security-root }}
+        run: |
+          set -euo pipefail
+          # root reaches GITHUB_OUTPUT as `glob`: a CR or LF in it could start another record and override `save`.
+          case "$CIWF_ROOT" in
+            *$'\n'* | *$'\r'*) echo "::error::root must be one line: it holds a line break"; exit 1 ;;
+          esac
+          save=false pool=false hosted=false
+          # The pool image mounts its host caches at /pool-cache; another self-hosted runner is not the pool.
+          if [ "$CIWF_RUNNER_ENVIRONMENT" = self-hosted ] && [ -d "${CIWF_POOL_CACHE:-/pool-cache}" ]; then
+            pool=true
+            echo "UV_LINK_MODE=copy" >> "$GITHUB_ENV"
+          fi
+          if [ "$CIWF_CACHE" = true ]; then
+            case "$CIWF_EVENT" in
+              merge_group) if [ "$pool" = true ] || [ "${CIWF_CACHE_QUEUE_SAVE:-}" = true ]; then save=true; fi ;;
+              push | schedule) if [ "$CIWF_REF" = "refs/heads/$CIWF_DEFAULT_BRANCH" ]; then save=true; fi ;;
+            esac
+          fi
+          if [ "$CIWF_CACHE" = true ] && [ "$pool" = false ]; then hosted=true; fi
+          root=${CIWF_ROOT#./}; root=${root%/}
+          case "$root" in "" | .) glob="" ;; *) glob="$root/" ;; esac
+          {
+            echo "enabled=$CIWF_CACHE"
+            echo "save=$save"
+            echo "pool=$pool"
+            echo "hosted=$hosted"
+            echo "glob=$glob"
+            echo "day=$(date -u +%Y%m%d)"
+          } >> "$GITHUB_OUTPUT"
+      # <<< snippet
+
+      - name: Check out ci-workflows
+        id: helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          # No cone: only the actions and the Python they run.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /actions/supply-chain/
+            /actions/security/
+            /actions/secrets-scan/
+            /scripts/ciwf/
+
+      # A part runs only after the trusted setup succeeded (the helper checkout runs only when every step
+      # before it did). After that, a later part runs even when an earlier part failed (`!cancelled()`), and
+      # the Verdict step fails the job.
+      - name: supply-chain
+        id: supply-chain
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' && inputs.supply-chain }}
+        uses: ./.ci-workflows/actions/supply-chain # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          path: caller
+          languages: ${{ inputs.supply-chain-languages }}
+          mode: ${{ inputs.supply-chain-mode }}
+          dependency-review: ${{ inputs.supply-chain-dependency-review }}
+          code-security: ${{ inputs.supply-chain-code-security }}
+          report-only: ${{ inputs.supply-chain-report-only }}
+          enforce: ${{ inputs.supply-chain-enforce }}
+          severity: ${{ inputs.supply-chain-severity }}
+          ignore-file: ${{ inputs.supply-chain-ignore-file }}
+          exclude-paths: ${{ inputs.supply-chain-exclude-paths }}
+          root: ${{ inputs.supply-chain-root }}
+          go-version: ${{ inputs.supply-chain-go-version }}
+          osv-call-analysis: ${{ inputs.supply-chain-osv-call-analysis }}
+          goos: ${{ inputs.supply-chain-goos }}
+          zizmor-online: ${{ inputs.supply-chain-zizmor-online }}
+          sarif: ${{ inputs.supply-chain-sarif }}
+          full-scan-reason: ${{ inputs.supply-chain-full-scan-reason || (steps.exact-head.outputs.ref && 'exact-head, so the PR head has no test merge commit to diff') || '' }}
+          cache-plan: ${{ toJSON(steps.cache-supply-chain.outputs) }}
+          cache-hosted: ${{ steps.cache-supply-chain.outputs.hosted }}
+          may-save: ${{ steps.cache-supply-chain.outputs.save }}
+
+      - name: security
+        id: security
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' && inputs.security }}
+        uses: ./.ci-workflows/actions/security # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          path: caller
+          languages: ${{ inputs.security-languages }}
+          root: ${{ inputs.security-root }}
+          exclude-paths: ${{ inputs.security-exclude-paths }}
+          actionlint: ${{ inputs.security-actionlint }}
+          pins: ${{ inputs.security-pins }}
+          scorecard: ${{ inputs.security-scorecard }}
+          trivy: ${{ inputs.security-trivy }}
+          checkov: ${{ inputs.security-checkov }}
+          enforce: ${{ inputs.security-enforce }}
+          severity: ${{ inputs.security-severity }}
+          sarif: ${{ inputs.security-sarif }}
+          cache-plan: ${{ toJSON(steps.cache-security.outputs) }}
+          cache-hosted: ${{ steps.cache-security.outputs.hosted }}
+          may-save: ${{ steps.cache-security.outputs.save }}
+
+      # secrets-scan.yml checks out the PR head itself; here the checkout is the merge commit (or the
+      # exact head), so the part scans a worktree of the PR head: the same commits, the same config.
+      - name: secrets-scan / PR head worktree
+        id: secrets-head
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' && inputs.secrets-scan }}
+        env:
+          CIWF_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          path=caller
+          if [ -n "$CIWF_PR_HEAD" ] && [ "$(git -C caller rev-parse HEAD)" != "$CIWF_PR_HEAD" ]; then
+            # A fresh directory per job under RUNNER_TEMP, outside both checkouts: a persistent runner keeps
+            # the workspace, so a fixed path would refuse the next job's worktree. The cleanup step below
+            # removes it; prune drops the record of one a killed job left behind.
+            git -C caller worktree prune
+            dir=$(mktemp -d "$RUNNER_TEMP/ciwf-secrets-head.XXXXXX")
+            git -C caller worktree add --detach "$dir" "$CIWF_PR_HEAD"
+            echo "dir=$dir" >> "$GITHUB_OUTPUT"
+            path=$(realpath --relative-to="$GITHUB_WORKSPACE" "$dir")
+          fi
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+      - name: secrets-scan
+        id: secrets-scan
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' && inputs.secrets-scan && steps.secrets-head.outcome == 'success' }}
+        uses: ./.ci-workflows/actions/secrets-scan # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          mode: ${{ inputs.secrets-scan-mode }}
+          config: ${{ inputs.secrets-scan-config }}
+          baseline: ${{ inputs.secrets-scan-baseline }}
+          enforce: ${{ inputs.secrets-scan-enforce }}
+          sarif: ${{ inputs.secrets-scan-sarif }}
+          path: ${{ steps.secrets-head.outputs.path }}
+      - name: secrets-scan / remove the PR head worktree
+        if: ${{ always() && steps.secrets-head.outputs.dir != '' }}
+        env:
+          CIWF_DIR: ${{ steps.secrets-head.outputs.dir }}
+        run: |
+          set -euo pipefail
+          git -C caller worktree remove --force "$CIWF_DIR"
+          git -C caller worktree prune
+
+      # One row per part. An enabled part passes only when its step succeeded; skipped or failed fails.
+      - name: Verdict
+        if: ${{ always() }}
+        env:
+          CIWF_PARTS: >-
+            [
+            {"part": "supply-chain", "enabled": ${{ toJSON(inputs.supply-chain) }}, "outcome": ${{ toJSON(steps.supply-chain.outcome) }}, "verdict": ${{ toJSON(steps.supply-chain.outputs.verdict) }}},
+            {"part": "security", "enabled": ${{ toJSON(inputs.security) }}, "outcome": ${{ toJSON(steps.security.outcome) }}, "verdict": ${{ toJSON(steps.security.outputs.verdict) }}},
+            {"part": "secrets-scan", "enabled": ${{ toJSON(inputs.secrets-scan) }}, "outcome": ${{ toJSON(steps.secrets-scan.outcome) }}, "verdict": ${{ toJSON(steps.secrets-scan.outputs.verdict) }}}
+            ]
+        run: |
+          # >>> script static-checks-verdict
+          set -euo pipefail
+          rows=$(jq -r '.[] | [.part, (if .enabled != true then "off" elif (.outcome // "") == "" then "skipped" else .outcome end), (.verdict // "")] | @tsv' <<<"$CIWF_PARTS")
+          failed=""
+          {
+            echo "### static-checks"
+            echo ""
+            echo "| Part | Step | Verdict |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          while IFS=$'\t' read -r part outcome verdict; do
+            [ -n "$part" ] || continue
+            echo "| $part | $outcome | ${verdict:--} |" >> "$GITHUB_STEP_SUMMARY"
+            case "$outcome" in
+              success | off) ;;
+              *) failed="$failed $part" ;;
+            esac
+          done <<<"$rows"
+          if [ -n "$failed" ]; then
+            echo "::error::static-checks failed:$failed"
+            exit 1
+          fi
+          echo "static-checks passed"
+          # <<< script

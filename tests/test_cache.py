@@ -108,6 +108,15 @@ def test_glob_prefixes_hash_patterns_with_root(tmp_path, root, glob):
     assert values["glob"] == glob
 
 
+@pytest.mark.parametrize("root", ["fixtures\nsave=true", "fixtures\r\nsave=true", "a\rsave=true", "\nsave=true\n"])
+def test_a_root_with_a_line_break_fails_before_any_output(tmp_path, root):
+    """A line break in root would start a second GITHUB_OUTPUT record after `save` and override it."""
+    with pytest.raises(subprocess.CalledProcessError):
+        plan(tmp_path, CIWF_EVENT="push", CIWF_REF="refs/heads/feature", CIWF_ROOT=root)
+    out = tmp_path / "out"
+    assert not out.exists() or "save=" not in out.read_text()
+
+
 def test_day_is_a_utc_date(tmp_path):
     values, _ = plan(tmp_path)
     assert len(values["day"]) == 8 and values["day"].isdigit()
@@ -169,10 +178,17 @@ def test_every_cache_write_is_gated_on_the_save_rule(path):
 ACTIONS = sorted((REPO / "actions").glob("*/action.yml"))
 
 
+# The workflow logic of supply-chain.yml and security.yml, moved into composites that static-checks.yml shares.
+# They keep the workflows' setup-uv, setup-go and cache steps, gated on the caller's cache plan through inputs.
+CACHE_PLAN_ACTIONS = {"supply-chain", "security"}
+
+
 @pytest.mark.parametrize("path", ACTIONS, ids=lambda p: p.parent.name)
 def test_composites_write_caches_only_when_may_save(path):
     """T4 in the composites: every writer is gated on setup-ci's may-save, or has its cache off."""
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if path.parent.name in CACHE_PLAN_ACTIONS:
+        return
     for s in doc["runs"]["steps"]:
         uses = s.get("uses", "")
         w = {k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in s.get("with", {}).items()}
@@ -185,6 +201,51 @@ def test_composites_write_caches_only_when_may_save(path):
             assert w.get("cache") == "false" or w["cache_save"] == "${{ steps.plan.outputs.may-save }}", s["name"]
         if uses.startswith("pnpm/action-setup@"):
             assert w.get("cache", "false") == "false", s["name"]
+
+
+@pytest.mark.parametrize("name", sorted(CACHE_PLAN_ACTIONS))
+def test_cache_plan_composites_save_only_on_the_may_save_input(name):
+    """T4 for actions/supply-chain and actions/security: a caller that omits may-save never saves."""
+    doc = yaml.safe_load((REPO / "actions" / name / "action.yml").read_text(encoding="utf-8"))
+    assert doc["inputs"]["may-save"]["default"] == "false"
+    assert doc["inputs"]["cache-hosted"]["default"] == "false"
+    saves = 0
+    for s in doc["runs"]["steps"]:
+        uses = s.get("uses", "")
+        w = {k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in s.get("with", {}).items()}
+        assert not uses.startswith(("actions/cache@", "actions/setup-node@")), uses
+        if uses.startswith("actions/cache/save@"):
+            assert s["if"].startswith("${{ inputs.may-save == 'true' && "), s["name"]
+            saves += 1
+        if uses.startswith("astral-sh/setup-uv@"):
+            assert w["save-cache"] == "${{ inputs.may-save }}", s["name"]
+            assert w["enable-cache"] == "${{ inputs.cache-hosted }}", s["name"]
+            assert "${{ env.UV_VERSION }}" in w["cache-suffix"], s["name"]
+        if uses.startswith("actions/setup-go@"):
+            assert w.get("cache") == "false", s["name"]
+    assert saves == (4 if name == "supply-chain" else 0)
+
+
+_PLAN_ACTION = re.compile(r"^\./\.ci-workflows/actions/(supply-chain|security)$")
+
+
+def test_cache_plan_composite_callers_pass_the_plan_save():
+    """Every call of those composites passes may-save from a cache-plan step, never a literal."""
+    calls = 0
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        text = path.read_text(encoding="utf-8")
+        for s in steps(path):
+            if not _PLAN_ACTION.match(s.get("uses", "").split(" ")[0]):
+                continue
+            calls += 1
+            w = s.get("with", {})
+            m = re.fullmatch(r"\$\{\{ steps\.(cache(?:-[a-z-]+)?)\.outputs\.save \}\}", str(w.get("may-save", "")))
+            assert m, f"{path.name}: {s.get('name')} passes may-save {w.get('may-save')!r}"
+            plan_ids = {st.get("id") for st in steps(path) if st.get("name") == "Cache plan"}
+            assert m.group(1) in plan_ids, f"{path.name}: {m.group(1)} is not a cache-plan step"
+            assert w.get("cache-hosted") == "${{ steps." + m.group(1) + ".outputs.hosted }}", f"{path.name}: {s.get('name')}"
+            assert "# >>> snippet cache-plan" in text, path.name
+    assert calls == 4  # supply-chain.yml, security.yml and static-checks.yml's two parts
 
 
 def test_codeql_dependency_caching_follows_the_plan():
@@ -216,10 +277,8 @@ def test_keys_change_with_the_tool_versions():
     assert "steps.versions.outputs.js" in js["key"] and "steps.versions.outputs.js" in js["restore-keys"]
     assert "**/package.json" in js["key"], "the packageManager pin lives in package.json"
     assert "steps.versions.outputs.go" in lint["go-cache"]["with"]["key"]
-    assert (
-        "steps.go-version.outputs.go"
-        in {s.get("id"): s for s in steps(WORKFLOWS / "supply-chain.yml")}["go-cache"]["with"]["key"]
-    )
+    supply = yaml.safe_load((REPO / "actions" / "supply-chain" / "action.yml").read_text(encoding="utf-8"))
+    assert "steps.go-version.outputs.go" in {s.get("id"): s for s in supply["runs"]["steps"]}["go-cache"]["with"]["key"]
 
 
 def js_key(tmp_path: Path, pnpm_version: str) -> str:

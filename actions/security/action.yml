@@ -1,0 +1,266 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/security: the security.yml steps after the checkout (docs/security.md). security.yml and static-checks.yml
+# run it after their exact-head checkout and the cache-plan snippet, so both check the same tree with the same
+# logic. The steps run scripts/ciwf from this action's own tree ($GITHUB_ACTION_PATH/../../scripts), in the caller
+# checkout `path`, a sibling of that tree, so the checks read only the caller.
+#
+# The caller's cache plan decides the caches: `cache-hosted` turns the GitHub caches on and `may-save`
+# lets a trusted run save them. Both default to 'false', so a caller that omits them never saves.
+name: security
+description: "The security.yml checks as steps: actionlint, the pin check, trivy config, checkov and Scorecard, with one verdict."
+
+inputs:
+  languages:
+    description: "auto, or a JSON array to force (\"docker\"), exclude (\"!k8s\") or detect (\"auto\"). Names: actions, docker, terraform, k8s. Others are ignored with a notice."
+    default: "auto"
+  root:
+    description: "Directory to check, relative to the repository root."
+    default: "."
+  exclude-paths:
+    description: "Newline-separated fnmatch globs (repository-relative) that no check reads."
+    default: ""
+  actionlint:
+    description: "Run actionlint on workflow files. The pin check covers action.yml files."
+    default: "true"
+  pins:
+    description: "Run the SHA-pin check on `uses:` and `FROM` references."
+    default: "true"
+  scorecard:
+    description: "Run the OpenSSF Scorecard CLI, report-only. It runs only for a public repository on schedule or workflow_dispatch."
+    default: "true"
+  trivy:
+    description: "Run trivy config on Dockerfiles, Kubernetes manifests and Helm charts."
+    default: "true"
+  checkov:
+    description: "Run checkov on Terraform."
+    default: "true"
+  enforce:
+    description: "false reports the verdict but never fails the job."
+    default: "true"
+  severity:
+    description: "Lowest severity that fails trivy: low, moderate, high or critical. actionlint, the pin check and checkov fail on any finding."
+    default: "high"
+  sarif:
+    description: "Off pull_request, save SARIF per tool in the `sarif-security` artifact for sarif-upload.yml."
+    default: "true"
+  path:
+    description: "The caller's checkout, relative to the workspace. Every step runs there, so the checks read only the caller's tree, never this repository's checkout beside it."
+    default: .
+  cache-plan:
+    description: "toJSON(steps.cache.outputs) of the caller's cache-plan snippet (scripts/snippets/cache-plan.yml): enabled, save, pool, glob and day."
+    default: "{}"
+  cache-hosted:
+    description: "'true' restores the GitHub caches: the cache plan's hosted output."
+    default: "false"
+  may-save:
+    description: "'true' lets a trusted run save the caches: the cache plan's save output, never a literal."
+    default: "false"
+
+outputs:
+  sarif:
+    description: "'true' when the run saved SARIF in the `sarif-security` artifact. A caller uploads it only then."
+    value: ${{ steps.scan.outputs.sarif }}
+  verdict:
+    description: "pass, fail, error or empty."
+    value: ${{ steps.scan.outputs.verdict }}
+  findings:
+    description: "Findings that count toward the verdict, summed over the checks."
+    value: ${{ steps.scan.outputs.findings }}
+  languages:
+    description: "The resolved languages, as a JSON array."
+    value: ${{ steps.scan.outputs.languages }}
+  results:
+    description: "JSON: check -> {\"status\": ran|empty|skipped|error, \"count\", \"ids\", \"reason\", \"report_only\"}."
+    value: ${{ steps.scan.outputs.results }}
+  cache:
+    description: "JSON: {\"enabled\", \"save\", \"pool\", \"caches\": {name: hit|partial|miss|off}} (docs/caching.md)."
+    value: ${{ steps.cache-report.outputs.cache }}
+
+runs:
+  using: composite
+  steps:
+    - name: security / tool versions
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      env:
+        # renovate: datasource=pypi depName=uv
+        UV_VERSION: 0.13.16
+        # renovate: datasource=github-releases depName=koalaman/shellcheck extractVersion=^v(?<version>.+)$
+        SHELLCHECK_VERSION: 0.11.0
+        ACTIONLINT_VERSION: 1.7.12
+        ACTIONLINT_SHA256_X64: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        ACTIONLINT_SHA256_ARM64: 325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
+        TRIVY_VERSION: 0.77.0
+        TRIVY_SHA256_X64: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+        TRIVY_SHA256_ARM64: fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
+        SCORECARD_VERSION: 5.7.0
+        SCORECARD_SHA256_X64: 3b08ec0a8681806c3e744ec9210742a502c7d66f06f25523b70f7128738235d3
+        SCORECARD_SHA256_ARM64: 4e1e472e629689aff5877ddf160e3df0d0bc9a94694342d91b17a5f3f83581e2
+        # renovate: datasource=pypi depName=checkov
+        CHECKOV_VERSION: 3.4.14
+        # checkov's own dependencies resolve as of this date; bump it with CHECKOV_VERSION.
+        UV_EXCLUDE_NEWER: "2026-12-02T00:00:00Z"
+        UV_NO_PROGRESS: "1"
+
+      run: |
+        set -euo pipefail
+        {
+          echo "UV_VERSION=$UV_VERSION"
+          echo "SHELLCHECK_VERSION=$SHELLCHECK_VERSION"
+          echo "ACTIONLINT_VERSION=$ACTIONLINT_VERSION"
+          echo "ACTIONLINT_SHA256_X64=$ACTIONLINT_SHA256_X64"
+          echo "ACTIONLINT_SHA256_ARM64=$ACTIONLINT_SHA256_ARM64"
+          echo "TRIVY_VERSION=$TRIVY_VERSION"
+          echo "TRIVY_SHA256_X64=$TRIVY_SHA256_X64"
+          echo "TRIVY_SHA256_ARM64=$TRIVY_SHA256_ARM64"
+          echo "SCORECARD_VERSION=$SCORECARD_VERSION"
+          echo "SCORECARD_SHA256_X64=$SCORECARD_SHA256_X64"
+          echo "SCORECARD_SHA256_ARM64=$SCORECARD_SHA256_ARM64"
+          echo "CHECKOV_VERSION=$CHECKOV_VERSION"
+          echo "UV_EXCLUDE_NEWER=$UV_EXCLUDE_NEWER"
+          echo "UV_NO_PROGRESS=$UV_NO_PROGRESS"
+        } >> "$GITHUB_ENV"
+
+    # setup-uv checks the uv archive against its bundled sha256 and caches uv's directory, which
+    # holds checkov and its dependencies.
+    - name: security / Install uv
+      id: uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: ${{ env.UV_VERSION }}
+        enable-cache: ${{ inputs.cache-hosted }}
+        cache-dependency-glob: ""
+        cache-suffix: security-uv-${{ env.UV_VERSION }}-checkov-${{ env.CHECKOV_VERSION }}
+        save-cache: ${{ inputs.may-save }}
+        ignore-nothing-to-cache: true
+
+    - name: security / Python
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      env:
+        CIWF_SCRIPTS: ${{ github.action_path }}/../../scripts
+      run: |
+        set -euo pipefail
+        py=""
+        for c in python3 python; do
+          if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+        done
+        if [ -z "$py" ] && command -v uv >/dev/null; then
+          py=$(uv python find '>=3.11' 2>/dev/null || { uv python install 3.12 >/dev/null && uv python find '>=3.11'; })
+        fi
+        if [ -z "$py" ]; then echo "::error::ci-workflows needs Python 3.11+ or uv on the runner"; exit 1; fi
+        { echo "CIWF_PYTHON=$py"; echo "CIWF_SCRIPTS=$CIWF_SCRIPTS"; } >> "$GITHUB_ENV"
+
+    - name: security / Resolve languages
+      id: langs
+      env:
+        CIWF_LANGUAGES: ${{ inputs.languages }}
+        CIWF_ROOT: ${{ inputs.root }}
+        CIWF_EXCLUDE_PATHS: ${{ inputs.exclude-paths }}
+        CIWF_USED: actions,docker,terraform,k8s
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      run: PYTHONPATH="$CIWF_SCRIPTS" "$CIWF_PYTHON" -P -m ciwf.languages
+
+    - name: security / Install shellcheck
+      if: ${{ inputs.actionlint == 'true' && steps.langs.outputs.actions == 'true' }}
+      uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      with:
+        tool: shellcheck@${{ env.SHELLCHECK_VERSION }}
+        fallback: none
+
+    - name: security / Install checkov
+      if: ${{ inputs.checkov == 'true' && steps.langs.outputs.terraform == 'true' }}
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      run: | # zizmor: ignore[github-env] fixed path $RUNNER_TEMP/ciwf-uv-bin holding checkov at a pinned version; no caller input reaches it
+        set -euo pipefail
+        export UV_TOOL_DIR="$RUNNER_TEMP/ciwf-uv-tools" UV_TOOL_BIN_DIR="$RUNNER_TEMP/ciwf-uv-bin"
+        uv tool install --python 3.12 "checkov==$CHECKOV_VERSION"
+        echo "$UV_TOOL_BIN_DIR" >> "$GITHUB_PATH"
+
+    # Release downloads checked against the sha256 in each release's checksums file.
+    - name: security / Install actionlint, trivy and scorecard
+      env:
+        ACTIONS: ${{ inputs.actionlint == 'true' && steps.langs.outputs.actions == 'true' }}
+        IAC: ${{ inputs.trivy == 'true' && (steps.langs.outputs.docker == 'true' || steps.langs.outputs.k8s == 'true') }}
+        SCORECARD: ${{ inputs.scorecard == 'true' && !github.event.repository.private && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      run: | # zizmor: ignore[github-env] fixed path $RUNNER_TEMP/ciwf-bin holding the checksummed actionlint, trivy and scorecard releases; no caller input reaches it
+        set -euo pipefail
+        bin="$RUNNER_TEMP/ciwf-bin"; mkdir -p "$bin"; cd "$RUNNER_TEMP"
+        case "$(uname -m)" in
+          x86_64) a=x64 ;;
+          aarch64 | arm64) a=arm64 ;;
+          *) echo "::error::no pinned builds for $(uname -m)"; exit 1 ;;
+        esac
+        fetch() { # url sha256 file
+          curl --proto '=https' --tlsv1.2 -fsSLo "$3" "$1"
+          echo "$2  $3" | sha256sum -c -
+        }
+        if [ "$ACTIONS" = true ]; then
+          if [ $a = x64 ]; then f=actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz; s=$ACTIONLINT_SHA256_X64; else f=actionlint_${ACTIONLINT_VERSION}_linux_arm64.tar.gz; s=$ACTIONLINT_SHA256_ARM64; fi
+          fetch "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$f" "$s" "$f"
+          tar -xzf "$f" -C "$bin" actionlint
+        fi
+        if [ "$IAC" = true ]; then
+          if [ $a = x64 ]; then f=trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz; s=$TRIVY_SHA256_X64; else f=trivy_${TRIVY_VERSION}_Linux-ARM64.tar.gz; s=$TRIVY_SHA256_ARM64; fi
+          fetch "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/$f" "$s" "$f"
+          tar -xzf "$f" -C "$bin" trivy
+        fi
+        if [ "$SCORECARD" = true ]; then
+          if [ $a = x64 ]; then f=scorecard_${SCORECARD_VERSION}_linux_amd64.tar.gz; s=$SCORECARD_SHA256_X64; else f=scorecard_${SCORECARD_VERSION}_linux_arm64.tar.gz; s=$SCORECARD_SHA256_ARM64; fi
+          fetch "https://github.com/ossf/scorecard/releases/download/v${SCORECARD_VERSION}/$f" "$s" "$f"
+          tar -xzf "$f" -C "$bin" scorecard
+        fi
+        echo "$bin" >> "$GITHUB_PATH"
+
+    - name: security / Scan
+      id: scan
+      env:
+        CIWF_ROOT: ${{ inputs.root }}
+        CIWF_EXCLUDE_PATHS: ${{ inputs.exclude-paths }}
+        CIWF_LANGUAGES_RESOLVED: ${{ steps.langs.outputs.languages }}
+        CIWF_SEVERITY: ${{ inputs.severity }}
+        CIWF_SCORECARD: ${{ inputs.scorecard }}
+        CIWF_ACTIONLINT: ${{ inputs.actionlint }}
+        CIWF_PINS: ${{ inputs.pins }}
+        CIWF_TRIVY: ${{ inputs.trivy }}
+        CIWF_CHECKOV: ${{ inputs.checkov }}
+        CIWF_ENFORCE: ${{ inputs.enforce }}
+        CIWF_SARIF: ${{ inputs.sarif }}
+        CIWF_EVENT: ${{ github.event_name }}
+        CIWF_REPO_PRIVATE: ${{ github.event.repository.private }}
+        # Scorecard only: ciwf.security removes it from the environment before any other check runs.
+        # Rate-limited per repository, not per user.
+        CIWF_SCORECARD_TOKEN: ${{ github.token }}
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      run: |
+        export CIWF_SARIF_DIR="$RUNNER_TEMP/ciwf-sarif-security"
+        PYTHONPATH="$CIWF_SCRIPTS" "$CIWF_PYTHON" -P -m ciwf.security
+
+    - name: security / Save SARIF
+      if: ${{ !cancelled() && steps.scan.outputs.sarif == 'true' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: sarif-security
+        path: ${{ runner.temp }}/ciwf-sarif-security/
+        if-no-files-found: error
+        retention-days: 7
+
+    - name: security / Cache report
+      id: cache-report
+      if: ${{ !cancelled() }}
+      env:
+        CIWF_PLAN: ${{ inputs.cache-plan }}
+        CIWF_CACHES: >-
+          {
+          "uv": {"on": ${{ toJSON(inputs.cache-hosted == 'true') }}, "hit": ${{ toJSON(steps.uv.outputs.cache-hit) }}, "matched": ""}
+          }
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      run: PYTHONPATH="$CIWF_SCRIPTS" "$CIWF_PYTHON" -P -m ciwf.cache

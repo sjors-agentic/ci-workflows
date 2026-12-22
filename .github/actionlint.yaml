@@ -5,6 +5,18 @@
 # It also types jobs.<id> in workflow_call outputs as outputs only, while GitHub documents
 # jobs.<id>.result there too.
 paths:
+  .github/workflows/supply-chain.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/security.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/secrets-scan.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/static-checks.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
   .github/workflows/lint.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'

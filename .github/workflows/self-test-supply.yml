@@ -73,6 +73,7 @@ jobs:
             supply:
               - *shared
               - ".github/workflows/supply-chain.yml"
+              - "actions/supply-chain/**"
               - scripts/ciwf/__init__.py
               - scripts/ciwf/cache.py
               - scripts/ciwf/cargo.py

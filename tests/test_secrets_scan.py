@@ -1,4 +1,4 @@
-"""The SARIF report check in secrets-scan.yml, run with jq against the filter in the workflow."""
+"""The SARIF report check in actions/secrets-scan, run with jq against the filter in the action."""
 
 import json
 import re
@@ -8,13 +8,13 @@ from pathlib import Path
 
 import pytest
 
-WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "secrets-scan.yml"
+WORKFLOW = Path(__file__).resolve().parent.parent / "actions" / "secrets-scan" / "action.yml"
 TOOL = {"driver": {"name": "gitleaks"}}
 
 
 def report_filter() -> str:
     m = re.search(r"""n=\$\(jq -e '(.*?)' "\$report" """.strip(), WORKFLOW.read_text(encoding="utf-8"), re.DOTALL)
-    assert m, "the SARIF report check is missing from secrets-scan.yml"
+    assert m, "the SARIF report check is missing from actions/secrets-scan"
     return m.group(1)
 
 

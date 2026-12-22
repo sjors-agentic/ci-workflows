@@ -96,6 +96,37 @@ EXPECT: dict[str, dict[str, dict]] = {
         "secrets": {"verdict": "fail", "min_findings": 1},
         "secrets-clean": {"verdict": "pass", "findings": "0"},
     },
+    # One job, three parts: each part's fault reaches its own verdict, and the clean run passes every part.
+    "static-checks": {
+        "static-checks-faults": {"supply-chain-verdict": "fail", "security-verdict": "fail", "secrets-scan-verdict": "fail"},
+        "static-checks-clean": {"supply-chain-verdict": "pass", "security-verdict": "pass", "secrets-scan-verdict": "pass"},
+        # Enforced: the called job fails, the faulted part says why, and every later part still ran and passed.
+        "static-checks-enforced-supply-chain": {
+            "result": "failure",
+            "supply-chain-verdict": "fail",
+            "security-verdict": "pass",
+            "secrets-scan-verdict": "pass",
+        },
+        "static-checks-enforced-security": {
+            "result": "failure",
+            "supply-chain-verdict": "pass",
+            "security-verdict": "fail",
+            "secrets-scan-verdict": "pass",
+        },
+        "static-checks-enforced-secrets": {
+            "result": "failure",
+            "supply-chain-verdict": "pass",
+            "security-verdict": "pass",
+            "secrets-scan-verdict": "fail",
+        },
+        # Setup failed before the ci-workflows checkout: the job fails and no part ran, so none has a verdict.
+        "static-checks-setup-failure": {
+            "result": "failure",
+            "supply-chain-verdict": "",
+            "security-verdict": "",
+            "secrets-scan-verdict": "",
+        },
+    },
     "lint": {
         "lint-rust-bad": {"verdict": "fail", "failed": "cargo-fmt"},
         "lint-rust-clean": {"verdict": "pass"},
@@ -508,6 +539,9 @@ def main() -> int:
             continue
         if "result" in exp:  # a case that must fail its job, such as a guard that stops it
             errs = [] if n["result"] == exp["result"] else [f"job result {n['result']}, expected {exp['result']}"]
+            rest = {k: v for k, v in exp.items() if k != "result"}
+            if rest and not errs:  # a failed job keeps the outputs of the steps that ran
+                errs = check(group, job, n.get("outputs", {}), rest)
         elif n["result"] != "success":
             errs = [f"job result {n['result']}"]
         else:

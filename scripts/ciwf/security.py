@@ -21,7 +21,7 @@ import shutil
 
 from ciwf import ecosystems, gha, languages, pins
 from ciwf.gha import CiwfError, run, slug
-from ciwf.results import drop_excluded_results, verdict
+from ciwf.results import drop_excluded_results, rebase_sarif_locations, verdict
 
 CHECKS = ("actionlint", "pins", "trivy", "checkov", "scorecard")
 USED_LANGUAGES = ("actions", "docker", "terraform", "k8s")
@@ -278,6 +278,8 @@ def main() -> int:
     results = {name: getattr(sec, name)() for name in CHECKS}
     outcome, failed = verdict(results)
     sarif_files = sorted(os.listdir(cfg["sarif_dir"])) if cfg["sarif"] and os.path.isdir(cfg["sarif_dir"]) else []
+    for name in sarif_files:
+        rebase_sarif_locations(os.path.join(cfg["sarif_dir"], name), os.getcwd())
     gha.write_outputs(
         {
             "verdict": outcome,
