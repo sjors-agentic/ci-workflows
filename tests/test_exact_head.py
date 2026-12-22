@@ -7,7 +7,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-SNIPPET = Path(__file__).resolve().parent.parent / "scripts" / "snippets" / "exact-head.yml"
+ROOT = Path(__file__).resolve().parent.parent
+SNIPPET = ROOT / "scripts" / "snippets" / "exact-head.yml"
 HEAD = "a" * 40
 RELEASE = "release-please--branches--main--components--x"
 REPO = "o/r"
@@ -37,6 +38,7 @@ def decide(tmp_path, exact: str, event: str, head_ref: str, head_repo: str = REP
     [
         ("auto", "pull_request", RELEASE, HEAD),
         ("auto", "pull_request", "feat/x", ""),
+        ("auto", "pull_request", "Release-Please--example", ""),
         ("true", "pull_request", "feat/x", HEAD),
         ("false", "pull_request", RELEASE, ""),
         ("true", "merge_group", "", ""),
@@ -61,3 +63,23 @@ def test_a_fork_branch_named_like_a_release_pr_keeps_the_merge_commit(tmp_path):
 @pytest.mark.parametrize("event", ["push", "merge_group", "schedule"])
 def test_other_events_ignore_the_input_a_bad_value_included(tmp_path, event):
     assert decide(tmp_path, "yes", event, "")[:2] == (0, "ref=\n")
+
+
+def steps_of(workflow: str, job: str) -> list[dict]:
+    doc = yaml.safe_load((ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8"))
+    return doc["jobs"][job]["steps"]
+
+
+def test_plan_action_checks_out_the_commit_plan_yml_does():
+    """self-test-blocks-e compares actions/plan with plan.yml (default exact-head auto): same decision, same checkout."""
+    live, action = steps_of("plan.yml", "plan"), steps_of("self-test-blocks-e.yml", "plan-action")
+    decide_live, decide_action = live[0], action[0]
+    assert decide_live["id"] == decide_action["id"] == "exact-head"
+    assert decide_live["run"] == decide_action["run"]
+    assert decide_live["env"] | {"CIWF_EXACT_HEAD": "auto"} == decide_action["env"]
+    inputs = yaml.safe_load((ROOT / ".github" / "workflows" / "plan.yml").read_text(encoding="utf-8"))[True]["workflow_call"][
+        "inputs"
+    ]
+    assert inputs["exact-head"]["default"] == "auto"
+    assert live[1]["with"] == action[1]["with"]
+    assert action[1]["with"]["ref"] == "${{ steps.exact-head.outputs.ref }}"

@@ -21,6 +21,8 @@ name: self-test
 
 on:
   pull_request:
+    # The default types omit ready_for_review; add it so marking a draft ready runs the checks.
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
   schedule:
     - cron: "17 5 * * *"
