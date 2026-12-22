@@ -43,6 +43,9 @@ publish-npm:
      another environment.
 3. `npm-check` requires npm 11.5.1 and later, and Node 22.14.0 and later.
 4. `npm publish <path> --access <access> --tag <dist-tag>` runs for each package.
+   - `protect-latest` is off by default. `protect-latest` and `first-publish` accept only `true` or
+     `false` (any case; empty means `false`). Any other value, such as `auto`, fails validation
+     even when the guard is off.
    - With `protect-latest: true`, the action reads the registry's dist-tag map of `<name>`
      (`npm dist-tag ls`, which fetches `/-/package/<name>/dist-tags`) before a stable publish. It
      fails when `latest` points at a higher version. A sequential re-run of an older release
@@ -59,7 +62,8 @@ publish-npm:
    - The check is a preflight, not a lock. Two stable publishes of one package that run at the
      same time can both pass it. Serialize stable publishers of a package when that matters,
      for example with one `concurrency` group.
-   - An E404 fails the check unless `first-publish: true`, because the answer is the same for a
+   - With `protect-latest: true`, a dist-tag E404 is refused unless `first-publish: true` is set
+     for the initial publish, because the answer is the same for a
      new package and for an existing one this run cannot read (restricted, whatever `access` is).
      Set `first-publish: true` for the first publish of a package only, and drop it after.
      It applies to every package of the call.
