@@ -1,5 +1,20 @@
 # Changelog
 
+## [3.5.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.4.0...v3.5.0) (2026-12-22)
+
+
+### Features
+
+* **flake-report:** report flaky tests from recent JUnit artifacts ([#206](https://github.com/sjors-agentic/ci-workflows/issues/206)) ([c994061](https://github.com/sjors-agentic/ci-workflows/commit/c994061e1456744c66611b71684799c291bee0a7))
+* **static-checks:** run supply-chain, security and secrets-scan as one job ([#209](https://github.com/sjors-agentic/ci-workflows/issues/209)) ([ed2dfd6](https://github.com/sjors-agentic/ci-workflows/commit/ed2dfd651118ea54df8dd30db007866d57da132b))
+* **taskfiles:** remote self-test; shared entry points fail closed ([#205](https://github.com/sjors-agentic/ci-workflows/issues/205)) ([8f1fae1](https://github.com/sjors-agentic/ci-workflows/commit/8f1fae1b392c8d077c49db1441573b27760bd5d0))
+
+
+### Bug Fixes
+
+* check the emitted snippet body for its input; run the non-UTF-8 name test on macOS ([#207](https://github.com/sjors-agentic/ci-workflows/issues/207)) ([c3e0d33](https://github.com/sjors-agentic/ci-workflows/commit/c3e0d33683353f6012a2768db445d8d8a9f7f8b2))
+* **pr-title:** pass on events without a pull request ([#214](https://github.com/sjors-agentic/ci-workflows/issues/214)) ([bea7f13](https://github.com/sjors-agentic/ci-workflows/commit/bea7f13091bd5996132edae55d4a4e881f7ba44b))
+
 ## [3.4.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.3.0...v3.4.0) (2026-12-22)
 
 
