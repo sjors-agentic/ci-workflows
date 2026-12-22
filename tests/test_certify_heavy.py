@@ -58,7 +58,15 @@ class HeavyWorld(World):
         self.f.runs[rid] = r
         return r
 
-    def ci_job(self, rid: int, conclusion: str | None = "success", *, attempt: int = 1, name: str = HEAVY) -> None:
+    def ci_job(
+        self,
+        rid: int,
+        conclusion: str | None = "success",
+        *,
+        attempt: int = 1,
+        name: str = HEAVY,
+        steps: tuple[tuple[str, str | None], ...] = (),
+    ) -> None:
         self.f.jobs.setdefault(rid, []).append(
             {
                 "id": self.f.new_id(),
@@ -68,6 +76,7 @@ class HeavyWorld(World):
                 "conclusion": conclusion,
                 "head_sha": self.f.runs[rid]["head_sha"],
                 "completed_at": f"t{attempt}" if conclusion else None,
+                "steps": [{"name": n, "conclusion": c} for n, c in steps],
             }
         )
 
@@ -120,6 +129,80 @@ def test_v7_a_completed_run_without_the_heavy_job_fails():
     v = w.lib_verdict()
     assert (v.row, v.state) == ("V7", "failure")
     assert "did not run in run 300" in v.description
+
+
+# --- ci-gate.yml with heavy-gate true: the verdict job's heavy-gate step stands in for the gate job ---
+
+VERDICT = "ci-gate / verdict"
+
+
+def test_v5_a_green_heavy_gate_job_passes_without_reading_the_verdict():
+    w = HeavyWorld()
+    w.ci_run(300)
+    w.ci_job(300, "success")
+    w.ci_job(300, "failure", name=VERDICT, steps=(("heavy-gate", "failure"),))
+    v = w.lib_verdict()
+    assert (v.row, v.state, v.description) == ("V5", "success", "require-rc false: lib; heavy passed in run 300")
+
+
+@pytest.mark.parametrize("gate_job", [None, "skipped"], ids=["absent", "skipped-by-heavy.yml-gate-false"])
+def test_v5_without_the_heavy_gate_job_a_green_heavy_gate_step_passes(gate_job):
+    w = HeavyWorld()
+    w.ci_run(300)
+    if gate_job:
+        w.ci_job(300, gate_job)
+    w.ci_job(300, "success", name=VERDICT, steps=(("gate", "success"), ("heavy-gate", "success")))
+    v = w.lib_verdict()
+    assert (v.row, v.state, v.description) == ("V5", "success", "require-rc false: lib; heavy passed in run 300")
+
+
+def test_v7_without_the_heavy_gate_job_a_skipped_heavy_gate_step_fails():
+    # The heavy job was skipped, so ci-gate skipped its heavy-gate step; the verdict itself may pass.
+    w = HeavyWorld()
+    w.ci_run(300)
+    w.ci_job(300, "success", name=VERDICT, steps=(("heavy-gate", "skipped"), ("gate", "success")))
+    v = w.lib_verdict()
+    assert (v.row, v.state, v.description) == (
+        "V7",
+        "failure",
+        f"heavy: step heavy-gate of {VERDICT} skipped in run 300",
+    )
+
+
+def test_v7_without_the_heavy_gate_job_or_the_heavy_gate_step_fails():
+    # A ci-gate verdict without heavy-gate true has no such step, and never stands in for the gate job.
+    w = HeavyWorld()
+    w.ci_run(300)
+    w.ci_job(300, "success", name=VERDICT, steps=(("gate", "success"),))
+    v = w.lib_verdict()
+    assert (v.row, v.state) == ("V7", "failure")
+    assert f"heavy {HEAVY} did not run in run 300" in v.description
+
+
+def test_v7_a_green_heavy_gate_step_in_a_failed_verdict_fails():
+    w = HeavyWorld()
+    w.ci_run(300, conclusion="failure")
+    w.ci_job(300, "failure", name=VERDICT, steps=(("heavy-gate", "success"), ("gate", "failure")))
+    v = w.lib_verdict()
+    assert (v.row, v.state) == ("V7", "failure")
+    assert f"heavy {VERDICT} failure in run 300" in v.description
+
+
+def test_v6_a_running_verdict_with_a_heavy_gate_step_is_pending():
+    w = HeavyWorld()
+    w.ci_run(300, status="in_progress", conclusion=None)
+    w.ci_job(300, None, name=VERDICT, steps=(("heavy-gate", None),))
+    v = w.lib_verdict()
+    assert (v.row, v.state, v.description) == ("V6", "pending", f"heavy {VERDICT} running in run 300")
+
+
+def test_heavy_fold_job_names_another_verdict_job():
+    w = HeavyWorld()
+    w.ci_run(300)
+    w.ci_job(300, "success", name="gate / verdict", steps=(("heavy-gate", "success"),))
+    g = w.gate()
+    g.fams = families.parse(FAMILIES + 'heavy:\n  fold-job: "gate / verdict"\n')
+    assert g.heavy_result(w.lib_head, {"number": 7, "head": {"ref": "release-please--branches--main"}})[0] == "success"
 
 
 @pytest.mark.parametrize(
@@ -346,6 +429,7 @@ def test_a_listed_heavy_gate_is_not_added_twice():
         ("heavy: {job: x, workflow: ci.yml}\n", "heavy.workflow must be a file under .github/workflows/"),
         ("heavy: {job: x, jobs: y}\n", "unknown keys jobs"),
         ("heavy:\n", "heavy must be a mapping"),
+        ("heavy: {fold-job: heavy / heavy-gate}\n", "heavy.fold-job must differ from heavy.job"),
     ],
 )
 def test_a_bad_heavy_section_is_refused(extra, match):
@@ -355,4 +439,4 @@ def test_a_bad_heavy_section_is_refused(extra, match):
 
 def test_heavy_defaults():
     h = must(families.parse(FAMILIES + "heavy: {}\n").heavy)
-    assert (h.job, h.workflow) == (HEAVY, ".github/workflows/ci.yml")
+    assert (h.job, h.workflow, h.fold_job) == (HEAVY, ".github/workflows/ci.yml", "ci-gate / verdict")

@@ -135,6 +135,16 @@ A first job checks the inputs. Both jobs need it. It rejects:
 - a `macro` value other than `none`, `gen1`, `gen2` and `both`;
 - a `paths` value that is not a non-empty JSON list of globs.
 
+## Static matrix
+
+The `check` job checks the inputs, filters by `paths` and plans the macro jobs. It takes 6 to 12 s.
+A caller that passes no `paths` and `macro: none` can pass `static-matrix: true`, which skips that job.
+The simulation job then runs on `arch` (`pr-arch` on a pull request) in `mode` (`pr-mode`), and
+checks the inputs in its own first step. That step runs the check job's script
+(`scripts/snippets/codspeed-inputs.sh`). With `static-matrix`, a non-empty `paths` or a `macro` other
+than `none` fails every simulation job, so the workflow never ignores an input. A bad `arch` fails the
+matrix before any job starts.
+
 ## Walltime on macro runners
 
 Set `macro: gen1`, `gen2` or `both`, and `macro-command` (and `macro-build`) when the macro jobs
@@ -254,6 +264,7 @@ The action is pinned by digest (`CodSpeedHQ/action`, v5.8.3). Group it with `car
 | `macro-label` | string | `bench:macro` | A pull request from the same repository that carries this label runs the macro jobs (what macro names; the caller keeps `labeled` in its pull_request types). A fork pull request never does, and neither does one whose changed files miss `paths`. The name is matched exactly, without trimming. Empty: no label path. |
 | `release` | boolean | `false` | True when the rc-gate calls this workflow on a release candidate. Allows the macro jobs. |
 | `timeout-minutes` | number | `30` | Timeout of each job, simulation and macro. |
+| `static-matrix` | boolean | `false` | True skips the check job: simulation runs on arch (pr-arch on a pull request) in mode (pr-mode) and checks the inputs itself. Needs empty paths and macro none, which need the check job (docs/codspeed.md#static-matrix). |
 
 #### Secrets
 

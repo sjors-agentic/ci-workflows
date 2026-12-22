@@ -45,6 +45,7 @@ on:
       - "scripts/ciwf/ghapi.py"
       - "scripts/ciwf/globs.py"
       - "scripts/ciwf/plan.py"
+      - "scripts/ciwf/pr_title.py"
       - "scripts/ciwf/setup_ci.py"
       - "scripts/ciwf/since.py"
       - "scripts/ciwf/testreport.py"
@@ -138,6 +139,8 @@ jobs:
               - "actions/test/**"
               - scripts/ciwf/__init__.py
               - scripts/ciwf/gha.py
+              - scripts/ciwf/globs.py
+              - scripts/ciwf/pr_title.py
               - scripts/ciwf/setup_ci.py
               - scripts/ciwf/testrun.py
               - scripts/snippets/ci-gate.sh
@@ -488,6 +491,74 @@ jobs:
       needs: ${{ toJSON(needs) }}
       plan: '{"t-skipped": true}'
       planner: gate-planner
+      dry-run: true
+
+  # --- ci-gate.yml's folded checks (docs/ci-gate.md#folded-checks): the title and the heavy gate, each with a fault.
+  gate-title-pass:
+    needs: [gate-planner, t-rust]
+    if: ${{ needs.gate-planner.result == 'success' && always() }}
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: ${{ toJSON(needs) }}
+      plan: '{"t-rust": true}'
+      planner: gate-planner
+      pr-title: true
+      pr-title-test-override: "feat(ci-gate): fold the title check"
+      dry-run: true
+  gate-title-fail:
+    needs: [gate-planner, t-rust]
+    if: ${{ needs.gate-planner.result == 'success' && always() }}
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: ${{ toJSON(needs) }}
+      plan: '{"t-rust": true}'
+      planner: gate-planner
+      pr-title: true
+      pr-title-test-override: "Fold the title check"
+      dry-run: true
+  gate-heavy-pass:
+    needs: [gate-planner, t-rust]
+    if: ${{ needs.gate-planner.result == 'success' && always() }}
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: ${{ toJSON(needs) }}
+      plan: '{"t-rust": true}'
+      planner: gate-planner
+      heavy-gate: true
+      heavy-job: t-rust
+      dry-run: true
+  # The heavy job named is not in needs: the heavy-gate step fails.
+  gate-heavy-missing:
+    needs: [gate-planner, t-rust]
+    if: ${{ needs.gate-planner.result == 'success' && always() }}
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: ${{ toJSON(needs) }}
+      plan: '{"t-rust": true}'
+      planner: gate-planner
+      heavy-gate: true
+      heavy-job: heavy
+      dry-run: true
+  # On pull_request this PR counts as a release PR (any branch, its own author as the bot), so the skipped
+  # release-pr-needs job fails the gate; other events are no release PR and pass.
+  gate-heavy-release:
+    needs: [gate-planner, t-rust, t-skipped]
+    if: ${{ needs.gate-planner.result == 'success' && always() }}
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: ${{ toJSON(needs) }}
+      plan: '{"t-rust": true, "t-skipped": false}'
+      planner: gate-planner
+      heavy-gate: true
+      heavy-job: t-rust
+      release-pr-needs: t-skipped
+      release-pr-head-ref: "**"
+      bot-login: ${{ github.event.pull_request.user.login }}
       dry-run: true
 
   # --- Stages (docs/test-tiers.md#stages). Each pipeline has a fast job, a fast gate, a slow job that
@@ -1010,7 +1081,7 @@ jobs:
   # The gate. It waits for every case and checks the lanes that ran with scripts/selftest_blocks_e.py: a case
   # of a lane that did not run must be skipped.
   self-test-blocks-e:
-    needs: [changes, t-rust, t-rust-fail, g-rust-fail, g-fail-fast, assert-fail-fast, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, g-timeout, t-skipped, gate-planner, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, st-fast, stage-gate-green, st-slow, stage-required-green, st-fast-red, stage-gate-red, st-slow-red, stage-required-red, g-stage-fast, g-stage-gate, g-stage-slow, g-stage-required, gate-action-pass, gate-action-fail, build-e2e-cli, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-action, plan-events, since-live, since-missing, since-event, tr-fixture, tr-report]
+    needs: [changes, t-rust, t-rust-fail, g-rust-fail, g-fail-fast, assert-fail-fast, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, g-timeout, t-skipped, gate-planner, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, gate-title-pass, gate-title-fail, gate-heavy-pass, gate-heavy-missing, gate-heavy-release, st-fast, stage-gate-green, st-slow, stage-required-green, st-fast-red, stage-gate-red, st-slow-red, stage-required-red, g-stage-fast, g-stage-gate, g-stage-slow, g-stage-required, gate-action-pass, gate-action-fail, build-e2e-cli, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-action, plan-events, since-live, since-missing, since-event, tr-fixture, tr-report]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1033,5 +1104,5 @@ jobs:
           HEAVY_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:heavy') }}
           ARTIFACTS: ${{ runner.temp }}/st
           LANE_OF: >-
-            {"t-rust": "test", "t-rust-fail": "test", "g-rust-fail": "test", "g-fail-fast": "test", "assert-fail-fast": "test", "t-python": "test", "t-python-fail": "test", "t-python-empty": "test", "t-vitest": "test", "t-vitest-fail": "test", "t-bun": "test", "t-bun-fail": "test", "t-go": "test", "t-go-fail": "test", "g-timeout": "test", "t-skipped": "test", "gate-planner": "test", "gate-rust": "test", "gate-rust-fail": "test", "gate-timeout": "test", "gate-skipped": "test", "st-fast": "test", "stage-gate-green": "test", "st-slow": "test", "stage-required-green": "test", "st-fast-red": "test", "stage-gate-red": "test", "st-slow-red": "test", "stage-required-red": "test", "g-stage-fast": "test", "g-stage-gate": "test", "g-stage-slow": "test", "g-stage-required": "test", "gate-action-pass": "test", "gate-action-fail": "test", "build-e2e-cli": "e2e", "e-cli-wheel": "e2e", "e-cli-wheel-bad": "e2e", "e-cli-archive": "e2e", "e-web": "e2e", "e-web-firefox": "e2e", "e-web-bad": "e2e", "e-web-pool-os": "e2e", "e-web-unlisted-os": "e2e", "e-desktop-macos": "e2e", "e-service": "e2e", "plan-live": "plan", "plan-consumer": "plan", "plan-action": "plan", "plan-events": "plan", "since-live": "since", "since-missing": "since", "since-event": "since", "tr-fixture": "test-report", "tr-report": "test-report"}
+            {"t-rust": "test", "t-rust-fail": "test", "g-rust-fail": "test", "g-fail-fast": "test", "assert-fail-fast": "test", "t-python": "test", "t-python-fail": "test", "t-python-empty": "test", "t-vitest": "test", "t-vitest-fail": "test", "t-bun": "test", "t-bun-fail": "test", "t-go": "test", "t-go-fail": "test", "g-timeout": "test", "t-skipped": "test", "gate-planner": "test", "gate-rust": "test", "gate-rust-fail": "test", "gate-timeout": "test", "gate-skipped": "test", "gate-title-pass": "test", "gate-title-fail": "test", "gate-heavy-pass": "test", "gate-heavy-missing": "test", "gate-heavy-release": "test", "st-fast": "test", "stage-gate-green": "test", "st-slow": "test", "stage-required-green": "test", "st-fast-red": "test", "stage-gate-red": "test", "st-slow-red": "test", "stage-required-red": "test", "g-stage-fast": "test", "g-stage-gate": "test", "g-stage-slow": "test", "g-stage-required": "test", "gate-action-pass": "test", "gate-action-fail": "test", "build-e2e-cli": "e2e", "e-cli-wheel": "e2e", "e-cli-wheel-bad": "e2e", "e-cli-archive": "e2e", "e-web": "e2e", "e-web-firefox": "e2e", "e-web-bad": "e2e", "e-web-pool-os": "e2e", "e-web-unlisted-os": "e2e", "e-desktop-macos": "e2e", "e-service": "e2e", "plan-live": "plan", "plan-consumer": "plan", "plan-action": "plan", "plan-events": "plan", "since-live": "since", "since-missing": "since", "since-event": "since", "tr-fixture": "test-report", "tr-report": "test-report"}
         run: python3 scripts/selftest_blocks_e.py

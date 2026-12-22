@@ -11,6 +11,9 @@ retitled PR is checked again, and on `merge_group`. The ruleset requires `pr-tit
 On `merge_group` it passes at once, unless the caller sets the self-test `title` input. The queue
 relies on the PR check: a PR whose title failed the required check cannot enter the queue.
 
+ci-gate.yml can run the same check inside the verdict job with `pr-title: true`
+([ci-gate.md](ci-gate.md#pr-title)). The ruleset then drops `pr-title / check`.
+
 ## Interface
 
 <!-- interface:begin -->

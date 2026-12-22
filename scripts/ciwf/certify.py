@@ -413,6 +413,18 @@ class Gate:
         latest = live["run_attempt"]
         jobs = list(self.ro.paginate(f"/repos/{{repo}}/actions/runs/{rid}/jobs", {"filter": "all"}, key="jobs"))
         job = effective_job(jobs, h.job, latest)
+        fold = effective_job(jobs, h.fold_job, latest)
+        step = heavy_gate_step(fold)
+        if (job is None or job.get("conclusion") == "skipped") and fold is not None and step is not None:
+            # ci-gate.yml with heavy-gate true: its `heavy-gate` step runs only when the heavy job ran, so a
+            # skipped step fails like a skipped gate job.
+            if live["status"] != "completed" and (fold.get("run_attempt") != latest or fold.get("status") != "completed"):
+                return "pending", f"heavy {h.fold_job} running in run {rid}"
+            if step.get("conclusion") != "success":
+                return "failure", f"heavy: step {HEAVY_GATE_STEP} of {h.fold_job} {step.get('conclusion')} in run {rid}"
+            if fold.get("conclusion") != "success":
+                return "failure", f"heavy {h.fold_job} {fold.get('conclusion')} in run {rid}"
+            return "success", f"heavy passed in run {rid}"
         if live["status"] != "completed":
             # An older attempt's result never stands in while a newer attempt may rerun the job.
             if not job or job.get("run_attempt") != latest or job.get("status") != "completed":
@@ -444,6 +456,17 @@ class Gate:
                 if cand and cand.component == comp.name and cand.version == version and cand.tree == tree:
                     out.append(cand)
         return out
+
+
+# The step of ci-gate.yml's verdict job that judges the heavy tier when its heavy-gate input is true.
+HEAVY_GATE_STEP = "heavy-gate"
+
+
+def heavy_gate_step(job: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The `heavy-gate` step of a ci-gate verdict job, or None when the job or the step is missing."""
+    if job is None:
+        return None
+    return next((s for s in job.get("steps") or [] if s.get("name") == HEAVY_GATE_STEP), None)
 
 
 def effective_job(jobs: list[dict[str, Any]], name: str, attempt: int) -> dict[str, Any] | None:

@@ -14,7 +14,8 @@ import pytest
 import yaml
 
 GATE = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci-gate.yml"
-SCRIPT = yaml.safe_load(GATE.read_text(encoding="utf-8"))["jobs"]["verdict"]["steps"][0]["run"]
+STEPS = {s.get("id"): s for s in yaml.safe_load(GATE.read_text(encoding="utf-8"))["jobs"]["verdict"]["steps"]}
+SCRIPT = STEPS["gate"]["run"]
 SHARED = Path(__file__).resolve().parent.parent / "scripts" / "snippets" / "ci-gate.sh"
 
 pytestmark = pytest.mark.skipif(shutil.which("jq") is None, reason="the gate step runs jq")
@@ -41,6 +42,10 @@ def gate(tmp_path: Path, needs: dict[str, str], outputs: dict | None = None, **i
         "RETRIES": inputs.pop("retries", ""),
         "DRY_RUN": "false",
     }
+    # ci-gate.yml's folded checks (pr-title, heavy-gate) pass their step results as these variables.
+    for name in ("PR_TITLE", "TITLE_VERDICT", "HEAVY_GATE", "HEAVY_JOB", "HEAVY_OUTCOME", "HEAVY_VERDICT", "RELEASE_PR"):
+        if name.lower() in inputs:
+            env[name] = inputs.pop(name.lower())
     assert not inputs, f"unknown inputs {inputs}"
     proc = subprocess.run(["bash", "-c", SCRIPT], env=env, capture_output=True, text=True, check=False)
     verdict = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())["verdict"]
@@ -458,3 +463,96 @@ def test_retries_must_be_an_object_of_job_plan_retry(tmp_path, retries):
     verdict, errors = gate(tmp_path, needs, plan=RETRY_PLAN, retries=retries)
     assert verdict == "fail"
     assert errors and errors[0].startswith("retries must be a JSON object")
+
+
+# --- folded checks: pr-title and heavy-gate (docs/ci-gate.md#folded-checks) ------------------------
+
+NONE_OK = {"build": "success"}
+
+
+@pytest.mark.parametrize(
+    ("title_verdict", "expected"),
+    [
+        ("pass", ("pass", [])),
+        ("fail", ("fail", ["pr-title: the PR title fails the check (step Check the title)"])),
+        ("", ("fail", ["pr-title: the title check did not finish"])),
+    ],
+    ids=["good-title", "bad-title", "title-step-failed"],
+)
+def test_pr_title_folds_the_title_verdict_into_the_gate(tmp_path, title_verdict, expected):
+    assert gate(tmp_path, NONE_OK, adapter="none", pr_title="true", title_verdict=title_verdict) == expected
+
+
+def test_pr_title_off_or_not_expected_ignores_the_title(tmp_path):
+    # PR_TITLE is false off pull_request (merge_group skips the check) and when the input is off.
+    assert gate(tmp_path, NONE_OK, adapter="none", pr_title="false", title_verdict="") == ("pass", [])
+
+
+def test_a_bad_title_is_reported_next_to_a_failed_job(tmp_path):
+    verdict, errors = gate(tmp_path, {"build": "failure"}, adapter="none", pr_title="true", title_verdict="fail")
+    assert verdict == "fail"
+    assert errors == ["build: result failure", "pr-title: the PR title fails the check (step Check the title)"]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "verdict", "release", "expected"),
+    [
+        ("success", "pass", "false", []),
+        ("success", "pass", "true", []),
+        ("skipped", "", "false", []),
+        ("failure", "fail", "false", ["heavy-gate: the heavy tier or a release-pr-needs job did not pass (step heavy-gate)"]),
+        ("success", "fail", "true", ["heavy-gate: the heavy tier or a release-pr-needs job did not pass (step heavy-gate)"]),
+        ("skipped", "", "true", ["heavy-gate: heavy was skipped; a release PR must run the heavy tier"]),
+        ("skipped", "", "", ["heavy-gate: the release-PR check did not finish"]),
+        ("", "", "false", ["heavy-gate: the heavy-gate step did not finish"]),
+    ],
+    ids=["ran", "ran-release-pr", "skipped", "failed", "dry-run-fail", "skipped-release-pr", "no-release-check", "no-outcome"],
+)
+def test_heavy_gate_folds_the_heavy_gate_step_into_the_gate(tmp_path, outcome, verdict, release, expected):
+    got = gate(tmp_path, {"plan": "success", "heavy": "skipped" if outcome == "skipped" else "success"},
+               plan=json.dumps({"heavy": outcome != "skipped"}), heavy_gate="true", heavy_job="heavy",
+               heavy_outcome=outcome, heavy_verdict=verdict, release_pr=release)  # fmt: skip
+    assert got == ("fail" if expected else "pass", expected)
+
+
+HEAVY_STEP = STEPS["heavy"]["run"]
+
+
+def heavy_step(tmp_path: Path, needs: dict[str, str], *, release: str = "false", req: str = "", dry_run: str = "false"):
+    """The heavy-gate step's exit code, verdict output and ::error:: lines."""
+    out = tmp_path / "heavy-out"
+    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "HEAVY_JOB": "heavy", "RELEASE_PR": release,
+           "RELEASE_PR_NEEDS": req, "DRY_RUN": dry_run,
+           "NEEDS": json.dumps({k: {"result": v} for k, v in needs.items()})}  # fmt: skip
+    proc = subprocess.run(["bash", "-c", HEAVY_STEP], env=env, capture_output=True, text=True, check=False)
+    verdict = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())["verdict"]
+    errors = [line.removeprefix("::error::") for line in proc.stdout.splitlines() if line.startswith("::error::")]
+    return proc.returncode, verdict, errors
+
+
+@pytest.mark.parametrize(
+    ("needs", "release", "expected"),
+    [
+        ({"heavy": "success", "supply-chain": "skipped", "fuzz": "skipped"}, "false", (0, "pass", [])),
+        ({"heavy": "success", "supply-chain": "success", "fuzz": "success"}, "true", (0, "pass", [])),
+        ({"heavy": "failure", "supply-chain": "success", "fuzz": "success"}, "false",
+         (1, "fail", ["heavy-gate: heavy: result failure"])),
+        ({"heavy": "cancelled", "supply-chain": "success", "fuzz": "success"}, "false",
+         (1, "fail", ["heavy-gate: heavy: result cancelled"])),
+        ({"heavy": "success", "supply-chain": "skipped", "fuzz": "success"}, "true",
+         (1, "fail", ["heavy-gate: supply-chain: result skipped; a release PR needs success"])),
+        ({"heavy": "success", "supply-chain": "success", "fuzz": "failure"}, "true",
+         (1, "fail", ["heavy-gate: fuzz: result failure; a release PR needs success"])),
+        ({"heavy": "success", "supply-chain": "success"}, "false",
+         (1, "fail", ["heavy-gate: fuzz: in release-pr-needs, not in needs"])),
+        ({"supply-chain": "success", "fuzz": "success"}, "false", (1, "fail", ["heavy-gate: heavy: not in needs"])),
+    ],
+    ids=["ran", "release-pr", "shard-failed", "cancelled", "release-pr-no-audit", "release-pr-fuzz-failed",
+         "typo-in-release-pr-needs", "no-heavy-job"],
+)  # fmt: skip
+def test_the_heavy_gate_step_applies_heavy_gates_rules(tmp_path, needs, release, expected):
+    assert heavy_step(tmp_path, needs, release=release, req="supply-chain fuzz") == expected
+
+
+def test_the_heavy_gate_step_reports_and_exits_0_on_a_dry_run(tmp_path):
+    assert heavy_step(tmp_path, {"heavy": "failure"}, dry_run="true") == (0, "fail", ["heavy-gate: heavy: result failure"])

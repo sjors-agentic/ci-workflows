@@ -6,6 +6,8 @@
 # actions/ci-gate (run from this path). Inputs arrive as environment variables: DRAFT, NEEDS,
 # PLAN, PLANNER, ADAPTER, ADVISORY, STAGE, STAGES, STAGE_GATE, RETRIES and DRY_RUN; the verdict
 # goes to $GITHUB_OUTPUT. tests/test_ci_gate.py runs this file on synthetic needs.
+# ci-gate.yml's folded checks add PR_TITLE and TITLE_VERDICT (pr-title), and HEAVY_GATE, HEAVY_JOB,
+# HEAVY_OUTCOME, HEAVY_VERDICT and RELEASE_PR (heavy-gate); unset, they judge nothing.
 
 set -euo pipefail
 finish() { # verdict
@@ -129,6 +131,31 @@ bad=$(jq -r --arg plan "${PLAN:-}" --arg planner "$PLANNER" --arg adapter "$ADAP
       end)
    end
  end)' <<<"$NEEDS")
+# The folded checks: a title or heavy-gate step that failed, or never finished, fails the verdict.
+folded=()
+if [ "${PR_TITLE:-false}" = true ]; then
+  case "${TITLE_VERDICT:-}" in
+    pass) ;;
+    fail) folded+=("pr-title: the PR title fails the check (step Check the title)") ;;
+    *) folded+=("pr-title: the title check did not finish") ;;
+  esac
+fi
+if [ "${HEAVY_GATE:-false}" = true ]; then
+  case "${RELEASE_PR:-}" in
+    true | false) ;;
+    *) folded+=("heavy-gate: the release-PR check did not finish") ;;
+  esac
+  if [ "${HEAVY_OUTCOME:-}" = failure ] || [ "${HEAVY_VERDICT:-}" = fail ]; then
+    folded+=("heavy-gate: the heavy tier or a release-pr-needs job did not pass (step heavy-gate)")
+  elif [ "${HEAVY_OUTCOME:-}" = skipped ] && [ "${RELEASE_PR:-}" = true ]; then
+    folded+=("heavy-gate: ${HEAVY_JOB:-heavy} was skipped; a release PR must run the heavy tier")
+  elif [ "${HEAVY_OUTCOME:-}" != success ] && [ "${HEAVY_OUTCOME:-}" != skipped ]; then
+    folded+=("heavy-gate: the heavy-gate step did not finish")
+  fi
+fi
+for line in "${folded[@]}"; do
+  if [ -n "$bad" ]; then bad+=$'\n'"$line"; else bad=$line; fi
+done
 if [ -n "$bad" ]; then
   while IFS= read -r line; do echo "::error::$line"; done <<<"$bad"
   finish fail

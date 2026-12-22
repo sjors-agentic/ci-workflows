@@ -62,7 +62,19 @@ DISPATCH_ONLY = {
     "g-fail-fast": ("failure",),
     "assert-fail-fast": ("success",),
 }
-GATES = {"gate-rust": "pass", "gate-skipped": "fail", "gate-action-pass": "pass", "gate-action-fail": "fail"}
+GATES = {
+    "gate-rust": "pass",
+    "gate-skipped": "fail",
+    "gate-action-pass": "pass",
+    "gate-action-fail": "fail",
+    # ci-gate.yml's folded checks (docs/ci-gate.md#folded-checks).
+    "gate-title-pass": "pass",
+    "gate-title-fail": "fail",
+    "gate-heavy-pass": "pass",
+    "gate-heavy-missing": "fail",
+}
+# Gates whose verdict depends on the event: gate-heavy-release is a release PR on pull_request only.
+PR_GATES = {"gate-heavy-release": ("fail", "pass")}
 DISPATCH_GATES = {"gate-rust-fail": "fail", "gate-timeout": "fail"}
 # Stages (docs/test-tiers.md#stages): job -> result on every event, and the gate verdicts.
 STAGE_RESULTS = {"st-fast": "success", "st-slow": "success", "st-fast-red": "skipped", "st-slow-red": "skipped"}
@@ -182,7 +194,8 @@ def check_test_lane(needs: dict, event: str, result) -> list[str]:
         if result(job) not in want:
             problems.append(f"{job}: result {result(job)}, expected {' or '.join(want)}")
         print(f"{job} ended {result(job)}")
-    for job, verdict in {**GATES, **(DISPATCH_GATES if dispatch else {})}.items():
+    pr_gates = {job: on_pr if event == "pull_request" else off_pr for job, (on_pr, off_pr) in PR_GATES.items()}
+    for job, verdict in {**GATES, **pr_gates, **(DISPATCH_GATES if dispatch else {})}.items():
         got = needs.get(job, {}).get("outputs", {}).get("verdict")
         if got != verdict:
             problems.append(f"{job}: verdict {got!r}, expected {verdict!r}")

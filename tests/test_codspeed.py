@@ -1,4 +1,10 @@
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
 import pytest
+import yaml
 from ciwf import codspeed
 from ciwf.codspeed import Trigger, macro_gens, pr_labels
 from ciwf.gha import CiwfError
@@ -149,3 +155,48 @@ def test_the_entry_point_compares_the_added_label_without_trimming(monkeypatch, 
     env = {"CIWF_PR_LABELS": f'["{LABEL}"]', "CIWF_ACTION": "labeled"}
     assert plan(monkeypatch, capsys, **env, CIWF_LABEL_NAME=f" {LABEL} ") == "macro=[]"
     assert plan(monkeypatch, capsys, **env, CIWF_LABEL_NAME=LABEL) == 'macro=["gen1"]'
+
+
+# --- static-matrix: the simulation job checks the inputs itself (docs/codspeed.md#static-matrix) ---
+
+WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "codspeed.yml"
+STATIC_CHECK = next(
+    s["run"]
+    for s in yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["simulation"]["steps"]
+    if s.get("id") == "inputs"
+)
+STATIC_OK = {"MODE": "simulation", "ARCH": '["x64"]', "PR_MODE": "simulation", "PR_ARCH": '["x64"]', "PATHS": "", "MACRO": "none"}
+
+
+def static_check(tmp_path: Path, is_pr: str = "true", **overrides: str) -> tuple[int, str]:
+    """The static-matrix input check's exit code and its ::error:: or $GITHUB_OUTPUT text."""
+    out = tmp_path / "out"
+    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "IS_PR": is_pr, **STATIC_OK, **overrides}
+    proc = subprocess.run(["bash", "-c", STATIC_CHECK], env=env, capture_output=True, text=True, check=False)
+    errors = [line.removeprefix("::error::") for line in proc.stdout.splitlines() if line.startswith("::error::")]
+    return proc.returncode, "\n".join(errors) if errors else out.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="the input check runs jq")
+def test_static_matrix_takes_pr_mode_on_a_pull_request(tmp_path):
+    code, out = static_check(tmp_path, PR_MODE="simulation,memory", MODE="memory")
+    assert code == 0
+    assert "mode=simulation,memory\n" in out
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="the input check runs jq")
+@pytest.mark.parametrize(
+    ("override", "error"),
+    [
+        ({"PATHS": '["src/**"]'}, "static-matrix needs empty paths: the check job filters by paths"),
+        ({"MACRO": "gen1"}, "static-matrix needs macro none, not 'gen1': the check job plans the macro jobs"),
+        (
+            {"MODE": "walltime"},
+            "mode must be simulation, memory or simulation,memory, not 'walltime': walltime runs through macro",
+        ),
+        ({"PR_ARCH": '["riscv"]'}, """pr-arch must be a JSON list of x64 and arm64, not '["riscv"]'"""),
+    ],
+    ids=["paths", "macro", "walltime", "bad-arch"],
+)
+def test_static_matrix_refuses_what_needs_the_check_job(tmp_path, override, error):
+    assert static_check(tmp_path, **override) == (1, error)

@@ -14,6 +14,10 @@
 #
 # The required status context is "ci-gate / verdict" (caller job / called job). On a private
 # repository under GitHub Free there are no rulesets, so the gate is a signal only.
+#
+# Two opt-in folds save a job each (docs/ci-gate.md#folded-checks): pr-title runs pr-title.yml's check
+# (ciwf.pr_title) on pull_request, and heavy-gate judges heavy.yml's gate and the release-PR rules in the
+# step `heavy-gate`, which rc-gate reads in place of `heavy / heavy-gate`.
 name: ci-gate
 
 on:
@@ -55,6 +59,54 @@ on:
         description: 'JSON object, plan key to {"job", "plan", "retry"}: the job counts as passed when the plan job says retry and the retry job passed. The three jobs fold into the plan key (docs/ci-gate.md#retries).'
         type: string
         default: ""
+      pr-title:
+        description: "Check the PR title as pr-title.yml does, on pull_request only (merge_group skips it); a bad title fails the verdict. Drop `pr-title / check` from the ruleset in the same change, and keep `edited` in the PR types (docs/ci-gate.md#pr-title)."
+        type: boolean
+        default: false
+      pr-title-types:
+        description: With pr-title, pr-title.yml's types.
+        type: string
+        default: feat fix perf refactor docs chore test ci build style revert
+      pr-title-scope-pattern:
+        description: With pr-title, pr-title.yml's scope-pattern.
+        type: string
+        default: "[a-z0-9._/-]+"
+      pr-title-require-scope:
+        description: With pr-title, pr-title.yml's require-scope.
+        type: boolean
+        default: false
+      pr-title-allow-breaking:
+        description: With pr-title, pr-title.yml's allow-breaking.
+        type: boolean
+        default: true
+      pr-title-max-length:
+        description: With pr-title, pr-title.yml's max-length.
+        type: number
+        default: 0
+      pr-title-test-override:
+        description: Self-test only; callers must not set it. Overrides the event's title, and is checked on every event.
+        type: string
+        default: ""
+      heavy-gate:
+        description: "Judge the heavy tier as heavy.yml's heavy-gate job does, plus the release-PR rules, in the step `heavy-gate` that rc-gate reads. Pass heavy.yml gate false (docs/ci-gate.md#heavy-gate)."
+        type: boolean
+        default: false
+      heavy-job:
+        description: With heavy-gate, the job id in `needs` that calls heavy.yml.
+        type: string
+        default: heavy
+      release-pr-needs:
+        description: With heavy-gate, space-separated job ids in `needs` that must succeed on a release PR (for example `supply-chain exact-head-fuzz`).
+        type: string
+        default: ""
+      release-pr-head-ref:
+        description: With heavy-gate, glob of a release PR's head branch, as plan.yml's.
+        type: string
+        default: release-please--*
+      bot-login:
+        description: With heavy-gate, the release App's login, as plan.yml's; a release PR must be authored by it. Callers pass vars.RELEASE_APP_BOT_LOGIN.
+        type: string
+        default: ""
       dry-run:
         description: Self-test only. Report the verdict in the `verdict` output and always exit 0.
         type: boolean
@@ -83,8 +135,282 @@ jobs:
     outputs:
       verdict: ${{ steps.gate.outputs.verdict }}
     steps:
-      - id: gate
+      - name: Unpack ciwf scripts
+        if: ${{ inputs.pr-title || inputs.heavy-gate }}
+        run: |
+          set -euo pipefail
+          # >>> embed ciwf pr_title globs
+          CIWF_LIB="$RUNNER_TEMP/ciwf-lib"
+          mkdir -p "$CIWF_LIB/ciwf"
+          : > "$CIWF_LIB/ciwf/__init__.py"
+          cat > "$CIWF_LIB/ciwf/gha.py" <<'CIWF_PY'
+          from __future__ import annotations
+          import contextlib
+          import os
+          import re
+          import subprocess
+          import sys
+          class CiwfError(Exception):
+           """An input or environment problem the caller must fix; printed as ::error:: and exit 1."""
+          def escape(msg: str) -> str:
+           return msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          def annotate(level: str, msg: str, file: str | None = None, line: int | None = None) -> None:
+           props = ""
+           if file:
+            props = f" file={file}" + (f",line={line}" if line else "")
+           print(f"::{level}{props}::{escape(msg)}", flush=True)
+          def write_outputs(values: dict[str, str]) -> None:
+           """Append to $GITHUB_OUTPUT (multi-line values use a delimiter); print when unset (local runs)."""
+           path = os.environ.get("GITHUB_OUTPUT")
+           lines = []
+           for key, value in values.items():
+            if "\n" in value:
+             lines.append(f"{key}<<CIWF_EOF\n{value}\nCIWF_EOF")
+            else:
+             lines.append(f"{key}={value}")
+           if path:
+            with open(path, "a", encoding="utf-8") as f:
+             f.write("\n".join(lines) + "\n")
+           else:
+            print("\n".join(lines))
+          def write_summary(markdown: str) -> None:
+           path = os.environ.get("GITHUB_STEP_SUMMARY")
+           if path:
+            with open(path, "a", encoding="utf-8") as f:
+             f.write(markdown.rstrip("\n") + "\n")
+          def env(name: str, default: str = "") -> str:
+           return os.environ.get(name, default).strip()
+          def env_raw(name: str, default: str = "") -> str:
+           """The value as set, without `env`'s trimming, for a name that must match exactly (a label)."""
+           return os.environ.get(name, default)
+          def env_bool(name: str, default: bool = False) -> bool:
+           value = env(name, "true" if default else "false").lower()
+           if value not in ("true", "false"):
+            raise CiwfError(f"{name.lower().removeprefix('ciwf_').replace('_', '-')} must be true or false, not '{value}'")
+           return value == "true"
+          def git(*args: str, cwd: str | None = None) -> str:
+           return subprocess.run(["git", *args], check=True, capture_output=True, text=True, cwd=cwd).stdout
+          def normalize_root(root: str) -> str:
+           root = os.path.normpath(root or ".").replace(os.sep, "/")
+           if os.path.isabs(root) or root == ".." or root.startswith("../"):
+            raise CiwfError(f"root must be a directory inside the repository, not '{root}'")
+           return root
+          def to_root(path: str, root: str) -> str | None:
+           """Repository-relative path -> root-relative path, or None when it lies outside the root."""
+           if root == ".":
+            return path
+           prefix = root + "/"
+           return path[len(prefix) :] if path.startswith(prefix) else None
+          def from_root(path: str, root: str) -> str:
+           return path if root == "." else f"{root}/{path}"
+          def tracked_files(root: str, cwd: str | None = None) -> list[str]:
+           """Repository-relative paths git tracks under root, read NUL-delimited so no name is split."""
+           out = git("ls-files", "-z", "--", root, cwd=cwd)
+           return [p for p in out.split("\0") if p]
+          def run_main(main) -> None:
+           try:
+            code = main()
+           except CiwfError as exc:
+            annotate("error", str(exc))
+            sys.exit(1)
+           sys.exit(code or 0)
+          def slug(path: str) -> str:
+           return re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-") or "root"
+          def run(cmd: list[str], *, cwd: str | None = None, stdout: str | None = None, stderr: str | None = None, env=None) -> int:
+           print(f"::group::{' '.join(cmd)}" + (f" (in {cwd})" if cwd else ""), flush=True)
+           with contextlib.ExitStack() as stack:
+            out = stack.enter_context(open(stdout, "w", encoding="utf-8")) if stdout else None
+            err = stack.enter_context(open(stderr, "w", encoding="utf-8")) if stderr else None
+            try:
+             rc = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=err, env=env, check=False).returncode
+            except FileNotFoundError:
+             rc = 127
+           print("::endgroup::", flush=True)
+           print(f"exit {rc}", flush=True)
+           return rc
+          CIWF_PY
+          cat > "$CIWF_LIB/ciwf/globs.py" <<'CIWF_PY'
+          from __future__ import annotations
+          import fnmatch
+          import re
+          def glob_match(pattern: str, name: str) -> bool:
+           """fnmatch with FNM_PATHNAME, as rulesets and environment policies evaluate: `*` never crosses `/`."""
+           regex = []
+           i = 0
+           while i < len(pattern):
+            ch = pattern[i]
+            if ch == "*":
+             if pattern[i : i + 2] == "**":
+              regex.append(".*")
+              i += 2
+              continue
+             regex.append("[^/]*")
+            elif ch == "?":
+             regex.append("[^/]")
+            elif ch == "[":
+             end = pattern.find("]", i + 1)
+             if end < 0:
+              regex.append(re.escape(ch))
+             else:
+              regex.append(fnmatch.translate(pattern[i : end + 1])[4:-3])
+              i = end + 1
+              continue
+            else:
+             regex.append(re.escape(ch))
+            i += 1
+           return re.fullmatch("".join(regex), name) is not None
+          CIWF_PY
+          cat > "$CIWF_LIB/ciwf/pr_title.py" <<'CIWF_PY'
+          from __future__ import annotations
+          import re
+          from ciwf import gha
+          from ciwf.gha import CiwfError
+          DEFAULT_TYPES = "feat fix perf refactor docs chore test ci build style revert"
+          _TITLE = re.compile(r"^(?P<type>[A-Za-z]+)(?:\((?P<scope>[^()]*)\))?(?P<bang>!)?: (?P<subject>.*)$")
+          def check(title: str, *, types: str = DEFAULT_TYPES, scope_pattern: str = r"[a-z0-9._/-]+",
+                    require_scope: bool = False, allow_breaking: bool = True, max_length: int = 0) -> list[str]:  # fmt: skip
+           allowed = types.split()
+           try:
+            scope_re = re.compile(scope_pattern)
+           except re.error as exc:
+            raise CiwfError(f"scope-pattern is not a valid regular expression: {exc}") from exc
+           m = _TITLE.match(title)
+           if not m:
+            return [f"title must look like 'type(scope): subject' or 'type: subject' with one of: {', '.join(allowed)}"]
+           errors = []
+           if m["type"] not in allowed:
+            errors.append(f"type '{m['type']}' is not one of: {', '.join(allowed)}")
+           scope = m["scope"]
+           if scope is None:
+            if require_scope:
+             errors.append("a scope is required: type(scope): subject")
+           elif not scope or re.search(r"\s", scope) or not scope_re.fullmatch(scope):
+            errors.append(f"scope '{scope}' must match {scope_pattern} with no whitespace")
+           if m["bang"] and not allow_breaking:
+            errors.append("breaking changes (!) are not allowed here")
+           subject = m["subject"]
+           if not subject.strip() or subject != subject.strip():
+            errors.append("the subject must be non-empty with no leading or trailing whitespace")
+           if max_length and len(title) > max_length:
+            errors.append(f"title is {len(title)} characters; the limit is {max_length}")
+           return errors
+          def main() -> int:
+           override = gha.env("CIWF_TITLE_OVERRIDE")
+           if gha.env("CIWF_EVENT") == "merge_group" and not override:
+            print("merge_group: the title was checked on the PR")
+            gha.write_outputs({"verdict": "pass"})
+            return 0
+           title = override or gha.env("CIWF_TITLE")
+           try:
+            max_length = int(gha.env("CIWF_MAX_LENGTH", "0") or 0)
+           except ValueError as exc:
+            raise CiwfError("max-length must be a number") from exc
+           errors = check(
+               title,
+               types=gha.env("CIWF_TYPES") or DEFAULT_TYPES,
+               scope_pattern=gha.env("CIWF_SCOPE_PATTERN") or r"[a-z0-9._/-]+",
+               require_scope=gha.env_bool("CIWF_REQUIRE_SCOPE"),
+               allow_breaking=gha.env_bool("CIWF_ALLOW_BREAKING", True),
+               max_length=max_length,
+           )
+           gha.write_outputs({"verdict": "fail" if errors else "pass"})
+           for e in errors:
+            gha.annotate("error", f"PR title: {e}")
+           print(f"title: {title!r}: {'fail' if errors else 'pass'}")
+           return 1 if errors and gha.env_bool("CIWF_ENFORCE", True) else 0
+          if __name__ == "__main__":
+           gha.run_main(main)
+          CIWF_PY
+          py=""
+          for c in python3 python; do
+            if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+          done
+          if [ -z "$py" ] && command -v uv >/dev/null; then
+            py=$(uv python find '>=3.11' 2>/dev/null || { uv python install 3.12 >/dev/null && uv python find '>=3.11'; })
+          fi
+          if [ -z "$py" ]; then echo "::error::ci-workflows needs Python 3.11+ or uv on the runner"; exit 1; fi
+          echo "CIWF_PYTHON=$py" >> "$GITHUB_ENV"
+          echo "CIWF_LIB=$CIWF_LIB" >> "$GITHUB_ENV"
+          # <<< embed
+      - name: Check the title
+        id: title
+        if: ${{ inputs.pr-title && (github.event_name == 'pull_request' || inputs.pr-title-test-override != '') }}
         env:
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_TITLE: ${{ github.event.pull_request.title }}
+          CIWF_TITLE_OVERRIDE: ${{ inputs.pr-title-test-override }}
+          CIWF_TYPES: ${{ inputs.pr-title-types }}
+          CIWF_SCOPE_PATTERN: ${{ inputs.pr-title-scope-pattern }}
+          CIWF_REQUIRE_SCOPE: ${{ inputs.pr-title-require-scope }}
+          CIWF_ALLOW_BREAKING: ${{ inputs.pr-title-allow-breaking }}
+          CIWF_MAX_LENGTH: ${{ inputs.pr-title-max-length }}
+          # The gate step fails the verdict on a bad title, so this step only reports it.
+          CIWF_ENFORCE: false
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.pr_title
+      - name: Release PR
+        id: release-pr
+        if: ${{ inputs.heavy-gate }}
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          BOT_LOGIN: ${{ inputs.bot-login }}
+          HEAD_REF_GLOB: ${{ inputs.release-pr-head-ref }}
+        run: |
+          set -euo pipefail
+          # plan.yml's rule: a pull_request whose branch matches the glob and whose author is the release App.
+          release=false
+          if [ "$EVENT" = pull_request ] && [ -n "$BOT_LOGIN" ] && [ "$AUTHOR" = "$BOT_LOGIN" ] \
+            && PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -c 'import os, sys; from ciwf.globs import glob_match; sys.exit(0 if glob_match(os.environ["HEAD_REF_GLOB"], os.environ["HEAD_REF"]) else 1)'; then
+            release=true
+          fi
+          echo "release-pr=$release" >> "$GITHUB_OUTPUT"
+          echo "release PR: $release"
+      # rc-gate reads this step by its name on a release PR. It runs only when the heavy job ran, so a skipped heavy
+      # tier leaves it skipped, which rc-gate fails as it fails a skipped `heavy / heavy-gate`.
+      - name: heavy-gate
+        id: heavy
+        if: ${{ inputs.heavy-gate && fromJSON(inputs.needs)[inputs.heavy-job].result != 'skipped' }}
+        env:
+          NEEDS: ${{ inputs.needs }}
+          HEAVY_JOB: ${{ inputs.heavy-job }}
+          RELEASE_PR: ${{ steps.release-pr.outputs.release-pr }}
+          RELEASE_PR_NEEDS: ${{ inputs.release-pr-needs }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          set -euo pipefail
+          # heavy.yml's heavy-gate: every shard succeeded, which the caller's heavy job reports as success. On a
+          # release PR every release-pr-needs job must succeed too; a name missing from needs always fails.
+          bad=$(jq -r --arg h "$HEAVY_JOB" --arg rel "$RELEASE_PR" --arg rn "$RELEASE_PR_NEEDS" '
+          . as $n
+          | ($rn | split(" ") | map(select(. != ""))) as $req
+          | (if ($n | has($h) | not) then "\($h): not in needs"
+             elif $n[$h].result != "success" then "\($h): result \($n[$h].result)" else empty end),
+            ($req[] | select(. as $j | $n | has($j) | not) | "\(.): in release-pr-needs, not in needs"),
+            (if $rel == "true" then
+              ($req[] | select(. as $j | $n | has($j)) | select($n[.].result != "success")
+               | "\(.): result \($n[.].result); a release PR needs success")
+             else empty end)
+          ' <<<"$NEEDS")
+          if [ -n "$bad" ]; then
+            while IFS= read -r line; do echo "::error::heavy-gate: $line"; done <<<"$bad"
+            echo "verdict=fail" >> "$GITHUB_OUTPUT"
+            if [ "$DRY_RUN" != true ]; then exit 1; fi
+            exit 0
+          fi
+          echo "verdict=pass" >> "$GITHUB_OUTPUT"
+          echo "heavy-gate: $HEAVY_JOB passed${RELEASE_PR:+ (release PR: $RELEASE_PR)}"
+      - id: gate
+        # A failed title or heavy-gate step still gets a verdict, so the output never reads empty.
+        if: ${{ !cancelled() }}
+        env:
+          PR_TITLE: ${{ inputs.pr-title && (github.event_name == 'pull_request' || inputs.pr-title-test-override != '') }}
+          TITLE_VERDICT: ${{ steps.title.outputs.verdict }}
+          HEAVY_GATE: ${{ inputs.heavy-gate }}
+          HEAVY_JOB: ${{ inputs.heavy-job }}
+          HEAVY_OUTCOME: ${{ steps.heavy.outcome }}
+          HEAVY_VERDICT: ${{ steps.heavy.outputs.verdict }}
+          RELEASE_PR: ${{ steps.release-pr.outputs.release-pr }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
           NEEDS: ${{ inputs.needs }}
           PLAN: ${{ inputs.plan }}
@@ -220,6 +546,31 @@ jobs:
                 end)
              end
            end)' <<<"$NEEDS")
+          # The folded checks: a title or heavy-gate step that failed, or never finished, fails the verdict.
+          folded=()
+          if [ "${PR_TITLE:-false}" = true ]; then
+            case "${TITLE_VERDICT:-}" in
+              pass) ;;
+              fail) folded+=("pr-title: the PR title fails the check (step Check the title)") ;;
+              *) folded+=("pr-title: the title check did not finish") ;;
+            esac
+          fi
+          if [ "${HEAVY_GATE:-false}" = true ]; then
+            case "${RELEASE_PR:-}" in
+              true | false) ;;
+              *) folded+=("heavy-gate: the release-PR check did not finish") ;;
+            esac
+            if [ "${HEAVY_OUTCOME:-}" = failure ] || [ "${HEAVY_VERDICT:-}" = fail ]; then
+              folded+=("heavy-gate: the heavy tier or a release-pr-needs job did not pass (step heavy-gate)")
+            elif [ "${HEAVY_OUTCOME:-}" = skipped ] && [ "${RELEASE_PR:-}" = true ]; then
+              folded+=("heavy-gate: ${HEAVY_JOB:-heavy} was skipped; a release PR must run the heavy tier")
+            elif [ "${HEAVY_OUTCOME:-}" != success ] && [ "${HEAVY_OUTCOME:-}" != skipped ]; then
+              folded+=("heavy-gate: the heavy-gate step did not finish")
+            fi
+          fi
+          for line in "${folded[@]}"; do
+            if [ -n "$bad" ]; then bad+=$'\n'"$line"; else bad=$line; fi
+          done
           if [ -n "$bad" ]; then
             while IFS= read -r line; do echo "::error::$line"; done <<<"$bad"
             finish fail

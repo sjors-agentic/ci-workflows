@@ -112,6 +112,10 @@ on:
         description: Timeout of each job, simulation and macro.
         type: number
         default: 30
+      static-matrix:
+        description: "True skips the check job: simulation runs on arch (pr-arch on a pull request) in mode (pr-mode) and checks the inputs itself. Needs empty paths and macro none, which need the check job (docs/codspeed.md#static-matrix)."
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -125,7 +129,7 @@ jobs:
   # `macro` must not select Gen 2, and walltime is the macro job's mode, not a hosted one.
   check:
     name: check the inputs
-    if: ${{ github.event_name != 'merge_group' }}
+    if: ${{ github.event_name != 'merge_group' && !inputs.static-matrix }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -147,6 +151,7 @@ jobs:
           MACRO: ${{ inputs.macro }}
           IS_PR: ${{ github.event_name == 'pull_request' }}
         run: |
+          # >>> script codspeed-inputs
           set -euo pipefail
           for pair in "mode:$MODE" "pr-mode:$PR_MODE"; do
             case "${pair#*:}" in
@@ -175,6 +180,7 @@ jobs:
             echo "filtered=$filtered"
             echo "filters=$(jq -c '{bench: .}' <<<"${PATHS:-[]}")"
           } >> "$GITHUB_OUTPUT"
+          # <<< script
       # >>> snippet exact-head
       # Which commit the job checks out (docs/rc-gate.md#exact-head-checkouts). On pull_request, `ref` is the
       # PR head when exact-head is true, or auto on a release-please branch of this repository (not a fork);
@@ -284,10 +290,11 @@ jobs:
 
   simulation:
     needs: check
-    name: codspeed ${{ needs.check.outputs.mode }} (${{ matrix.arch }})
+    name: codspeed ${{ inputs.static-matrix && (github.event_name == 'pull_request' && inputs.pr-mode || inputs.mode) || needs.check.outputs.mode }} (${{ matrix.arch }})
     # No merge_group. A label added to a pull request changes no code, so it starts no benchmark run.
-    # On a pull request with `paths`, the check job says whether a benchmarked file changed.
-    if: ${{ github.event_name != 'merge_group' && !(github.event_name == 'pull_request' && github.event.action == 'labeled') && needs.check.outputs.run == 'true' }}
+    # On a pull request with `paths`, the check job says whether a benchmarked file changed. With
+    # static-matrix the check job is skipped, and the first step below checks the inputs instead.
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && !(github.event_name == 'pull_request' && github.event.action == 'labeled') && (inputs.static-matrix && needs.check.result == 'skipped' || needs.check.outputs.run == 'true') }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -296,11 +303,56 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: ${{ fromJSON(needs.check.outputs.arch) }}
+        arch: ${{ fromJSON(inputs.static-matrix && (github.event_name == 'pull_request' && inputs.pr-arch || inputs.arch) || needs.check.outputs.arch) }}
     env:
       # Benchmark names may carry the architecture (docs/codspeed.md, "Duplicate benchmarks").
       CODSPEED_BENCH_ARCH: ${{ matrix.arch }}
     steps:
+      - name: Check the inputs
+        id: inputs
+        if: ${{ inputs.static-matrix }}
+        env:
+          MODE: ${{ inputs.mode }}
+          ARCH: ${{ inputs.arch }}
+          PR_MODE: ${{ inputs.pr-mode }}
+          PR_ARCH: ${{ inputs.pr-arch }}
+          PATHS: ${{ inputs.paths }}
+          MACRO: ${{ inputs.macro }}
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+        run: |
+          # >>> script codspeed-inputs
+          set -euo pipefail
+          for pair in "mode:$MODE" "pr-mode:$PR_MODE"; do
+            case "${pair#*:}" in
+              simulation | memory | simulation,memory) ;;
+              *) echo "::error::${pair%%:*} must be simulation, memory or simulation,memory, not '${pair#*:}': walltime runs through macro"; exit 1 ;;
+            esac
+          done
+          for pair in "arch:$ARCH" "pr-arch:$PR_ARCH"; do
+            jq -se 'length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; . == "x64" or . == "arm64"))' <<<"${pair#*:}" >/dev/null \
+              || { echo "::error::${pair%%:*} must be a JSON list of x64 and arm64, not '${pair#*:}'"; exit 1; }
+          done
+          case "$MACRO" in
+            none | gen1 | gen2 | both) ;;
+            *) echo "::error::macro must be none, gen1, gen2 or both, not '$MACRO'"; exit 1 ;;
+          esac
+          if [ -n "$PATHS" ]; then
+            jq -se 'length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; type == "string" and . != ""))' <<<"$PATHS" >/dev/null \
+              || { echo "::error::paths must be a JSON list of globs, not '$PATHS'"; exit 1; }
+          fi
+          if [ "$IS_PR" = true ]; then mode=$PR_MODE arch=$PR_ARCH; else mode=$MODE arch=$ARCH; fi
+          filtered=false
+          if [ "$IS_PR" = true ] && [ -n "$PATHS" ]; then filtered=true; fi
+          {
+            echo "mode=$mode"
+            echo "arch=$(jq -c . <<<"$arch")"
+            echo "filtered=$filtered"
+            echo "filters=$(jq -c '{bench: .}' <<<"${PATHS:-[]}")"
+          } >> "$GITHUB_OUTPUT"
+          # <<< script
+          # paths filtering and the macro plan run in the check job, which static-matrix skips.
+          if [ -n "$PATHS" ]; then echo "::error::static-matrix needs empty paths: the check job filters by paths"; exit 1; fi
+          if [ "$MACRO" != none ]; then echo "::error::static-matrix needs macro none, not '$MACRO': the check job plans the macro jobs"; exit 1; fi
       # >>> snippet exact-head
       # Which commit the job checks out (docs/rc-gate.md#exact-head-checkouts). On pull_request, `ref` is the
       # PR head when exact-head is true, or auto on a release-please branch of this repository (not a fork);
@@ -419,7 +471,7 @@ jobs:
         id: codspeed
         uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
         with:
-          mode: ${{ needs.check.outputs.mode }}
+          mode: ${{ needs.check.outputs.mode || steps.inputs.outputs.mode }}
           # The action's own actions/cache would save on any run, including a pull request.
           cache-instruments: "false"
           run: ${{ inputs.command }}
@@ -431,7 +483,7 @@ jobs:
           OUTCOME: ${{ steps.codspeed.outcome }}
           RUN_ID: ${{ steps.codspeed.outputs.run-id }}
           ARCH: ${{ matrix.arch }}
-          MODE: ${{ needs.check.outputs.mode }}
+          MODE: ${{ needs.check.outputs.mode || steps.inputs.outputs.mode }}
         run: |
           set -euo pipefail
           {
