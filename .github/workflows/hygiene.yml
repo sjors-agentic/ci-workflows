@@ -134,6 +134,8 @@ on:
 permissions: {}
 
 env:
+  # The cache plan's hosted merge_group save (docs/caching.md#who-saves): a hosted merge group keeps saving its caches.
+  CIWF_CACHE_QUEUE_SAVE: "true"
   # renovate: datasource=pypi depName=uv
   UV_VERSION: 0.13.16
   # renovate: datasource=github-releases depName=Boshen/cargo-shear extractVersion=^v(?<version>.+)$
@@ -224,7 +226,9 @@ jobs:
       # Trusted runs save: push or schedule on the default branch, and merge_group on the pool. Every
       # other run restores only (docs/caching.md). A hosted merge group restores only: no pull request
       # reads a cache saved on gh-readonly-queue/*. The pool's host caches have no ref scope, so a merge
-      # group there saves. On the pool, the image's host caches serve cargo, sccache, uv, pnpm and Go,
+      # group there saves. bench.yml and hygiene.yml set CIWF_CACHE_QUEUE_SAVE, so a hosted merge group
+      # saves there too: a queue run seeds its own bench baseline for later jobs and reruns. On the
+      # pool, the image's host caches serve cargo, sccache, uv, pnpm and Go,
       # so `hosted` is false there and those GitHub caches are skipped.
       - name: Cache plan
         id: cache
@@ -245,7 +249,7 @@ jobs:
           fi
           if [ "$CIWF_CACHE" = true ]; then
             case "$CIWF_EVENT" in
-              merge_group) save=$pool ;;
+              merge_group) if [ "$pool" = true ] || [ "${CIWF_CACHE_QUEUE_SAVE:-}" = true ]; then save=true; fi ;;
               push | schedule) if [ "$CIWF_REF" = "refs/heads/$CIWF_DEFAULT_BRANCH" ]; then save=true; fi ;;
             esac
           fi

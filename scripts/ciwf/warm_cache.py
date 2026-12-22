@@ -5,10 +5,12 @@
 - `probe` writes `key`, the marker key of this state of the cache inputs:
   `ciwf-warm-v1-<os>-<arch>-<ISO year>w<ISO week>-<digest>`. The digest covers the block's commit
   (a new ci-workflows release can change the legs' cache keys), the caller's warm workflow file
-  and every tracked file that a pattern matches (DEFAULT_PATTERNS plus `hash-files`). The ISO
+  (no key when github.workflow_ref does not name it) and every tracked file that a pattern
+  matches (DEFAULT_PATTERNS plus `hash-files`). The ISO
   week starts a new marker each week, because a toolchain such as `stable` moves without a file
   change. When the key cannot be computed, `key` is empty with a warning, and the probe reports
-  cold: a warm-up that cannot prove the caches warm runs.
+  cold: a warm-up that cannot prove the caches warm runs. warm-cache.yml also reports cold when
+  the lookup step fails.
 - `mark` writes `save` (true when `key` is set) and the marker directory that the save step
   stores under `key`.
 
@@ -26,9 +28,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ciwf import gha
+from ciwf.setup_ci import MISE_CONFIGS
 
 # Files that change a Rust leg's cache key: Swatinem/rust-cache hashes the lockfiles, the manifests,
-# the toolchain file and Cargo's config; mise pins the toolchain and the cargo tools.
+# the toolchain file and Cargo's config; mise (every config path setup-ci reads) pins the toolchain
+# and the cargo tools.
 DEFAULT_PATTERNS = (
     "Cargo.lock",
     "Cargo.toml",
@@ -36,8 +40,7 @@ DEFAULT_PATTERNS = (
     "rust-toolchain.toml",
     ".cargo/config",
     ".cargo/config.toml",
-    "mise.toml",
-    ".mise.toml",
+    *MISE_CONFIGS,
     "mise.lock",
     ".tool-versions",
 )
@@ -84,7 +87,9 @@ def marker_key(
 ) -> str:
     if not block_sha:
         raise ValueError("job.workflow_sha is empty")
-    files = [p for p in tracked if matches(p, patterns)] + ([workflow] if workflow else [])
+    if not workflow:
+        raise ValueError("the caller's workflow path is not in github.workflow_ref")
+    files = [p for p in tracked if matches(p, patterns)] + [workflow]
     return f"ciwf-warm-v1-{os_name}-{arch}-{week(now)}-{digest(files, block_sha)}"
 
 

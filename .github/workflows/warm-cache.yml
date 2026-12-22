@@ -20,7 +20,7 @@ on:
   workflow_call:
     inputs:
       mark:
-        description: "false: the probe call, first. true: the mark call, after every warm leg succeeded; it saves `key`."
+        description: "false: the probe call, first. true: the mark call, after every warm leg passed (docs/warm-cache.md#when-to-mark); it saves `key`."
         type: boolean
         default: false
       key:
@@ -54,7 +54,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      cold: ${{ steps.lookup.outputs.cache-hit != 'true' }}
+      cold: ${{ steps.lookup.outcome != 'success' || steps.lookup.outputs.cache-hit != 'true' }}
       key: ${{ steps.key.outputs.key }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,11 +82,13 @@ jobs:
           CIWF_WORKFLOW_REF: ${{ github.workflow_ref }}
           CIWF_REPOSITORY: ${{ github.repository }}
         run: PYTHONPATH=.ci-workflows/scripts python3 -P -m ciwf.warm_cache
-      # lookup-only reads whether the exact key exists and downloads nothing. A service error leaves
-      # cache-hit unset, which is cold.
+      # lookup-only reads whether the exact key exists and downloads nothing. A failed lookup must
+      # warm, not fail the probe (which would skip the caller's legs), so only this step may fail:
+      # `cold` is false only for a successful lookup with an exact hit. The trust check stays fatal.
       - name: Look up the marker
         id: lookup
         if: ${{ steps.key.outputs.key != '' }}
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ciwf-warm-marker

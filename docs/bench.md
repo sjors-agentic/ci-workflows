@@ -51,7 +51,7 @@ directory for the run.
   full clone in this mode. If the base commit is absent or its command fails, the job compares
   nothing and the verdict is `empty`.
 - `compare: baseline`. The job restores the baseline that a trusted run saved, then runs the
-  head. A push or schedule on the default branch, or a merge group on the pool, saves its head as the next
+  head. A push or schedule on the default branch, or a merge group, saves its head as the next
   baseline. It saves only a head that ran, was readable and measured at least one benchmark. The
   first such run seeds a missing baseline. Pull requests only restore ([caching.md](caching.md)).
   The baseline is an Actions cache entry, not an artifact. A download of another run's artifact

@@ -74,6 +74,19 @@ def test_a_merge_group_saves_only_into_the_pool_host_caches(tmp_path, environmen
     assert values["save"] == save
 
 
+def test_bench_and_hygiene_keep_the_hosted_merge_group_save(tmp_path):
+    """A queue run seeds its own bench baseline for later jobs and reruns; the change to restore-only
+    covers the dependency caches of lint, security, supply-chain and docs-publish."""
+    values, _ = plan(
+        tmp_path, CIWF_EVENT="merge_group", CIWF_REF="refs/heads/gh-readonly-queue/main/pr-7-abc", CIWF_CACHE_QUEUE_SAVE="true"
+    )
+    assert (values["save"], values["hosted"]) == ("true", "true")
+    queue_save = {
+        p.name for p in CACHING if yaml.safe_load(p.read_text(encoding="utf-8")).get("env", {}).get("CIWF_CACHE_QUEUE_SAVE")
+    }
+    assert queue_save == {"bench.yml", "hygiene.yml"}
+
+
 def test_another_self_hosted_runner_with_sccache_uses_the_github_caches(tmp_path):
     values, genv = plan(
         tmp_path, CIWF_RUNNER_ENVIRONMENT="self-hosted", SCCACHE_DIR=str(tmp_path), CIWF_POOL_CACHE=str(tmp_path / "absent")

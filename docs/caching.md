@@ -18,9 +18,14 @@ The `Cache plan` step (`scripts/snippets/cache-plan.yml`, copied into each workf
 |---|---|---|---|
 | `push`, `schedule` | the default branch | yes | yes |
 | `merge_group` on the pool | the queue branch | yes | yes, into the host caches |
-| `merge_group` on a hosted runner | the queue branch | yes | no |
+| `merge_group` on a hosted runner | the queue branch | yes | no; yes in bench and hygiene |
 | `push` | any other branch | yes | no |
 | `pull_request`, `workflow_dispatch` and every other event | any | yes | no |
+
+bench.yml and hygiene.yml set `CIWF_CACHE_QUEUE_SAVE`, so a hosted merge group still saves there.
+A queue run's bench baseline then serves later jobs and reruns of that group. A fork applies the
+same table to its own cache namespace. A push to a fork's default branch saves into the fork's
+caches. Neither the upstream repository nor its pull requests read them.
 
 Restoring only on pull requests avoids cache churn and cache poisoning, and it matches the pool's
 trusted-write rule. Each cache enforces the decision in its own way:
@@ -166,9 +171,9 @@ gh cache delete -R <owner>/<repo> <key-or-id>
 ```
 
 Delete stale merge-queue entries first (`gh cache list --ref refs/heads/gh-readonly-queue/main/...`):
-nothing outside their group reads them. Hosted merge groups no longer save. On the pool, prek,
-mise and ruby-advisory-db are still GitHub caches, so a merge group there still writes those
-small entries. setup-ci with `cache-save: trusted` and a caller's own steps can
+nothing outside their group reads them. Hosted merge groups save only in bench and hygiene. On
+the pool, prek, mise and ruby-advisory-db are still GitHub caches. A merge group there still
+writes those small entries. setup-ci with `cache-save: trusted` and a caller's own steps can
 write them as well.
 
 ## Self-test

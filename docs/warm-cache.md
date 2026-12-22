@@ -18,11 +18,23 @@ name: warm-cache
 on:
   push:
     branches: [main]
-    # An exclude list: a push that changes only these paths starts nothing. Every other path
-    # starts the probe, which skips the legs when the cache inputs did not change.
-    paths-ignore:
-      - docs/**
-      - "**/*.md"
+    # The probe's inputs, in any directory, plus this file and your hash-files. A push that
+    # changes nothing here would find the marker anyway, so it starts nothing.
+    paths:
+      - .github/workflows/warm-cache.yml
+      - "**/Cargo.lock"
+      - "**/Cargo.toml"
+      - "**/rust-toolchain"
+      - "**/rust-toolchain.toml"
+      - "**/.cargo/config"
+      - "**/.cargo/config.toml"
+      - "**/mise.toml"
+      - "**/.mise.toml"
+      - "**/mise/config.toml"
+      - "**/.config/mise.toml"
+      - "**/.config/mise/config.toml"
+      - "**/mise.lock"
+      - "**/.tool-versions"
   # Optional. A new ISO week starts a new marker, so a weekly run re-warms a floating `stable`.
   schedule:
     - cron: "17 4 * * 1"
@@ -60,10 +72,12 @@ jobs:
     with:
       runner: nextest
 
-  # Runs only when the probe was cold and every leg succeeded: a skipped or failed leg skips it.
+  # Runs only when the probe was cold and every leg passed. A skipped or failed leg skips it, and so
+  # does a lint verdict other than pass (with enforce: false the lint job succeeds on a failure) or
+  # a failed test leg.
   mark:
     needs: [probe, lint, rust]
-    if: ${{ success() }}
+    if: ${{ success() && needs.lint.outputs.verdict == 'pass' && needs.rust.outputs.failed == 'false' }}
     uses: sjors-agentic/ci-workflows/.github/workflows/warm-cache.yml@<40-hex> # vX.Y.Z
     permissions:
       contents: read
@@ -90,20 +104,35 @@ The marker key is `ciwf-warm-v1-<os>-<arch>-<ISO year>w<ISO week>-<digest>`. The
 
 - the block's own commit (`job.workflow_sha`), because a new ci-workflows release can change
   the legs' cache keys;
-- the caller's warm workflow file (`github.workflow_ref`), which holds the legs' `with:`;
+- the caller's warm workflow file (`github.workflow_ref`), which holds the legs' `with:`. When
+  `github.workflow_ref` does not name it, the probe has no key;
 - each tracked file named `Cargo.lock`, `Cargo.toml`, `rust-toolchain` or `rust-toolchain.toml`,
   at the root or in any directory;
-- each tracked `.cargo/config`, `.cargo/config.toml`, `mise.toml`, `.mise.toml`, `mise.lock` or
-  `.tool-versions`, at the root or in any directory;
+- each tracked `.cargo/config` or `.cargo/config.toml`, at the root or in any directory;
+- each mise config that setup-ci reads (`mise.toml`, `.mise.toml`, `mise/config.toml`,
+  `.config/mise.toml`, `.config/mise/config.toml`), `mise.lock` and `.tool-versions`, at the root
+  or in any directory;
 - every tracked file that a `hash-files` pattern matches. Add the files that change a leg's
   cache key and are not on the list.
 
-A source change keeps the Rust cache keys, so it does not start a warm-up. The ISO week starts a
+A source change keeps the Rust cache keys, so it does not start a warm-up. The caller's `push`
+trigger has a `paths` filter with the same files, its own path and each `hash-files` pattern. So
+such a push starts no run at all. A path missing from the filter only delays the
+warm-up until a push or a weekly schedule that the filter admits. The ISO week starts a
 new marker each Monday (UTC), because a toolchain such as `stable` moves without a file change.
 
-`cold` is `false` only when `actions/cache/restore` with `lookup-only` finds the exact marker key.
-A key that cannot be computed (no git checkout, no block commit) is empty, with a warning, and is
-cold. So is a lookup that fails. A probe that cannot prove the caches warm runs the legs.
+`cold` is `false` only when `actions/cache/restore` with `lookup-only` succeeds and finds the
+exact marker key. The lookup step is the only step that may fail without failing the probe: a
+failed lookup is cold, so the legs run. A key that cannot be computed (no git checkout, no block
+commit, no workflow path) is empty, with a warning, and is cold. A probe that cannot prove the
+caches warm runs the legs.
+
+## When to mark
+
+The mark job needs the probe and every warm leg, and runs only when all of them succeeded. A
+successful lint job is not enough: with `enforce: false`, lint.yml succeeds with a `fail` or
+`error` verdict. The example therefore also requires `needs.lint.outputs.verdict == 'pass'` and
+`needs.rust.outputs.failed == 'false'`. Add the same check for each further leg.
 
 ## Who may save
 
@@ -124,10 +153,12 @@ self-hosted runner reads and writes too.
 ## Self-test
 
 `self-test-cache.yml` runs `warm-probe`, `warm-mark` and `warm-probe-again` on the nightly
-schedule. The second probe must report `cold: false` for the key the mark call saved. These run
-on the schedule only: self-test has no `push` trigger, and the block refuses the other events.
+schedule of the upstream repository. The second probe must report `cold: false` for the key the
+mark call saved. Self-test has no `push` trigger, and the block refuses the other events and
+forks. A fork's schedule therefore skips these cases.
 `tests/test_warm_cache.py` covers the refusal per event and for a fork, and the key inputs. It
-also covers a probe that cannot compute its key, and the mark call with and without a key.
+also covers a probe that cannot compute its key, a failed lookup step, and the mark call with
+and without a key. It checks this page's example too, both its `paths` and its mark condition.
 
 <!-- interface:begin -->
 <!-- Generated by scripts/gen_docs.py from the workflow's on.workflow_call; do not edit. -->
@@ -136,7 +167,7 @@ also covers a probe that cannot compute its key, and the mark call with and with
 
 | Input | Type | Default | Description |
 |---|---|---|---|
-| `mark` | boolean | `false` | false: the probe call, first. true: the mark call, after every warm leg succeeded; it saves `key`. |
+| `mark` | boolean | `false` | false: the probe call, first. true: the mark call, after every warm leg passed (docs/warm-cache.md#when-to-mark); it saves `key`. |
 | `key` | string | `""` | The probe's `key` output. Only the mark call reads it. |
 | `hash-files` | string | `""` | More fnmatch patterns for files whose change must warm again, one per line. `*` crosses `/`. Each matches at the root and under any directory. Only the probe reads it. |
 | `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). A private repository passes vars.CI_RUNNER_SMALL (docs/plan.md#runners). |

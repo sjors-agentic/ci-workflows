@@ -179,16 +179,18 @@ jobs:
 
   # warm-cache.yml (docs/warm-cache.md): probe, mark, then probe again, which must hit the marker
   # saved under the first probe's key. The block refuses every event but push and schedule on the
-  # default branch, and self-test has no push, so these run on the schedule only.
+  # default branch, and self-test has no push, so these run on the schedule only. The block also
+  # refuses forks, so a fork's schedule skips them (the gate's UPSTREAM_ONLY); tests/test_warm_cache.py
+  # covers that refusal.
   warm-probe:
     needs: changes
-    if: ${{ needs.changes.outputs.cache == 'true' && github.event_name == 'schedule' }}
+    if: ${{ needs.changes.outputs.cache == 'true' && github.event_name == 'schedule' && !github.event.repository.fork }}
     uses: ./.github/workflows/warm-cache.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
 
   warm-mark:
     needs: [changes, warm-probe]
-    if: ${{ needs.changes.outputs.cache == 'true' && github.event_name == 'schedule' }}
+    if: ${{ needs.changes.outputs.cache == 'true' && github.event_name == 'schedule' && !github.event.repository.fork }}
     uses: ./.github/workflows/warm-cache.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -197,7 +199,7 @@ jobs:
 
   warm-probe-again:
     needs: [changes, warm-mark]
-    if: ${{ needs.changes.outputs.cache == 'true' && github.event_name == 'schedule' }}
+    if: ${{ needs.changes.outputs.cache == 'true' && github.event_name == 'schedule' && !github.event.repository.fork }}
     uses: ./.github/workflows/warm-cache.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
 
@@ -361,7 +363,7 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: python3 scripts/selftest_assert.py cache
       - name: Assert warm-cache
-        if: ${{ !cancelled() && needs.changes.outputs.cache == 'true' && github.event_name == 'schedule' }}
+        if: ${{ !cancelled() && needs.changes.outputs.cache == 'true' && github.event_name == 'schedule' && !github.event.repository.fork }}
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 scripts/selftest_assert.py warm-cache
@@ -382,6 +384,8 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           LANES: ${{ toJSON(needs.changes.outputs) }}
           EVENT: ${{ github.event_name }}
+          FORK: ${{ github.event.repository.fork }}
+          UPSTREAM_ONLY: '["warm-probe", "warm-mark", "warm-probe-again"]'
           LANE_OF: >-
             {"cache-off": "cache", "cache-lint-cold": "cache", "cache-lint-warm": "cache", "cache-supply-cold": "cache", "cache-supply-warm": "cache", "warm-probe": "cache", "warm-mark": "cache", "warm-probe-again": "cache", "setup-ci": "setup-ci", "setup-ci-macos": "setup-ci"}
           ONLY_ON: >-
