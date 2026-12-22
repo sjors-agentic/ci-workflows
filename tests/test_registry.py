@@ -594,18 +594,18 @@ def test_npm_publish_provenance_only_when_asked(fams, out, tmp_path, monkeypatch
     assert len(json.loads(outputs(out)["published"])) == 1
 
 
-def stable_npm(monkeypatch, tmp_path, latest, protect="true"):
+def stable_npm(monkeypatch, tmp_path, latest, protect="true", found=True):
     calls = npm_env(monkeypatch, tmp_path, version="1.2.3")
     monkeypatch.setenv("CIWF_TAG", STABLE)
     monkeypatch.setenv("CIWF_PROTECT_LATEST", protect)
     monkeypatch.setattr(registry, "npm_has_version", lambda n, v, url=None: False)
     monkeypatch.setattr(registry, "npm_registry", lambda meta, name: "https://registry.example/")
     seen: list[tuple[str, str]] = []
-    monkeypatch.setattr(registry, "npm_latest", lambda n, url: seen.append((n, url)) or latest)
+    monkeypatch.setattr(registry, "npm_latest", lambda n, url: seen.append((n, url)) or registry.LatestRead(found, latest))
     return calls, seen
 
 
-@pytest.mark.parametrize("latest", [None, "1.2.2", "0.9.0", "1.2.3-rc.4", "1.2.2+build.7"])
+@pytest.mark.parametrize("latest", [None, "1.2.2", "0.9.0", "1.2.3-rc.4", "1.2.2+build.7"])  # None: only `next` is tagged
 def test_protect_latest_lets_a_higher_version_through(fams, out, tmp_path, monkeypatch, latest):
     calls, seen = stable_npm(monkeypatch, tmp_path, latest)
     registry.cmd_npm_publish()
@@ -646,10 +646,27 @@ def test_protect_latest_skips_a_candidate(fams, out, tmp_path, monkeypatch):
     assert registry.cmd_npm_publish() == 0
 
 
-def test_protect_latest_refuses_an_unreadable_restricted_package(fams, tmp_path, monkeypatch):
-    calls, _ = stable_npm(monkeypatch, tmp_path, None)
-    monkeypatch.setenv("CIWF_ACCESS", "restricted")
-    with pytest.raises(CiwfError, match="can mean no read access"):
+@pytest.mark.parametrize("access", ["public", "restricted"])
+def test_protect_latest_refuses_an_e404_without_first_publish(fams, tmp_path, monkeypatch, access):
+    """An E404 is a new package or one this run cannot read; the requested access does not tell which."""
+    calls, _ = stable_npm(monkeypatch, tmp_path, None, found=False)
+    monkeypatch.setenv("CIWF_ACCESS", access)
+    with pytest.raises(CiwfError, match="Set first-publish to true"):
+        registry.cmd_npm_publish()
+    assert calls == []
+
+
+def test_protect_latest_first_publish_accepts_an_e404(fams, out, tmp_path, monkeypatch):
+    calls, _ = stable_npm(monkeypatch, tmp_path, None, found=False)
+    monkeypatch.setenv("CIWF_FIRST_PUBLISH", "true")
+    registry.cmd_npm_publish()
+    assert calls == [["npm", "publish", str(tmp_path / "pkgdir"), "--access", "public", "--tag", "latest"]]
+
+
+def test_protect_latest_first_publish_still_refuses_a_higher_latest(fams, tmp_path, monkeypatch):
+    calls, _ = stable_npm(monkeypatch, tmp_path, "1.3.0")
+    monkeypatch.setenv("CIWF_FIRST_PUBLISH", "true")
+    with pytest.raises(CiwfError, match="higher than 1.2.3"):
         registry.cmd_npm_publish()
     assert calls == []
 
@@ -735,16 +752,18 @@ E404_JSON = '{"error": {"code": "E404", "summary": "Not Found"}}'
 @pytest.mark.parametrize(
     ("result", "want"),
     [
-        (NpmResult(0, '"1.3.0"\n'), "1.3.0"),
-        (NpmResult(0, '[\n  "1.3.0"\n]\n'), "1.3.0"),
-        (NpmResult(1, E404_JSON, "npm error code E404"), None),
+        (NpmResult(0, '{\n  "latest": "1.3.0",\n  "next": "2.0.0-rc.1"\n}\n'), registry.LatestRead(True, "1.3.0")),
+        (NpmResult(0, ""), registry.LatestRead(True, None)),  # the package exists and only `next` is tagged
+        (NpmResult(1, E404_JSON, "npm error code E404"), registry.LatestRead(False, None)),
     ],
 )
-def test_npm_latest_reads_the_version(monkeypatch, result, want):
+def test_npm_latest_reads_the_dist_tags(monkeypatch, result, want):
     seen = []
     monkeypatch.setattr(registry.subprocess, "run", lambda cmd, **k: seen.append(cmd) or result)
     assert registry.npm_latest("demo", "https://registry.example/") == want
-    assert seen == [["npm", "view", "demo@latest", "version", "--json", "--registry", "https://registry.example/"]]
+    (cmd,) = seen
+    assert cmd[:5] == ["npm", "view", "demo@latest", "dist-tags", "--json"]
+    assert cmd[-2:] == ["--registry", "https://registry.example/"]
 
 
 @pytest.mark.parametrize(
@@ -753,17 +772,70 @@ def test_npm_latest_reads_the_version(monkeypatch, result, want):
         NpmResult(1, '{"error": {"code": "EAI_AGAIN"}}', "npm error code EAI_AGAIN demo404"),
         NpmResult(1, "", "npm error 404 in a log line without JSON"),
         NpmResult(0, "not json"),
-        NpmResult(0, ""),
         NpmResult(0, "null"),
         NpmResult(0, "{}"),
         NpmResult(0, "[]"),
+        NpmResult(0, '{"next": "2.0.0-rc.1"}'),
+        NpmResult(0, '{"latest": 7}'),
         NpmResult(0, '["1.2.0", "1.3.0"]'),
+        NpmResult(0, '{"latest": "invalid (1.0.0)"}'),
     ],
 )
-def test_npm_latest_fails_unless_npm_says_e404(monkeypatch, result):
+def test_npm_latest_fails_unless_npm_gives_a_map_or_e404(monkeypatch, result):
     monkeypatch.setattr(registry.subprocess, "run", lambda cmd, **k: result)
-    with pytest.raises(CiwfError, match="npm view demo@latest"):
+    with pytest.raises(CiwfError, match=r"npm view demo@latest|not a SemVer"):
         registry.npm_latest("demo", "https://registry.example/")
+
+
+def test_npm_latest_reads_through_an_empty_cache_of_its_own(monkeypatch, tmp_path):
+    """npm answers from a stale cache when the network fails; an empty cache turns that into an error."""
+    monkeypatch.setenv("npm_config_cache", str(tmp_path / "caller-cache"))
+    (tmp_path / "caller-cache").mkdir()
+    (tmp_path / "caller-cache" / "primed-with-old-latest").write_text("1.0.0")
+    seen = []
+
+    def run(cmd, **kwargs):
+        cache = Path(cmd[cmd.index("--cache") + 1])
+        seen.append((cache, list(cache.iterdir()) if cache.is_dir() else None))
+        return NpmResult(0, '{"latest": "1.0.0"}')
+
+    monkeypatch.setattr(registry.subprocess, "run", run)
+    registry.npm_latest("demo", "https://registry.example/")
+    registry.npm_latest("demo", "https://registry.example/")
+    (first, listing), (second, _) = seen
+    assert listing == []
+    assert first != tmp_path / "caller-cache"
+    assert first != second
+    assert not first.exists()  # removed again
+
+
+@pytest.mark.parametrize(
+    ("name", "want"),
+    [
+        ("@acme/demo", ["--registry", "https://write.example/", "--@acme:registry=https://write.example/"]),
+        ("demo", ["--registry", "https://write.example/"]),
+    ],
+)
+def test_npm_latest_pins_the_scoped_registry(monkeypatch, name, want):
+    """`--registry` loses to a configured `@scope:registry`, so a read mirror there would answer instead."""
+    seen = []
+    monkeypatch.setattr(registry.subprocess, "run", lambda cmd, **k: seen.append(cmd) or NpmResult(0, '{"latest": "1.0.0"}'))
+    registry.npm_latest(name, "https://write.example/")
+    assert seen[0][-len(want) :] == want
+
+
+@pytest.mark.parametrize("text", ["invalid (1.0.0)", "v1.0.0", "1.0", "01.0.0", "1.0.0 ", "1.0.0-", "latest", ""])
+def test_semver_core_refuses_text_that_is_not_a_version(text):
+    with pytest.raises(CiwfError, match="not a SemVer version"):
+        registry.semver_core(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [("1.2.3", (1, 2, 3)), ("10.0.0-rc.1", (10, 0, 0)), ("1.2.3+build.5", (1, 2, 3)), ("0.0.1-0.a-b+x.y", (0, 0, 1))],
+)
+def test_semver_core_reads_a_whole_version(text, want):
+    assert registry.semver_core(text) == want
 
 
 @pytest.mark.parametrize(
@@ -817,7 +889,7 @@ def test_protect_latest_reads_both_lookups_from_the_publish_registry(fams, out, 
     monkeypatch.setattr(registry, "npm_registry", lambda meta, name: "https://write.example/")
     seen = []
     monkeypatch.setattr(registry, "npm_has_version", lambda n, v, url=None: seen.append(("has", url)) or False)
-    monkeypatch.setattr(registry, "npm_latest", lambda n, url: seen.append(("latest", url)) or "1.3.0")
+    monkeypatch.setattr(registry, "npm_latest", lambda n, url: seen.append(("latest", url)) or registry.LatestRead(True, "1.3.0"))
     with pytest.raises(CiwfError, match="higher than 1.2.3"):
         registry.cmd_npm_publish()
     assert seen == [("has", "https://write.example/"), ("latest", "https://write.example/")]
@@ -827,7 +899,19 @@ def test_npm_has_version_takes_the_registry(monkeypatch):
     seen = []
     monkeypatch.setattr(registry.subprocess, "run", lambda cmd, **k: seen.append(cmd) or NpmResult(0, "1.0.0\n"))
     assert registry.npm_has_version("x", "1.0.0", "https://write.example/") is True
-    assert seen == [["npm", "view", "x@1.0.0", "version", "--registry", "https://write.example/"]]
+    assert registry.npm_has_version("@acme/x", "1.0.0", "https://write.example/") is True
+    assert seen == [
+        ["npm", "view", "x@1.0.0", "version", "--registry", "https://write.example/"],
+        [
+            "npm",
+            "view",
+            "@acme/x@1.0.0",
+            "version",
+            "--registry",
+            "https://write.example/",
+            "--@acme:registry=https://write.example/",
+        ],
+    ]
 
 
 # --- crates ------------------------------------------------------------------------------------

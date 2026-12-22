@@ -117,7 +117,8 @@ publish:
 - Each package's `version` must equal the tag's version. A monorepo with one component per
   package passes one tag per call.
 - `protect-latest: "true"` refuses a stable publish that would move `latest` backward, such as a
-  late re-run of an older release. It is a preflight, not a lock; see the
+  late re-run of an older release. It fails on an E404 unless `first-publish: "true"`, which a first
+  publish of a new package sets. It is a preflight, not a lock; see the
   [action README](../actions/publish-npm/README.md).
 
 ## PyPI

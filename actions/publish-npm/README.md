@@ -43,15 +43,21 @@ publish-npm:
      another environment.
 3. `npm-check` requires npm 11.5.1 and later, and Node 22.14.0 and later.
 4. `npm publish <path> --access <access> --tag <dist-tag>` runs for each package.
-   - With `protect-latest: true`, the action reads `<name>@latest` from the publish registry
+   - With `protect-latest: true`, the action reads the dist-tags of `<name>` from the publish registry
      before a stable publish. It fails when `latest` points at a higher version. A sequential
      re-run of an older release therefore cannot move `latest` backward. npm skips its own check
      of this when `--tag` is explicit.
+   - The read pins the publish registry, including the package scope's `@scope:registry`, so a
+     read mirror in `.npmrc` cannot answer for it. It uses an empty npm cache, so a network
+     failure fails the check instead of returning stale metadata. A registry answer that is not a
+     SemVer version fails it too. A package with no `latest` (only `next`) passes.
    - The check is a preflight, not a lock. Two stable publishes of one package that run at the
      same time can both pass it. Serialize stable publishers of a package when that matters,
      for example with one `concurrency` group.
-   - A restricted package with no `latest` on the registry fails the check, because the answer
-     can also mean no read access.
+   - An E404 fails the check unless `first-publish: true`, because the answer is the same for a
+     new package and for an existing one this run cannot read (restricted, whatever `access` is).
+     Set `first-publish: true` for the first publish of a package only, and drop it after.
+     It applies to every package of the call.
    - `<path>` is the absolute path of the checked directory or tarball. So npm never reads
      `packages/web` as a git spec, or `pkgdir` as a registry name.
    - The package version must equal the tag's version, which `version-stamp` writes in an earlier
@@ -86,6 +92,7 @@ describes.
 | `dist-tag` | string | `auto` | auto, or the tag's channel itself: latest for a stable tag, the component's npm channel (next) for a candidate. Any other value fails. |
 | `access` | string | `public` | public or restricted. |
 | `protect-latest` | string | `false` | true fails a stable publish when the latest dist-tag points at a higher version. |
+| `first-publish` | string | `false` | true lets protect-latest treat an E404 for a package as a new package. Set it for a first publish only. |
 | `provenance` | string | `false` | true passes --provenance. Pass the npm_provenance capability (design §17.4); false from a private repository, which gets none. |
 | `tag` | string | required | The release tag, such as `github.ref_name` on a tag push. |
 | `component` | string | `""` | Component of the families file. Empty reads it from the tag. |
