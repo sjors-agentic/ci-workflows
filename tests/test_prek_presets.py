@@ -222,17 +222,20 @@ def test_drift_needs_the_commit_only_default_stage_and_the_stages_the_fragment_s
     assert any("hook typos must have stages ['pre-commit']" in e for e in drift.check_prek("c.yaml", cfg, BASE, "v2.1.0"))
 
 
+# Hooks whose upstream manifest declares the pre-push stage, by repository.
+UPSTREAM_PRE_PUSH = {
+    "https://github.com/crate-ci/typos": {"typos"},
+    "https://github.com/scop/pre-commit-shfmt": {"shfmt"},
+    "builtin": {"trailing-whitespace", "end-of-file-fixer"},
+}
+
+
 def test_no_baseline_hook_runs_on_a_push_except_the_pre_push_fragment():
     # Remote hooks that declare pre-push upstream must override their stages here.
-    declared = {
-        "https://github.com/crate-ci/typos": {"typos"},
-        "https://github.com/scop/pre-commit-shfmt": {"shfmt"},
-        "builtin": {"trailing-whitespace", "end-of-file-fixer"},
-    }
     seen = set()
     for name, repo in repos():
         for hook in repo["hooks"]:
-            if hook["id"] in declared.get(repo["repo"], ()):
+            if hook["id"] in UPSTREAM_PRE_PUSH.get(repo["repo"], ()):
                 assert hook["stages"] == ["pre-commit"], (name, hook)
                 seen.add(hook["id"])
     assert seen == {"typos", "shfmt", "trailing-whitespace", "end-of-file-fixer"}
@@ -250,7 +253,8 @@ def test_the_pre_push_hook_must_stay_on_pre_push():
 def consumer_config(entry: str) -> dict:
     """What docs/presets/hooks.md#baseline tells a consumer to build: the base's top-level keys and the repos of every
     fragment, with the pre-push hook's `entry` supplied. A remote repo becomes a local one whose hooks keep their id,
-    `stages`, `always_run` and `files`/`exclude`, and fail if they run, so prek fetches nothing."""
+    `stages`, `always_run` and `files`/`exclude`, and fail if they run, so prek fetches nothing. A hook that sets no
+    `stages` of its own and declares pre-push in its upstream manifest gets the manifest's stages, as prek would use them."""
     merged = {k: v for k, v in load("base").items() if k != "repos"}
     merged["repos"] = []
     for fragment in FRAGMENTS:
@@ -260,23 +264,46 @@ def consumer_config(entry: str) -> dict:
                     hook["entry"] = entry
             if repo["repo"] not in ("local", "builtin"):
                 keep = ("id", "stages", "always_run", "files", "exclude")
+                upstream = UPSTREAM_PRE_PUSH.get(repo["repo"], ())
                 repo = {
                     "repo": "local",
                     "hooks": [
-                        {**{k: v for k, v in h.items() if k in keep}, "name": h["id"], "entry": "false", "language": "system"}
+                        {
+                            "stages": ["pre-commit", "pre-push"] if h["id"] in upstream else None,
+                            **{k: v for k, v in h.items() if k in keep},
+                            "name": h["id"],
+                            "entry": "false",
+                            "language": "system",
+                        }
                         for h in repo["hooks"]
                     ],
                 }
+                for h in repo["hooks"]:
+                    if h["stages"] is None:
+                        del h["stages"]
             merged["repos"].append(repo)
     return merged
+
+
+def effective_stages(hook: dict, cfg: dict) -> set[str] | None:
+    """The stages prek 0.6.1 runs a hook in: its own `stages`, else the config's `default_stages`, else every stage
+    (None). Checked with `prek run --hook-stage pre-push`: a hook with neither runs, one under default_stages: [pre-commit] does not."""
+    stages = hook.get("stages", cfg.get("default_stages"))
+    return None if stages is None else set(stages)
+
+
+def test_only_the_drift_hook_is_configured_for_a_push():
+    cfg = consumer_config("true")
+    on_push = {h["id"] for r in cfg["repos"] for h in r["hooks"] if (s := effective_stages(h, cfg)) is None or "pre-push" in s}
+    assert on_push == {"generated-drift"}
 
 
 @pytest.mark.skipif(shutil.which("prek") is None, reason="prek is not installed")
 def test_a_push_runs_the_generated_drift_hook_and_no_formatter(tmp_path):
     (tmp_path / ".pre-commit-config.yaml").write_text(yaml.safe_dump(consumer_config("true")), encoding="utf-8")
-    unformatted = {"format_me.py": "a = 1   \n", "notes.md": "trailing  \nno final newline"}
-    for name, text in unformatted.items():
-        (tmp_path / name).write_text(text, encoding="utf-8")
+    unformatted = {"format_me.py": b"a = 1   \r\n", "notes.md": b"trailing  \r\nno final newline"}
+    for name, content in unformatted.items():
+        (tmp_path / name).write_bytes(content)
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
 
@@ -290,5 +317,5 @@ def test_a_push_runs_the_generated_drift_hook_and_no_formatter(tmp_path):
 
     assert run.returncode == 0, run.stdout + run.stderr
     assert set(re.findall(r"^- hook id: (\S+)$", run.stdout, re.MULTILINE)) == {"generated-drift"}
-    for name, text in unformatted.items():
-        assert (tmp_path / name).read_text(encoding="utf-8") == text
+    for name, content in unformatted.items():
+        assert (tmp_path / name).read_bytes() == content
