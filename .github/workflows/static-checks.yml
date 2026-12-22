@@ -486,9 +486,14 @@ jobs:
           set -euo pipefail
           path=caller
           if [ -n "$CIWF_PR_HEAD" ] && [ "$(git -C caller rev-parse HEAD)" != "$CIWF_PR_HEAD" ]; then
-            # A third sibling of caller/ and .ci-workflows/, so the part reads neither of them.
-            git -C caller worktree add --detach "$GITHUB_WORKSPACE/secrets-head" "$CIWF_PR_HEAD"
-            path=secrets-head
+            # A fresh directory per job under RUNNER_TEMP, outside both checkouts: a persistent runner keeps
+            # the workspace, so a fixed path would refuse the next job's worktree. The cleanup step below
+            # removes it; prune drops the record of one a killed job left behind.
+            git -C caller worktree prune
+            dir=$(mktemp -d "$RUNNER_TEMP/ciwf-secrets-head.XXXXXX")
+            git -C caller worktree add --detach "$dir" "$CIWF_PR_HEAD"
+            echo "dir=$dir" >> "$GITHUB_OUTPUT"
+            path=$(realpath --relative-to="$GITHUB_WORKSPACE" "$dir")
           fi
           echo "path=$path" >> "$GITHUB_OUTPUT"
       - name: secrets-scan
@@ -502,6 +507,14 @@ jobs:
           enforce: ${{ inputs.secrets-scan-enforce }}
           sarif: ${{ inputs.secrets-scan-sarif }}
           path: ${{ steps.secrets-head.outputs.path }}
+      - name: secrets-scan / remove the PR head worktree
+        if: ${{ always() && steps.secrets-head.outputs.dir != '' }}
+        env:
+          CIWF_DIR: ${{ steps.secrets-head.outputs.dir }}
+        run: |
+          set -euo pipefail
+          git -C caller worktree remove --force "$CIWF_DIR"
+          git -C caller worktree prune
 
       # One row per part. An enabled part passes only when its step succeeded; skipped or failed fails.
       - name: Verdict

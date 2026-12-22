@@ -25,9 +25,10 @@ The job checks out the caller into `caller/` and this repository, at `job.workfl
 `.ci-workflows/` beside it. Every part runs in `caller/`, so osv-scanner, trivy and checkov read only
 the caller's tree, and a caller path can never overlay the actions. A part runs only when that checkout
 succeeded (the checkout runs only when every step before it did). After that, a later part runs even
-when an earlier part failed. On a pull request the secrets part scans a third sibling, `secrets-head/`,
-a worktree of the PR head. `supply-chain.yml`, `security.yml` and `secrets-scan.yml` use the same
-layout.
+when an earlier part failed. On a pull request the secrets part scans a worktree of the PR head. The
+worktree is a new directory under `RUNNER_TEMP` for each job, outside both checkouts, and a step that
+always runs removes it, so a persistent runner's next job starts clean. `supply-chain.yml`,
+`security.yml` and `secrets-scan.yml` use the same layout.
 
 ## Adopting it
 
@@ -56,9 +57,20 @@ in one PR, because ci-gate's plan keys must equal its gated job ids ([ci-gate.md
 
 2. **The lane file.** Lane names are job ids, so the plan must stop naming the three old jobs and name
    `static-checks` instead. Replace the three lanes with one `static-checks` lane:
-   - its `paths` or `paths-ignore` selects it when any of the three would have run. A lane that ran on
-     every change stays `{}`. Otherwise, take the union of the three path lists. A union never
-     selects less than one of the old lanes did;
+   - its path filter must select it for every change that selected any of the three. Pick the first
+     rule that fits, in this order:
+     1. Any old lane without `paths` and `paths-ignore`: no filter. The new lane runs on every change.
+     2. All three use `paths` with no `!glob`: `paths` is the union of their globs.
+     3. All three use `paths-ignore`: `paths-ignore` holds only the globs that all three list. A glob
+        that only one or two of them ignore is dropped. With no glob in common, use no filter.
+     4. Anything else is a `!glob` in a `paths` list, or `paths` on one lane and `paths-ignore` on
+        another. Use no filter, because a combined list could skip a change that ran one of the old
+        lanes. A negation only works on what comes before it in its own list (plan.md, the lane file).
+
+     For example, if `supply-chain` ignores `["docs/**", "**/*.md"]`, `security` ignores
+     `["docs/**", "src/**"]` and `secrets-scan` ignores `["docs/**"]`, the new lane ignores
+     `["docs/**"]`. A change to `src/` still runs it, as it ran `supply-chain`. A change to `README.md`
+     still runs it too, as it ran `security`.
    - its `tier` and `stage` match the old lanes. When they differ, take every tier any of the
      old lanes had, and `fast` unless all three were `slow`;
    - `force`, and plan.yml's `release-pr-lanes` input, name `static-checks` where they named any of the three.

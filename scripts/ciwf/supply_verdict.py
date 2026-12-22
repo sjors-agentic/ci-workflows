@@ -12,7 +12,7 @@ import json
 import os
 
 from ciwf import gha, languages
-from ciwf.results import ZIZMOR_FLOOR, ParseError, finding, load_json, read_zizmor_sarif, verdict
+from ciwf.results import ZIZMOR_FLOOR, ParseError, finding, load_json, read_zizmor_sarif, rebase_sarif_locations, verdict
 from ciwf.supply_plan import AUDITORS, waiver_applies
 
 CVSS_FLOOR = {"low": 0.1, "moderate": 4.0, "high": 7.0, "critical": 9.0}
@@ -301,6 +301,8 @@ def main() -> int:
     outcome, failed = plan_verdict(plan, results)
     sarif_dir = gha.env("CIWF_SARIF_DIR")
     sarif_files = sorted(os.listdir(sarif_dir)) if plan["sarif"] and sarif_dir and os.path.isdir(sarif_dir) else []
+    for name in sarif_files:
+        rebase_sarif_locations(os.path.join(sarif_dir, name), os.getcwd())
     gha.write_outputs(
         {
             "verdict": outcome,

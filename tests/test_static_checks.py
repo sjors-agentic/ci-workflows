@@ -3,8 +3,10 @@ succeed fails the job, and a disabled part reads `off`, never pass."""
 
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -120,9 +122,9 @@ def _step(doc: dict, steps_key, name: str) -> dict:
     return next(s for s in steps_key(doc) if s.get("name") == name or s.get("id") == name)
 
 
-def _worktree_step() -> str:
+def _static_checks_step(name: str) -> str:
     doc = yaml.safe_load((REPO / ".github" / "workflows" / "static-checks.yml").read_text(encoding="utf-8"))
-    return _step(doc, lambda d: d["jobs"]["static-checks"]["steps"], "secrets-scan / PR head worktree")["run"]
+    return _step(doc, lambda d: d["jobs"]["static-checks"]["steps"], name)["run"]
 
 
 def _scan_step() -> str:
@@ -130,23 +132,43 @@ def _scan_step() -> str:
     return _step(doc, lambda d: d["runs"]["steps"], "scan")["run"]
 
 
-def _scan(ws: Path, tmp_path: Path, event: str, pr_head: str, pr_base: str, mq_base: str) -> dict[str, str]:
-    bin_dir, seen, out = tmp_path / "bin", tmp_path / "seen", tmp_path / "out"
+def _bin(tmp_path: Path) -> Path:
+    """The fake gitleaks, and GNU realpath as `realpath` where the system one lacks --relative-to (macOS)."""
+    bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     (bin_dir / "gitleaks").write_text(FAKE_GITLEAKS)
     (bin_dir / "gitleaks").chmod(0o755)
+    gnu = shutil.which("grealpath")
+    if gnu and not (bin_dir / "realpath").exists():
+        (bin_dir / "realpath").symlink_to(gnu)
+    return bin_dir
+
+
+def _bash(script: str, cwd: Path, env: dict[str, str]) -> None:
+    p = subprocess.run(["bash", "-c", script], cwd=cwd, env=env, capture_output=True, text=True, check=False)
+    assert p.returncode == 0, p.stdout + p.stderr
+
+
+def _scan(
+    ws: Path, tmp_path: Path, event: str, pr_head: str, pr_base: str, mq_base: str, *, cleanup: bool = True
+) -> tuple[dict[str, str], dict[str, str]]:
+    """One job's secrets part: the worktree step, the scan step, then (unless the job died) the cleanup step.
+    RUNNER_TEMP and the workspace persist between calls, as on a persistent runner."""
+    seen, out = tmp_path / "seen", tmp_path / "out"
+    for f in (seen, out):
+        f.unlink(missing_ok=True)
+    temp = tmp_path / "runner-temp"
+    temp.mkdir(exist_ok=True)
     base = {
-        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "PATH": f"{_bin(tmp_path)}:{os.environ['PATH']}",
         "GITHUB_WORKSPACE": str(ws),
         "GITHUB_OUTPUT": str(out),
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
-        "RUNNER_TEMP": str(tmp_path),
+        "RUNNER_TEMP": str(temp),
         "HOME": str(tmp_path),
     }
-    subprocess.run(
-        ["bash", "-c", _worktree_step()], cwd=ws, env={**base, "CIWF_PR_HEAD": pr_head}, check=True, capture_output=True
-    )
-    path = dict(line.split("=", 1) for line in out.read_text().splitlines())["path"]
+    _bash(_static_checks_step("secrets-scan / PR head worktree"), ws, {**base, "CIWF_PR_HEAD": pr_head})
+    outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
     env = {
         **base,
         "SEEN": str(seen),
@@ -159,62 +181,226 @@ def _scan(ws: Path, tmp_path: Path, event: str, pr_head: str, pr_base: str, mq_b
         "ENFORCE": "true",
         "SAVE_SARIF": "false",
     }
-    subprocess.run(["bash", "-c", _scan_step()], cwd=ws / path, env=env, check=True, capture_output=True)
-    return dict(line.split(" ", 1) for line in seen.read_text().splitlines())
+    _bash(_scan_step(), (ws / outputs["path"]).resolve(), env)
+    if cleanup and outputs.get("dir"):
+        _bash(_static_checks_step("secrets-scan / remove the PR head worktree"), ws, {**base, "CIWF_DIR": outputs["dir"]})
+    return dict(line.split(" ", 1) for line in seen.read_text().splitlines()), outputs
 
 
-@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+needs_tools = pytest.mark.skipif(
+    shutil.which("git") is None or not (shutil.which("grealpath") or sys.platform.startswith("linux")),
+    reason="needs git and GNU realpath",
+)
+
+
+@needs_tools
 def test_a_pull_request_scans_the_pr_head_range_and_config(history, tmp_path):
     """secrets-scan.yml checks out the PR head; static-checks checks out the merge commit and scans a
     worktree of the head, so both read base..head and the head's .gitleaks.toml, not the merge's."""
     ws, c = history
-    seen = _scan(ws, tmp_path, "pull_request", c["head"], c["main"], "")
+    seen, outputs = _scan(ws, tmp_path, "pull_request", c["head"], c["main"], "")
     assert seen == {"range": f"{c['main']}..HEAD", "head": c["head"], "config": "base-config"}
+    worktree = Path(outputs["dir"])
+    assert worktree.parent == tmp_path / "runner-temp", "outside both checkouts"
+    assert not worktree.exists(), "the cleanup step removed it"
+    assert _git(ws / "caller", "worktree", "list").count("\n") == 0, "and its record"
 
 
-@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+@needs_tools
+@pytest.mark.parametrize("cleanup", [True, False], ids=["cleaned-up", "job-killed-before-cleanup"])
+def test_two_pull_request_scans_in_one_persistent_workspace(history, tmp_path, cleanup):
+    """A persistent runner keeps the workspace and the temp directory: the next PR job must scan too,
+    whether or not the first one reached its cleanup step."""
+    ws, c = history
+    first, a = _scan(ws, tmp_path, "pull_request", c["head"], c["main"], "", cleanup=cleanup)
+    second, b = _scan(ws, tmp_path, "pull_request", c["head"], c["main"], "")
+    assert first == second == {"range": f"{c['main']}..HEAD", "head": c["head"], "config": "base-config"}
+    assert a["dir"] != b["dir"]
+    assert not Path(b["dir"]).exists()
+
+
+@needs_tools
 def test_a_merge_group_scans_the_queue_head_range_and_config(history, tmp_path):
     """No PR head: the part scans the checkout itself, merge_group.base_sha..HEAD, as secrets-scan.yml does."""
     ws, c = history
-    seen = _scan(ws, tmp_path, "merge_group", "", "", c["main"])
+    seen, outputs = _scan(ws, tmp_path, "merge_group", "", "", c["main"])
     assert seen == {"range": f"{c['main']}..HEAD", "head": c["merge"], "config": "main-config"}
+    assert "dir" not in outputs
 
 
-# --- trusted setup and the sibling layout, in the four workflows that run these actions -----------------
+# --- which steps run: a setup failure stops every part, a scan failure stops none --------------------------
 
-CALLERS = ("supply-chain.yml", "security.yml", "secrets-scan.yml", "static-checks.yml")
-
-
-def _job_steps(name: str) -> list[dict]:
-    doc = yaml.safe_load((REPO / ".github" / "workflows" / name).read_text(encoding="utf-8"))
-    (job,) = doc["jobs"].values()
-    return job["steps"]
+_CTX = re.compile(r"steps\.([a-z-]+)\.(outcome|outputs\.([a-z-]+))|inputs\.([a-z-]+)")
 
 
-@pytest.mark.parametrize("name", CALLERS)
-def test_the_caller_and_ci_workflows_are_siblings(name):
-    """The checks run in caller/; this repository sits beside it, so neither tree can overlay the other."""
-    steps = _job_steps(name)
-    checkouts = [s for s in steps if s.get("uses", "").startswith("actions/checkout@")]
-    caller, helper = checkouts
-    assert caller["with"]["path"] == "caller"
-    assert helper["id"] == "helper" and helper["with"]["path"] == ".ci-workflows"
-    assert helper["with"]["ref"] == "${{ job.workflow_sha }}"
-    assert not any("info/exclude" in str(s.get("run", "")) for s in steps)
-    for s in steps:
-        if s.get("uses", "").startswith("./.ci-workflows/actions/"):
-            assert s["with"]["path"] in ("caller", "${{ steps.secrets-head.outputs.path }}"), s["name"]
+def _condition(expr: str | None, state: dict) -> bool:
+    """Evaluate a step `if` the way the runner does, for the forms static-checks.yml uses. No `if` is
+    success(); an unknown form raises, so the simulation never guesses."""
+    body = (expr or "${{ success() }}").strip()
+    assert body.startswith("${{") and body.endswith("}}"), body
+    body = body[3:-2]
+
+    def ctx(m: re.Match) -> str:
+        if m.group(4):
+            return repr(state["inputs"][m.group(4)])
+        step = state["steps"].get(m.group(1), {"outcome": "skipped", "outputs": {}})
+        return repr(step["outcome"] if m.group(2) == "outcome" else step["outputs"].get(m.group(3), ""))
+
+    py = _CTX.sub(ctx, body).replace("&&", " and ").replace("||", " or ")
+    py = re.sub(r"!(?!=)", " not ", py)
+    funcs = {
+        "success": lambda: not state["failed"],
+        "always": lambda: True,
+        "cancelled": lambda: False,
+        "failure": lambda: state["failed"],
+    }
+    # Only the job's own `if` text reaches eval, with no builtins.
+    return bool(eval(py, {"__builtins__": {}}, funcs))
 
 
-@pytest.mark.parametrize("name", CALLERS)
-def test_no_part_runs_without_the_trusted_checkout(name):
-    """A step that loads a local action, or prepares one, needs the ci-workflows checkout to have succeeded:
-    a scan failure lets later parts run, a setup failure does not."""
-    steps = _job_steps(name)
-    after = steps[next(i for i, s in enumerate(steps) if s.get("id") == "helper") + 1 :]
-    for s in after:
+def _job(fail: set[str], **inputs: bool) -> tuple[dict[str, str], int, str]:
+    """Run static-checks.yml's step sequence: each step whose `if` holds succeeds unless named in `fail`
+    (by id or name); the Verdict step runs the real verdict script on the parts' outcomes."""
+    doc = yaml.safe_load((REPO / ".github" / "workflows" / "static-checks.yml").read_text(encoding="utf-8"))
+    state = {
+        "inputs": {"supply-chain": True, "security": True, "secrets-scan": True, **inputs},
+        "steps": {},
+        "failed": False,
+    }
+    ran: dict[str, str] = {}
+    verdict = (-1, "")
+    for s in doc["jobs"]["static-checks"]["steps"]:
+        key = s.get("id") or s.get("name")
         if s.get("name") == "Verdict":
+            parts = [
+                {"part": p, "enabled": state["inputs"][p], "outcome": state["steps"].get(p, {}).get("outcome", "skipped")}
+                for p in PARTS
+            ]
+            env = {"PATH": os.environ["PATH"], "CIWF_PARTS": json.dumps(parts), "GITHUB_STEP_SUMMARY": os.devnull}
+            proc = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, check=False)
+            verdict = (proc.returncode, proc.stdout)
             continue
-        cond = s.get("if", "")
-        # No `if` is success(): the step runs only when every step before it, the checkout included, did.
-        assert not cond or "steps.helper.outcome == 'success'" in cond, f"{name}: {s.get('name')} runs on {cond!r}"
+        outcome = "skipped"
+        if _condition(s.get("if"), state):
+            outcome = "failure" if key in fail else "success"
+            state["failed"] |= outcome == "failure"
+        outputs = {"dir": "/tmp/wt"} if key == "secrets-head" and outcome == "success" else {}
+        state["steps"][key] = {"outcome": outcome, "outputs": outputs}
+        ran[key] = outcome
+    rc, out = verdict
+    return ran, rc, out
+
+
+SETUP = ["exact-head", "Check out the caller", "cache-supply-chain", "cache-security", "helper"]
+
+
+def test_a_clean_job_runs_every_part_and_passes():
+    ran, rc, _ = _job(set())
+    assert {p: ran[p] for p in PARTS} == dict.fromkeys(PARTS, "success")
+    assert rc == 0
+
+
+@pytest.mark.parametrize("step", SETUP)
+def test_a_setup_failure_runs_no_part(step):
+    """Up to and including the ci-workflows checkout, a failure means no trusted action is in place."""
+    ran, rc, out = _job({step})
+    assert {p: ran[p] for p in (*PARTS, "secrets-head")} == dict.fromkeys((*PARTS, "secrets-head"), "skipped")
+    assert rc == 1 and "static-checks failed: supply-chain security secrets-scan" in out
+
+
+@pytest.mark.parametrize("part", PARTS)
+def test_a_scan_failure_still_runs_the_other_parts(part):
+    ran, rc, out = _job({part})
+    assert ran[part] == "failure"
+    assert all(ran[p] == "success" for p in PARTS if p != part)
+    assert rc == 1 and f"static-checks failed: {part}\n" in out
+
+
+def test_the_worktree_is_removed_after_a_failed_secrets_scan():
+    ran, _, _ = _job({"secrets-scan"})
+    assert ran["secrets-scan / remove the PR head worktree"] == "success"
+
+
+def test_a_failed_worktree_skips_the_secrets_scan_and_fails_it():
+    ran, rc, out = _job({"secrets-head"})
+    assert ran["secrets-scan"] == "skipped"
+    assert rc == 1 and "static-checks failed: secrets-scan" in out
+
+
+# --- which tree the checks read ---------------------------------------------------------------------------
+
+
+def _action_step(action: str, name: str) -> dict:
+    doc = yaml.safe_load((REPO / "actions" / action / "action.yml").read_text(encoding="utf-8"))
+    return _step(doc, lambda d: d["runs"]["steps"], name)
+
+
+def _caller_path(workflow: str, action: str) -> str:
+    """The `path` the workflow passes to the action, which the action's steps use as working-directory."""
+    doc = yaml.safe_load((REPO / ".github" / "workflows" / workflow).read_text(encoding="utf-8"))
+    (job,) = doc["jobs"].values()
+    (call,) = [s for s in job["steps"] if s.get("uses", "").startswith(f"./.ci-workflows/actions/{action}")]
+    return call["with"]["path"]
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    """caller/ holds a Python project; ci-workflows' checkout beside it holds a Cargo.lock, a package-lock,
+    a Dockerfile, Terraform and a workflow, which no check of the caller may read."""
+    ws = tmp_path / "ws"
+    caller, helper = ws / "caller", ws / ".ci-workflows"
+    for d in (caller, helper):
+        d.mkdir(parents=True)
+        _git(d, "init", "-q")
+    (caller / "pyproject.toml").write_text('[project]\nname = "app"\nversion = "0"\n')
+    (caller / "uv.lock").write_text("version = 1\n")
+    _git(caller, "add", ".")
+    for name, text in {
+        "Cargo.toml": '[package]\nname = "x"\n',
+        "Cargo.lock": "version = 3\n",
+        "package-lock.json": "{}\n",
+        "Dockerfile": "FROM scratch\n",
+        "main.tf": "",
+        ".github/workflows/ci.yml": "on: push\n",
+    }.items():
+        (helper / name).parent.mkdir(parents=True, exist_ok=True)
+        (helper / name).write_text(text)
+    _git(helper, "add", ".")
+    return ws
+
+
+def _run_step(step: dict, path: str, ws: Path, tmp_path: Path, env: dict[str, str]) -> dict[str, str]:
+    cwd = ws / step["working-directory"].replace("${{ inputs.path }}", path)
+    out = tmp_path / "out"
+    out.unlink(missing_ok=True)
+    base = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_OUTPUT": str(out),
+        "GITHUB_ENV": str(tmp_path / "env"),
+        "GITHUB_STEP_SUMMARY": os.devnull,
+        "CIWF_SCRIPTS": str(REPO / "scripts"),
+        "CIWF_PYTHON": sys.executable,
+    }
+    _bash(step["run"], cwd, {**base, **env})
+    return dict(line.split("=", 1) for line in out.read_text().splitlines() if "=" in line)
+
+
+@pytest.mark.parametrize("workflow", ["supply-chain.yml", "static-checks.yml"])
+def test_the_supply_chain_plan_reads_only_the_caller_tree(workspace, tmp_path, workflow):
+    path = _caller_path(workflow, "supply-chain")
+    env = {"CIWF_EVENT": "schedule", "CIWF_LANGUAGES": "auto", "CIWF_MODE": "full", "CIWF_ROOT": ".", "CIWF_SARIF": "false"}
+    _run_step(_action_step("supply-chain", "plan"), path, workspace, tmp_path, env)
+    plan = json.loads((tmp_path / "ciwf-supply" / "plan.json").read_text())
+    assert plan["languages"] == ["python"], plan["languages"]
+    targets = [t for a in plan["auditors"].values() for t in a["targets"]]
+    assert targets and not [t for t in targets if ".ci-workflows" in str(t) or ".." in str(t)]
+
+
+@pytest.mark.parametrize("workflow", ["security.yml", "static-checks.yml"])
+def test_the_security_checks_read_only_the_caller_tree(workspace, tmp_path, workflow):
+    path = _caller_path(workflow, "security")
+    env = {"CIWF_LANGUAGES": "auto", "CIWF_ROOT": ".", "CIWF_USED": "actions,docker,terraform,k8s"}
+    out = _run_step(_action_step("security", "langs"), path, workspace, tmp_path, env)
+    assert json.loads(out["languages"]) == [], "ci-workflows' workflow, Dockerfile and Terraform are not the caller's"

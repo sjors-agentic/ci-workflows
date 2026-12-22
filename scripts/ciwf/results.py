@@ -68,6 +68,40 @@ def _repo_path(uri: str, cwd: str, base: str = ".") -> str:
     return os.path.normpath(os.path.join(base, path.lstrip("/")))
 
 
+def rebase_sarif_locations(sarif_path: str, cwd: str) -> int:
+    """Rewrite absolute `file:` locations under cwd, the scan root, as repository-relative URIs; return
+    how many changed. The checks run in a checkout beside ci-workflows', so an absolute path names that
+    directory, which the uploader's own checkout does not have. Paths outside cwd stay as they are."""
+    with open(sarif_path, encoding="utf-8") as f:
+        data = json.load(f)
+    root = os.path.realpath(cwd)
+    changed = 0
+
+    def rebase(loc: dict) -> None:
+        nonlocal changed
+        uri = loc.get("uri", "")
+        path = urllib.parse.unquote(uri.removeprefix("file://")) if uri.startswith(("file:", "/")) else ""
+        if not path or not os.path.isabs(path):
+            return
+        real = os.path.realpath(path)
+        if real != root and not real.startswith(root + os.sep):
+            return
+        loc["uri"] = urllib.parse.quote(os.path.relpath(real, root))
+        loc.pop("uriBaseId", None)
+        changed += 1
+
+    for run_ in data.get("runs") or []:
+        for r in run_.get("results") or []:
+            for loc in [*(r.get("locations") or []), *(r.get("relatedLocations") or [])]:
+                rebase(loc.get("physicalLocation", {}).get("artifactLocation", {}))
+        for art in run_.get("artifacts") or []:
+            rebase(art.get("location", {}))
+    if changed:
+        with open(sarif_path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+    return changed
+
+
 def drop_excluded_results(sarif_path: str, excludes: list[str], cwd: str, base: str = ".") -> int:
     """Remove SARIF results whose every location is under exclude-paths; return how many went."""
     if not excludes:

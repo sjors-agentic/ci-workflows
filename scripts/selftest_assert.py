@@ -119,6 +119,13 @@ EXPECT: dict[str, dict[str, dict]] = {
             "security-verdict": "pass",
             "secrets-scan-verdict": "fail",
         },
+        # Setup failed before the ci-workflows checkout: the job fails and no part ran, so none has a verdict.
+        "static-checks-setup-failure": {
+            "result": "failure",
+            "supply-chain-verdict": "",
+            "security-verdict": "",
+            "secrets-scan-verdict": "",
+        },
     },
     "lint": {
         "lint-rust-bad": {"verdict": "fail", "failed": "cargo-fmt"},

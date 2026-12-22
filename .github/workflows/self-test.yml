@@ -421,6 +421,25 @@ jobs:
       secrets-scan-config: fixtures/secrets/gitleaks.toml
       secrets-scan-sarif: false
 
+  # A setup failure, against the scan failures above: a root with a line break (one that would have added
+  # a save=true record) fails the cache plan before the ci-workflows checkout, so no part may run.
+  static-checks-setup-failure:
+    needs: changes
+    if: ${{ needs.changes.outputs.static-checks == 'true' }}
+    uses: ./.github/workflows/static-checks.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read, actions: read}
+    with:
+      supply-chain-root: "fixtures/supply/python/clean\nsave=true"
+      supply-chain-mode: full
+      supply-chain-dependency-review: off
+      supply-chain-sarif: false
+      security-root: fixtures/security/clean
+      security-scorecard: false
+      security-sarif: false
+      secrets-scan-mode: history
+      secrets-scan-config: fixtures/secrets/gitleaks-clean.toml
+      secrets-scan-sarif: false
+
   pr-title-accepted:
     needs: changes
     if: ${{ needs.changes.outputs.pr-title == 'true' }}
@@ -486,7 +505,7 @@ jobs:
   # pull request's caches, and judges the selection: a selected case must pass and any other must be
   # skipped (scripts/selftest_gate.py).
   self-test:
-    needs: [changes, lint, security-vulnerable, security-clean, security-scorecard, security-switches-off, secrets, secrets-clean, static-checks-faults, static-checks-clean, static-checks-enforced-supply-chain, static-checks-enforced-security, static-checks-enforced-secrets, pr-title-accepted, pr-title-rejected, docs, release-please-github-token, release-please-app, smoke-pages-deploy]
+    needs: [changes, lint, security-vulnerable, security-clean, security-scorecard, security-switches-off, secrets, secrets-clean, static-checks-faults, static-checks-clean, static-checks-enforced-supply-chain, static-checks-enforced-security, static-checks-enforced-secrets, static-checks-setup-failure, pr-title-accepted, pr-title-rejected, docs, release-please-github-token, release-please-app, smoke-pages-deploy]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -549,8 +568,8 @@ jobs:
           LANES: ${{ toJSON(needs.changes.outputs) }}
           EVENT: ${{ github.event_name }}
           LANE_OF: >-
-            {"security-vulnerable": "security", "security-clean": "security", "security-scorecard": "security", "security-switches-off": "security", "secrets": "secrets", "secrets-clean": "secrets", "static-checks-faults": "static-checks", "static-checks-clean": "static-checks", "static-checks-enforced-supply-chain": "static-checks", "static-checks-enforced-security": "static-checks", "static-checks-enforced-secrets": "static-checks", "pr-title-accepted": "pr-title", "pr-title-rejected": "pr-title", "docs": "docs", "release-please-github-token": "smoke", "release-please-app": "smoke", "smoke-pages-deploy": "smoke"}
+            {"security-vulnerable": "security", "security-clean": "security", "security-scorecard": "security", "security-switches-off": "security", "secrets": "secrets", "secrets-clean": "secrets", "static-checks-faults": "static-checks", "static-checks-clean": "static-checks", "static-checks-enforced-supply-chain": "static-checks", "static-checks-enforced-security": "static-checks", "static-checks-enforced-secrets": "static-checks", "static-checks-setup-failure": "static-checks", "pr-title-accepted": "pr-title", "pr-title-rejected": "pr-title", "docs": "docs", "release-please-github-token": "smoke", "release-please-app": "smoke", "smoke-pages-deploy": "smoke"}
           ONLY_ON: >-
             {"security-scorecard": ["schedule", "workflow_dispatch"]}
-          EXPECT_FAIL: '["static-checks-enforced-supply-chain", "static-checks-enforced-security", "static-checks-enforced-secrets"]'
+          EXPECT_FAIL: '["static-checks-enforced-supply-chain", "static-checks-enforced-security", "static-checks-enforced-secrets", "static-checks-setup-failure"]'
         run: python3 scripts/selftest_gate.py
