@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.3.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.2.0...v3.3.0) (2026-12-22)
+
+
+### Features
+
+* **warm-cache:** opt-in warm-cache.yml guard (lookup-only marker probe, mark after every warm leg, refuses PR, merge-group, dispatch and fork events) ([4bc9776](https://github.com/sjors-agentic/ci-workflows/commit/4bc9776bb1ad579e53152bb4392ad98908ef6288))
+
+
+### Bug Fixes
+
+* **cache:** a hosted merge_group restores only in lint, security, supply-chain and docs-publish, freeing about 160-270 MB per queue run in Rust repositories near the 10 GB cap; the pool still saves into its host caches ([4bc9776](https://github.com/sjors-agentic/ci-workflows/commit/4bc9776bb1ad579e53152bb4392ad98908ef6288))
+
 ## [3.2.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.1.0...v3.2.0) (2026-12-22)
 
 
