@@ -129,7 +129,9 @@ jobs:
   # `macro` must not select Gen 2, and walltime is the macro job's mode, not a hosted one.
   check:
     name: check the inputs
-    if: ${{ github.event_name != 'merge_group' && !inputs.static-matrix }}
+    # With static-matrix the simulation job checks the inputs, except on a labeled pull request, which starts no
+    # simulation: this job then still refuses a static matrix with paths or macro.
+    if: ${{ github.event_name != 'merge_group' && (!inputs.static-matrix || github.event_name == 'pull_request' && github.event.action == 'labeled') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -150,6 +152,7 @@ jobs:
           PATHS: ${{ inputs.paths }}
           MACRO: ${{ inputs.macro }}
           IS_PR: ${{ github.event_name == 'pull_request' }}
+          STATIC_MATRIX: ${{ inputs.static-matrix }}
         run: |
           # >>> script codspeed-inputs
           set -euo pipefail
@@ -170,6 +173,11 @@ jobs:
           if [ -n "$PATHS" ]; then
             jq -se 'length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; type == "string" and . != ""))' <<<"$PATHS" >/dev/null \
               || { echo "::error::paths must be a JSON list of globs, not '$PATHS'"; exit 1; }
+          fi
+          # paths filtering and the macro plan need the check job, which static-matrix skips.
+          if [ "${STATIC_MATRIX:-false}" = true ]; then
+            if [ -n "$PATHS" ]; then echo "::error::static-matrix needs empty paths: the check job filters by paths"; exit 1; fi
+            if [ "$MACRO" != none ]; then echo "::error::static-matrix needs macro none, not '$MACRO': the check job plans the macro jobs"; exit 1; fi
           fi
           if [ "$IS_PR" = true ]; then mode=$PR_MODE arch=$PR_ARCH; else mode=$MODE arch=$ARCH; fi
           filtered=false
@@ -294,7 +302,7 @@ jobs:
     # No merge_group. A label added to a pull request changes no code, so it starts no benchmark run.
     # On a pull request with `paths`, the check job says whether a benchmarked file changed. With
     # static-matrix the check job is skipped, and the first step below checks the inputs instead.
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && !(github.event_name == 'pull_request' && github.event.action == 'labeled') && (inputs.static-matrix && needs.check.result == 'skipped' || needs.check.outputs.run == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && !(github.event_name == 'pull_request' && github.event.action == 'labeled') && (inputs.static-matrix && needs.check.result == 'skipped' || needs.check.result == 'success' && needs.check.outputs.run == 'true') }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -319,6 +327,7 @@ jobs:
           PATHS: ${{ inputs.paths }}
           MACRO: ${{ inputs.macro }}
           IS_PR: ${{ github.event_name == 'pull_request' }}
+          STATIC_MATRIX: ${{ inputs.static-matrix }}
         run: |
           # >>> script codspeed-inputs
           set -euo pipefail
@@ -340,6 +349,11 @@ jobs:
             jq -se 'length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; type == "string" and . != ""))' <<<"$PATHS" >/dev/null \
               || { echo "::error::paths must be a JSON list of globs, not '$PATHS'"; exit 1; }
           fi
+          # paths filtering and the macro plan need the check job, which static-matrix skips.
+          if [ "${STATIC_MATRIX:-false}" = true ]; then
+            if [ -n "$PATHS" ]; then echo "::error::static-matrix needs empty paths: the check job filters by paths"; exit 1; fi
+            if [ "$MACRO" != none ]; then echo "::error::static-matrix needs macro none, not '$MACRO': the check job plans the macro jobs"; exit 1; fi
+          fi
           if [ "$IS_PR" = true ]; then mode=$PR_MODE arch=$PR_ARCH; else mode=$MODE arch=$ARCH; fi
           filtered=false
           if [ "$IS_PR" = true ] && [ -n "$PATHS" ]; then filtered=true; fi
@@ -350,9 +364,6 @@ jobs:
             echo "filters=$(jq -c '{bench: .}' <<<"${PATHS:-[]}")"
           } >> "$GITHUB_OUTPUT"
           # <<< script
-          # paths filtering and the macro plan run in the check job, which static-matrix skips.
-          if [ -n "$PATHS" ]; then echo "::error::static-matrix needs empty paths: the check job filters by paths"; exit 1; fi
-          if [ "$MACRO" != none ]; then echo "::error::static-matrix needs macro none, not '$MACRO': the check job plans the macro jobs"; exit 1; fi
       # >>> snippet exact-head
       # Which commit the job checks out (docs/rc-gate.md#exact-head-checkouts). On pull_request, `ref` is the
       # PR head when exact-head is true, or auto on a release-please branch of this repository (not a fork);

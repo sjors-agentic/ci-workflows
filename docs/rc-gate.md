@@ -126,6 +126,9 @@ heavy:
   fold-job: "ci-gate / verdict"         # default: the verdict job of ci-gate.yml with heavy-gate true
 ```
 
+A `heavy.job` of `ci-gate / verdict` leaves the fold job unset, so a families file that predates
+`fold-job` parses as before. Setting `fold-job` to `heavy.job` fails.
+
 - **`require-rc: true`:** `heavy.job` joins the required gates of each candidate. A candidate
   gets a refused certificate when its heavy gate failed or ended `skipped` (T3 row 5), and when
   the run has no such job (T3 row 6). The release manifest of a candidate lists the gate in

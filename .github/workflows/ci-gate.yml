@@ -84,7 +84,7 @@ on:
         type: number
         default: 0
       pr-title-test-override:
-        description: Self-test only; callers must not set it. Overrides the event's title, and is checked on every event.
+        description: Self-test only, and callers must not set it. With dry-run it replaces the event's title on every event. Without dry-run it fails the verdict.
         type: string
         default: ""
       heavy-gate:
@@ -135,11 +135,13 @@ jobs:
     outputs:
       verdict: ${{ steps.gate.outputs.verdict }}
     steps:
+      # The title predicate (pull_request, or a dry-run self-test title) is the same in the unpack and title
+      # steps and in the gate's PR_TITLE, so a merge group sets up no Python for pr-title alone.
       - name: Unpack ciwf scripts
-        if: ${{ inputs.pr-title || inputs.heavy-gate }}
+        if: ${{ inputs.heavy-gate || inputs.pr-title && (github.event_name == 'pull_request' || inputs.dry-run && inputs.pr-title-test-override != '') }}
         run: |
           set -euo pipefail
-          # >>> embed ciwf pr_title globs
+          # >>> embed ciwf pr_title release_pr
           CIWF_LIB="$RUNNER_TEMP/ciwf-lib"
           mkdir -p "$CIWF_LIB/ciwf"
           : > "$CIWF_LIB/ciwf/__init__.py"
@@ -321,6 +323,49 @@ jobs:
           if __name__ == "__main__":
            gha.run_main(main)
           CIWF_PY
+          cat > "$CIWF_LIB/ciwf/release_pr.py" <<'CIWF_PY'
+          from __future__ import annotations
+          import json
+          import os
+          from typing import Any
+          from ciwf import gha
+          from ciwf.gha import CiwfError
+          from ciwf.globs import glob_match
+          DEFAULT_RELEASE_HEAD_REF = "release-please--*"
+          def is_release_pr(pr: dict[str, Any], bot_login: str, head_ref: str, *, notice: str = "") -> bool:
+           """A release-please PR: its branch matches head_ref (the families file's release-pr.head-ref; blank
+              means the default), and its author is bot_login (design §17.2: the author is more exact than the
+              branch name). Both values are trimmed. With bot_login blank no PR counts, and `notice` is printed."""
+           if not pr:
+            return False
+           if not glob_match(head_ref.strip() or DEFAULT_RELEASE_HEAD_REF, (pr.get("head") or {}).get("ref", "")):
+            return False
+           login = bot_login.strip()
+           if not login:
+            if notice:
+             gha.annotate("notice", notice)
+            return False
+           return (pr.get("user") or {}).get("login", "") == login
+          def main() -> int:
+           path = gha.env("GITHUB_EVENT_PATH")
+           if not path or not os.path.isfile(path):
+            raise CiwfError(f"release PR: no event payload at GITHUB_EVENT_PATH '{path}'")
+           with open(path, encoding="utf-8") as f:
+            payload = json.load(f)
+           if not isinstance(payload, dict):
+            raise CiwfError("release PR: the event payload is not a JSON object")
+           release = is_release_pr(
+               payload.get("pull_request") or {},
+               gha.env("CIWF_BOT_LOGIN"),
+               gha.env("CIWF_RELEASE_PR_HEAD_REF"),
+               notice="heavy-gate: release-please branch, but bot-login is empty; no release-PR rules apply",
+           )
+           gha.write_outputs({"release-pr": "true" if release else "false"})
+           print(f"release PR: {'true' if release else 'false'}")
+           return 0
+          if __name__ == "__main__":
+           gha.run_main(main)
+          CIWF_PY
           py=""
           for c in python3 python; do
             if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
@@ -334,11 +379,11 @@ jobs:
           # <<< embed
       - name: Check the title
         id: title
-        if: ${{ inputs.pr-title && (github.event_name == 'pull_request' || inputs.pr-title-test-override != '') }}
+        if: ${{ inputs.pr-title && (github.event_name == 'pull_request' || inputs.dry-run && inputs.pr-title-test-override != '') }}
         env:
           CIWF_EVENT: ${{ github.event_name }}
           CIWF_TITLE: ${{ github.event.pull_request.title }}
-          CIWF_TITLE_OVERRIDE: ${{ inputs.pr-title-test-override }}
+          CIWF_TITLE_OVERRIDE: ${{ inputs.dry-run && inputs.pr-title-test-override || '' }}
           CIWF_TYPES: ${{ inputs.pr-title-types }}
           CIWF_SCOPE_PATTERN: ${{ inputs.pr-title-scope-pattern }}
           CIWF_REQUIRE_SCOPE: ${{ inputs.pr-title-require-scope }}
@@ -351,24 +396,14 @@ jobs:
         id: release-pr
         if: ${{ inputs.heavy-gate }}
         env:
-          EVENT: ${{ github.event_name }}
-          HEAD_REF: ${{ github.head_ref }}
-          AUTHOR: ${{ github.event.pull_request.user.login }}
-          BOT_LOGIN: ${{ inputs.bot-login }}
-          HEAD_REF_GLOB: ${{ inputs.release-pr-head-ref }}
-        run: |
-          set -euo pipefail
-          # plan.yml's rule: a pull_request whose branch matches the glob and whose author is the release App.
-          release=false
-          if [ "$EVENT" = pull_request ] && [ -n "$BOT_LOGIN" ] && [ "$AUTHOR" = "$BOT_LOGIN" ] \
-            && PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -c 'import os, sys; from ciwf.globs import glob_match; sys.exit(0 if glob_match(os.environ["HEAD_REF_GLOB"], os.environ["HEAD_REF"]) else 1)'; then
-            release=true
-          fi
-          echo "release-pr=$release" >> "$GITHUB_OUTPUT"
-          echo "release PR: $release"
+          CIWF_BOT_LOGIN: ${{ inputs.bot-login }}
+          CIWF_RELEASE_PR_HEAD_REF: ${{ inputs.release-pr-head-ref }}
+        # plan.yml's predicate (ciwf.release_pr); a payload it cannot read fails the step, and so the verdict.
+        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.release_pr
       # rc-gate reads this step by its name on a release PR. It runs only when the heavy job ran, so a skipped heavy
-      # tier leaves it skipped, which rc-gate fails as it fails a skipped `heavy / heavy-gate`.
-      - name: heavy-gate
+      # tier leaves it skipped, which rc-gate fails as it fails a skipped `heavy / heavy-gate`. A dry run exits 0
+      # on a failure, so it takes another name: only an authoritative run is ever named heavy-gate.
+      - name: ${{ inputs.dry-run && 'heavy-gate (dry run)' || 'heavy-gate' }}
         id: heavy
         if: ${{ inputs.heavy-gate && fromJSON(inputs.needs)[inputs.heavy-job].result != 'skipped' }}
         env:
@@ -404,13 +439,15 @@ jobs:
         # A failed title or heavy-gate step still gets a verdict, so the output never reads empty.
         if: ${{ !cancelled() }}
         env:
-          PR_TITLE: ${{ inputs.pr-title && (github.event_name == 'pull_request' || inputs.pr-title-test-override != '') }}
+          PR_TITLE: ${{ inputs.pr-title && (github.event_name == 'pull_request' || inputs.dry-run && inputs.pr-title-test-override != '') }}
+          TITLE_OVERRIDE: ${{ inputs.pr-title-test-override }}
           TITLE_VERDICT: ${{ steps.title.outputs.verdict }}
           HEAVY_GATE: ${{ inputs.heavy-gate }}
           HEAVY_JOB: ${{ inputs.heavy-job }}
           HEAVY_OUTCOME: ${{ steps.heavy.outcome }}
           HEAVY_VERDICT: ${{ steps.heavy.outputs.verdict }}
           RELEASE_PR: ${{ steps.release-pr.outputs.release-pr }}
+          RELEASE_PR_NEEDS: ${{ inputs.release-pr-needs }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
           NEEDS: ${{ inputs.needs }}
           PLAN: ${{ inputs.plan }}
@@ -462,6 +499,23 @@ jobs:
           if ! jq -s -e 'length == 1 and (.[0] | type == "object" and length > 0)' <<<"${NEEDS:-}" >/dev/null 2>&1; then
             echo "::error::needs must be toJSON(needs) of the gate job: one non-empty JSON object"
             finish fail
+          fi
+          # The folded checks' diagnostics, one per line; they fail the verdict next to the plan's.
+          folded=""
+          nl=$'\n'
+          fold_error() { folded="${folded:+$folded$nl}$1"; }
+          if [ "${TITLE_OVERRIDE:-}" != "" ] && [ "${DRY_RUN:-false}" != true ]; then
+            fold_error "pr-title: pr-title-test-override is for the self-test only and needs dry-run"
+          fi
+          if [ "${HEAVY_GATE:-false}" = true ]; then
+            # Against the raw needs, before a retry fold: the heavy-gate step, which checks this too, is skipped
+            # whenever the heavy job is, and a misnamed job must fail on every run.
+            missing=$(jq -r --arg h "${HEAVY_JOB:-heavy}" --arg rn "${RELEASE_PR_NEEDS:-}" '
+              . as $n
+              | (if ($n | has($h)) then empty else "heavy-gate: \($h) is not in needs" end),
+                ($rn | split(" ") | map(select(. != ""))[] | select(. as $j | $n | has($j) | not)
+                 | "heavy-gate: \(.) is in release-pr-needs, not in needs")' <<<"$NEEDS")
+            if [ -n "$missing" ]; then fold_error "$missing"; fi
           fi
           # A retry adapter folds a job, its retry planner and its retry into one plan key, so the gate reads the
           # first run unless the planner asked for a retry and the retry passed.
@@ -547,30 +601,27 @@ jobs:
              end
            end)' <<<"$NEEDS")
           # The folded checks: a title or heavy-gate step that failed, or never finished, fails the verdict.
-          folded=()
           if [ "${PR_TITLE:-false}" = true ]; then
             case "${TITLE_VERDICT:-}" in
               pass) ;;
-              fail) folded+=("pr-title: the PR title fails the check (step Check the title)") ;;
-              *) folded+=("pr-title: the title check did not finish") ;;
+              fail) fold_error "pr-title: the PR title fails the check (step Check the title)" ;;
+              *) fold_error "pr-title: the title check did not finish" ;;
             esac
           fi
           if [ "${HEAVY_GATE:-false}" = true ]; then
             case "${RELEASE_PR:-}" in
               true | false) ;;
-              *) folded+=("heavy-gate: the release-PR check did not finish") ;;
+              *) fold_error "heavy-gate: the release-PR check did not finish" ;;
             esac
             if [ "${HEAVY_OUTCOME:-}" = failure ] || [ "${HEAVY_VERDICT:-}" = fail ]; then
-              folded+=("heavy-gate: the heavy tier or a release-pr-needs job did not pass (step heavy-gate)")
+              fold_error "heavy-gate: the heavy tier or a release-pr-needs job did not pass (step heavy-gate)"
             elif [ "${HEAVY_OUTCOME:-}" = skipped ] && [ "${RELEASE_PR:-}" = true ]; then
-              folded+=("heavy-gate: ${HEAVY_JOB:-heavy} was skipped; a release PR must run the heavy tier")
+              fold_error "heavy-gate: ${HEAVY_JOB:-heavy} was skipped; a release PR must run the heavy tier"
             elif [ "${HEAVY_OUTCOME:-}" != success ] && [ "${HEAVY_OUTCOME:-}" != skipped ]; then
-              folded+=("heavy-gate: the heavy-gate step did not finish")
+              fold_error "heavy-gate: the heavy-gate step did not finish"
             fi
           fi
-          for line in "${folded[@]}"; do
-            if [ -n "$bad" ]; then bad+=$'\n'"$line"; else bad=$line; fi
-          done
+          if [ -n "$folded" ]; then bad="${bad:+$bad$nl}$folded"; fi
           if [ -n "$bad" ]; then
             while IFS= read -r line; do echo "::error::$line"; done <<<"$bad"
             finish fail

@@ -8,6 +8,7 @@ import yaml
 from ciwf import codspeed
 from ciwf.codspeed import Trigger, macro_gens, pr_labels
 from ciwf.gha import CiwfError
+from gha_expr import condition
 
 CRON = "17 3 * * *"
 
@@ -171,7 +172,15 @@ STATIC_OK = {"MODE": "simulation", "ARCH": '["x64"]', "PR_MODE": "simulation", "
 def static_check(tmp_path: Path, is_pr: str = "true", **overrides: str) -> tuple[int, str]:
     """The static-matrix input check's exit code and its ::error:: or $GITHUB_OUTPUT text."""
     out = tmp_path / "out"
-    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "IS_PR": is_pr, **STATIC_OK, **overrides}
+    # The step runs only with static-matrix true, so its STATIC_MATRIX is true.
+    env = {
+        "PATH": os.environ["PATH"],
+        "GITHUB_OUTPUT": str(out),
+        "IS_PR": is_pr,
+        "STATIC_MATRIX": "true",
+        **STATIC_OK,
+        **overrides,
+    }
     proc = subprocess.run(["bash", "-c", STATIC_CHECK], env=env, capture_output=True, text=True, check=False)
     errors = [line.removeprefix("::error::") for line in proc.stdout.splitlines() if line.startswith("::error::")]
     return proc.returncode, "\n".join(errors) if errors else out.read_text(encoding="utf-8")
@@ -200,3 +209,50 @@ def test_static_matrix_takes_pr_mode_on_a_pull_request(tmp_path):
 )
 def test_static_matrix_refuses_what_needs_the_check_job(tmp_path, override, error):
     assert static_check(tmp_path, **override) == (1, error)
+
+
+# --- review round 1 of #211 ------------------------------------------------------------------------
+
+JOBS = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+CHECK_INPUTS = next(s for s in JOBS["check"]["steps"] if s.get("id") == "inputs")
+
+
+def _event(event: str, action: str = "", **ctx: object) -> dict[str, object]:
+    return {"github.event_name": event, "github.event.action": action, **ctx}
+
+
+@pytest.mark.parametrize(
+    ("static", "event", "action", "runs"),
+    [
+        (False, "pull_request", "synchronize", True),
+        (True, "pull_request", "synchronize", False),
+        (True, "pull_request", "labeled", True),
+        (True, "merge_group", "", False),
+    ],
+    ids=["default", "static", "static-labeled", "queue"],
+)
+def test_the_check_job_checks_a_static_matrix_on_a_labeled_pull_request(static, event, action, runs):
+    # A labeled PR starts no simulation, so with static-matrix only the check job can refuse paths or macro.
+    assert condition(JOBS["check"]["if"], _event(event, action, **{"inputs.static-matrix": static})) == runs
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="the input check runs jq")
+@pytest.mark.parametrize(("override", "word"), [({"PATHS": '["src/**"]'}, "paths"), ({"MACRO": "gen1"}, "macro")])
+def test_the_check_jobs_input_check_refuses_a_static_matrix_with_paths_or_macro(tmp_path, override, word):
+    out = tmp_path / "out"
+    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "IS_PR": "true", **STATIC_OK, **override,
+           "STATIC_MATRIX": "true"}  # fmt: skip
+    proc = subprocess.run(["bash", "-c", CHECK_INPUTS["run"]], env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 1
+    assert f"static-matrix needs {'empty paths' if word == 'paths' else 'macro none'}" in proc.stdout
+
+
+@pytest.mark.parametrize(
+    ("check", "run", "starts"),
+    [("success", "true", True), ("failure", "true", False), ("success", "false", False)],
+    ids=["check-passed", "check-failed-after-its-outputs", "nothing-to-run"],
+)
+def test_the_default_simulation_starts_only_after_a_successful_check(check, run, starts):
+    ctx = _event("pull_request", "synchronize", **{"inputs.static-matrix": False, "needs.check.result": check,
+                                                  "needs.check.outputs.run": run})  # fmt: skip
+    assert condition(JOBS["simulation"]["if"], ctx) == starts

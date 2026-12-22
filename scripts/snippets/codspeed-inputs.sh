@@ -4,7 +4,7 @@
 #
 # codspeed.yml's input check, shared by the check job and, with static-matrix, the simulation job
 # (embedded by scripts/embed.py). Inputs arrive as environment variables: MODE, ARCH, PR_MODE, PR_ARCH,
-# PATHS, MACRO and IS_PR; mode, arch, filtered and filters go to $GITHUB_OUTPUT.
+# PATHS, MACRO, IS_PR and STATIC_MATRIX; mode, arch, filtered and filters go to $GITHUB_OUTPUT.
 
 set -euo pipefail
 for pair in "mode:$MODE" "pr-mode:$PR_MODE"; do
@@ -24,6 +24,11 @@ esac
 if [ -n "$PATHS" ]; then
   jq -se 'length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; type == "string" and . != ""))' <<<"$PATHS" >/dev/null \
     || { echo "::error::paths must be a JSON list of globs, not '$PATHS'"; exit 1; }
+fi
+# paths filtering and the macro plan need the check job, which static-matrix skips.
+if [ "${STATIC_MATRIX:-false}" = true ]; then
+  if [ -n "$PATHS" ]; then echo "::error::static-matrix needs empty paths: the check job filters by paths"; exit 1; fi
+  if [ "$MACRO" != none ]; then echo "::error::static-matrix needs macro none, not '$MACRO': the check job plans the macro jobs"; exit 1; fi
 fi
 if [ "$IS_PR" = true ]; then mode=$PR_MODE arch=$PR_ARCH; else mode=$MODE arch=$ARCH; fi
 filtered=false

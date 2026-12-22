@@ -108,7 +108,9 @@ pr-title.yml's (`ciwf.pr_title`). Each pr-title.yml input has a `pr-title-` twin
 and so does a title step that did not finish, such as one with a bad `pr-title-scope-pattern`. Other events
 skip the check: a `merge_group` run passes without it, as pr-title.yml does.
 
-`pr-title-test-override` exists only for this repository's self-test. Callers must not set it.
+`pr-title-test-override` exists only for this repository's self-test. Callers must not set it. It
+replaces the title only with `dry-run: true`. Without `dry-run` it fails the verdict. The title step and
+its Python setup run on `pull_request`, or in a dry-run self-test with the override.
 
 To adopt it, make these changes in one PR:
 
@@ -127,19 +129,24 @@ To adopt it, make these changes in one PR:
 
 - The job `heavy-job` (default `heavy`) must be in `needs`.
 - A heavy job that ran must succeed. heavy.yml's caller job succeeds only when every shard succeeds.
-- Each job in `release-pr-needs` must be in `needs`.
+- Each job in `release-pr-needs` must be in `needs`. The gate checks this, and that `heavy-job` is in
+  `needs`, on every run, even when the heavy job was skipped.
 - On a release PR, each job in `release-pr-needs` must succeed. Name the supply-chain job and the
   exact-head fuzz job there, for example `release-pr-needs: supply-chain exact-head-fuzz`.
 - On a release PR, a skipped heavy job fails the verdict.
 
-A release PR follows plan.yml's rule. It is a `pull_request` whose head branch matches
+A release PR follows plan.yml's rule, with the same code (`ciwf.release_pr`). It is a `pull_request` whose head branch matches
 `release-pr-head-ref` (default `release-please--*`, where `*` never crosses `/`), and whose author is
 `bot-login`. With `bot-login` empty, no PR counts as a release PR, so pass
 `bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}`.
 
+The step trims both inputs, and a blank `release-pr-head-ref` takes the default. When the step cannot read
+the event payload, it fails, and so does the verdict.
+
 The step `heavy-gate` runs only when the heavy job ran. On a release PR, rc-gate reads that step in
 place of `heavy / heavy-gate` ([rc-gate.md](rc-gate.md#the-heavy-tier)). A skipped or missing step fails
-there, just as a skipped gate job does.
+there, just as a skipped gate job does. With `dry-run: true` the step takes the name `heavy-gate (dry run)`. A
+dry run exits 0 on a failure, so rc-gate never reads it.
 
 To adopt it, make these changes in one PR:
 
@@ -148,6 +155,7 @@ To adopt it, make these changes in one PR:
    listed in the gate's `needs`.
 2. Pass `heavy-gate: true`, `bot-login` and `release-pr-needs` to ci-gate.
 3. If the verdict job is not `ci-gate / verdict`, name it in the families file's `heavy.fold-job`.
+   A families file whose `heavy.job` is `ci-gate / verdict` already has no fold job, and parses as before.
 4. Leave `heavy / heavy-gate` in release.yml: the RC run (`require-rc: true`) still certifies on that
    job, so keep `gate: true` there.
 5. Use a ci-workflows version with this change in both ci.yml and rc-gate.yml. An older rc-gate reads
@@ -203,7 +211,7 @@ jobs:
 | `pr-title-require-scope` | boolean | `false` | With pr-title, pr-title.yml's require-scope. |
 | `pr-title-allow-breaking` | boolean | `true` | With pr-title, pr-title.yml's allow-breaking. |
 | `pr-title-max-length` | number | `0` | With pr-title, pr-title.yml's max-length. |
-| `pr-title-test-override` | string | `""` | Self-test only; callers must not set it. Overrides the event's title, and is checked on every event. |
+| `pr-title-test-override` | string | `""` | Self-test only, and callers must not set it. With dry-run it replaces the event's title on every event. Without dry-run it fails the verdict. |
 | `heavy-gate` | boolean | `false` | Judge the heavy tier as heavy.yml's heavy-gate job does, plus the release-PR rules, in the step `heavy-gate` that rc-gate reads. Pass heavy.yml gate false (docs/ci-gate.md#heavy-gate). |
 | `heavy-job` | string | `heavy` | With heavy-gate, the job id in `needs` that calls heavy.yml. |
 | `release-pr-needs` | string | `""` | With heavy-gate, space-separated job ids in `needs` that must succeed on a release PR (for example `supply-chain exact-head-fuzz`). |

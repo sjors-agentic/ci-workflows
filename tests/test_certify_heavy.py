@@ -4,11 +4,14 @@ required gates, so a failed heavy job means no certificate."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from ciwf import certify, families
 from ciwf.gha import CiwfError
+from gha_expr import render
 from ghfake import REPO
 from test_certify import FAMILIES, World, files, must
 
@@ -440,3 +443,33 @@ def test_a_bad_heavy_section_is_refused(extra, match):
 def test_heavy_defaults():
     h = must(families.parse(FAMILIES + "heavy: {}\n").heavy)
     assert (h.job, h.workflow, h.fold_job) == (HEAVY, ".github/workflows/ci.yml", "ci-gate / verdict")
+
+
+# --- review round 1 of #211: a dry run of ci-gate never stands in for the heavy gate ---------------
+
+CI_GATE = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci-gate.yml"
+
+
+def heavy_step_name(dry_run: bool) -> str:
+    steps = yaml.safe_load(CI_GATE.read_text(encoding="utf-8"))["jobs"]["verdict"]["steps"]
+    step = next(s for s in steps if s.get("id") == "heavy")
+    return str(render(step["name"], {"inputs.dry-run": dry_run}))
+
+
+def test_the_authoritative_heavy_gate_step_has_the_name_rc_gate_reads():
+    assert heavy_step_name(False) == certify.HEAVY_GATE_STEP
+
+
+def test_v7_a_failed_heavy_dry_run_never_passes_rc_gate():
+    # A dry run exits 0 with verdict=fail, so its step and its job both end success.
+    w = HeavyWorld()
+    w.ci_run(300)
+    w.ci_job(300, "success", name=VERDICT, steps=((heavy_step_name(True), "success"), ("gate", "success")))
+    v = w.lib_verdict()
+    assert (v.row, v.state) == ("V7", "failure")
+    assert f"heavy {HEAVY} did not run in run 300" in v.description
+
+
+def test_a_job_only_heavy_section_naming_the_verdict_job_still_parses():
+    h = must(families.parse(FAMILIES + 'heavy: {job: "ci-gate / verdict"}\n').heavy)
+    assert (h.job, h.fold_job) == ("ci-gate / verdict", "")

@@ -46,6 +46,7 @@ on:
       - "scripts/ciwf/globs.py"
       - "scripts/ciwf/plan.py"
       - "scripts/ciwf/pr_title.py"
+      - "scripts/ciwf/release_pr.py"
       - "scripts/ciwf/setup_ci.py"
       - "scripts/ciwf/since.py"
       - "scripts/ciwf/testreport.py"
@@ -141,6 +142,7 @@ jobs:
               - scripts/ciwf/gha.py
               - scripts/ciwf/globs.py
               - scripts/ciwf/pr_title.py
+              - scripts/ciwf/release_pr.py
               - scripts/ciwf/setup_ci.py
               - scripts/ciwf/testrun.py
               - scripts/snippets/ci-gate.sh
@@ -198,6 +200,7 @@ jobs:
               - scripts/ciwf/gha.py
               - scripts/ciwf/globs.py
               - scripts/ciwf/plan.py
+              - scripts/ciwf/release_pr.py
               - scripts/selftest_plan.py
               - "fixtures/plan/**"
             since:

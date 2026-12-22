@@ -413,7 +413,7 @@ class Gate:
         latest = live["run_attempt"]
         jobs = list(self.ro.paginate(f"/repos/{{repo}}/actions/runs/{rid}/jobs", {"filter": "all"}, key="jobs"))
         job = effective_job(jobs, h.job, latest)
-        fold = effective_job(jobs, h.fold_job, latest)
+        fold = effective_job(jobs, h.fold_job, latest) if h.fold_job else None
         step = heavy_gate_step(fold)
         if (job is None or job.get("conclusion") == "skipped") and fold is not None and step is not None:
             # ci-gate.yml with heavy-gate true: its `heavy-gate` step runs only when the heavy job ran, so a

@@ -128,6 +128,10 @@ class Parsed:
         return {"tag": self.tag, "component": self.component, "family": self.kind, "version": self.version, "rc": self.rc}
 
 
+# The verdict job of ci-gate.yml, whose heavy-gate step stands in for heavy.job (docs/rc-gate.md#the-heavy-tier).
+DEFAULT_FOLD_JOB = "ci-gate / verdict"
+
+
 @dataclass(frozen=True)
 class Heavy:
     """The repository's heavy tier, T3 (docs/test-tiers.md): `job` is the name of its gate job, as
@@ -137,7 +141,7 @@ class Heavy:
 
     job: str
     workflow: str
-    fold_job: str = "ci-gate / verdict"
+    fold_job: str = DEFAULT_FOLD_JOB  # empty: no fold job
 
     @property
     def gate(self) -> Gate:
@@ -368,9 +372,12 @@ def _heavy(raw: Any, source: str, comps: list[Component]) -> Heavy | None:
     if unknown:
         raise CiwfError(f"{source}: heavy: unknown keys {', '.join(unknown)}; known: job, workflow, fold-job")
     job = str(raw.get("job") or "heavy / heavy-gate")
-    fold_job = str(raw.get("fold-job") or "ci-gate / verdict")
-    if fold_job == job:
+    fold_job = str(raw.get("fold-job") or "")
+    if fold_job and fold_job == job:
         raise CiwfError(f"{source}: heavy.fold-job must differ from heavy.job, not both '{job}'")
+    if not fold_job:
+        # The default; a heavy.job that already names the verdict job (families files before fold-job) has no fold.
+        fold_job = "" if job == DEFAULT_FOLD_JOB else DEFAULT_FOLD_JOB
     workflow = str(raw.get("workflow") or ".github/workflows/ci.yml")
     if not workflow.startswith(".github/workflows/") or not workflow.endswith((".yml", ".yaml")):
         raise CiwfError(f"{source}: heavy.workflow must be a file under .github/workflows/, not '{workflow}'")
