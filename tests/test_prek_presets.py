@@ -249,16 +249,24 @@ def test_the_pre_push_hook_must_stay_on_pre_push():
 
 def consumer_config(entry: str) -> dict:
     """What docs/presets/hooks.md#baseline tells a consumer to build: the base's top-level keys and the repos of every
-    fragment, with the ciwf `rev` set and the pre-push hook's `entry` supplied."""
+    fragment, with the pre-push hook's `entry` supplied. A remote repo becomes a local one whose hooks keep their id,
+    `stages`, `always_run` and `files`/`exclude`, and fail if they run, so prek fetches nothing."""
     merged = {k: v for k, v in load("base").items() if k != "repos"}
     merged["repos"] = []
     for fragment in FRAGMENTS:
         for repo in load(fragment.stem)["repos"]:
-            if repo["repo"].endswith("/ci-workflows"):
-                repo["rev"] = "v3.3.0"
             for hook in repo["hooks"]:
                 if hook["id"] == "generated-drift":
                     hook["entry"] = entry
+            if repo["repo"] not in ("local", "builtin"):
+                keep = ("id", "stages", "always_run", "files", "exclude")
+                repo = {
+                    "repo": "local",
+                    "hooks": [
+                        {**{k: v for k, v in h.items() if k in keep}, "name": h["id"], "entry": "false", "language": "system"}
+                        for h in repo["hooks"]
+                    ],
+                }
             merged["repos"].append(repo)
     return merged
 
