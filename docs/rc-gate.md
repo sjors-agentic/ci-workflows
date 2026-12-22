@@ -156,7 +156,8 @@ input: `lint.yml`, `security.yml`, `supply-chain.yml`, `test.yml`, `e2e.yml`, `h
   with `release-please--` and lives in this repository. A fork branch with that name, and every
   other PR, keeps the merge commit.
 - `true` always checks out the PR head. A repository whose release PRs use another branch name
-  tests that name: `exact-head: ${{ startsWith(github.head_ref, 'release/') && 'true' || 'false' }}`.
+  tests that name and that the branch is not a fork's:
+  `exact-head: ${{ startsWith(github.head_ref, 'release/') && github.event.pull_request.head.repo.full_name == github.repository && 'true' || 'false' }}`.
   Do not pass plan's `release-pr` output: it is true only for a release PR that changed nothing
   but release files.
 - `false` keeps the merge commit.

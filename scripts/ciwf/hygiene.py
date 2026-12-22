@@ -121,10 +121,12 @@ def git_ok(*args: str) -> bool:
 
 def changed_paths(event: str, merge_group_base: str = "", pr_base: str = "") -> list[str] | None:
     """Repository-relative files a pull request or merge group changes; None when there is no diff to take.
-    `pr_base` is set on an exact-head checkout: HEAD is the PR head, so the diff is base...HEAD, the PR's own changes."""
+    `pr_base` is set on an exact-head checkout: HEAD is the PR head, so the diff is base...HEAD, the PR's own changes.
+    Like the merge-group diff it skips rename detection: the blob-less clone would fetch blobs to compare, and the
+    checkout keeps no credentials for that on a private repository."""
     if event == "pull_request" and pr_base:
         if git_ok("rev-parse", "--verify", "-q", f"{pr_base}^{{commit}}"):
-            return parse_name_status(gha.git("diff", "-z", "--name-status", "-M", f"{pr_base}...HEAD"))
+            return parse_name_status(gha.git("diff", "-z", "--name-status", "--no-renames", f"{pr_base}...HEAD"))
         return None
     if event == "pull_request" and git_ok("rev-parse", "--verify", "-q", "HEAD^2"):
         return parse_name_status(gha.git("diff", "-z", "--name-status", "-M", "HEAD^1", "HEAD"))
