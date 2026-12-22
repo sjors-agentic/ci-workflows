@@ -713,17 +713,22 @@ def git_out(*args: str, cwd: str) -> str:
 def exact_head_base(ev: Event, cwd: str) -> str:
     """The base of a pull request whose checkout is the PR head (an exact-head checkout): the merge base of
     the payload's base commit and HEAD, so `base..HEAD` is the PR's own changes, as `base...HEAD` is. It
-    needs the full history; a run that starts after the base branch moved still lists only the PR's changes."""
+    needs the full history; a run that starts after the base branch moved still lists only the PR's changes.
+    Without a merge base (a shallow checkout, or no base commit in the payload) there is no diff: "", with a
+    warning, so plan selects every eligible lane and applies no release-file narrowing."""
     pr_base = (ev.pr.get("base") or {}).get("sha", "")
     try:
         if not pr_base:
             raise subprocess.CalledProcessError(1, "git")
         return git_out("merge-base", pr_base, "HEAD", cwd=cwd).strip()
-    except subprocess.CalledProcessError as exc:
-        raise CiwfError(
-            "plan on a pull request head needs the full history to find the merge base with the PR base "
-            "(fetch-depth 0); plan.yml's exact-head step does that"
-        ) from exc
+    except subprocess.CalledProcessError:
+        gha.annotate(
+            "warning",
+            "plan on a pull request head found no merge base with the PR base (a shallow checkout, or no base "
+            "commit in the event), so it selects every eligible lane without a diff; check out the full history "
+            "(fetch-depth 0) to select by changed paths",
+        )
+        return ""
 
 
 def resolve_base(ev: Event, cwd: str, base_dir: str) -> tuple[str, str]:

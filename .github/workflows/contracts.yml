@@ -269,8 +269,10 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          # Set when exact-head checks out the PR head: the merge commit's first parent is no longer HEAD^1.
-          EXACT_HEAD_REF: ${{ inputs.head-sha == '' && steps.exact-head.outputs.ref || '' }}
+          # The commit the job checks out (head-sha wins) and the PR head. When they are equal the checkout is
+          # the PR head, from exact-head or from plan's head-sha: the merge commit's first parent is no longer HEAD^1.
+          CHECKOUT_REF: ${{ inputs.head-sha || steps.exact-head.outputs.ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MG_BASE: ${{ github.event.merge_group.base_sha }}
           PUSH_BEFORE: ${{ github.event.before }}
         run: |
@@ -282,9 +284,9 @@ jobs:
             case "$EVENT" in
               pull_request | pull_request_target)
                 if [[ "$PR_HEAD_REF" == release-please--* ]]; then tag=true
-                elif [ -n "$EXACT_HEAD_REF" ]; then
+                elif [ -n "$CHECKOUT_REF" ] && [ "$CHECKOUT_REF" = "$PR_HEAD_SHA" ]; then
                   # The PR's own changes: the base may have moved past the point the head branched from.
-                  BASE=$(gh api "repos/$GITHUB_REPOSITORY/compare/$PR_BASE...$EXACT_HEAD_REF" --jq .merge_base_commit.sha)
+                  BASE=$(gh api "repos/$GITHUB_REPOSITORY/compare/$PR_BASE...$PR_HEAD_SHA" --jq .merge_base_commit.sha)
                   why="the merge base of the PR base and head"
                 else BASE=$PR_BASE; why="the PR base"; fi ;;
               merge_group) BASE=$MG_BASE; why="the merge-group base" ;;

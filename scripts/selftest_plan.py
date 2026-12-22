@@ -69,6 +69,10 @@ class Scenario:
     fails_with: str = ""  # a substring of the ::error:: line when plan must fail
     checkout_pr_head: bool = False  # a pull_request run whose checkout is the PR head, not the merge commit
     exact_head: bool = False  # the same, with the PR head in the payload: plan diffs from its merge base with the PR base
+    second_change: dict[str, str | None] = field(default_factory=dict)  # a second PR commit, after `change`
+    main_change: dict[str, str | None] = field(default_factory=dict)  # a commit only on main, after the PR branched
+    shallow: bool = False  # the checkout is a depth-1 clone of the PR head, so no merge base exists
+    warns_with: str = ""  # a substring of a ::warning:: line plan must print
 
 
 def pr(ref: str = "feature", author: str = "someone", head_repo: str = "ciwf/fixture", labels: tuple[str, ...] = ()) -> dict:
@@ -890,14 +894,39 @@ SCENARIOS = [
         fails_with="needs the merge commit of the PR into its base",
         checkout_pr_head=True,
     ),
+    # Two PR commits (docs in the first, src in the second) and a schemas change only on main: the merge
+    # base selects docs, rust and not schemas. HEAD^1 would miss docs; the moved base tip would select schemas.
     Scenario(
         "pull_request-exact-head",
         "pull_request",
         {"docs/a.md": "# a, changed\n"},
-        {"lanes": '{"docs":true,"rust":false}'},
+        {"lanes": '{"docs":true,"rust":true,"schemas":false}'},
         payload=pr(),
-        env={"CIWF_LANES": json.dumps({"lanes": {"docs": {"paths": ["docs/**"]}, "rust": {"paths": ["src/**"]}}})},
+        env={
+            "CIWF_LANES": json.dumps(
+                {"lanes": {"docs": {"paths": ["docs/**"]}, "rust": {"paths": ["src/**"]}, "schemas": {"paths": ["schemas/**"]}}}
+            )
+        },
         exact_head=True,
+        second_change={"src/lib.rs": "pub fn f() { g() }\n"},
+        main_change={"schemas/event.json": '{"type": "array"}\n'},
+    ),
+    # No merge base (a depth-1 checkout of the PR head): no diff, so every eligible lane runs, and a
+    # release PR is not narrowed to the release files.
+    Scenario(
+        "pull_request-exact-head-shallow",
+        "pull_request",
+        {"CHANGELOG.md": "# Changelog\n\n## 1.1.0\n"},
+        {
+            "release-pr": "false",
+            "base-sha": "",
+            "lanes": lanes(lint=True, rust=True, docs=True, fuzz=True, image=True, contracts=True),
+        },
+        payload=pr(ref="release-please--branches--main", author="ciwf-release[bot]"),
+        env={"CIWF_BOT_LOGIN": "ciwf-release[bot]"},
+        exact_head=True,
+        shallow=True,
+        warns_with="no merge base",
     ),
     Scenario(
         "pull_request_target-refused",
@@ -1093,7 +1122,13 @@ def build(sc: Scenario, root: Path) -> tuple[str, str]:
         write(root, sc.change)
         git("add", "-A", cwd=root)
         git("commit", "-q", "-m", "change", cwd=root)
+        if sc.second_change:
+            write(root, sc.second_change)
+            git("add", "-A", cwd=root)
+            git("commit", "-q", "-m", "second change", cwd=root)
         git("checkout", "-q", "main", cwd=root)
+        write(root, sc.main_change)
+        git("add", "-A", cwd=root)
         git("commit", "-q", "--allow-empty", "-m", "main moved on", cwd=root)
         moved = git("rev-parse", "HEAD", cwd=root)
         git("merge", "-q", "--no-ff", "-m", "merge", "feature", cwd=root)
@@ -1122,6 +1157,10 @@ def run(sc: Scenario) -> list[str]:
         root = Path(tmp) / "repo"
         root.mkdir()
         base, head = build(sc, root)
+        if sc.shallow:
+            clone = Path(tmp) / "shallow"
+            git("clone", "-q", "--depth", "1", "--no-tags", "--branch", "feature", f"file://{root}", str(clone), cwd=root)
+            root = clone
         payload = {**resolve(sc.payload, base, head), "repository": sc.repository}
         if sc.event == "pull_request":
             payload["pull_request"]["base"] = {"sha": base}
@@ -1156,11 +1195,13 @@ def run(sc: Scenario) -> list[str]:
             return [] if sc.fails_with in proc.stdout else [f"{sc.name}: error lacks '{sc.fails_with}': {proc.stdout[-500:]}"]
         if proc.returncode:
             return [f"{sc.name}: plan failed: {proc.stdout[-800:]}{proc.stderr[-800:]}"]
+        if sc.warns_with and not any(ln.startswith("::warning::") and sc.warns_with in ln for ln in proc.stdout.splitlines()):
+            return [f"{sc.name}: plan printed no ::warning:: with '{sc.warns_with}': {proc.stdout[-500:]}"]
         got = read_outputs(out_path)
         want = {**sc.expect}
         if sc.event in ("push", "merge_group") and "base-sha" not in want:
             want["base-sha"] = base
-        if sc.exact_head:
+        if sc.exact_head and not sc.shallow:
             # The PR base moved on ("main moved on"), so the diff starts at the merge base, not at `base`.
             want["base-sha"] = git("merge-base", base, head, cwd=root)
         if "head-sha" not in want:

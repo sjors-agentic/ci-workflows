@@ -176,10 +176,14 @@ The other five blocks, on an exact-head checkout:
 - `test-report.yml`: diff-cover already diffs `base...HEAD`, so only the checkout changes.
 - `plan.yml`: the plan diffs from the merge base of the PR base and the head, which needs the full
   history with its blobs. `base-sha` is that merge base, and `head-sha` the PR head. `actions/plan` has no
-  input: it recognizes the checkout by `HEAD` equal to the payload's `pull_request.head.sha`.
-- `contracts.yml`: a non-empty `head-sha` input wins. Else the PR head is checked out, and a PR that
-  is not a release PR compares with the merge base of the PR base and head, read through the compare API.
-- `codspeed.yml`: the `paths` filter diffs from the merge base. The walltime jobs never run on a pull
+  input: it recognizes the checkout by `HEAD` equal to the payload's `pull_request.head.sha`. With no merge
+  base (a shallow checkout, or no base commit in the event) plan warns and has no diff, so it selects every
+  eligible lane and applies no release-file narrowing.
+- `contracts.yml`: a non-empty `head-sha` input wins as the checkout. When the checkout is the PR head,
+  whether from exact-head or from a `head-sha` equal to it, a PR that is not a release PR compares with the
+  merge base of the PR base and head, read through the compare API.
+- `codspeed.yml`: the `paths` filter diffs from the merge base. With no merge base it warns and runs the
+  benchmarks unfiltered, never with an empty base. The walltime jobs never run on a pull
   request, so they take no exact-head step.
 - `homebrew-tap-test.yml`: the changed-only list is `git diff base...HEAD`.
 

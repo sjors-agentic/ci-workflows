@@ -129,7 +129,7 @@ jobs:
       macro: ${{ steps.plan.outputs.macro }}
       mode: ${{ steps.inputs.outputs.mode }}
       arch: ${{ steps.inputs.outputs.arch }}
-      run: ${{ steps.inputs.outputs.filtered != 'true' && 'true' || steps.filter.outputs.bench }}
+      run: ${{ (steps.inputs.outputs.filtered != 'true' || steps.base.outputs.unfiltered == 'true') && 'true' || steps.filter.outputs.bench }}
     steps:
       - name: Check the inputs
         id: inputs
@@ -225,8 +225,15 @@ jobs:
         run: |
           set -euo pipefail
           if [ -n "$EXACT_HEAD_REF" ]; then
-            # HEAD is the PR head: the PR's own changes start at its merge base with the base.
-            echo "sha=$(git merge-base "$PR_BASE" HEAD)" >> "$GITHUB_OUTPUT"
+            # HEAD is the PR head: the PR's own changes start at its merge base with the base. Without one,
+            # the changed files are unknown: run the benchmarks unfiltered, never with an empty base, which
+            # paths-filter would replace with the payload base to compare the two tips.
+            if ! base=$(git merge-base "$PR_BASE" HEAD) || [ -z "$base" ]; then
+              echo "::warning::no merge base with the PR base; the benchmarks run without the paths filter"
+              echo "unfiltered=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "sha=$base" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # HEAD is the merge commit; its first parent is the base the PR merges into.
@@ -235,14 +242,14 @@ jobs:
           echo "sha=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
       - name: Match the changed files
         id: filter
-        if: ${{ steps.inputs.outputs.filtered == 'true' }}
+        if: ${{ steps.inputs.outputs.filtered == 'true' && steps.base.outputs.unfiltered != 'true' }}
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           filters: ${{ steps.inputs.outputs.filters }}
           base: ${{ steps.base.outputs.sha }}
           token: ""
       - name: No benchmarked path changed
-        if: ${{ steps.inputs.outputs.filtered == 'true' && steps.filter.outputs.bench != 'true' }}
+        if: ${{ steps.inputs.outputs.filtered == 'true' && steps.base.outputs.unfiltered != 'true' && steps.filter.outputs.bench != 'true' }}
         run: echo "::notice::no changed file matches paths; the benchmarks run on the next push to the default branch"
       # Which walltime legs this event starts (scripts/ciwf/codspeed.py, tested in tests/test_codspeed.py).
       - name: Check out ci-workflows
