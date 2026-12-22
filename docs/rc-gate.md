@@ -148,23 +148,26 @@ heavy:
 ## Exact-head checkouts
 
 On `pull_request`, `actions/checkout` checks out the test merge commit. The evidence for a
-release PR must name the head commit that rc-gate certifies. Five blocks take an `exact-head`
-input: `lint.yml`, `security.yml`, `supply-chain.yml`, `test.yml` and `e2e.yml`. Its values:
+release PR must name the head commit that rc-gate certifies. Seven blocks take an `exact-head`
+input: `lint.yml`, `security.yml`, `supply-chain.yml`, `test.yml`, `e2e.yml`, `hygiene.yml` and
+`affected.yml`. Its values:
 
 - `auto` (the default) checks out `github.event.pull_request.head.sha` when the head branch starts
-  with `release-please--`. Other PRs keep the merge commit.
+  with `release-please--` and lives in this repository. A fork branch with that name, and every
+  other PR, keeps the merge commit.
 - `true` always checks out the PR head. A repository whose release PRs use another branch name
   tests that name: `exact-head: ${{ startsWith(github.head_ref, 'release/') && 'true' || 'false' }}`.
   Do not pass plan's `release-pr` output: it is true only for a release PR that changed nothing
   but release files.
-- Any other value fails the job.
 - `false` keeps the merge commit.
+- Any other value fails the job on `pull_request`.
 
-Events other than `pull_request` ignore the input.
+Events other than `pull_request` ignore the input, a bad value included.
 
 On an exact-head checkout, the supply-chain audit covers every file. The head has no merge commit
-whose first parent is the base. The changed-only checks in the lint and test blocks still compare
-against the PR base (`base...HEAD`).
+whose first parent is the base. The changed-only checks in the lint, test, hygiene and affected
+blocks still compare against the PR base (`base...HEAD`); hygiene then fetches the full history
+instead of two commits.
 
 ## Verdicts
 

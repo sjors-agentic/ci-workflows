@@ -119,8 +119,13 @@ def git_ok(*args: str) -> bool:
     return subprocess.run(["git", *args], capture_output=True, check=False).returncode == 0
 
 
-def changed_paths(event: str, merge_group_base: str = "") -> list[str] | None:
-    """Repository-relative files a pull request or merge group changes; None when there is no diff to take."""
+def changed_paths(event: str, merge_group_base: str = "", pr_base: str = "") -> list[str] | None:
+    """Repository-relative files a pull request or merge group changes; None when there is no diff to take.
+    `pr_base` is set on an exact-head checkout: HEAD is the PR head, so the diff is base...HEAD, the PR's own changes."""
+    if event == "pull_request" and pr_base:
+        if git_ok("rev-parse", "--verify", "-q", f"{pr_base}^{{commit}}"):
+            return parse_name_status(gha.git("diff", "-z", "--name-status", "-M", f"{pr_base}...HEAD"))
+        return None
     if event == "pull_request" and git_ok("rev-parse", "--verify", "-q", "HEAD^2"):
         return parse_name_status(gha.git("diff", "-z", "--name-status", "-M", "HEAD^1", "HEAD"))
     if event == "merge_group" and merge_group_base and git_ok("rev-parse", "--verify", "-q", f"{merge_group_base}^{{commit}}"):
@@ -193,7 +198,7 @@ def run_plan() -> int:
     if empty:
         raise CiwfError(f"languages: forced {', '.join(empty)} but no matching files under '{root}'")
     mode = resolve_mode(cfg["mode_input"], cfg["event"])
-    changed = changed_paths(cfg["event"], cfg["merge_group_base"]) if mode == "pr" else None
+    changed = changed_paths(cfg["event"], cfg["merge_group_base"], cfg["pr_base"]) if mode == "pr" else None
     if changed is not None:  # root-relative, and only what lies under the root
         changed = [c for p in changed if (c := gha.to_root(p, root)) is not None]
     has_source = any(f.endswith(SOURCE_EXT) for f in files)
@@ -805,6 +810,7 @@ def config_from_env() -> dict:
         "event": event,
         "fork": gha.env_bool("CIWF_FORK", False),
         "merge_group_base": gha.env("CIWF_MERGE_GROUP_BASE"),
+        "pr_base": gha.env("CIWF_PR_BASE"),
         "vulture_paths": gha.env("CIWF_VULTURE_PATHS", "src"),
         "vulture_whitelist": gha.env("CIWF_VULTURE_WHITELIST"),
         "vulture_confidence": confidence,
