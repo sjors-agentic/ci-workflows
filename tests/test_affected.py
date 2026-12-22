@@ -9,6 +9,7 @@ import json
 import os
 import shlex
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -861,8 +862,13 @@ def test_git_diff_fails_closed_on_a_name_that_is_not_utf8(git_repo):
     git_repo.write("a.py", "x = 1\n")
     git_repo.commit("base")
     git_repo.git("checkout", "-q", "-b", "topic")
-    (git_repo.path / os.fsdecode(b"bad-\xff.py")).write_text("y = 1\n")
-    git_repo.commit("topic")
+    # Straight into the index: APFS and other file systems refuse to create a name that is not UTF-8.
+    blob = subprocess.run(
+        ["git", "hash-object", "-w", "--stdin"], cwd=git_repo.path, input="y = 1\n", check=True, capture_output=True, text=True
+    ).stdout.strip()
+    name = os.fsdecode(b"bad-\xff.py")
+    git_repo.git("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+    git_repo.git("commit", "-q", "--no-verify", "-m", "topic")
     with pytest.raises(ToolError, match="not valid UTF-8"):
         affected.git_diff("main", "topic", str(git_repo.path))
 

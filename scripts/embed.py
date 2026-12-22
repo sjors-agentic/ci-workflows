@@ -166,18 +166,21 @@ def snippet(name: str, indent: str, input_name: str | None = None, value: str | 
     path = SNIPPETS / f"{name}.yml"
     if not path.is_file():
         raise SystemExit(f"embed: no snippet scripts/snippets/{name}.yml")
-    text = path.read_text(encoding="utf-8")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    start = lines.index("") + 1 if "" in lines else 0
+    emitted = lines[start:]  # the leading comment block is dropped, so only this text can read the input
     if input_name == "prefix":
-        text = re.sub(r"\$\{\{ inputs\.([a-z-]+) \}\}", lambda m: "${{ inputs." + f"{value}-{m.group(1)}" + " }}", text)
-        text = re.sub(r"^(\s*)id: ([a-z-]+)$", lambda m: f"{m.group(1)}id: {m.group(2)}-{value}", text, flags=re.MULTILINE)
+        emitted = [
+            re.sub(r"\$\{\{ inputs\.([a-z-]+) \}\}", lambda m: "${{ inputs." + f"{value}-{m.group(1)}" + " }}", line)
+            for line in emitted
+        ]
+        emitted = [re.sub(r"^(\s*)id: ([a-z-]+)$", lambda m: f"{m.group(1)}id: {m.group(2)}-{value}", line) for line in emitted]
     elif input_name:
         ref = "${{ inputs." + input_name + " }}"
-        if ref not in text:
+        if not any(ref in line for line in emitted):
             raise SystemExit(f"embed: snippet {name} does not read {ref}")
-        text = text.replace(ref, value or "")
-    lines = text.splitlines()
-    start = lines.index("") + 1 if "" in lines else 0
-    return [(indent + line) if line else "" for line in lines[start:]]
+        emitted = [line.replace(ref, value or "") for line in emitted]
+    return [(indent + line) if line else "" for line in emitted]
 
 
 def script(name: str, indent: str) -> list[str]:
