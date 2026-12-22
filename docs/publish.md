@@ -116,6 +116,9 @@ publish:
   job, the trust entry names the file that calls it.
 - Each package's `version` must equal the tag's version. A monorepo with one component per
   package passes one tag per call.
+- `protect-latest: "true"` refuses a stable publish that would move `latest` backward, such as a
+  late re-run of an older release. It is a preflight, not a lock; see the
+  [action README](../actions/publish-npm/README.md).
 
 ## PyPI
 
