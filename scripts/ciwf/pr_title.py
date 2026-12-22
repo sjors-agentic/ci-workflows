@@ -48,11 +48,14 @@ def check(title: str, *, types: str = DEFAULT_TYPES, scope_pattern: str = r"[a-z
 def main() -> int:
     override = gha.env("CIWF_TITLE_OVERRIDE")
     event = gha.env("CIWF_EVENT")
-    # Only a pull request event carries a title; the others (merge_group, push, schedule,
-    # workflow_dispatch) have none, and the title was checked on the PR. A self-test title
-    # override is checked on every event, so the merge queue and main runs of the self-test
-    # still prove that a bad title fails.
-    if event not in PR_EVENTS and not override:
+    # Only an event with a pull request payload carries a title: pull_request, pull_request_target
+    # and also pull_request_review and pull_request_review_comment. The others (merge_group,
+    # push, schedule, workflow_dispatch) have none, and the title was checked on the PR. A known
+    # PR event is always checked, so a missing title there fails. A self-test title override is
+    # checked on every event, so the merge queue and main runs of the self-test still prove that
+    # a bad title fails.
+    has_pr = gha.env_bool("CIWF_HAS_PR")
+    if event not in PR_EVENTS and not has_pr and not override:
         gha.annotate("notice", f"{event}: no pull request title to check; the title was checked on the PR")
         gha.write_outputs({"verdict": "pass"})
         return 0

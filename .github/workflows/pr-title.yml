@@ -6,8 +6,9 @@
 #
 # No checkout and no token: the title reaches the script through env. Callers trigger on
 # pull_request types [opened, edited, synchronize, reopened]; `edited` re-checks a retitled PR.
-# On any event that is not a pull request (merge_group, push, schedule, workflow_dispatch) it
-# passes at once: no title exists there, and the title was checked on the PR. The self-test
+# On an event with no pull request payload (merge_group, push, schedule, workflow_dispatch) it
+# passes at once: no title exists there, and the title was checked on the PR. Events that carry a
+# pull request, such as pull_request_review, are checked. The self-test
 # `title` override is the exception: it is checked on every event.
 name: pr-title
 
@@ -197,7 +198,8 @@ jobs:
           def main() -> int:
            override = gha.env("CIWF_TITLE_OVERRIDE")
            event = gha.env("CIWF_EVENT")
-           if event not in PR_EVENTS and not override:
+           has_pr = gha.env_bool("CIWF_HAS_PR")
+           if event not in PR_EVENTS and not has_pr and not override:
             gha.annotate("notice", f"{event}: no pull request title to check; the title was checked on the PR")
             gha.write_outputs({"verdict": "pass"})
             return 0
@@ -239,6 +241,7 @@ jobs:
         env:
           CIWF_EVENT: ${{ github.event_name }}
           CIWF_TITLE: ${{ github.event.pull_request.title }}
+          CIWF_HAS_PR: ${{ github.event.pull_request.number && 'true' || 'false' }}
           CIWF_TITLE_OVERRIDE: ${{ inputs.title }}
           CIWF_TYPES: ${{ inputs.types }}
           CIWF_SCOPE_PATTERN: ${{ inputs.scope-pattern }}

@@ -8,11 +8,12 @@ on `pull_request` with `types: [opened, edited, synchronize, reopened, ready_for
 retitled PR is checked again, and on `merge_group`. The ruleset requires `pr-title / check`.
 [test-tiers.md](test-tiers.md#triggers-and-concurrency) has the caller and its concurrency group.
 
-On every event other than `pull_request` and `pull_request_target` (`merge_group`, `push`,
-`schedule`, `workflow_dispatch`) it passes at once with a notice naming the event, unless the
-caller sets the self-test `title` input. Those events carry no title, and a caller whose lane plan
-forces `pr-title` on them (`force: {push: all}`) still passes. The queue relies on the PR check: a
-PR whose title failed the required check cannot enter the queue.
+On an event with no pull request payload (`merge_group`, `push`, `schedule`, `workflow_dispatch`)
+it passes at once with a notice naming the event, unless the caller sets the self-test `title`
+input. Those events carry no title, and a caller whose lane plan forces `pr-title` on them
+(`force: {push: all}`) still passes. An event that carries a pull request, such as
+`pull_request_review` or `pull_request_review_comment`, is checked. The queue relies on the PR
+check: a PR whose title failed the required check cannot enter the queue.
 
 ## Interface
 
