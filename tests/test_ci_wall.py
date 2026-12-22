@@ -201,6 +201,29 @@ def test_attempts_one_to_n_are_enumerated_and_retries_flagged() -> None:
     assert [r["attempt"] for r in rows] == [1, 2, 3]
 
 
+@pytest.mark.parametrize("value", [None, 0, "2", True])
+def test_run_without_a_positive_integer_run_attempt_fails(value: Any) -> None:
+    r = run()
+    if value is None:
+        del r["run_attempt"]
+    else:
+        r["run_attempt"] = value
+    with pytest.raises(CiwfError, match="run_attempt"):
+        collect_one(one_attempt([job(1, "a", t(0), t(0), t(1))]), r)
+
+
+@pytest.mark.parametrize("value", [None, "1"])
+def test_job_without_an_integer_id_fails_instead_of_deduplicating(value: Any) -> None:
+    jobs = [job(1, "a", t(0), t(0), t(1)), job(2, "b", t(0), t(0), t(2))]
+    for j in jobs:
+        if value is None:
+            del j["id"]
+        else:
+            j["id"] = value
+    with pytest.raises(CiwfError, match="'id'"):
+        collect_one(one_attempt(jobs), run())
+
+
 def test_decode_pages_reads_back_to_back_documents() -> None:
     assert ci_wall.decode_pages('{"a": 1}\n{"b": [2]}\n') == [{"a": 1}, {"b": [2]}]
     with pytest.raises(GhError):

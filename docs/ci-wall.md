@@ -115,6 +115,8 @@ reader did not request has no section.
   narrower `--since` and `--until`.
 - A failed listing of runs stops the script. A failed read of one attempt becomes `api-error` and
   the script goes on. There are no retries.
+- A run without a positive integer `run_attempt`, or a job without an integer `id`, stops the script.
+  It never guesses an attempt count or merges jobs it cannot tell apart.
 - Updates use first attempts. A later retry does not extend the update wall. The script does not
   collect event actions, pull request identity or time to a final green result.
 - Updates leave out attempts that finished with no non-skipped job and the conclusion `success` or `skipped`.

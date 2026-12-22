@@ -211,16 +211,20 @@ def seconds(start: datetime | None, end: datetime | None) -> int | None:
 
 
 def jobs_of(pages: list[Any]) -> list[dict[str, Any]]:
-    """Flatten the pages of an attempt's jobs and drop repeated job ids."""
-    seen: set[Any] = set()
+    """Flatten the pages of an attempt's jobs and drop repeated job ids. A job without an integer id
+    stops the run: dropping or merging it would change the counts."""
+    seen: set[int] = set()
     jobs: list[dict[str, Any]] = []
     for page in pages:
         if not isinstance(page, dict) or not isinstance(page.get("jobs"), list):
             raise GhError("a jobs page has no 'jobs' list")
         for job in page["jobs"]:
-            if job.get("id") in seen:
+            jid = job.get("id") if isinstance(job, dict) else None
+            if not isinstance(jid, int) or isinstance(jid, bool):
+                raise CiwfError(f"a job has no integer 'id': {jid!r}")
+            if jid in seen:
                 continue
-            seen.add(job.get("id"))
+            seen.add(jid)
             jobs.append(job)
     return jobs
 
@@ -305,10 +309,14 @@ def build_attempt(
 
 
 def collect_attempts(repo: str, run: dict[str, Any], gh: GhApi) -> tuple[list[AttemptRow], list[dict[str, Any]]]:
-    """Attempts 1..run_attempt of one run, and their job rows."""
+    """Attempts 1..run_attempt of one run, and their job rows. A run without a positive integer
+    run_attempt stops the run: guessing the count would drop or invent attempts."""
     attempts: list[AttemptRow] = []
     rows: list[dict[str, Any]] = []
-    for n in range(1, int(run.get("run_attempt") or 1) + 1):
+    count = run.get("run_attempt")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+        raise CiwfError(f"run {run.get('id')} has no positive integer 'run_attempt': {count!r}")
+    for n in range(1, count + 1):
         base = f"repos/{repo}/actions/runs/{run['id']}/attempts/{n}"
         meta: dict[str, Any] | None
         jobs: list[dict[str, Any]] | None
