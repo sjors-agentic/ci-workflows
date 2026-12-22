@@ -40,6 +40,8 @@ major. Only the latest major gets fixes. The previous major gets security fixes 
   version does not appear in its manifest.
 - `self-test` gates every change, with `self-test-lint`, `self-test-supply` and `self-test-cache`
   (see [Self-test shards](#self-test-shards)).
+- `scripts/ciwf/ci_wall.py` measures CI wall time per workflow run attempt from the REST API
+  ([ci-wall.md](ci-wall.md)).
 
 ## Self-test
 
