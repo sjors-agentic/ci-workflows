@@ -643,7 +643,7 @@ def legacy_heavy(
         on = lane.name in release_lanes
         return on, "release PR lane" if on else "release PR: not a release-pr lane"
     if nightly_skip:
-        return False, "schedule: no commit since the last successful nightly"
+        return False, "schedule: nightly-since found the head tested within its window (its step summary says why)"
     if lane.name in forced:
         return True, f"forced on {event}"
     if not event_heavy:
@@ -684,9 +684,9 @@ def heavy_run(ev: Event, h: HeavyInputs) -> tuple[bool, str]:
     last successful nightly), a PR with the heavy label, a release-please PR, and an RC tag push."""
     if ev.name == "schedule" and "schedule" in h.events:
         if h.nightly_changed == "false":
-            return False, "schedule: no commit since the last successful nightly"
+            return False, "schedule: nightly-since found the head tested within its window (its step summary says why)"
         if h.nightly_changed == "true":
-            return True, "schedule: new commits since the last successful nightly"
+            return True, "schedule: nightly-since asked for a run (its step summary says why)"
         return True, "schedule: nightly-changed unknown, so the heavy tier runs"
     if ev.name in h.events:
         return True, f"{ev.name} is a heavy event"

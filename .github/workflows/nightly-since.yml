@@ -8,7 +8,8 @@
 #
 # One hosted job. On a schedule it reads the last successful scheduled run of the caller's
 # workflow on the default branch and compares its head commit with this run's. `changed` is false
-# only when they are equal; every read failure is true, so the heavy tier fails closed to run. Any
+# only when they are equal and the last run that tested the head is under max-age-hours (20) old, so a daily
+# nightly runs the full suite every day; every read failure is true, so the heavy tier fails closed to run. Any
 # other event is true without a read. The step summary names the commit range since the last
 # green nightly and lists its commits. Pass `changed` to plan.yml as nightly-changed.
 name: nightly-since
@@ -24,13 +25,17 @@ on:
         description: Branch whose runs count. Empty is the default branch.
         type: string
         default: ""
+      max-age-hours:
+        description: "Hours until an unchanged head runs again; 20 runs a daily nightly every day. 0 never reruns it."
+        type: number
+        default: 20
       always-check:
         description: Read the runs on every event, not only on schedule. Self-tests set it.
         type: boolean
         default: false
     outputs:
       changed:
-        description: "false when the head equals the last successful scheduled run's head; true otherwise, and on any read failure."
+        description: "false when the head is unchanged and the last nightly that tested it is under max-age-hours old. True otherwise, and on any read failure."
         value: ${{ jobs.since.outputs.changed }}
       since-sha:
         description: Head commit of the last successful scheduled run; empty when there is none.
@@ -79,4 +84,5 @@ jobs:
           CIWF_BRANCH: ${{ inputs.branch }}
           CIWF_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           CIWF_ALWAYS_CHECK: ${{ inputs.always-check }}
+          CIWF_MAX_AGE_HOURS: ${{ inputs.max-age-hours }}
         run: PYTHONPATH=.ci-workflows/scripts python3 -P -m ciwf.since

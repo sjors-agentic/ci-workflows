@@ -305,7 +305,7 @@ jobs:
 | Caller | When it calls `heavy.yml` |
 |---|---|
 | `ci.yml` | with `if: ${{ !cancelled() && fromJSON(needs.plan.outputs.lanes).heavy }}`, on the `ci:heavy` label, a release-please PR and a dispatch |
-| `nightly.yml` | on the schedule when `nightly-since.yml` found new commits, and on every dispatch ([README](../README.md#nightly)) |
+| `nightly.yml` | on the schedule when `nightly-since.yml` found new commits or the last nightly is a day old (`max-age-hours`), and on every dispatch ([README](../README.md#nightly)) |
 | `release.yml` | on a release-candidate tag. The publish job `needs: heavy`, so a failed heavy job publishes nothing |
 
 In `ci.yml`, the lane file holds a lane `heavy: {tier: heavy, class: heavy, jobs: <n>}`. With it,
