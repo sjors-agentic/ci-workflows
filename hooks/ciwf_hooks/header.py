@@ -3,6 +3,8 @@
 A workflow is managed when `.config/ciwf/MANIFEST.json` lists it as synced or rendered. Line 1 must
 equal HEADER byte for byte (design §17.3), and line 2 must name the manifest's version. A workflow
 the manifest does not list must not start with HEADER: a bespoke file must not claim to be managed.
+A repository without a manifest is not on the template: there is nothing to check a header against, so
+every workflow passes.
 """
 
 from __future__ import annotations
@@ -25,7 +27,9 @@ def _workflows(root: Path) -> list[Path]:
 
 def check(root: Path) -> list[str]:
     manifest = mf.load(root)
-    managed = manifest.managed() if manifest else set()
+    if manifest is None:
+        return []
+    managed = manifest.managed()
     errors = []
     for path in _workflows(root):
         rel = path.relative_to(root).as_posix()
@@ -35,7 +39,7 @@ def check(root: Path) -> list[str]:
         if rel in managed:
             if first != HEADER:
                 errors.append(f"{rel}:1: a managed workflow must start with exactly: {HEADER}")
-            want = line2(manifest.version) if manifest else ""
+            want = line2(manifest.version)
             if second != want:
                 errors.append(f"{rel}:2: line 2 must be exactly: {want}")
         elif first == HEADER:

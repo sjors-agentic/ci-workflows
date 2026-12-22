@@ -5,6 +5,8 @@ repository's own and must hold every shared setting of its preset:
 
 - `rust/lints.toml`: each baseline lint at its level or stricter, and a group at its priority or
   lower;
+- `prek/*.yaml`: each hook of the fragment present at the fragment's revision or a newer one
+  (`check_prek`);
 - any other preset: each key with the preset's value, and each preset list item present. The
   repository's extra keys and items pass.
 """
@@ -166,6 +168,131 @@ def _same(a, b) -> bool:
     return a == b
 
 
+# The fragments write this for the ciwf hooks' rev; the manifest's version replaces it.
+CIWF_REV = "CIWF_VERSION"
+CIWF_REPO = "https://github.com/sjors-agentic/ci-workflows"
+
+
+def _repo_key(url) -> str:
+    return str(url).strip().removesuffix("/").removesuffix(".git").lower()
+
+
+# Release-please and Renovate output; the baseline `exclude` must skip every one of these.
+GENERATED = (
+    *(
+        f"{d}{n}"
+        for d in ("", "packages/a/", "crates/a/b/")
+        for n in (
+            "CHANGELOG.md",
+            ".release-please-manifest.json",
+            "package-lock.json",
+            "pnpm-lock.yaml",
+            "yarn.lock",
+            "bun.lock",
+            "bun.lockb",
+            "uv.lock",
+            "poetry.lock",
+            "Cargo.lock",
+            "go.sum",
+        )
+    ),
+)
+# Source that the exclude must keep in scope.
+OWNED = ("README.md", "docs/CHANGELOG-policy.md", "package.json", "Cargo.toml", "go.mod", "release-please-config.json")
+
+
+def _version(rev) -> tuple | None:
+    """A sortable key for a release tag such as v1.53.0, 0.40.0 or v3.15.0-1. A numeric `-N` suffix is a packaging
+    revision of the release (shfmt's `-1`) and sorts above it. Any other suffix (-rc.1, -preview.1, -nightly) is a
+    prerelease and sorts below the release. None for a commit SHA, a branch or any other ref."""
+    m = re.fullmatch(r"v?(\d+(?:\.\d+)*)(?:-(.+))?", str(rev))
+    if not m:
+        return None
+    nums = tuple(int(n) for n in m.group(1).split("."))
+    suffix = m.group(2)
+    if suffix is None:
+        return (nums, 1, 0)
+    if suffix.isdigit():
+        return (nums, 1, int(suffix))
+    return (nums, 0, 0)
+
+
+def _is_sha(rev) -> bool:
+    return bool(re.fullmatch(r"[0-9a-f]{40}", str(rev)))
+
+
+def _rev_error(rel: str, url: str, have, want, version: str) -> str | None:
+    """None when `have` is at least `want`. A commit SHA cannot be ordered and passes. Any other ref that is
+    not a release tag (a branch, `main`) is drift, and so is a tag older than the baseline."""
+    if want == CIWF_REV:
+        want = version
+        return None if have == want else f"{rel}: {url} is at {have!r}, the manifest's ciwf version is {want!r}"
+    if have == want or _is_sha(have):
+        return None
+    got, base = _version(have), _version(want)
+    if got is None:
+        return f"{rel}: {url} is at {have!r}, which is not a release tag or a commit; the baseline is {want!r}"
+    if base is not None and got < base:
+        return f"{rel}: {url} is at {have!r}, older than the baseline {want!r}"
+    return None
+
+
+def _exclude_error(rel: str, baseline, have) -> str | None:
+    """The repository's top-level exclude skips every generated file of the baseline, as a regular expression."""
+    try:
+        want = re.compile(str(baseline))
+        got = re.compile(str(have)) if have else None
+    except re.error as exc:
+        return f"{rel}: top-level exclude does not compile: {exc}"
+    if got is None:
+        return f"{rel}: lacks the top-level exclude of the baseline {baseline!r}"
+    missed = [g for g in GENERATED if want.search(g) and not got.search(g)]
+    scanned = [o for o in OWNED if got.search(o) and not want.search(o)]
+    if missed:
+        return f"{rel}: top-level exclude does not skip the generated files {missed}; the baseline is {baseline!r}"
+    if scanned:
+        return f"{rel}: top-level exclude also skips {scanned}, which stay in scope"
+    return None
+
+
+def check_prek(rel: str, repo_cfg: dict, baseline: dict, version: str) -> list[str]:
+    """Each hook of a prek fragment is in the repository's config. A hook's own settings (args, exclude, files) are
+    the repository's. A hook passes when one entry of its repository, at a tag that is not older than the baseline,
+    supplies it; extra hooks from another pin of the same repository do not count against it."""
+    have_repos = repo_cfg.get("repos")
+    if not isinstance(have_repos, list):
+        return [f"{rel}: lacks repos"]
+    types = baseline.get("default_install_hook_types", [])
+    got_types = repo_cfg.get("default_install_hook_types", [])
+    errors = [f"{rel}: default_install_hook_types lacks {t!r}" for t in types if t not in got_types]
+    if baseline.get("default_stages") and repo_cfg.get("default_stages") != baseline["default_stages"]:
+        errors.append(f"{rel}: default_stages must be {baseline['default_stages']}")
+    if baseline.get("exclude") and (err := _exclude_error(rel, baseline["exclude"], repo_cfg.get("exclude"))):
+        errors.append(err)
+    for want in baseline.get("repos", []):
+        url = want["repo"]
+        matches = [r for r in have_repos if isinstance(r, dict) and _repo_key(r.get("repo", "")) == _repo_key(url)]
+        if not matches:
+            errors.append(f"{rel}: lacks the repo {url}")
+            continue
+        for h in want.get("hooks", []):
+            holders = [r for r in matches if any(isinstance(x, dict) and x.get("id") == h["id"] for x in r.get("hooks", []))]
+            if not holders:
+                errors.append(f"{rel}: {url} lacks the hook {h['id']}")
+            else:
+                got_stages = [
+                    x.get("stages") for r in holders for x in r.get("hooks", []) if isinstance(x, dict) and x.get("id") == h["id"]
+                ]
+                if "stages" in h and any(g != h["stages"] for g in got_stages):
+                    errors.append(f"{rel}: {url} hook {h['id']} must have stages {h['stages']}")
+            if holders and "rev" in want:
+                found = [_rev_error(rel, url, r.get("rev"), want["rev"], version) for r in holders]
+                err = found[0]
+                if err and all(found) and err not in errors:
+                    errors.append(err)
+    return errors
+
+
 def _check_entry(root: Path, presets: Path, entry: mf.Entry, version: str) -> list[str]:
     path = root / entry.path
     if not path.is_file():
@@ -184,6 +311,8 @@ def _check_entry(root: Path, presets: Path, entry: mf.Entry, version: str) -> li
     if entry.preset == "rust/lints.toml":
         lints, where = cargo_lints(root, path)
         return check_lints(where, lints, baseline)
+    if entry.preset.startswith("prek/"):
+        return check_prek(entry.path, load_config(path), baseline, version)
     return check_keys(entry.path, load_config(path), baseline)
 
 

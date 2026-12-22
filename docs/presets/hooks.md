@@ -17,6 +17,74 @@ The managed-CI header and the version line are:
 # ciwf: template vX.Y.Z (copier update to regenerate)
 ```
 
+## Baseline
+
+`presets/prek/` holds the baseline `.pre-commit-config.yaml` as one fragment per language. Each
+fragment is a `repos:` list. repo-template merges `base.yaml` and the repository's language
+fragments, and replaces `CIWF_VERSION` with the manifest's `ciwf` version. A repository that is not
+on the template copies the fragments by hand.
+
+| Fragment | Hooks | Pinned to |
+| --- | --- | --- |
+| `base.yaml` | trailing-whitespace and end-of-file-fixer (prek built-ins), typos, markdownlint-cli2, check-jsonschema (workflows, actions, renovate), actionlint, zizmor, gitleaks-staged, the four ciwf hooks | `TYPOS_VERSION` and `MARKDOWNLINT_CLI2_VERSION` of lint.yml |
+| `shell.yaml` | shellcheck, shfmt | `SHELLCHECK_VERSION`, `SHFMT_VERSION` |
+| `docker.yaml` | hadolint | `HADOLINT_VERSION` |
+| `python.yaml` | ruff check and format | `RUFF_VERSION` |
+| `ts.yaml` | biome check | `BIOME_VERSION` |
+| `go.yaml` | golangci-lint fmt (gofmt), on the staged files | `GOLANGCI_LINT_VERSION` |
+| `rust.yaml` | cargo fmt --check | the repository's toolchain |
+| `pre-push.yaml` | `generated-drift`, optional | the repository's own `entry` |
+
+`pre-push.yaml` holds one local hook on the `pre-push` stage. It runs the repository's single generated-artifact check, for example `just contracts-drift` or `just check-generated`. A system hook runs one command without a shell, so wrap a chain: `sh -c 'task generate && git diff --exit-code'`. Take it only where that check runs in about 60 s or less. The repository sets `entry`. CI runs the same check as its own step, and prek in CI runs the pre-commit stage only, so the hook never runs there. Install it with `prek install --hook-type pre-push`.
+
+`markdownlint-cli2.jsonc` is the `.markdownlint-cli2.jsonc` for a repository without the shared
+markdownlint base: the same rules, inline.
+
+A hook is a static check of the changed files that takes about 5 s or less. These checks stay in CI only, because they need a full build, the network or a secret:
+
+- clippy over the workspace.
+- tsc over the project.
+- Pyright.
+- The golangci-lint linters.
+- lychee.
+
+A warm `prek run --all-files` over a small repository takes about one second.
+
+Some hooks fix the files they check: whitespace, end of file, ruff, biome, shfmt and golangci-lint fmt. The Rust hook only checks, because cargo fmt formats whole crates and would rewrite files outside the commit. Run `cargo fmt --all` to fix a failure. In CI, a rewrite fails the job, as it does in a local run. typos and markdownlint only report.
+
+gitleaks is a local hook, `gitleaks-staged`, that scans the staged diff. It does nothing in CI, where `secrets-scan.yml` scans the commit range, and warns on a machine without the binary. The repository's `mise.toml` pins the version.
+
+actionlint runs without shellcheck (`-shellcheck=`), because it starts shellcheck once per `run:` block. `shell.yaml` checks the script files.
+
+### Generated files
+
+release-please writes `CHANGELOG.md` and `.release-please-manifest.json`. The package managers write the lock files (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `uv.lock`, `poetry.lock`, `Cargo.lock` and `go.sum`). The baseline excludes all of them for every hook, with the top-level `exclude` of `base.yaml`. It does not configure each tool to accept the output. Dependency manifests such as `package.json` stay in scope.
+
+CI lint runs prek on a release pull request too. The release pull requests of benchhand-next rc.4 failed lint twice on generated files. `markdownlint-cli2.jsonc` and `presets/typos/typos.toml` ignore the changelog as well, for the CI parts.
+
+### Agreement
+
+`ciwf-presets-drift` checks a repository's config against each fragment that the manifest lists as `verified`:
+
+```json
+{"path": ".pre-commit-config.yaml", "mode": "verified", "preset": "prek/base.yaml"},
+{"path": ".pre-commit-config.yaml", "mode": "verified", "preset": "prek/shell.yaml"}
+```
+
+- Every hook of the fragment is present, under the same repository URL.
+- A `rev` is the fragment's or later, so Renovate may move ahead of the baseline. An older tag, a prerelease of the baseline tag, and a branch such as `main` are drift. A commit SHA has no order and passes.
+- Only an entry that supplies the hook counts. An older pin of the same repository that supplies other hooks does not fail the check.
+- The `rev` of the ciwf hooks equals the manifest's `ciwf` version.
+- `default_install_hook_types` lists `commit-msg`, and `default_stages` is the baseline's, so formatters do not run on a push.
+- A hook that the fragment gives `stages` has the same `stages` in the repository. The pre-push hook stays on `pre-push`, so it never runs in CI. The top-level `exclude` is compared by what it matches: it skips every generated file above and none of the owned sources. An equivalent pattern passes.
+- A hook's own `args`, `exclude` and `files` belong to the repository. Extra hooks pass.
+
+Renovate's `pre-commit` manager bumps each `rev`, except for hadolint and golangci-lint.
+
+Their `lint.yml` pins carry checksums and no Renovate annotation. Bump hook, pin and checksums by hand.
+
+`renovate.json` of this repository groups every other hook with the lint.yml pin it pairs with. `tests/test_prek_presets.py` fails when a pair disagrees. So one pull request moves both.
+
 ## Use them
 
 ```yaml
@@ -38,10 +106,11 @@ prek install --hook-type pre-commit --hook-type commit-msg
 
 Keep `rev` equal to the manifest's `ciwf` version. Renovate's `pre-commit` manager bumps it when the repository's Renovate config enables that manager, as the repo-template config does.
 
-A repository without `.config/ciwf/MANIFEST.json` has no managed files:
+A repository without `.config/ciwf/MANIFEST.json` is not on the template and has no managed files:
 
 - `ciwf-presets-drift` passes;
-- `ciwf-header` fails any workflow that starts with the header.
+- `ciwf-header` passes, because nothing lists the workflows that may claim the header. A workflow that starts with the header, or
+  does not, passes. Once a manifest exists, the header check applies.
 
 ## Schemas: CI and hooks
 

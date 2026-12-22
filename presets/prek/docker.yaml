@@ -1,0 +1,7 @@
+# prek baseline for Dockerfiles: the docker part of lint.yml (docs/presets/hooks.md#baseline).
+repos:
+  # renovate: pairs with HADOLINT_VERSION in lint.yml
+  - repo: https://github.com/AleksaC/hadolint-py
+    rev: v2.17.0
+    hooks:
+      - id: hadolint

@@ -1,0 +1,13 @@
+# prek baseline for shell scripts: the shell part of lint.yml (docs/presets/hooks.md#baseline).
+repos:
+  # renovate: pairs with SHELLCHECK_VERSION in lint.yml
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.12.0.1
+    hooks:
+      - id: shellcheck
+  # renovate: pairs with SHFMT_VERSION in lint.yml
+  - repo: https://github.com/scop/pre-commit-shfmt
+    rev: v3.15.0-1
+    hooks:
+      - id: shfmt
+        stages: [pre-commit]

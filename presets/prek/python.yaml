@@ -1,0 +1,10 @@
+# prek baseline for Python: the ruff check and format of lint.yml. pyright stays CI-only, because it
+# type-checks the whole project (docs/presets/hooks.md#baseline).
+repos:
+  # renovate: pairs with RUFF_VERSION in lint.yml
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.8
+    hooks:
+      - id: ruff-check
+        args: [--fix, --exit-non-zero-on-fix]
+      - id: ruff-format

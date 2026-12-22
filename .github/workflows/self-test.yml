@@ -39,6 +39,8 @@ env:
   UV_VERSION: 0.13.16
   # renovate: datasource=pypi depName=zizmor
   ZIZMOR_VERSION: 1.33.1
+  # renovate: datasource=pypi depName=prek
+  PREK_VERSION: 0.6.1
   # renovate: datasource=github-releases depName=koalaman/shellcheck extractVersion=^v(?<version>.+)$
   SHELLCHECK_VERSION: 0.11.0
   ACTIONLINT_VERSION: 1.7.12
@@ -150,7 +152,7 @@ jobs:
           save-cache: ${{ env.CIWF_SELFTEST_SAVE }}
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: zizmor@${{ env.ZIZMOR_VERSION }},shellcheck@${{ env.SHELLCHECK_VERSION }}
+          tool: zizmor@${{ env.ZIZMOR_VERSION }},shellcheck@${{ env.SHELLCHECK_VERSION }},prek@${{ env.PREK_VERSION }}
           fallback: none
       - name: Install actionlint
         run: |
@@ -167,6 +169,7 @@ jobs:
         run: actionlint .github/workflows/*.yml
       - name: zizmor
         run: zizmor --offline --min-severity low .github/workflows/
+      # tests/test_prek_presets.py runs prek at the pre-push stage, and skips without prek.
       # tests/test_testrun.py runs real `bun test --changed` cases, which skip without Bun 1.3.13 or later.
       - name: Bun for the changed-only tests
         uses: ./actions/setup-ci # zizmor: ignore[self-repository]

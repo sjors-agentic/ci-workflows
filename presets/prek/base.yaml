@@ -1,0 +1,87 @@
+# ci-workflows prek baseline, language-independent part (docs/presets/hooks.md#baseline).
+# Each fragment of presets/prek/ is a `repos:` list. repo-template merges the base and the repository's
+# language fragments into `.pre-commit-config.yaml`; the ciwf-presets-drift hook checks that the
+# repository's config holds every hook below at this revision or a newer one.
+#
+# What belongs in a hook: a static check of the changed files that takes about 5 s or less. A check that
+# needs a full build, the network or a secret stays CI-only (clippy, tsc, pyright, lychee).
+#
+# Generated files: release-please writes CHANGELOG.md and .release-please-manifest.json, and the package
+# managers (Renovate and the lockfile maintenance) write lock files. No local hook runs on their pull
+# requests, but CI lint runs prek on the changed files, so the top-level `exclude` skips the release-please
+# files and the lock files for every hook. Dependency manifests stay in scope. That is the choice
+# (exclude, not configure): a generated file needs no check, and no setting makes its output pass every
+# tool.
+#
+# `rev` pins carry the tool version that lint.yml's parts use (test_prek_presets.py checks the pairs). The
+# pre-commit manager of Renovate bumps them; renovate.json groups each pair into one pull request.
+default_install_hook_types: [pre-commit, commit-msg]
+# Hooks without their own `stages` run on a commit only. The pre-push fragment adds the one hook for a push. A
+# remote hook that declares its own stages (typos, shfmt) gets `stages: [pre-commit]` where it is configured.
+default_stages: [pre-commit]
+exclude: (^|/)(CHANGELOG\.md|\.release-please-manifest\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|uv\.lock|poetry\.lock|Cargo\.lock|go\.sum)$
+repos:
+  - repo: builtin
+    hooks:
+      - id: trailing-whitespace
+        # Two trailing spaces are a hard line break in Markdown.
+        args: [--markdown-linebreak-ext=md]
+        stages: [pre-commit]
+      - id: end-of-file-fixer
+        stages: [pre-commit]
+  # renovate: pairs with TYPOS_VERSION in lint.yml
+  - repo: https://github.com/crate-ci/typos
+    rev: v1.53.0
+    hooks:
+      - id: typos
+        stages: [pre-commit]
+        # Check only: the hook's default rewrites files. The exclude mirrors presets/typos/typos.toml.
+        args: [--force-exclude]
+        exclude: (^|/)(testdata|vendor)/|\.(svg|map)$|\.min\.(js|css)$
+  # renovate: pairs with MARKDOWNLINT_CLI2_VERSION in lint.yml
+  - repo: https://github.com/DavidAnson/markdownlint-cli2
+    rev: v0.25.0
+    hooks:
+      - id: markdownlint-cli2
+  - repo: https://github.com/python-jsonschema/check-jsonschema
+    rev: 0.40.0
+    hooks:
+      - id: check-github-workflows
+      - id: check-github-actions
+      - id: check-renovate
+  # The wheel ships the actionlint binary, so the hook needs no Go toolchain.
+  - repo: https://github.com/Mateusz-Grzelinski/actionlint-py
+    rev: v1.7.12.25
+    hooks:
+      - id: actionlint
+        # actionlint starts shellcheck for each run: block; shell.yaml checks the scripts.
+        args: [-shellcheck=]
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: v1.33.1
+    hooks:
+      - id: zizmor
+        # No network audits: they need a token.
+        args: [--offline]
+  - repo: local
+    hooks:
+      # Local, because the remote gitleaks hook compiles Go. The version is the repository's mise.toml pin.
+      # The scan covers the staged diff, so it has nothing to check in CI, where secrets-scan.yml scans
+      # the commit range. lint.yml runs every hook of the pre-commit stage, hence the CI guard. A machine
+      # without gitleaks gets a warning, not a failed commit.
+      - id: gitleaks-staged
+        name: gitleaks (staged diff)
+        entry: >-
+          bash -c '[ -n "${CI:-}" ] && exit 0;
+          gitleaks version >/dev/null 2>&1 || { echo "gitleaks is not installed: staged diff not scanned" >&2; exit 0; };
+          exec gitleaks git --staged --redact --no-banner'
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]
+  - repo: https://github.com/sjors-agentic/ci-workflows
+    # CIWF_VERSION stands for the template's ciwf version (the manifest's "ciwf"); repo-template renders it.
+    rev: CIWF_VERSION
+    hooks:
+      - id: ciwf-header
+      - id: ciwf-presets-drift
+      - id: close-keywords
+      - id: no-ai-attribution

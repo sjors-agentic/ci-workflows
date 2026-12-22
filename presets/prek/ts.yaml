@@ -1,0 +1,8 @@
+# prek baseline for TypeScript and JavaScript: biome of lint.yml. tsc stays CI-only, because it
+# type-checks the whole project (docs/presets/hooks.md#baseline).
+repos:
+  # renovate: pairs with BIOME_VERSION in lint.yml
+  - repo: https://github.com/biomejs/pre-commit
+    rev: v2.6.11
+    hooks:
+      - id: biome-check

@@ -1,0 +1,10 @@
+# prek baseline for Go: gofmt through golangci-lint's formatters. The linters stay CI-only, because
+# they type-check whole packages (docs/presets/hooks.md#baseline).
+repos:
+  # renovate: pairs with GOLANGCI_LINT_VERSION in lint.yml
+  - repo: https://github.com/golangci/golangci-lint
+    rev: v2.16.0
+    hooks:
+      - id: golangci-lint-fmt
+        # The upstream hook formats the whole module. Format only the staged files.
+        pass_filenames: true
