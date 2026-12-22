@@ -49,6 +49,10 @@ class ReportError(Exception):
     """An artifact the report cannot read: oversize, not XML, or carrying a DTD."""
 
 
+class CaseLimitError(ReportError):
+    """More test cases than the limit allows."""
+
+
 class NotJunitError(ReportError):
     """Well-formed XML whose root is not <testsuites> or <testsuite>, such as a Cobertura <coverage> file."""
 
@@ -143,9 +147,11 @@ def parse_junit(data: bytes, source: str, max_cases: int | None = None) -> list[
             go_suite = True
         if tag == "testcase" and not open_case:
             if len(cases) >= limit:
-                raise ReportError(f"more than {MAX_CASES} test cases")
+                raise CaseLimitError(f"more than {MAX_CASES} test cases")
             case = Case(source, attrs.get("classname", ""), attrs.get("name", ""), _seconds(attrs.get("time")))
             case.go = go_suite
+            # GoogleTest writes a disabled test as status="notrun" result="suppressed", with no <skipped> child
+            case.skipped = attrs.get("status") == "notrun"
             open_case.append((case, depth))
         elif open_case and depth == open_case[0][1] + 1 and tag in CASE_TAGS:
             case = open_case[0][0]

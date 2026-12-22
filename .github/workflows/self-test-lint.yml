@@ -211,6 +211,43 @@ jobs:
       enforce: false
       toolchain: builtin
 
+  # task-required (docs/lint.md): a Taskfile that cannot be listed is an error, not a fall back to the
+  # built-in checks. unlistable has a missing include, as when a remote include fails to fetch.
+  task-required-ok:
+    needs: changes
+    if: ${{ needs.changes.outputs.lint == 'true' }}
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/task/valid
+      enforce: false
+      toolchain: builtin
+      task: lint
+      task-required: true
+
+  task-required-fault:
+    needs: changes
+    if: ${{ needs.changes.outputs.lint == 'true' }}
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/task/unlistable
+      enforce: false
+      toolchain: builtin
+      task: lint
+      task-required: true
+
+  task-fallback-default:
+    needs: changes
+    if: ${{ needs.changes.outputs.lint == 'true' }}
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/lint/task/unlistable
+      enforce: false
+      toolchain: builtin
+      task: lint
+
   # typecheck part (design §4.4): lint.yml with parts ["typecheck"], one case per language and
   # checker, passing and failing. tc-rust-covered runs clippy (lang), so cargo check is skipped.
 
@@ -506,7 +543,7 @@ jobs:
   # pull request's caches, and judges the selection: a selected case must pass and any other must be
   # skipped (scripts/selftest_gate.py).
   self-test-lint:
-    needs: [changes, lint-rust-bad, lint-rust-clean, lint-python-bad, lint-python-clean, lint-ts-bad, lint-ts-clean, lint-go-bad, lint-go-clean, tc-ts-ok, tc-ts-bad, tc-py-pyright-ok, tc-py-pyright-bad, tc-py-mypy-ok, tc-py-mypy-bad, tc-rust-ok, tc-rust-bad, tc-go-ok, tc-go-bad, tc-rust-guard, tc-typecheck-job, tc-rust-covered, cfg-lint-ok, cfg-lint-bad-yml, cfg-lint-bad-yaml, parts-ok, parts-bad, typecheck-direct, config-direct]
+    needs: [changes, lint-rust-bad, lint-rust-clean, lint-python-bad, lint-python-clean, lint-ts-bad, lint-ts-clean, lint-go-bad, lint-go-clean, tc-ts-ok, tc-ts-bad, tc-py-pyright-ok, tc-py-pyright-bad, tc-py-mypy-ok, tc-py-mypy-bad, tc-rust-ok, tc-rust-bad, tc-go-ok, tc-go-bad, tc-rust-guard, tc-typecheck-job, tc-rust-covered, task-required-ok, task-required-fault, task-fallback-default, cfg-lint-ok, cfg-lint-bad-yml, cfg-lint-bad-yaml, parts-ok, parts-bad, typecheck-direct, config-direct]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -554,5 +591,5 @@ jobs:
           LANES: ${{ toJSON(needs.changes.outputs) }}
           EVENT: ${{ github.event_name }}
           LANE_OF: >-
-            {"lint-rust-bad": "lint", "lint-rust-clean": "lint", "lint-python-bad": "lint", "lint-python-clean": "lint", "lint-ts-bad": "lint", "lint-ts-clean": "lint", "lint-go-bad": "lint", "lint-go-clean": "lint", "tc-ts-ok": "lint", "tc-ts-bad": "lint", "tc-py-pyright-ok": "lint", "tc-py-pyright-bad": "lint", "tc-py-mypy-ok": "lint", "tc-py-mypy-bad": "lint", "tc-rust-ok": "lint", "tc-rust-bad": "lint", "tc-go-ok": "lint", "tc-go-bad": "lint", "tc-rust-guard": "lint", "tc-typecheck-job": "lint", "tc-rust-covered": "lint", "cfg-lint-ok": "lint", "cfg-lint-bad-yml": "lint", "cfg-lint-bad-yaml": "lint", "parts-ok": "lint", "parts-bad": "lint", "typecheck-direct": "typecheck-direct", "config-direct": "lint"}
+            {"lint-rust-bad": "lint", "lint-rust-clean": "lint", "lint-python-bad": "lint", "lint-python-clean": "lint", "lint-ts-bad": "lint", "lint-ts-clean": "lint", "lint-go-bad": "lint", "lint-go-clean": "lint", "tc-ts-ok": "lint", "tc-ts-bad": "lint", "tc-py-pyright-ok": "lint", "tc-py-pyright-bad": "lint", "tc-py-mypy-ok": "lint", "tc-py-mypy-bad": "lint", "tc-rust-ok": "lint", "tc-rust-bad": "lint", "tc-go-ok": "lint", "tc-go-bad": "lint", "tc-rust-guard": "lint", "tc-typecheck-job": "lint", "tc-rust-covered": "lint", "task-required-ok": "lint", "task-required-fault": "lint", "task-fallback-default": "lint", "cfg-lint-ok": "lint", "cfg-lint-bad-yml": "lint", "cfg-lint-bad-yaml": "lint", "parts-ok": "lint", "parts-bad": "lint", "typecheck-direct": "typecheck-direct", "config-direct": "lint"}
         run: python3 scripts/selftest_gate.py

@@ -8,8 +8,12 @@ on `pull_request` with `types: [opened, edited, synchronize, reopened, ready_for
 retitled PR is checked again, and on `merge_group`. The ruleset requires `pr-title / check`.
 [test-tiers.md](test-tiers.md#triggers-and-concurrency) has the caller and its concurrency group.
 
-On `merge_group` it passes at once, unless the caller sets the self-test `title` input. The queue
-relies on the PR check: a PR whose title failed the required check cannot enter the queue.
+On an event with no pull request payload (`merge_group`, `push`, `schedule`, `workflow_dispatch`)
+it passes at once with a notice naming the event, unless the caller sets the self-test `title`
+input. Those events carry no title, and a caller whose lane plan forces `pr-title` on them
+(`force: {push: all}`) still passes. An event that carries a pull request, such as
+`pull_request_review` or `pull_request_review_comment`, is checked. The queue relies on the PR
+check: a PR whose title failed the required check cannot enter the queue.
 
 ci-gate.yml can run the same check inside the verdict job with `pr-title: true`
 ([ci-gate.md](ci-gate.md#pr-title)). The ruleset then drops `pr-title / check`.
@@ -28,7 +32,7 @@ ci-gate.yml can run the same check inside the verdict job with `pr-title: true`
 | `require-scope` | boolean | `false` | Require a scope. |
 | `allow-breaking` | boolean | `true` | Allow `!` before the colon. |
 | `max-length` | number | `0` | Longest title allowed, 0 for no limit. |
-| `title` | string | `""` | Self-test only. Overrides the event's title, and is checked on merge_group too. |
+| `title` | string | `""` | Self-test only. Overrides the event's title, and is checked on every event. |
 | `enforce` | boolean | `true` | false reports the verdict but never fails the job. |
 | `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). |
 | `timeout-minutes` | number | `5` | Job timeout. |

@@ -75,6 +75,17 @@ def test_a_skip_whose_reason_mentions_rerun_is_a_skip_and_a_real_retry_is_flaky(
     assert (test.outcome, test.flaky) == ("pass", True)
 
 
+def test_a_googletest_case_that_did_not_run_is_a_skip_never_a_pass():
+    xml = (
+        b'<testsuites><testsuite name="S">'
+        b'<testcase name="DISABLED_t" status="notrun" result="suppressed" classname="S"/>'
+        b'<testcase name="ran" status="run" result="completed" classname="S"/>'
+        b"</testsuite></testsuites>"
+    )
+    tests = testreport.merge(testreport.parse_junit(xml, "leg"))
+    assert {t.name: t.outcome for t in tests} == {"DISABLED_t": "skip", "ran": "pass"}
+
+
 def test_a_last_attempt_that_failed_is_a_failure():
     xml = b'<testsuite><testcase name="t" time="1"/><testcase name="t" time="1"><failure/></testcase></testsuite>'
     (test,) = testreport.merge(testreport.parse_junit(xml, "leg"))

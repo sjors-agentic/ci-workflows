@@ -5,7 +5,15 @@
    `skip-hooks` names hook ids prek skips (it sets `SKIP`, as pre-commit reads it), for a hook that
    another job runs or that cannot run on the runner: `skip-hooks: cargo-deny, lychee`.
 2. When `task` is set and `task --list-all --json` lists it, `task <name>` replaces the built-in
-   checks.
+   checks. When it does not (the listing failed, for example a remote include that could not be
+   fetched, or the Taskfile lacks the task), a notice says so and the built-in checks run.
+   With `task-required: true` that case is an error instead: an error annotation names the
+   cause, no built-in check and no other repository command runs (the typecheck, config and tool
+   parts are skipped too), and `results` holds one `task-required` entry with status `error`. The verdict is `error`, so the job fails when
+   `enforce` is true. Set `task-required: true` in every caller whose Taskfile has remote includes
+   ([taskfiles.md](taskfiles.md)).
+   The task runs in the `lang` part, so `task-required: true` with `parts` that omit `lang` fails
+   in the first step, before any setup and whatever `enforce` says: nothing would run the task.
 3. Otherwise the built-in checks run for each resolved language:
    - rust: `cargo fmt --check` and `clippy -D warnings` per workspace root;
    - js: `biome ci .` (Biome 2.6.10 lint and format check), then a frozen install without
@@ -151,6 +159,7 @@ rust-cache restores under `root` is not linted.
 |---|---|---|---|
 | `languages` | string | `auto` | auto, or a JSON array to force ("rust"), exclude ("!go") or detect ("auto"). Names: rust, python, js, go. Others are ignored with a notice. |
 | `task` | string | `""` | A task that replaces the built-in checks when the Taskfile lists it. Empty means built-ins. |
+| `task-required` | boolean | `false` | When true and task is set, a Taskfile that cannot be listed (a remote include that failed to fetch) or that lacks the task is an error with an annotation naming the cause, not a fall back to the built-in checks. Set it in every caller with remote includes. The task runs in the lang part, so parts must include lang or the job fails at once. No built-in check or other repository command runs after the error (no typecheck, config or tool part); the verdict is error, and the job fails when enforce is true. |
 | `toolchain` | string | `auto` | auto: mise when mise.toml exists under root, else builtin. mise: jdx/mise-action. builtin: the installs listed above. |
 | `install-args` | string | `""` | Passed to mise-action install_args (for example the lint tool set only). Empty installs everything in mise.toml. |
 | `root` | string | `.` | Directory to lint, relative to the repository root. |
