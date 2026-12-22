@@ -594,12 +594,16 @@ def test_npm_publish_provenance_only_when_asked(fams, out, tmp_path, monkeypatch
     assert len(json.loads(outputs(out)["published"])) == 1
 
 
+DEST = registry.Destination("https://registry.example/", ())
+WRITE = registry.Destination("https://write.example/", ("@acme",))
+
+
 def stable_npm(monkeypatch, tmp_path, latest, protect="true", found=True):
     calls = npm_env(monkeypatch, tmp_path, version="1.2.3")
     monkeypatch.setenv("CIWF_TAG", STABLE)
     monkeypatch.setenv("CIWF_PROTECT_LATEST", protect)
     monkeypatch.setattr(registry, "npm_has_version", lambda n, v, url=None: False)
-    monkeypatch.setattr(registry, "npm_registry", lambda meta, name: "https://registry.example/")
+    monkeypatch.setattr(registry, "npm_registry", lambda meta, name: DEST)
     seen: list[tuple[str, str]] = []
     monkeypatch.setattr(registry, "npm_latest", lambda n, url: seen.append((n, url)) or registry.LatestRead(found, latest))
     return calls, seen
@@ -609,7 +613,7 @@ def stable_npm(monkeypatch, tmp_path, latest, protect="true", found=True):
 def test_protect_latest_lets_a_higher_version_through(fams, out, tmp_path, monkeypatch, latest):
     calls, seen = stable_npm(monkeypatch, tmp_path, latest)
     registry.cmd_npm_publish()
-    assert seen == [("demo", "https://registry.example/")]
+    assert seen == [("demo", DEST)]
     assert calls == [["npm", "publish", str(tmp_path / "pkgdir"), "--access", "public", "--tag", "latest"]]
 
 
@@ -749,20 +753,24 @@ class NpmResult:
 E404_JSON = '{"error": {"code": "E404", "summary": "Not Found"}}'
 
 
+TAGS_LATEST_AND_NEXT = "latest: 1.3.0\nnext: 2.0.0-rc.1\n"
+
+
 @pytest.mark.parametrize(
     ("result", "want"),
     [
-        (NpmResult(0, '{\n  "latest": "1.3.0",\n  "next": "2.0.0-rc.1"\n}\n'), registry.LatestRead(True, "1.3.0")),
-        (NpmResult(0, ""), registry.LatestRead(True, None)),  # the package exists and only `next` is tagged
+        (NpmResult(0, TAGS_LATEST_AND_NEXT), registry.LatestRead(True, "1.3.0")),
+        (NpmResult(0, "next: 2.0.0-rc.1\n"), registry.LatestRead(True, None)),  # a valid map without latest
         (NpmResult(1, E404_JSON, "npm error code E404"), registry.LatestRead(False, None)),
     ],
 )
-def test_npm_latest_reads_the_dist_tags(monkeypatch, result, want):
+def test_npm_latest_reads_the_registry_dist_tags(monkeypatch, result, want):
+    """`npm view` overlays a manifest's own `dist-tags`; `npm dist-tag ls` prints the registry's map."""
     seen = []
     monkeypatch.setattr(registry.subprocess, "run", lambda cmd, **k: seen.append(cmd) or result)
-    assert registry.npm_latest("demo", "https://registry.example/") == want
+    assert registry.npm_latest("demo", DEST) == want
     (cmd,) = seen
-    assert cmd[:5] == ["npm", "view", "demo@latest", "dist-tags", "--json"]
+    assert cmd[:4] == ["npm", "dist-tag", "ls", "demo"]
     assert cmd[-2:] == ["--registry", "https://registry.example/"]
 
 
@@ -770,21 +778,21 @@ def test_npm_latest_reads_the_dist_tags(monkeypatch, result, want):
     "result",
     [
         NpmResult(1, '{"error": {"code": "EAI_AGAIN"}}', "npm error code EAI_AGAIN demo404"),
+        NpmResult(1, '{"error": {"summary": "No dist-tags found for demo"}}', "npm error"),
         NpmResult(1, "", "npm error 404 in a log line without JSON"),
-        NpmResult(0, "not json"),
-        NpmResult(0, "null"),
-        NpmResult(0, "{}"),
-        NpmResult(0, "[]"),
-        NpmResult(0, '{"next": "2.0.0-rc.1"}'),
-        NpmResult(0, '{"latest": 7}'),
-        NpmResult(0, '["1.2.0", "1.3.0"]'),
-        NpmResult(0, '{"latest": "invalid (1.0.0)"}'),
+        NpmResult(0, ""),
+        NpmResult(0, "\n"),
+        NpmResult(0, "not a tag line\n"),
+        NpmResult(0, '{"latest": "1.0.0"}'),
+        NpmResult(0, "latest: 1.0.0\nnext:\n"),
+        NpmResult(0, "latest: invalid (1.0.0)\n"),
+        NpmResult(0, "latest: 1.0.0-\n"),
     ],
 )
-def test_npm_latest_fails_unless_npm_gives_a_map_or_e404(monkeypatch, result):
+def test_npm_latest_fails_unless_npm_gives_a_tag_map_or_e404(monkeypatch, result):
     monkeypatch.setattr(registry.subprocess, "run", lambda cmd, **k: result)
-    with pytest.raises(CiwfError, match=r"npm view demo@latest|not a SemVer"):
-        registry.npm_latest("demo", "https://registry.example/")
+    with pytest.raises(CiwfError, match=r"npm dist-tag ls demo|not a SemVer"):
+        registry.npm_latest("demo", DEST)
 
 
 def test_npm_latest_reads_through_an_empty_cache_of_its_own(monkeypatch, tmp_path):
@@ -797,11 +805,11 @@ def test_npm_latest_reads_through_an_empty_cache_of_its_own(monkeypatch, tmp_pat
     def run(cmd, **kwargs):
         cache = Path(cmd[cmd.index("--cache") + 1])
         seen.append((cache, list(cache.iterdir()) if cache.is_dir() else None))
-        return NpmResult(0, '{"latest": "1.0.0"}')
+        return NpmResult(0, "latest: 1.0.0\n")
 
     monkeypatch.setattr(registry.subprocess, "run", run)
-    registry.npm_latest("demo", "https://registry.example/")
-    registry.npm_latest("demo", "https://registry.example/")
+    registry.npm_latest("demo", DEST)
+    registry.npm_latest("demo", DEST)
     (first, listing), (second, _) = seen
     assert listing == []
     assert first != tmp_path / "caller-cache"
@@ -810,21 +818,33 @@ def test_npm_latest_reads_through_an_empty_cache_of_its_own(monkeypatch, tmp_pat
 
 
 @pytest.mark.parametrize(
-    ("name", "want"),
+    ("scopes", "want"),
     [
-        ("@acme/demo", ["--registry", "https://write.example/", "--@acme:registry=https://write.example/"]),
-        ("demo", ["--registry", "https://write.example/"]),
+        (("@acme",), ["--registry", "https://write.example/", "--@acme:registry=https://write.example/"]),
+        (
+            ("@acme", "@build"),
+            [
+                "--registry",
+                "https://write.example/",
+                "--@acme:registry=https://write.example/",
+                "--@build:registry=https://write.example/",
+            ],
+        ),
+        ((), ["--registry", "https://write.example/"]),
     ],
 )
-def test_npm_latest_pins_the_scoped_registry(monkeypatch, name, want):
+def test_npm_latest_pins_the_scoped_registries(monkeypatch, scopes, want):
     """`--registry` loses to a configured `@scope:registry`, so a read mirror there would answer instead."""
     seen = []
-    monkeypatch.setattr(registry.subprocess, "run", lambda cmd, **k: seen.append(cmd) or NpmResult(0, '{"latest": "1.0.0"}'))
-    registry.npm_latest(name, "https://write.example/")
+    monkeypatch.setattr(registry.subprocess, "run", lambda cmd, **k: seen.append(cmd) or NpmResult(0, "latest: 1.0.0\n"))
+    registry.npm_latest("demo", registry.Destination("https://write.example/", scopes))
     assert seen[0][-len(want) :] == want
 
 
-@pytest.mark.parametrize("text", ["invalid (1.0.0)", "v1.0.0", "1.0", "01.0.0", "1.0.0 ", "1.0.0-", "latest", ""])
+@pytest.mark.parametrize(
+    "text",
+    ["invalid (1.0.0)", "v1.0.0", "1.0", "01.0.0", "1.0.0 ", "1.0.0\n", "1.0.0-", "latest", "", "1\u0662.0.0", "1.0.0-\u0662a"],
+)
 def test_semver_core_refuses_text_that_is_not_a_version(text):
     with pytest.raises(CiwfError, match="not a SemVer version"):
         registry.semver_core(text)
@@ -871,7 +891,54 @@ def test_semver_core_reads_a_whole_version(text, want):
 )
 def test_npm_registry_follows_npm_precedence(monkeypatch, name, meta, config, want):
     monkeypatch.setattr(registry, "npm_config", lambda key: config.get(key))
-    assert registry.npm_registry(meta, name) == want
+    assert registry.npm_registry(meta, name).url == want
+
+
+@pytest.mark.parametrize(
+    ("name", "meta", "config", "want", "pinned"),
+    [
+        (  # the default scope's registry beats `registry` for a package whose own scope has none
+            "@app/demo",
+            {},
+            {"scope": "@build", "@build:registry": "https://build/", "registry": "https://default/"},
+            "https://build/",
+            ("@app", "@build"),
+        ),
+        (  # ... and for an unscoped package
+            "demo",
+            {},
+            {"scope": "build", "@build:registry": "https://build/", "registry": "https://default/"},
+            "https://build/",
+            ("@build",),
+        ),
+        (  # the package scope still comes first
+            "@app/demo",
+            {},
+            {"scope": "@build", "@app:registry": "https://app/", "@build:registry": "https://build/"},
+            "https://app/",
+            ("@app", "@build"),
+        ),
+        (  # publishConfig can set the default scope
+            "@app/demo",
+            {"publishConfig": {"scope": "@build"}},
+            {"@build:registry": "https://build/", "registry": "https://default/"},
+            "https://build/",
+            ("@app", "@build"),
+        ),
+        (  # a default scope without a registry changes nothing, and is still pinned
+            "demo",
+            {},
+            {"scope": "@build", "registry": "https://default/"},
+            "https://default/",
+            ("@build",),
+        ),
+        ("@app/demo", {}, {"scope": "@app", "registry": "https://default/"}, "https://default/", ("@app",)),
+    ],
+)
+def test_npm_registry_uses_the_default_scope_before_the_registry(monkeypatch, name, meta, config, want, pinned):
+    """npm-registry-fetch pickRegistry: package scope, then the configured `scope`, then `registry`."""
+    monkeypatch.setattr(registry, "npm_config", lambda key: config.get(key))
+    assert registry.npm_registry(meta, name) == registry.Destination(want, pinned)
 
 
 @pytest.mark.parametrize(("out", "want"), [("undefined\n", None), ("\n", None), ("https://default/\n", "https://default/")])
@@ -886,20 +953,20 @@ def test_protect_latest_reads_both_lookups_from_the_publish_registry(fams, out, 
     npm_env(monkeypatch, tmp_path, version="1.2.3")
     monkeypatch.setenv("CIWF_TAG", STABLE)
     monkeypatch.setenv("CIWF_PROTECT_LATEST", "true")
-    monkeypatch.setattr(registry, "npm_registry", lambda meta, name: "https://write.example/")
+    monkeypatch.setattr(registry, "npm_registry", lambda meta, name: WRITE)
     seen = []
     monkeypatch.setattr(registry, "npm_has_version", lambda n, v, url=None: seen.append(("has", url)) or False)
     monkeypatch.setattr(registry, "npm_latest", lambda n, url: seen.append(("latest", url)) or registry.LatestRead(True, "1.3.0"))
     with pytest.raises(CiwfError, match="higher than 1.2.3"):
         registry.cmd_npm_publish()
-    assert seen == [("has", "https://write.example/"), ("latest", "https://write.example/")]
+    assert seen == [("has", WRITE), ("latest", WRITE)]
 
 
 def test_npm_has_version_takes_the_registry(monkeypatch):
     seen = []
     monkeypatch.setattr(registry.subprocess, "run", lambda cmd, **k: seen.append(cmd) or NpmResult(0, "1.0.0\n"))
-    assert registry.npm_has_version("x", "1.0.0", "https://write.example/") is True
-    assert registry.npm_has_version("@acme/x", "1.0.0", "https://write.example/") is True
+    assert registry.npm_has_version("x", "1.0.0", registry.Destination("https://write.example/", ())) is True
+    assert registry.npm_has_version("@acme/x", "1.0.0", WRITE) is True
     assert seen == [
         ["npm", "view", "x@1.0.0", "version", "--registry", "https://write.example/"],
         [

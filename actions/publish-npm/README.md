@@ -43,14 +43,19 @@ publish-npm:
      another environment.
 3. `npm-check` requires npm 11.5.1 and later, and Node 22.14.0 and later.
 4. `npm publish <path> --access <access> --tag <dist-tag>` runs for each package.
-   - With `protect-latest: true`, the action reads the dist-tags of `<name>` from the publish registry
-     before a stable publish. It fails when `latest` points at a higher version. A sequential
-     re-run of an older release therefore cannot move `latest` backward. npm skips its own check
-     of this when `--tag` is explicit.
-   - The read pins the publish registry, including the package scope's `@scope:registry`, so a
-     read mirror in `.npmrc` cannot answer for it. It uses an empty npm cache, so a network
-     failure fails the check instead of returning stale metadata. A registry answer that is not a
-     SemVer version fails it too. A package with no `latest` (only `next`) passes.
+   - With `protect-latest: true`, the action reads the registry's dist-tag map of `<name>`
+     (`npm dist-tag ls`, which fetches `/-/package/<name>/dist-tags`) before a stable publish. It
+     fails when `latest` points at a higher version. A sequential re-run of an older release
+     therefore cannot move `latest` backward. npm skips its own check of this when `--tag` is
+     explicit.
+   - The read targets the registry npm publishes to: the package scope's `@scope:registry`, then
+     the configured default `scope`'s, then `registry`, publishConfig first. All of those scopes
+     are pinned on the read, so a read mirror in `.npmrc` cannot answer for it. It uses an empty
+     npm cache, so a network failure fails the check instead of returning stale metadata.
+   - An empty or unparsable answer, and a `latest` that is not a whole SemVer version, fail the
+     check. A map without `latest` (only `next`) passes. A registry that does not serve the
+     dist-tags endpoint answers E404, so it fails unless `first-publish` is set, and then the
+     check cannot protect `latest` there.
    - The check is a preflight, not a lock. Two stable publishes of one package that run at the
      same time can both pass it. Serialize stable publishers of a package when that matters,
      for example with one `concurrency` group.
