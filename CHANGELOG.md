@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.2.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.1.0...v3.2.0) (2026-12-22)
+
+
+### Features
+
+* **codspeed:** run walltime on PRs labelled bench:macro (opt-in, same-repo only) ([#187](https://github.com/sjors-agentic/ci-workflows/issues/187)) ([5f9b3d8](https://github.com/sjors-agentic/ci-workflows/commit/5f9b3d8161bd6b2473a5697ca44f941b6228adb3))
+
 ## [3.1.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.0.0...v3.1.0) (2026-12-22)
 
 
