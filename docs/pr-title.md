@@ -15,6 +15,9 @@ input. Those events carry no title, and a caller whose lane plan forces `pr-titl
 `pull_request_review` or `pull_request_review_comment`, is checked. The queue relies on the PR
 check: a PR whose title failed the required check cannot enter the queue.
 
+ci-gate.yml can run the same check inside the verdict job with `pr-title: true`
+([ci-gate.md](ci-gate.md#pr-title)). The ruleset then drops `pr-title / check`.
+
 ## Interface
 
 <!-- interface:begin -->

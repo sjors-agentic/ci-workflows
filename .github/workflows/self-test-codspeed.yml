@@ -7,6 +7,8 @@
 # and uploads it to CodSpeed on x64 and arm64 (simulation and memory). A second call builds
 # fixtures/codspeed-rust with the pinned cargo-codspeed binary (`-m simulation -m memory`). A
 # workflow_dispatch with `macro_test` also runs the Python walltime job on a Gen 1 macro runner.
+# The Python call passes static-matrix, so its check job is skipped, except on that dispatch (the macro plan
+# needs it); the Rust call, with paths, keeps the check job.
 # Report-only: this self-test is not a required check, and merge_group is not supported by CodSpeed.
 name: self-test-codspeed
 
@@ -19,6 +21,7 @@ on:
       - "actions/setup-ci/**"
       - "scripts/ciwf/setup_ci.py"
       - "scripts/ciwf/codspeed.py"
+      - "scripts/snippets/codspeed-inputs.sh"
       - "fixtures/codspeed/**"
       - "fixtures/codspeed-rust/**"
   push:
@@ -58,6 +61,7 @@ jobs:
       # This self-test runs walltime only on a dispatch that asks (codspeed.yml lists the other triggers).
       macro: ${{ (github.event_name == 'workflow_dispatch' && inputs.macro_test) && 'gen1' || 'none' }}
       macro-test: ${{ inputs.macro_test || false }}
+      static-matrix: ${{ !(github.event_name == 'workflow_dispatch' && inputs.macro_test) }}
 
   rust:
     uses: ./.github/workflows/codspeed.yml # zizmor: ignore[self-repository]

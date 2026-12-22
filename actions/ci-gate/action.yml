@@ -68,5 +68,9 @@ runs:
         STAGE_GATE: ${{ inputs.stage-gate }}
         RETRIES: ${{ inputs.retries }}
         DRY_RUN: ${{ inputs.dry-run }}
+        # ci-gate.yml's folds need its own steps; off here, whatever the caller's environment holds.
+        PR_TITLE: "false"
+        HEAVY_GATE: "false"
+        TITLE_OVERRIDE: ""
         CIWF_GATE: ${{ github.action_path }}/../../scripts/snippets/ci-gate.sh
       run: bash "$CIWF_GATE"

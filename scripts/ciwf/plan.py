@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from ciwf import gha
 from ciwf.contracts_plan import Change, diff_changes, matches, tree_files
 from ciwf.gha import CiwfError
-from ciwf.globs import glob_match
+from ciwf.release_pr import DEFAULT_RELEASE_HEAD_REF, is_release_pr
 
 CLASSES = ("light", "heavy", "hosted")
 LANE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
@@ -435,22 +435,11 @@ class Event:
         return self.payload.get("repository") or {}
 
 
-DEFAULT_RELEASE_HEAD_REF = "release-please--*"
-
-
 def release_pr(ev: Event, bot_login: str, head_ref: str = DEFAULT_RELEASE_HEAD_REF) -> bool:
-    """A release-please PR: its branch matches head_ref (the families file's release-pr.head-ref),
-    and its author is the release App when bot-login is set (design §17.2: the author is more
-    exact than the branch name)."""
-    if not ev.pr:
-        return False
-    if not glob_match(head_ref, (ev.pr.get("head") or {}).get("ref", "")):
-        return False
-    author = (ev.pr.get("user") or {}).get("login", "")
-    if not bot_login:
-        gha.annotate("notice", "plan: release-please branch, but bot-login is empty; running the full lanes")
-        return False
-    return author == bot_login
+    """A release-please PR, by the predicate ci-gate.yml's heavy-gate shares (ciwf.release_pr)."""
+    return is_release_pr(
+        ev.pr, bot_login, head_ref, notice="plan: release-please branch, but bot-login is empty; running the full lanes"
+    )
 
 
 # --- capabilities (§17.4) -------------------------------------------------------------------------

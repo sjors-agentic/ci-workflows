@@ -39,6 +39,10 @@ on:
         description: Timeout of each shard job.
         type: number
         default: 60
+      gate:
+        description: false skips the heavy-gate job, for a caller whose ci-gate.yml runs the heavy gate (heavy-gate true). rc-gate then reads ci-gate's heavy-gate step (docs/heavy.md#the-gate-in-ci-gate).
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -123,9 +127,10 @@ jobs:
         run: bash -euo pipefail -c "$CMD"
 
   # A plain job, not a call to ci-gate.yml: a nested call would name it `heavy / heavy-gate / verdict`, and
-  # rc-gate looks for `heavy / heavy-gate`. It fails unless every shard succeeded.
+  # rc-gate looks for `heavy / heavy-gate`. It fails unless every shard succeeded. With gate false the
+  # caller's ci-gate.yml judges the shards through this workflow's result instead.
   heavy-gate:
-    if: ${{ always() }}
+    if: ${{ always() && inputs.gate }}
     needs: [shard]
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -6,6 +6,9 @@
 # actions/ci-gate (run from this path). Inputs arrive as environment variables: DRAFT, NEEDS,
 # PLAN, PLANNER, ADAPTER, ADVISORY, STAGE, STAGES, STAGE_GATE, RETRIES and DRY_RUN; the verdict
 # goes to $GITHUB_OUTPUT. tests/test_ci_gate.py runs this file on synthetic needs.
+# ci-gate.yml's folded checks add PR_TITLE, TITLE_VERDICT and TITLE_OVERRIDE (pr-title), and HEAVY_GATE,
+# HEAVY_JOB, HEAVY_OUTCOME, HEAVY_VERDICT, RELEASE_PR and RELEASE_PR_NEEDS (heavy-gate); unset or false,
+# they judge nothing. No arrays: Bash before 4.4 treats an empty one as unbound under set -u.
 
 set -euo pipefail
 finish() { # verdict
@@ -45,6 +48,23 @@ RETRIES=${RETRIES:-}
 if ! jq -s -e 'length == 1 and (.[0] | type == "object" and length > 0)' <<<"${NEEDS:-}" >/dev/null 2>&1; then
   echo "::error::needs must be toJSON(needs) of the gate job: one non-empty JSON object"
   finish fail
+fi
+# The folded checks' diagnostics, one per line; they fail the verdict next to the plan's.
+folded=""
+nl=$'\n'
+fold_error() { folded="${folded:+$folded$nl}$1"; }
+if [ "${TITLE_OVERRIDE:-}" != "" ] && [ "${DRY_RUN:-false}" != true ]; then
+  fold_error "pr-title: pr-title-test-override is for the self-test only and needs dry-run"
+fi
+if [ "${HEAVY_GATE:-false}" = true ]; then
+  # Against the raw needs, before a retry fold: the heavy-gate step, which checks this too, is skipped
+  # whenever the heavy job is, and a misnamed job must fail on every run.
+  missing=$(jq -r --arg h "${HEAVY_JOB:-heavy}" --arg rn "${RELEASE_PR_NEEDS:-}" '
+    . as $n
+    | (if ($n | has($h)) then empty else "heavy-gate: \($h) is not in needs" end),
+      ($rn | split(" ") | map(select(. != ""))[] | select(. as $j | $n | has($j) | not)
+       | "heavy-gate: \(.) is in release-pr-needs, not in needs")' <<<"$NEEDS")
+  if [ -n "$missing" ]; then fold_error "$missing"; fi
 fi
 # A retry adapter folds a job, its retry planner and its retry into one plan key, so the gate reads the
 # first run unless the planner asked for a retry and the retry passed.
@@ -129,6 +149,28 @@ bad=$(jq -r --arg plan "${PLAN:-}" --arg planner "$PLANNER" --arg adapter "$ADAP
       end)
    end
  end)' <<<"$NEEDS")
+# The folded checks: a title or heavy-gate step that failed, or never finished, fails the verdict.
+if [ "${PR_TITLE:-false}" = true ]; then
+  case "${TITLE_VERDICT:-}" in
+    pass) ;;
+    fail) fold_error "pr-title: the PR title fails the check (step Check the title)" ;;
+    *) fold_error "pr-title: the title check did not finish" ;;
+  esac
+fi
+if [ "${HEAVY_GATE:-false}" = true ]; then
+  case "${RELEASE_PR:-}" in
+    true | false) ;;
+    *) fold_error "heavy-gate: the release-PR check did not finish" ;;
+  esac
+  if [ "${HEAVY_OUTCOME:-}" = failure ] || [ "${HEAVY_VERDICT:-}" = fail ]; then
+    fold_error "heavy-gate: the heavy tier or a release-pr-needs job did not pass (step heavy-gate)"
+  elif [ "${HEAVY_OUTCOME:-}" = skipped ] && [ "${RELEASE_PR:-}" = true ]; then
+    fold_error "heavy-gate: ${HEAVY_JOB:-heavy} was skipped; a release PR must run the heavy tier"
+  elif [ "${HEAVY_OUTCOME:-}" != success ] && [ "${HEAVY_OUTCOME:-}" != skipped ]; then
+    fold_error "heavy-gate: the heavy-gate step did not finish"
+  fi
+fi
+if [ -n "$folded" ]; then bad="${bad:+$bad$nl}$folded"; fi
 if [ -n "$bad" ]; then
   while IFS= read -r line; do echo "::error::$line"; done <<<"$bad"
   finish fail

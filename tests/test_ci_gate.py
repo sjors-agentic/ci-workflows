@@ -12,9 +12,11 @@ from pathlib import Path
 
 import pytest
 import yaml
+from gha_expr import condition, render
 
 GATE = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci-gate.yml"
-SCRIPT = yaml.safe_load(GATE.read_text(encoding="utf-8"))["jobs"]["verdict"]["steps"][0]["run"]
+STEPS = {s.get("id"): s for s in yaml.safe_load(GATE.read_text(encoding="utf-8"))["jobs"]["verdict"]["steps"]}
+SCRIPT = STEPS["gate"]["run"]
 SHARED = Path(__file__).resolve().parent.parent / "scripts" / "snippets" / "ci-gate.sh"
 
 pytestmark = pytest.mark.skipif(shutil.which("jq") is None, reason="the gate step runs jq")
@@ -41,6 +43,12 @@ def gate(tmp_path: Path, needs: dict[str, str], outputs: dict | None = None, **i
         "RETRIES": inputs.pop("retries", ""),
         "DRY_RUN": "false",
     }
+    # ci-gate.yml's folded checks (pr-title, heavy-gate) pass their step results as these variables.
+    env["DRY_RUN"] = inputs.pop("dry_run", "false")
+    for name in ("PR_TITLE", "TITLE_VERDICT", "TITLE_OVERRIDE", "HEAVY_GATE", "HEAVY_JOB", "HEAVY_OUTCOME",
+                 "HEAVY_VERDICT", "RELEASE_PR", "RELEASE_PR_NEEDS"):  # fmt: skip
+        if name.lower() in inputs:
+            env[name] = inputs.pop(name.lower())
     assert not inputs, f"unknown inputs {inputs}"
     proc = subprocess.run(["bash", "-c", SCRIPT], env=env, capture_output=True, text=True, check=False)
     verdict = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())["verdict"]
@@ -458,3 +466,300 @@ def test_retries_must_be_an_object_of_job_plan_retry(tmp_path, retries):
     verdict, errors = gate(tmp_path, needs, plan=RETRY_PLAN, retries=retries)
     assert verdict == "fail"
     assert errors and errors[0].startswith("retries must be a JSON object")
+
+
+# --- folded checks: pr-title and heavy-gate (docs/ci-gate.md#folded-checks) ------------------------
+
+NONE_OK = {"build": "success"}
+
+
+@pytest.mark.parametrize(
+    ("title_verdict", "expected"),
+    [
+        ("pass", ("pass", [])),
+        ("fail", ("fail", ["pr-title: the PR title fails the check (step Check the title)"])),
+        ("", ("fail", ["pr-title: the title check did not finish"])),
+    ],
+    ids=["good-title", "bad-title", "title-step-failed"],
+)
+def test_pr_title_folds_the_title_verdict_into_the_gate(tmp_path, title_verdict, expected):
+    assert gate(tmp_path, NONE_OK, adapter="none", pr_title="true", title_verdict=title_verdict) == expected
+
+
+def test_pr_title_off_or_not_expected_ignores_the_title(tmp_path):
+    # PR_TITLE is false off pull_request (merge_group skips the check) and when the input is off.
+    assert gate(tmp_path, NONE_OK, adapter="none", pr_title="false", title_verdict="") == ("pass", [])
+
+
+def test_a_bad_title_is_reported_next_to_a_failed_job(tmp_path):
+    verdict, errors = gate(tmp_path, {"build": "failure"}, adapter="none", pr_title="true", title_verdict="fail")
+    assert verdict == "fail"
+    assert errors == ["build: result failure", "pr-title: the PR title fails the check (step Check the title)"]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "verdict", "release", "expected"),
+    [
+        ("success", "pass", "false", []),
+        ("success", "pass", "true", []),
+        ("skipped", "", "false", []),
+        ("failure", "fail", "false", ["heavy-gate: the heavy tier or a release-pr-needs job did not pass (step heavy-gate)"]),
+        ("success", "fail", "true", ["heavy-gate: the heavy tier or a release-pr-needs job did not pass (step heavy-gate)"]),
+        ("skipped", "", "true", ["heavy-gate: heavy was skipped; a release PR must run the heavy tier"]),
+        ("skipped", "", "", ["heavy-gate: the release-PR check did not finish"]),
+        ("", "", "false", ["heavy-gate: the heavy-gate step did not finish"]),
+    ],
+    ids=["ran", "ran-release-pr", "skipped", "failed", "dry-run-fail", "skipped-release-pr", "no-release-check", "no-outcome"],
+)
+def test_heavy_gate_folds_the_heavy_gate_step_into_the_gate(tmp_path, outcome, verdict, release, expected):
+    got = gate(tmp_path, {"plan": "success", "heavy": "skipped" if outcome == "skipped" else "success"},
+               plan=json.dumps({"heavy": outcome != "skipped"}), heavy_gate="true", heavy_job="heavy",
+               heavy_outcome=outcome, heavy_verdict=verdict, release_pr=release)  # fmt: skip
+    assert got == ("fail" if expected else "pass", expected)
+
+
+HEAVY_STEP = STEPS["heavy"]["run"]
+
+
+def heavy_step(tmp_path: Path, needs: dict[str, str], *, release: str = "false", req: str = "", dry_run: str = "false"):
+    """The heavy-gate step's exit code, verdict output and ::error:: lines."""
+    out = tmp_path / "heavy-out"
+    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "HEAVY_JOB": "heavy", "RELEASE_PR": release,
+           "RELEASE_PR_NEEDS": req, "DRY_RUN": dry_run,
+           "NEEDS": json.dumps({k: {"result": v} for k, v in needs.items()})}  # fmt: skip
+    proc = subprocess.run(["bash", "-c", HEAVY_STEP], env=env, capture_output=True, text=True, check=False)
+    verdict = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())["verdict"]
+    errors = [line.removeprefix("::error::") for line in proc.stdout.splitlines() if line.startswith("::error::")]
+    return proc.returncode, verdict, errors
+
+
+@pytest.mark.parametrize(
+    ("needs", "release", "expected"),
+    [
+        ({"heavy": "success", "supply-chain": "skipped", "fuzz": "skipped"}, "false", (0, "pass", [])),
+        ({"heavy": "success", "supply-chain": "success", "fuzz": "success"}, "true", (0, "pass", [])),
+        ({"heavy": "failure", "supply-chain": "success", "fuzz": "success"}, "false",
+         (1, "fail", ["heavy-gate: heavy: result failure"])),
+        ({"heavy": "cancelled", "supply-chain": "success", "fuzz": "success"}, "false",
+         (1, "fail", ["heavy-gate: heavy: result cancelled"])),
+        ({"heavy": "success", "supply-chain": "skipped", "fuzz": "success"}, "true",
+         (1, "fail", ["heavy-gate: supply-chain: result skipped; a release PR needs success"])),
+        ({"heavy": "success", "supply-chain": "success", "fuzz": "failure"}, "true",
+         (1, "fail", ["heavy-gate: fuzz: result failure; a release PR needs success"])),
+        ({"heavy": "success", "supply-chain": "success"}, "false",
+         (1, "fail", ["heavy-gate: fuzz: in release-pr-needs, not in needs"])),
+        ({"supply-chain": "success", "fuzz": "success"}, "false", (1, "fail", ["heavy-gate: heavy: not in needs"])),
+    ],
+    ids=["ran", "release-pr", "shard-failed", "cancelled", "release-pr-no-audit", "release-pr-fuzz-failed",
+         "typo-in-release-pr-needs", "no-heavy-job"],
+)  # fmt: skip
+def test_the_heavy_gate_step_applies_heavy_gates_rules(tmp_path, needs, release, expected):
+    assert heavy_step(tmp_path, needs, release=release, req="supply-chain fuzz") == expected
+
+
+def test_the_heavy_gate_step_reports_and_exits_0_on_a_dry_run(tmp_path):
+    assert heavy_step(tmp_path, {"heavy": "failure"}, dry_run="true") == (0, "fail", ["heavy-gate: heavy: result failure"])
+
+
+# --- review round 1 of #211: regressions -------------------------------------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+VERDICT_STEPS = yaml.safe_load(GATE.read_text(encoding="utf-8"))["jobs"]["verdict"]["steps"]
+UNPACK = next(s for s in VERDICT_STEPS if s.get("name") == "Unpack ciwf scripts")
+
+
+def test_a_skipped_heavy_job_still_needs_every_release_pr_need_in_needs(tmp_path):
+    # An ordinary PR leaves heavy out, so the heavy-gate step is skipped; a typo must still fail the gate.
+    verdict, errors = gate(tmp_path, {"plan": "success", "heavy": "skipped"}, plan=json.dumps({"heavy": False}),
+                           heavy_gate="true", heavy_job="heavy", heavy_outcome="skipped", heavy_verdict="",
+                           release_pr="false", release_pr_needs="supply-chain")  # fmt: skip
+    assert (verdict, errors) == ("fail", ["heavy-gate: supply-chain is in release-pr-needs, not in needs"])
+
+
+def test_a_skipped_heavy_job_still_needs_the_heavy_job_in_needs(tmp_path):
+    verdict, errors = gate(tmp_path, {"plan": "success", "lint": "success"}, plan=json.dumps({"lint": True}),
+                           heavy_gate="true", heavy_job="heavy", heavy_outcome="skipped", heavy_verdict="",
+                           release_pr="false")  # fmt: skip
+    assert (verdict, errors) == ("fail", ["heavy-gate: heavy is not in needs"])
+
+
+@pytest.mark.skipif(not Path("/bin/bash").exists(), reason="needs /bin/bash")
+def test_the_gate_runs_under_the_systems_bin_bash(tmp_path):
+    # macOS ships Bash 3.2, where an empty array is unbound under set -u; the default gate must still pass.
+    out = tmp_path / "out"
+    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(tmp_path / "s"),
+           "DRAFT": "false", "NEEDS": json.dumps({"build": {"result": "success"}}), "PLAN": "", "PLANNER": "plan",
+           "ADAPTER": "none", "ADVISORY": "", "STAGE": "", "STAGES": "", "STAGE_GATE": "", "RETRIES": "",
+           "DRY_RUN": "false"}  # fmt: skip
+    proc = subprocess.run(["/bin/bash", str(SHARED)], env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "verdict=pass" in out.read_text(encoding="utf-8")
+
+
+def test_a_title_override_without_dry_run_fails_the_gate(tmp_path):
+    verdict, errors = gate(tmp_path, NONE_OK, adapter="none", pr_title="true", title_verdict="pass",
+                           title_override="feat: a synthetic title")  # fmt: skip
+    assert verdict == "fail"
+    assert errors == ["pr-title: pr-title-test-override is for the self-test only and needs dry-run"]
+
+
+def _ctx(event: str, **inputs: object) -> dict[str, object]:
+    base: dict[str, object] = {"inputs.pr-title": False, "inputs.heavy-gate": False, "inputs.dry-run": False,
+                               "inputs.pr-title-test-override": ""}  # fmt: skip
+    base.update({f"inputs.{k.replace('_', '-')}": v for k, v in inputs.items()})
+    return {**base, "github.event_name": event}
+
+
+@pytest.mark.parametrize(
+    ("event", "inputs", "runs"),
+    [
+        ("pull_request", {"pr_title": True}, True),
+        ("merge_group", {"pr_title": True}, False),
+        ("merge_group", {"pr_title": True, "pr_title_test_override": "feat: x"}, False),
+        ("merge_group", {"pr_title": True, "pr_title_test_override": "feat: x", "dry_run": True}, True),
+        ("merge_group", {"heavy_gate": True}, True),
+    ],
+    ids=["pr", "queue", "queue-override-no-dry-run", "queue-self-test", "heavy-gate"],
+)
+def test_the_title_check_and_its_python_run_only_where_the_title_is_checked(event, inputs, runs):
+    ctx = _ctx(event, **inputs)
+    assert condition(UNPACK["if"], ctx) == runs
+    title_runs = runs and not inputs.get("heavy_gate")
+    assert condition(STEPS["title"]["if"], ctx) == title_runs
+    assert render(STEPS["gate"]["env"]["PR_TITLE"], ctx) == title_runs
+
+
+def release_step(
+    tmp_path: Path, pr: dict | None, glob: str, bot: str, *, event: str = "pull_request", raw: object = None
+) -> tuple[int, str]:
+    """The Release PR step's exit code and output, with ciwf from scripts/ as the unpack step leaves it.
+    `raw` is the whole event payload, in place of {"pull_request": pr}."""
+    import sys
+
+    payload = tmp_path / "event.json"
+    if raw is not None:
+        payload.write_text(json.dumps(raw), encoding="utf-8")
+    elif pr is not None:
+        payload.write_text(json.dumps({"pull_request": pr}), encoding="utf-8")
+    ctx = {"github.event_name": event, "github.head_ref": (pr or {}).get("head", {}).get("ref", ""),
+           "github.event.pull_request.user.login": (pr or {}).get("user", {}).get("login", ""),
+           "inputs.bot-login": bot, "inputs.release-pr-head-ref": glob}  # fmt: skip
+    out = tmp_path / "rel-out"
+    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "GITHUB_EVENT_NAME": event,
+           "GITHUB_EVENT_PATH": str(payload), "CIWF_LIB": str(REPO_ROOT / "scripts"), "CIWF_PYTHON": sys.executable,
+           **{k: str(render(v, ctx)) for k, v in STEPS["release-pr"]["env"].items()}}  # fmt: skip
+    proc = subprocess.run(["bash", "-c", STEPS["release-pr"]["run"]], env=env, capture_output=True, text=True, check=False)
+    return proc.returncode, out.read_text(encoding="utf-8") if out.exists() else ""
+
+
+RELEASE_PR = {"head": {"ref": "release-please--branches--main"}, "user": {"login": "app[bot]"}}
+
+
+@pytest.mark.parametrize(
+    ("glob", "bot"),
+    [("", "app[bot]"), ("  release-please--*  ", " app[bot] ")],
+    ids=["empty-glob-takes-the-default", "padded-inputs-are-trimmed"],
+)
+def test_release_pr_detection_normalizes_its_inputs_as_plan_does(tmp_path, glob, bot):
+    from ciwf.plan import Event, release_pr
+
+    assert release_pr(Event("pull_request", {"pull_request": RELEASE_PR}), bot, glob)
+    assert release_step(tmp_path, RELEASE_PR, glob, bot) == (0, "release-pr=true\n")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {},
+        {"pull_request": {}},
+        {"pull_request": {"user": {"login": "app[bot]"}}},
+        {"pull_request": {"head": {"ref": ""}, "user": {"login": "app[bot]"}}},
+        {"pull_request": {"head": {"ref": "release-please--branches--main"}}},
+        {"pull_request": {"head": {"ref": "release-please--branches--main"}, "user": {"login": ""}}},
+        {"pull_request": "release-please--branches--main"},
+    ],
+    ids=["no-pull-request", "empty-pull-request", "no-head", "empty-head-ref", "no-user", "empty-login", "not-an-object"],
+)
+def test_release_pr_detection_fails_on_a_pull_request_payload_missing_what_it_judges(tmp_path, raw):
+    # A readable payload without the head ref or the author must not read as "no release PR".
+    code, out = release_step(tmp_path, None, "", "app[bot]", raw=raw)
+    assert code != 0
+    assert "release-pr=" not in out
+
+
+@pytest.mark.parametrize("event", ["pull_request_review", "pull_request_target", "merge_group", "push"])
+def test_release_pr_detection_counts_only_a_pull_request_event(tmp_path, event):
+    # A review payload carries the same pull_request object, but the rule is pull_request only.
+    assert release_step(tmp_path, RELEASE_PR, "", "app[bot]", event=event) == (0, "release-pr=false\n")
+
+
+def test_release_pr_detection_fails_the_step_when_it_cannot_judge(tmp_path):
+    code, out = release_step(tmp_path, None, "", "app[bot]")
+    assert code != 0
+    assert "release-pr=" not in out
+
+
+ACTION = yaml.safe_load((REPO_ROOT / "actions" / "ci-gate" / "action.yml").read_text(encoding="utf-8"))
+
+
+def test_the_composite_action_turns_the_folds_off_whatever_the_caller_sets(tmp_path):
+    step = ACTION["runs"]["steps"][0]
+    out = tmp_path / "out"
+    ctx = {"inputs.draft": "false", "inputs.needs": json.dumps({"build": {"result": "success"}}),
+           "inputs.plan-adapter": "none", "inputs.planner": "plan", "inputs.dry-run": "false",
+           "github.action_path": str(REPO_ROOT / "actions" / "ci-gate")}  # fmt: skip
+    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(tmp_path / "s"),
+           "PR_TITLE": "true", "HEAVY_GATE": "true"}  # fmt: skip
+    env.update({k: "" if render(v, ctx) is None else str(render(v, ctx)) for k, v in step["env"].items()})
+    proc = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "verdict=pass" in out.read_text(encoding="utf-8")
+
+
+# --- the folded title check judges the same events as pr-title.yml (#214) -------------------------
+
+
+def folded_title(tmp_path: Path, event: str, pr: dict | None) -> tuple[str, list[str]]:
+    """ci-gate's verdict with pr-title true: the title step's `if`, the step itself when it runs, and the gate."""
+    import sys
+
+    on = yaml.safe_load(GATE.read_text(encoding="utf-8"))[True]["workflow_call"]["inputs"]
+    defaults = {f"inputs.{k}": v.get("default") for k, v in on.items()}
+    ctx = {**defaults, **_ctx(event, pr_title=True), "github.event.pull_request.number": (pr or {}).get("number"),
+           "github.event.pull_request.title": (pr or {}).get("title")}  # fmt: skip
+    title_verdict = ""
+    if condition(STEPS["title"]["if"], ctx):
+        out = tmp_path / "title-out"
+        env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "CIWF_LIB": str(REPO_ROOT / "scripts"),
+               "CIWF_PYTHON": sys.executable,
+               **{k: "" if render(v, ctx) is None else str(render(v, ctx)).lower() if isinstance(render(v, ctx), bool)
+                  else str(render(v, ctx)) for k, v in STEPS["title"]["env"].items()}}  # fmt: skip
+        subprocess.run(["bash", "-c", STEPS["title"]["run"]], env=env, capture_output=True, text=True, check=False)
+        title_verdict = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())["verdict"]
+    pr_title = str(render(STEPS["gate"]["env"]["PR_TITLE"], ctx)).lower()
+    return gate(tmp_path, NONE_OK, adapter="none", pr_title=pr_title, title_verdict=title_verdict)
+
+
+BAD_PR = {"number": 7, "title": "Fold the title check"}
+GOOD_PR = {"number": 7, "title": "feat(ci-gate): fold the title check"}
+
+
+@pytest.mark.parametrize(
+    ("event", "pr", "verdict"),
+    [
+        ("push", None, "pass"),
+        ("schedule", None, "pass"),
+        ("merge_group", None, "pass"),
+        ("workflow_dispatch", None, "pass"),
+        ("pull_request", BAD_PR, "fail"),
+        ("pull_request_review", BAD_PR, "fail"),
+        ("pull_request_review_comment", BAD_PR, "fail"),
+        ("pull_request_target", BAD_PR, "fail"),
+        ("pull_request", GOOD_PR, "pass"),
+        ("pull_request_review", GOOD_PR, "pass"),
+    ],
+    ids=["push", "schedule", "queue", "dispatch", "pr-bad", "review-bad", "review-comment-bad", "target-bad",
+         "pr-good", "review-good"],
+)  # fmt: skip
+def test_the_folded_title_check_judges_the_events_pr_title_yml_judges(tmp_path, event, pr, verdict):
+    assert folded_title(tmp_path, event, pr)[0] == verdict

@@ -89,6 +89,81 @@ key is the first job's own id or an id no other need has, and no mapping may nam
 stage-gate job. Anything else fails the gate before it folds, so a missing job, a fold over an unrelated job or
 a folded control job never passes.
 
+## Folded checks
+
+Two opt-in inputs move a short job into the verdict job, so a run starts one job fewer. Both are off by
+default. Neither is in `actions/ci-gate`.
+
+### pr-title
+
+`pr-title: true` checks `github.event.pull_request.title` on the events pr-title.yml checks. The rules and the code are
+pr-title.yml's (`ciwf.pr_title`). Each pr-title.yml input has a `pr-title-` twin with the same default:
+
+- `pr-title-types`;
+- `pr-title-scope-pattern`;
+- `pr-title-require-scope`;
+- `pr-title-allow-breaking`;
+- `pr-title-max-length`.
+
+The checked events are `pull_request`, `pull_request_target`, and any event with a pull request payload,
+such as `pull_request_review`. A bad title fails the verdict, and so does a title step that did not
+finish, such as one with a bad `pr-title-scope-pattern`. `merge_group`, `push`, `schedule` and
+`workflow_dispatch` carry no title. They skip the check and pass without it, as pr-title.yml does.
+
+`pr-title-test-override` exists only for this repository's self-test. Callers must not set it. It
+replaces the title only with `dry-run: true`. Without `dry-run` it fails the verdict. The title step and
+its Python setup run on the checked events, or in a dry-run self-test with the override.
+
+To adopt it, make these changes in one PR:
+
+1. Pass `pr-title: true`, plus any `pr-title-*` inputs the old `pr-title` job passed.
+2. Delete the `pr-title` job or the `pr-title.yml` workflow. Remove the job from the gate's `needs` and
+   from the plan.
+3. Keep `edited` in the `pull_request` types of the workflow that calls ci-gate. A retitled PR then
+   re-runs the check: `types: [opened, edited, synchronize, reopened]`.
+4. Remove `pr-title / check` from the ruleset's required status checks, in the same change. Otherwise
+   the PR waits for a check that no longer runs. `ci-gate / verdict` now carries the title.
+
+### heavy-gate
+
+`heavy-gate: true` judges the heavy tier in the verdict job's step `heavy-gate`. It applies heavy.yml's
+`heavy-gate` rule, and the release-PR rules that some callers keep in their own heavy gate:
+
+- The job `heavy-job` (default `heavy`) must be in `needs`.
+- A heavy job that ran must succeed. heavy.yml's caller job succeeds only when every shard succeeds.
+- Each job in `release-pr-needs` must be in `needs`. The gate checks this, and that `heavy-job` is in
+  `needs`, on every run, even when the heavy job was skipped.
+- On a release PR, each job in `release-pr-needs` must succeed. Name the supply-chain job and the
+  exact-head fuzz job there, for example `release-pr-needs: supply-chain exact-head-fuzz`.
+- On a release PR, a skipped heavy job fails the verdict.
+
+A release PR follows plan.yml's rule, with the same code (`ciwf.release_pr`). It is a `pull_request` whose head branch matches
+`release-pr-head-ref` (default `release-please--*`, where `*` never crosses `/`), and whose author is
+`bot-login`. With `bot-login` empty, no PR counts as a release PR, so pass
+`bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}`.
+
+The step trims both inputs, and a blank `release-pr-head-ref` takes the default. Only a `pull_request`
+event can be a release PR: a review or a merge group never is. On a `pull_request` event, a payload
+without the head ref or the author login of the PR fails the step, and so does the verdict.
+
+The step `heavy-gate` runs only when the heavy job ran. On a release PR, rc-gate reads that step in
+place of `heavy / heavy-gate` ([rc-gate.md](rc-gate.md#the-heavy-tier)). A skipped or missing step fails
+there, just as a skipped gate job does. With `dry-run: true` the step takes the name `heavy-gate (dry run)`. A
+dry run exits 0 on a failure, so rc-gate never reads it.
+
+To adopt it, make these changes in one PR:
+
+1. Call heavy.yml with `gate: false`, which skips its `heavy-gate` job. A repository with its own
+   heavy.yml deletes its `heavy-gate` job. A check such as exact-head fuzz becomes a job in the caller,
+   listed in the gate's `needs`.
+2. Pass `heavy-gate: true`, `bot-login` and `release-pr-needs` to ci-gate.
+3. If the verdict job is not `ci-gate / verdict`, name it in the families file's `heavy.fold-job`.
+   A families file whose `heavy.job` is `ci-gate / verdict` already has no fold job, and parses as before.
+4. Leave `heavy / heavy-gate` in release.yml: the RC run (`require-rc: true`) still certifies on that
+   job, so keep `gate: true` there.
+5. Use a ci-workflows version with this change in both ci.yml and rc-gate.yml. An older rc-gate reads
+   only `heavy / heavy-gate`, and fails the release PR.
+
 ## Composite action
 
 A repository whose CI is one job needs no gate job at all: that job is its own required check
@@ -133,6 +208,18 @@ jobs:
 | `stages` | string | `""` | plan.yml's stages output. Required with stage fast. |
 | `stage-gate` | string | `""` | The required gate's fast gate job id in `needs`. It must succeed. |
 | `retries` | string | `""` | JSON object, plan key to {"job", "plan", "retry"}: the job counts as passed when the plan job says retry and the retry job passed. The three jobs fold into the plan key (docs/ci-gate.md#retries). |
+| `pr-title` | boolean | `false` | Check the PR title as pr-title.yml does, on the events it checks (pull_request, pull_request_target and any event with a pull request payload; merge_group, push and schedule skip it); a bad title fails the verdict. Drop `pr-title / check` from the ruleset in the same change, and keep `edited` in the PR types (docs/ci-gate.md#pr-title). |
+| `pr-title-types` | string | `feat fix perf refactor docs chore test ci build style revert` | With pr-title, pr-title.yml's types. |
+| `pr-title-scope-pattern` | string | `[a-z0-9._/-]+` | With pr-title, pr-title.yml's scope-pattern. |
+| `pr-title-require-scope` | boolean | `false` | With pr-title, pr-title.yml's require-scope. |
+| `pr-title-allow-breaking` | boolean | `true` | With pr-title, pr-title.yml's allow-breaking. |
+| `pr-title-max-length` | number | `0` | With pr-title, pr-title.yml's max-length. |
+| `pr-title-test-override` | string | `""` | Self-test only, and callers must not set it. With dry-run it replaces the event's title on every event. Without dry-run it fails the verdict. |
+| `heavy-gate` | boolean | `false` | Judge the heavy tier as heavy.yml's heavy-gate job does, plus the release-PR rules, in the step `heavy-gate` that rc-gate reads. Pass heavy.yml gate false (docs/ci-gate.md#heavy-gate). |
+| `heavy-job` | string | `heavy` | With heavy-gate, the job id in `needs` that calls heavy.yml. |
+| `release-pr-needs` | string | `""` | With heavy-gate, space-separated job ids in `needs` that must succeed on a release PR (for example `supply-chain exact-head-fuzz`). |
+| `release-pr-head-ref` | string | `release-please--*` | With heavy-gate, glob of a release PR's head branch, as plan.yml's. |
+| `bot-login` | string | `""` | With heavy-gate, the release App's login, as plan.yml's; a release PR must be authored by it. Callers pass vars.RELEASE_APP_BOT_LOGIN. |
 | `dry-run` | boolean | `false` | Self-test only. Report the verdict in the `verdict` output and always exit 0. |
 | `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). |
 | `timeout-minutes` | number | `5` | Job timeout. |

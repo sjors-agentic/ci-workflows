@@ -128,14 +128,20 @@ class Parsed:
         return {"tag": self.tag, "component": self.component, "family": self.kind, "version": self.version, "rc": self.rc}
 
 
+# The verdict job of ci-gate.yml, whose heavy-gate step stands in for heavy.job (docs/rc-gate.md#the-heavy-tier).
+DEFAULT_FOLD_JOB = "ci-gate / verdict"
+
+
 @dataclass(frozen=True)
 class Heavy:
     """The repository's heavy tier, T3 (docs/test-tiers.md): `job` is the name of its gate job, as
     the Actions jobs API lists it in release.yml and in `workflow`, the PR workflow that runs the
-    heavy tier on a release PR."""
+    heavy tier on a release PR. `fold_job` is the ci-gate verdict job whose `heavy-gate` step stands
+    in for `job` on a release PR when ci-gate.yml runs the heavy gate (`heavy-gate: true`)."""
 
     job: str
     workflow: str
+    fold_job: str = DEFAULT_FOLD_JOB  # empty: no fold job
 
     @property
     def gate(self) -> Gate:
@@ -358,14 +364,20 @@ def parse(text: str, source: str = "release-families.yml") -> Families:
 
 
 def _heavy(raw: Any, source: str, comps: list[Component]) -> Heavy | None:
-    """`heavy: {job, workflow}` (docs/test-tiers.md); `{}` takes both defaults. Without the key the
-    repository has no heavy tier. An empty `heavy:` is refused, so it never turns the gate off."""
+    """`heavy: {job, workflow, fold-job}` (docs/test-tiers.md); `{}` takes the defaults. Without the key
+    the repository has no heavy tier. An empty `heavy:` is refused, so it never turns the gate off."""
     if not isinstance(raw, dict):
         raise CiwfError(f"{source}: heavy must be a mapping with job and workflow, or {{}} for the defaults")
-    unknown = sorted(set(raw) - {"job", "workflow"})
+    unknown = sorted(set(raw) - {"job", "workflow", "fold-job"})
     if unknown:
-        raise CiwfError(f"{source}: heavy: unknown keys {', '.join(unknown)}; known: job, workflow")
+        raise CiwfError(f"{source}: heavy: unknown keys {', '.join(unknown)}; known: job, workflow, fold-job")
     job = str(raw.get("job") or "heavy / heavy-gate")
+    fold_job = str(raw.get("fold-job") or "")
+    if fold_job and fold_job == job:
+        raise CiwfError(f"{source}: heavy.fold-job must differ from heavy.job, not both '{job}'")
+    if not fold_job:
+        # The default; a heavy.job that already names the verdict job (families files before fold-job) has no fold.
+        fold_job = "" if job == DEFAULT_FOLD_JOB else DEFAULT_FOLD_JOB
     workflow = str(raw.get("workflow") or ".github/workflows/ci.yml")
     if not workflow.startswith(".github/workflows/") or not workflow.endswith((".yml", ".yaml")):
         raise CiwfError(f"{source}: heavy.workflow must be a file under .github/workflows/, not '{workflow}'")
@@ -373,7 +385,7 @@ def _heavy(raw: Any, source: str, comps: list[Component]) -> Heavy | None:
         clash = [g for g in c.required_gates + c.optional_gates if g.id == "heavy" and g.name != job]
         if clash:
             raise CiwfError(f"{source}: component {c.name} has a gate id heavy named '{clash[0].name}'; heavy.job is '{job}'")
-    return Heavy(job=job, workflow=workflow)
+    return Heavy(job=job, workflow=workflow, fold_job=fold_job)
 
 
 def load(path: str) -> Families:

@@ -123,7 +123,11 @@ The families file names the heavy tier's gate job:
 heavy:
   job: "heavy / heavy-gate"            # default
   workflow: .github/workflows/ci.yml    # default
+  fold-job: "ci-gate / verdict"         # default: the verdict job of ci-gate.yml with heavy-gate true
 ```
+
+A `heavy.job` of `ci-gate / verdict` leaves the fold job unset, so a families file that predates
+`fold-job` parses as before. Setting `fold-job` to `heavy.job` fails.
 
 - **`require-rc: true`:** `heavy.job` joins the required gates of each candidate. A candidate
   gets a refused certificate when its heavy gate failed or ended `skipped` (T3 row 5), and when
@@ -136,6 +140,12 @@ heavy:
   - no run yet, or the run's latest attempt still working on the job: V6, `pending`;
   - the job's newest attempt did not succeed, or the completed run has no such job: V7, `failure`;
   - the job succeeded: V5, with `heavy passed in run <id>`.
+
+  The run may have no `heavy.job`, or that job ended `skipped` (heavy.yml with `gate: false`). The
+  reconcile job then reads the job named `heavy.fold-job`, if that job has a step named `heavy-gate`. ci-gate.yml adds that step with `heavy-gate: true`
+  ([ci-gate.md](ci-gate.md#heavy-gate)). Both the job and that step must succeed for V5. A
+  skipped step fails with V7: the heavy job did not run. A running verdict job is V6. A run that has
+  neither the gate job nor the step fails with V7, as before.
 
   A same-named job from another workflow, event or commit does not count. An older attempt's
   success does not count while a newer attempt runs.

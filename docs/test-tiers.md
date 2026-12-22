@@ -329,6 +329,10 @@ heavy:
   workflow: .github/workflows/ci.yml    # the PR workflow that runs it on a release PR
 ```
 
+ci-gate.yml can judge the heavy tier (`heavy-gate: true`, [ci-gate.md](ci-gate.md#heavy-gate)). The
+caller then skips heavy.yml's gate job with `gate: false`, and rc-gate reads the step `heavy-gate` of the job named
+`heavy.fold-job` (default `ci-gate / verdict`) on the release PR.
+
 - **`require-rc: true`:** the RC run of `release.yml` calls `heavy.yml`.
   Certification needs `heavy / heavy-gate` to pass, as any gate (T3 rows 5 and 6). After a
   failed heavy job, the candidate gets no certificate. Its `release/rc-gate` stays `failure` or
