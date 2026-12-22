@@ -21,7 +21,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from xml.parsers import expat
 
@@ -47,6 +47,13 @@ DIFF_MODES = ("off", "report", "gate")
 
 class ReportError(Exception):
     """An artifact the report cannot read: oversize, not XML, or carrying a DTD."""
+
+
+class NotJunitError(ReportError):
+    """Well-formed XML whose root is not <testsuites> or <testsuite>, such as a Cobertura <coverage> file."""
+
+
+JUNIT_ROOTS = {"testsuites", "testsuite"}
 
 
 @dataclass
@@ -114,7 +121,8 @@ def _parser() -> expat.XMLParserType:
 def parse_junit(data: bytes, source: str, max_cases: int | None = None) -> list[Case]:
     """Every <testcase> with the markers on its direct children. Streams through expat: no tree, no DTD.
 
-    More than `max_cases` test cases (MAX_CASES by default) is an error.
+    More than `max_cases` test cases (MAX_CASES by default) is an error, and so is a root other than
+    <testsuites> or <testsuite> (NotJunitError).
     """
     limit = MAX_CASES if max_cases is None else max_cases
     cases: list[Case] = []
@@ -127,6 +135,8 @@ def parse_junit(data: bytes, source: str, max_cases: int | None = None) -> list[
         depth += 1
         if depth > MAX_DEPTH:
             raise ReportError(f"elements nest deeper than {MAX_DEPTH}")
+        if depth == 1 and tag not in JUNIT_ROOTS:
+            raise NotJunitError(f"its root is <{tag}>, not <testsuites> or <testsuite>")
         if tag == "testsuite":
             go_suite = False
         elif tag == "property" and attrs.get("name") == "go.version":
@@ -147,9 +157,9 @@ def parse_junit(data: bytes, source: str, max_cases: int | None = None) -> list[
             elif tag in RERUN_TAGS:
                 case.rerun_marker = True
                 case.retry_time += _seconds(attrs.get("time"))
-            elif "rerun" in (attrs.get("type", "") + attrs.get("message", "")).lower():
-                case.rerun_marker = True  # pytest-rerunfailures records a retry as a skip
             else:
+                # a skip, whatever its reason says: pytest-rerunfailures writes a retry as a failed and
+                # a passed testcase, never as a skip
                 case.skipped = True
 
     def end(_tag: str) -> None:
@@ -158,7 +168,15 @@ def parse_junit(data: bytes, source: str, max_cases: int | None = None) -> list[
             cases.append(open_case.pop()[0])
         depth -= 1
 
+    def doctype(name: str, _system_id: str | None, _public_id: str | None, has_internal_subset: bool) -> None:
+        # a DOCTYPE names the root first: a coverage report (Istanbul declares the external Cobertura DTD, which is
+        # never fetched) is not JUnit. An internal subset, and any DTD on a JUnit root, is still refused.
+        if name not in JUNIT_ROOTS and not has_internal_subset:
+            raise NotJunitError(f"its root is <{name}>, not <testsuites> or <testsuite>")
+        _reject_dtd()
+
     parser = _parser()
+    parser.StartDoctypeDeclHandler = doctype
     parser.StartElementHandler = start
     parser.EndElementHandler = end
     try:
@@ -260,14 +278,17 @@ class Loaded:
     tests: list[Test]
     files: int
     errors: list[str]
+    not_junit: list[str] = field(default_factory=list)  # XML files that are not JUnit, left out of `files`
 
 
 def load_dir(root: str) -> Loaded:
     """Parse every .xml under root (one directory per artifact, named for it). A file that cannot be read is
-    listed in `errors` and skipped; the caps end the walk."""
+    listed in `errors` and skipped; an XML file that is not JUnit (a coverage report) is listed in `not_junit`
+    and not counted, so it never reads as a run of zero tests. The caps end the walk."""
     base = Path(root)
     cases: list[Case] = []
     errors: list[str] = []
+    not_junit: list[str] = []
     files = total = 0
     found: list[Path] = []
     for path in base.rglob("*.xml") if base.is_dir() else ():
@@ -291,12 +312,15 @@ def load_dir(root: str) -> Loaded:
             continue
         try:
             cases += parse_junit(path.read_bytes(), source, MAX_CASES - len(cases))
+        except NotJunitError:
+            files -= 1  # its bytes stay charged: they were read
+            not_junit.append(str(rel))
         except ReportError as exc:
             errors.append(f"{rel}: {exc}")
             if "test cases" in str(exc):
                 errors.append("the rest were ignored")
                 break
-    return Loaded(merge(cases), files, errors)
+    return Loaded(merge(cases), files, errors, not_junit)
 
 
 # --- the report -----------------------------------------------------------------------------------
@@ -912,6 +936,10 @@ def cmd_report() -> int:
     )
     if current.files == 0:
         gha.annotate("notice", "no JUnit files matched the pattern")
+    for label, loaded in (("", current), ("baseline: ", baseline)):
+        if loaded is not None and loaded.not_junit:
+            more = " and more" if len(loaded.not_junit) > 5 else ""
+            gha.annotate("notice", f"{label}not JUnit, ignored: {', '.join(loaded.not_junit[:5])}{more}")
     for msg in decision["problems"]:
         gha.annotate("error" if msg in decision["failing_problems"] else "warning", msg)
     if decision["budget_over"]:

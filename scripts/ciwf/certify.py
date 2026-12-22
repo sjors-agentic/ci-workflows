@@ -730,16 +730,21 @@ def run_reconcile(g: Gate, event_name: str, event: dict[str, Any], run_id: str =
     # Step 2a (read-only): targets.
     targets: list[Target] = []
     errors: list[str] = []
+    # A listing that failed leaves its targets unknown, so they get no status below. A failure of
+    # any other read leaves the target in the loops below, which post V1 (unresolved) on it.
+    unlisted: list[str] = []
     try:
         for p in open_release_prs(g):
             targets.append(Target("pr", p["number"], p["base"]["sha"], p["head"]["sha"]))
     except ApiError as exc:
         errors.append(f"release PRs: {exc}")
+        unlisted.append("release PRs")
     queue: list[dict[str, Any]] = []
     try:
         queue = list_queue(g)
     except ApiError as exc:
         errors.append(f"merge queue: {exc}")
+        unlisted.append("merge queue")
     retained: Target | None = None
     if event_name == "merge_group":
         mg = event.get("merge_group") or {}
@@ -751,8 +756,12 @@ def run_reconcile(g: Gate, event_name: str, event: dict[str, Any], run_id: str =
                 sleep(10)
                 try:
                     queue = list_queue(g)
+                    if "merge queue" in unlisted:
+                        unlisted.remove("merge queue")
                 except ApiError as exc:
                     errors.append(f"merge queue: {exc}")
+                    if "merge queue" not in unlisted:
+                        unlisted.append("merge queue")
     for e in queue:
         if retained and e["headCommit"]["oid"] == retained.head_sha:
             continue
@@ -827,7 +836,18 @@ def run_reconcile(g: Gate, event_name: str, event: dict[str, Any], run_id: str =
     else:
         summary.append("No release-PR or merge-queue targets.\n")
     summary += g.summary + [f"- read error: {e}" for e in errors]
+    if unlisted:
+        summary.append(f"- unlisted, so possibly without a status: {', '.join(unlisted)}")
     gha.write_summary("\n".join(summary))
+    # Read errors alone keep the exit 0: every target that was listed has its status (a failed
+    # re-read or verdict read posts V1), and the summary names the error. A failed listing is
+    # different: a release target missing from it ends with no status and nothing says so, so the
+    # job fails and a rerun posts it.
+    if unlisted:
+        gha.annotate(
+            "error", f"the reconcile could not list {', '.join(unlisted)}; targets there may have no status; rerun the job"
+        )
+        return 1
     return 0
 
 

@@ -26,8 +26,8 @@ jobs:
 
 1. It checks out the caller with full history, for the diff.
 2. It picks the files. A file is a `.rb` file under `tap-dir` that one of `paths` matches. On a pull
-   request or merge group, `changed-only: true` keeps only the files the change touched. Any other
-   event checks every file. Nothing to check gives a notice and a success.
+   request, `changed-only: true` keeps only the files the change touched. The merge queue and any
+   other event check every file. Nothing to check gives a notice and a success.
 3. It copies `tap-dir` into a temporary git repository and runs `brew tap ciwf-test/tap <that path>`.
    A tap's real name does not matter to the checks. The copy leaves the checkout untouched.
 4. For each file it runs `brew style` and `brew audit --online`, with `--formula` or `--cask`.
@@ -49,7 +49,8 @@ switches `homebrew/core` and `homebrew/cask` to large local clones, which a tap 
 | `paths` | string | `""` | Space-separated globs of the files to check, relative to tap-dir (`**` crosses `/`). Empty: Formula/** for a formula, Casks/** for a cask. |
 | `install` | boolean | `true` | Install each file with brew and uninstall it again (a formula also runs brew test). |
 | `tap-dir` | string | `.` | The tap root inside the caller's checkout. The self-test points it at a fixture. |
-| `changed-only` | boolean | `true` | On a pull request or merge group, check only the files the change touched. Any other event checks every file. |
+| `changed-only` | boolean | `true` | On a pull request, check only the files the change touched. The merge queue and any other event check every file. |
+| `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. |
 | `timeout-minutes` | number | `30` | Job timeout. |
 
 #### Secrets

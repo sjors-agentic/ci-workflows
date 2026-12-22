@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/affected: which packages a change touches, per language (README.md beside this file, docs/affected.md).
+# One three-dot diff, one mapping of paths to packages, and the language tools for the dependents
+# (cargo metadata, uv tree, pnpm or turbo, gta). A tool error makes that language select everything.
+# The tools themselves are installed by the caller (.github/workflows/affected.yml does it).
+name: affected
+description: Select the packages a pull request changed, per language; every package in the merge queue and on other events (mode merge_group walks the dependents).
+
+inputs:
+  languages:
+    description: 'JSON array of language entries: "rust", "python", "typescript", "go", or objects {"id", "language", "dir", "owns", "root-tests", "collect", "collect-args", "manager"}.'
+    default: '["rust","python","typescript","go"]'
+  mode:
+    description: "auto, pr, merge_group or full. auto maps the event. Each mode selects different packages (docs/affected.md)."
+    default: auto
+  base-ref:
+    description: Commit to compare against. Empty uses the pull request's base commit, or the merge group's base_sha.
+    default: ""
+  shared-inputs:
+    description: Newline globs, anchored at the repository root. A match selects everything in the modes of shared-inputs-on. Empty uses the built-in list (docs/affected.md).
+    default: ""
+  shared-inputs-on:
+    description: JSON array of the modes where a shared-inputs match selects everything.
+    default: '["pr","merge_group"]'
+  ignore:
+    description: Newline globs. A match drops a changed path that no package owns. Empty uses the built-in list (docs/affected.md).
+    default: ""
+  unmapped:
+    description: "auto, ignore or all: what a changed path that no package owns does (docs/affected.md)."
+    default: auto
+  lanes:
+    description: The plan's lanes JSON (one boolean per lane). When set, the lanes output has each lane that names an entry id and has an empty selection switched off.
+    default: ""
+  tools-unavailable:
+    description: Space-separated languages whose tool could not be installed or verified. Each selects everything when a path changed under it, and its tool does not run.
+    default: ""
+
+outputs:
+  all:
+    description: "'true' when everything is selected: a full run, a shared input, an unmapped path, or an error."
+    value: ${{ steps.select.outputs.all }}
+  mode:
+    description: The resolved mode, pr, merge_group or full.
+    value: ${{ steps.select.outputs.mode }}
+  base:
+    description: The commit the diff started from. Empty in a full run.
+    value: ${{ steps.select.outputs.base }}
+  head:
+    description: The checked-out commit the diff ended at. Empty in a full run.
+    value: ${{ steps.select.outputs.head }}
+  changed-count:
+    description: Number of paths in the diff, before ignore rules.
+    value: ${{ steps.select.outputs.changed-count }}
+  selection:
+    description: 'JSON object keyed by entry id. Each value has all, empty, changed, packages, args, reason.'
+    value: ${{ steps.select.outputs.selection }}
+  lanes:
+    description: The lanes input with the empty lanes switched off. Empty when lanes was not given.
+    value: ${{ steps.select.outputs.lanes }}
+  rust:
+    description: The selection of the entry with id rust, as in selection. Empty when there is none.
+    value: ${{ steps.select.outputs.rust }}
+  python:
+    description: The selection of the entry with id python, as in selection. Empty when there is none.
+    value: ${{ steps.select.outputs.python }}
+  typescript:
+    description: The selection of the entry with id typescript, as in selection. Empty when there is none.
+    value: ${{ steps.select.outputs.typescript }}
+  go:
+    description: The selection of the entry with id go, as in selection. Empty when there is none.
+    value: ${{ steps.select.outputs.go }}
+
+runs:
+  using: composite
+  steps:
+    - name: affected / select
+      id: select
+      shell: bash
+      env:
+        CIWF_EVENT_NAME: ${{ github.event_name }}
+        CIWF_LANGUAGES: ${{ inputs.languages }}
+        CIWF_MODE: ${{ inputs.mode }}
+        CIWF_BASE_REF: ${{ inputs.base-ref }}
+        CIWF_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        CIWF_MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        CIWF_SHARED_INPUTS: ${{ inputs.shared-inputs }}
+        CIWF_SHARED_INPUTS_ON: ${{ inputs.shared-inputs-on }}
+        CIWF_IGNORE: ${{ inputs.ignore }}
+        CIWF_UNMAPPED: ${{ inputs.unmapped }}
+        CIWF_LANES: ${{ inputs.lanes }}
+        CIWF_TOOLS_UNAVAILABLE: ${{ inputs.tools-unavailable }}
+        CIWF_REPO_ROOT: ${{ github.workspace }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+        # The tools must not phone home, prompt, or print update notices into the logs.
+        TURBO_TELEMETRY_DISABLED: "1"
+        DO_NOT_TRACK: "1"
+        UV_NO_PROGRESS: "1"
+        CARGO_TERM_COLOR: never
+        npm_config_manage_package_manager_versions: "false"
+      run: |
+        set -euo pipefail
+        bash "$CIWF_RUN" affected

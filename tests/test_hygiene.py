@@ -289,6 +289,29 @@ def test_changed_paths_of_a_pull_request_come_from_the_test_merge_commit(git_rep
     assert hygiene.changed_paths("push") is None
 
 
+def test_an_exact_head_pull_request_diffs_its_own_changes_from_the_base(git_repo):
+    git_repo.write("a.txt", "a")
+    git_repo.write("keep.txt", "k")
+    git_repo.commit()
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.git("checkout", "-q", "-b", "feature")
+    git_repo.write("src/new.py", "x")
+    git_repo.git("rm", "-q", "keep.txt")
+    git_repo.commit()
+    git_repo.write("src/second.py", "y")
+    git_repo.commit()
+    git_repo.git("checkout", "-q", "main")
+    git_repo.write("other.txt", "o")
+    git_repo.commit()
+    main = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.git("checkout", "-q", "feature")
+    # The PR base moved past the fork point: base...HEAD leaves main's own change out.
+    want = ["keep.txt", "src/new.py", "src/second.py"]
+    assert sorted(hygiene.changed_paths("pull_request", pr_base=main) or []) == want
+    assert sorted(hygiene.changed_paths("pull_request", pr_base=base) or []) == want
+    assert hygiene.changed_paths("pull_request", pr_base="0" * 40) is None
+
+
 def test_a_pull_request_without_a_merge_commit_has_no_diff(git_repo):
     git_repo.write("a.txt", "a")
     git_repo.commit()
@@ -601,8 +624,9 @@ def test_the_job_asks_for_no_permission_beyond_reading_and_installs_no_script(wo
 
 
 def test_the_checkout_does_not_persist_credentials(workflow):
-    checkout = workflow["jobs"]["check"]["steps"][0]
-    assert checkout["with"]["persist-credentials"] is False
+    steps = workflow["jobs"]["check"]["steps"]
+    checkouts = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@")]
+    assert checkouts and all(c["with"]["persist-credentials"] is False for c in checkouts)
 
 
 def test_the_ignore_list_for_generated_code_is_a_glob_list():

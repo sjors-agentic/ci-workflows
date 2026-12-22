@@ -61,6 +61,7 @@ A real Tauri desktop run is not exercised.
 | `setup` | string | `{}` | JSON object of actions/setup-ci inputs. |
 | `os` | string | `["ubuntu-latest"]` | JSON list of runner images. ubuntu-latest legs use runs-on instead. |
 | `shards` | number | `1` | Number of shards, 1 to 16 (web only; Playwright --shard). |
+| `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. |
 | `runs-on` | string | `"ubuntu-latest"` | JSON runs-on, a JSON string or label list. A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Used for the ubuntu-latest legs of type cli. web and desktop always run on the hosted image. |
 | `timeout-minutes` | number | `30` | Job timeout. |
 | `dry-run` | boolean | `false` | Self-test only. A failing type check or e2e step does not fail the leg; the failed output still reports it. |

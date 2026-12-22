@@ -34,6 +34,10 @@ on:
         description: Newline-separated fnmatch globs (repository-relative, `*` crosses `/`) whose findings are dropped.
         type: string
         default: ""
+      exact-head:
+        description: "auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it."
+        type: string
+        default: auto
       mode:
         description: "auto: pr on pull_request and merge_group, else full. pr: a check runs when the diff touches its files. full: every check."
         type: string
@@ -130,6 +134,8 @@ on:
 permissions: {}
 
 env:
+  # The cache plan's hosted merge_group save (docs/caching.md#who-saves): a hosted merge group keeps saving its caches.
+  CIWF_CACHE_QUEUE_SAVE: "true"
   # renovate: datasource=pypi depName=uv
   UV_VERSION: 0.13.16
   # renovate: datasource=github-releases depName=Boshen/cargo-shear extractVersion=^v(?<version>.+)$
@@ -171,19 +177,59 @@ jobs:
       results: ${{ steps.run.outputs.results }}
       cache: ${{ steps.cache-report.outputs.cache }}
     steps:
+      # >>> snippet exact-head
+      # Which commit the job checks out (docs/rc-gate.md#exact-head-checkouts). On pull_request, `ref` is the
+      # PR head when exact-head is true, or auto on a release-please branch of this repository (not a fork);
+      # empty keeps the merge commit. Other events ignore the input.
+      - name: Exact head
+        id: exact-head
+        env:
+          CIWF_EXACT_HEAD: ${{ inputs.exact-head }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_HEAD_REF: ${{ github.head_ref }}
+          CIWF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CIWF_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          CIWF_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ref=""
+          if [ "$CIWF_EVENT" = pull_request ]; then
+            case "$CIWF_EXACT_HEAD" in
+              true) ref="$CIWF_HEAD_SHA" ;;
+              auto)
+                # A fork branch named release-please--* keeps the merge commit.
+                if [[ "$CIWF_HEAD_REF" == release-please--* && "$CIWF_HEAD_REPO" == "$CIWF_REPO" ]]; then
+                  ref="$CIWF_HEAD_SHA"
+                fi
+                ;;
+              false) ;;
+              *) echo "::error::exact-head must be auto, true or false, not '$CIWF_EXACT_HEAD'"; exit 1 ;;
+            esac
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if [ -n "$ref" ]; then
+            echo "::notice::exact-head: checking out the PR head $ref, not the merge commit"
+          fi
+      # <<< snippet
       # On pull_request the ref is the test merge commit; depth 2 brings both parents, so the plan
-      # diffs HEAD^1..HEAD. On merge_group it diffs merge_group.base_sha..HEAD: a blob-less
-      # full-history clone holds every tree it needs.
+      # diffs HEAD^1..HEAD. An exact-head checkout is the PR head instead: a blob-less full-history
+      # clone, and the plan diffs base...HEAD. On merge_group it diffs merge_group.base_sha..HEAD,
+      # also from a blob-less full-history clone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'pull_request' && '2' || github.event_name == 'merge_group' && '0' || '1' }}
-          filter: ${{ github.event_name == 'merge_group' && 'blob:none' || '' }}
+          ref: ${{ steps.exact-head.outputs.ref }}
+          fetch-depth: ${{ (github.event_name == 'merge_group' || steps.exact-head.outputs.ref != '') && '0' || github.event_name == 'pull_request' && '2' || '1' }}
+          filter: ${{ (github.event_name == 'merge_group' || steps.exact-head.outputs.ref != '') && 'blob:none' || '' }}
 
       # >>> snippet cache-plan
-      # Trusted runs save: merge_group, and push or schedule on the default branch. Every other
-      # run restores only (docs/caching.md). On the pool, the image's host caches serve cargo,
-      # sccache, uv, pnpm and Go, so `hosted` is false there and those GitHub caches are skipped.
+      # Trusted runs save: push or schedule on the default branch, and merge_group on the pool. Every
+      # other run restores only (docs/caching.md). A hosted merge group restores only: no pull request
+      # reads a cache saved on gh-readonly-queue/*. The pool's host caches have no ref scope, so a merge
+      # group there saves. bench.yml and hygiene.yml set CIWF_CACHE_QUEUE_SAVE, so a hosted merge group
+      # saves there too: a queue run seeds its own bench baseline for later jobs and reruns. On the
+      # pool, the image's host caches serve cargo, sccache, uv, pnpm and Go,
+      # so `hosted` is false there and those GitHub caches are skipped.
       - name: Cache plan
         id: cache
         env:
@@ -196,16 +242,16 @@ jobs:
         run: |
           set -euo pipefail
           save=false pool=false hosted=false
-          if [ "$CIWF_CACHE" = true ]; then
-            case "$CIWF_EVENT" in
-              merge_group) save=true ;;
-              push | schedule) if [ "$CIWF_REF" = "refs/heads/$CIWF_DEFAULT_BRANCH" ]; then save=true; fi ;;
-            esac
-          fi
           # The pool image mounts its host caches at /pool-cache; another self-hosted runner is not the pool.
           if [ "$CIWF_RUNNER_ENVIRONMENT" = self-hosted ] && [ -d "${CIWF_POOL_CACHE:-/pool-cache}" ]; then
             pool=true
             echo "UV_LINK_MODE=copy" >> "$GITHUB_ENV"
+          fi
+          if [ "$CIWF_CACHE" = true ]; then
+            case "$CIWF_EVENT" in
+              merge_group) if [ "$pool" = true ] || [ "${CIWF_CACHE_QUEUE_SAVE:-}" = true ]; then save=true; fi ;;
+              push | schedule) if [ "$CIWF_REF" = "refs/heads/$CIWF_DEFAULT_BRANCH" ]; then save=true; fi ;;
+            esac
           fi
           if [ "$CIWF_CACHE" = true ] && [ "$pool" = false ]; then hosted=true; fi
           root=${CIWF_ROOT#./}; root=${root%/}
@@ -447,6 +493,9 @@ jobs:
              f.write(markdown.rstrip("\n") + "\n")
           def env(name: str, default: str = "") -> str:
            return os.environ.get(name, default).strip()
+          def env_raw(name: str, default: str = "") -> str:
+           """The value as set, without `env`'s trimming, for a name that must match exactly (a label)."""
+           return os.environ.get(name, default)
           def env_bool(name: str, default: bool = False) -> bool:
            value = env(name, "true" if default else "false").lower()
            if value not in ("true", "false"):
@@ -567,8 +616,15 @@ jobs:
            return [p for p in paths if p]
           def git_ok(*args: str) -> bool:
            return subprocess.run(["git", *args], capture_output=True, check=False).returncode == 0
-          def changed_paths(event: str, merge_group_base: str = "") -> list[str] | None:
-           """Repository-relative files a pull request or merge group changes; None when there is no diff to take."""
+          def changed_paths(event: str, merge_group_base: str = "", pr_base: str = "") -> list[str] | None:
+           """Repository-relative files a pull request or merge group changes; None when there is no diff to take.
+              `pr_base` is set on an exact-head checkout: HEAD is the PR head, so the diff is base...HEAD, the PR's own changes.
+              Like the merge-group diff it skips rename detection: the blob-less clone would fetch blobs to compare, and the
+              checkout keeps no credentials for that on a private repository."""
+           if event == "pull_request" and pr_base:
+            if git_ok("rev-parse", "--verify", "-q", f"{pr_base}^{{commit}}"):
+             return parse_name_status(gha.git("diff", "-z", "--name-status", "--no-renames", f"{pr_base}...HEAD"))
+            return None
            if event == "pull_request" and git_ok("rev-parse", "--verify", "-q", "HEAD^2"):
             return parse_name_status(gha.git("diff", "-z", "--name-status", "-M", "HEAD^1", "HEAD"))
            if event == "merge_group" and merge_group_base and git_ok("rev-parse", "--verify", "-q", f"{merge_group_base}^{{commit}}"):
@@ -630,7 +686,7 @@ jobs:
            if empty:
             raise CiwfError(f"languages: forced {', '.join(empty)} but no matching files under '{root}'")
            mode = resolve_mode(cfg["mode_input"], cfg["event"])
-           changed = changed_paths(cfg["event"], cfg["merge_group_base"]) if mode == "pr" else None
+           changed = changed_paths(cfg["event"], cfg["merge_group_base"], cfg["pr_base"]) if mode == "pr" else None
            if changed is not None:  # root-relative, and only what lies under the root
             changed = [c for p in changed if (c := gha.to_root(p, root)) is not None]
            has_source = any(f.endswith(SOURCE_EXT) for f in files)
@@ -1145,6 +1201,7 @@ jobs:
                "event": event,
                "fork": gha.env_bool("CIWF_FORK", False),
                "merge_group_base": gha.env("CIWF_MERGE_GROUP_BASE"),
+               "pr_base": gha.env("CIWF_PR_BASE"),
                "vulture_paths": gha.env("CIWF_VULTURE_PATHS", "src"),
                "vulture_whitelist": gha.env("CIWF_VULTURE_WHITELIST"),
                "vulture_confidence": confidence,
@@ -1372,6 +1429,7 @@ jobs:
           CIWF_EVENT: ${{ github.event_name }}
           CIWF_FORK: ${{ github.event_name == 'pull_request_target' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
           CIWF_MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          CIWF_PR_BASE: ${{ steps.exact-head.outputs.ref != '' && github.event.pull_request.base.sha || '' }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.hygiene plan
 
       - name: Set up Node
@@ -1468,6 +1526,7 @@ jobs:
           CIWF_EVENT: ${{ github.event_name }}
           CIWF_FORK: ${{ github.event_name == 'pull_request_target' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
           CIWF_MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          CIWF_PR_BASE: ${{ steps.exact-head.outputs.ref != '' && github.event.pull_request.base.sha || '' }}
         run: |
           export CIWF_SARIF_DIR="$RUNNER_TEMP/ciwf-sarif"
           # deadcode builds a module whose go.mod may name a newer Go than setup-go installed.

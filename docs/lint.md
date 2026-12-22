@@ -2,6 +2,8 @@
 
 1. prek runs the repository's hooks: on `pull_request` from the base to `HEAD`, otherwise on
    all files. It is skipped with a notice when `root` has no `.pre-commit-config.yaml`.
+   `skip-hooks` names hook ids prek skips (it sets `SKIP`, as pre-commit reads it), for a hook that
+   another job runs or that cannot run on the runner: `skip-hooks: cargo-deny, lychee`.
 2. When `task` is set and `task --list-all --json` lists it, `task <name>` replaces the built-in
    checks.
 3. Otherwise the built-in checks run for each resolved language:
@@ -152,7 +154,9 @@ rust-cache restores under `root` is not linted.
 | `toolchain` | string | `auto` | auto: mise when mise.toml exists under root, else builtin. mise: jdx/mise-action. builtin: the installs listed above. |
 | `install-args` | string | `""` | Passed to mise-action install_args (for example the lint tool set only). Empty installs everything in mise.toml. |
 | `root` | string | `.` | Directory to lint, relative to the repository root. |
+| `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. |
 | `enforce` | boolean | `true` | false reports the verdict but never fails the job. |
+| `skip-hooks` | string | `""` | prek hook ids to skip, separated by commas or spaces (prek reads them as SKIP). For a hook that another job of the caller runs, or that cannot run on the CI runner. |
 | `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). |
 | `timeout-minutes` | number | `20` | Job timeout. |
 | `cache` | boolean | `true` | Restore the dependency and tool caches. Only trusted runs save them (docs/caching.md). false disables every GitHub cache. |

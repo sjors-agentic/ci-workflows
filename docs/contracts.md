@@ -291,7 +291,8 @@ Not exercised:
 | `kinds` | string | `auto` | auto: the kinds present at the base or the head, plus required. Or a JSON list. |
 | `required` | string | `[]` | plan's contracts-required (JSON list). A required kind that did not run fails required-not-run. |
 | `base-sha` | string | `""` | plan's base-sha. Empty resolves it here (the PR or merge-group base, else the last stable tag). |
-| `head-sha` | string | `""` | plan's head-sha. Empty uses the commit the event checks out. |
+| `head-sha` | string | `""` | plan's head-sha. Empty uses the commit the event checks out, the PR head under exact-head. |
+| `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. A non-empty head-sha wins. |
 | `plan-digest` | string | `""` | plan's contracts-plan-digest. A different recomputed digest fails plan-mismatch. |
 | `lanes-file` | string | `.github/ci-lanes.yml` | The lane file whose contracts section is the manifest. |
 | `exclude` | string | `""` | JSON list of globs no kind reads. Empty uses the manifest, else the defaults (actions/contracts). |

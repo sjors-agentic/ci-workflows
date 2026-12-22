@@ -276,15 +276,6 @@ def test_none_takes_a_stage_gate(tmp_path):
     assert gate(tmp_path, green, adapter="none", stage_gate="fast-gate") == ("pass", [])
 
 
-# --- the composite action runs the same script the reusable workflow embeds
-
-
-def test_the_embedded_copy_is_the_shared_script():
-    shared = SHARED.read_text(encoding="utf-8").split("\n\n", 1)[1]
-    embedded = "\n".join(line for line in SCRIPT.splitlines() if not line.strip().startswith(("# >>> script", "# <<< script")))
-    assert embedded.strip() == shared.strip()
-
-
 # --- stages without a fast gate job: the slow jobs `needs` the fast jobs directly
 
 

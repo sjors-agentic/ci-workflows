@@ -34,7 +34,8 @@ jobs:
 ```
 
 - **pull_request:** osv-scanner always runs. An ecosystem auditor runs only when the PR changed
-  its files or its language is forced.
+  its files or its language is forced. An exact-head checkout (a release PR, see
+  [rc-gate.md](rc-gate.md#exact-head-checkouts)) runs every applicable auditor.
 - **merge_group:** the planner diffs `merge_group.base_sha..head_sha` against the ecosystem path
   table ([supply-chain-paths.yml](supply-chain-paths.yml)). When a lockfile, manifest or policy
   file changed, it audits the ecosystems whose files changed. When nothing in the table changed,
@@ -107,7 +108,8 @@ on trusted runs only ([caching.md](caching.md)).
 | Input | Type | Default | Description |
 |---|---|---|---|
 | `languages` | string | `auto` | auto, or a JSON array to force ("rust"), exclude ("!go"), detect ("auto"). Names: rust, python, js, go, ruby, actions. Others are ignored with a notice. |
-| `mode` | string | `auto` | auto: diff on pull_request and merge_group, full otherwise. full: every resolved auditor. A merge group with no audited file is a no-op. |
+| `mode` | string | `auto` | auto: diff on pull_request and merge_group, full otherwise; an exact-head checkout is full too. full: every resolved auditor. A merge group with no audited file is a no-op. |
+| `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. |
 | `full-scan-reason` | string | `""` | Non-empty forces full mode on a PR or merge group, for example when your CI classifier saw a .github/actions or mise.toml change. |
 | `dependency-review` | string | `auto` | auto: run actions/dependency-review-action on pull_request when the repository is public or code-security is true. off: never. It compares the whole PR, not only root. |
 | `code-security` | boolean | `false` | Set true for a private repository with GitHub Code Security (dependency graph). Public repositories have it. |

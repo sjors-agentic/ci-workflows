@@ -11,8 +11,9 @@
 # self-test-supply.yml and self-test-cache.yml hold the other cases, each with its own gate job.
 #
 # Case jobs call a workflow with `enforce: false` (or `dry-run`), so a case that finds what it
-# should still succeeds; the assert-* jobs then compare its outputs with
-# scripts/selftest_assert.py. Scorecard runs only on schedule and workflow_dispatch; CodeQL runs in
+# should still succeeds; the gate job's assertion steps then compare its outputs with
+# scripts/selftest_assert.py. A pull request and a merge group run only the cases whose files changed
+# (the changes job, docs/README.md#self-test-selection). Scorecard runs only on schedule and workflow_dispatch; CodeQL runs in
 # nightly.yml.
 # Release PRs come from the release App, so they trigger this workflow like any other PR.
 
@@ -20,9 +21,11 @@ name: self-test
 
 on:
   pull_request:
+    # The default types omit ready_for_review; add it so marking a draft ready runs the checks.
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
   schedule:
-    - cron: "17 5 * * 2"
+    - cron: "17 5 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -45,10 +48,90 @@ env:
   # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
   TASK_VERSION: 3.55.0
   # The cache rule for this file's own steps (docs/caching.md): self-test has no push trigger,
-  # so merge_group and the weekly schedule save, and pull_request restores only.
-  CIWF_SELFTEST_SAVE: ${{ github.event_name == 'merge_group' || github.event_name == 'schedule' }}
+  # so the nightly schedule saves, and pull_request and a hosted merge_group restore only.
+  CIWF_SELFTEST_SAVE: ${{ github.event_name == 'schedule' }}
 
 jobs:
+  # Case selection (docs/README.md#self-test-selection): a pull request and a merge group run the lanes
+  # whose files changed, from one dorny/paths-filter filter per lane; a schedule and a dispatch run every
+  # lane. tests/test_selftest_paths.py keeps each filter covering every file its cases use.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      security: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.security }}
+      secrets: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.secrets }}
+      pr-title: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.pr-title }}
+      docs: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.docs }}
+      smoke: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.smoke }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      # A pull request diffs its merge commit against the first parent, the base branch as it merged; the
+      # payload's base.sha may be older. A merge group diffs merge_group.base_sha..head_sha, which
+      # paths-filter reads from the event. Other events have no diff and run every lane.
+      - id: base
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            pull_request) echo "base=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT" ;;
+            merge_group) ;;
+            *) echo "full=true" >> "$GITHUB_OUTPUT" ;;
+          esac
+      - id: filter
+        if: ${{ steps.base.outputs.full != 'true' }}
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          # No token: paths-filter diffs with git and calls no API.
+          token: ""
+          base: ${{ steps.base.outputs.base }}
+          filters: |
+            shared: &shared
+              - ".github/workflows/self-test.yml"
+              - scripts/selftest_assert.py
+              - scripts/selftest_gate.py
+              - scripts/selftest_pr_caches.sh
+              - CHANGELOG.md
+              - ".release-please-manifest.json"
+            security:
+              - *shared
+              - ".github/workflows/security.yml"
+              - scripts/ciwf/__init__.py
+              - scripts/ciwf/cache.py
+              - scripts/ciwf/ecosystems.py
+              - scripts/ciwf/gha.py
+              - scripts/ciwf/languages.py
+              - scripts/ciwf/pins.py
+              - scripts/ciwf/results.py
+              - scripts/ciwf/security.py
+              - "fixtures/security/**"
+              - ".github/actionlint.yaml"
+            secrets:
+              - *shared
+              - ".github/workflows/secrets-scan.yml"
+              - "fixtures/secrets/**"
+            pr-title:
+              - *shared
+              - ".github/workflows/pr-title.yml"
+              - scripts/ciwf/__init__.py
+              - scripts/ciwf/gha.py
+              - scripts/ciwf/pr_title.py
+            docs:
+              - *shared
+              - ".github/workflows/docs-publish.yml"
+              - "fixtures/docs/**"
+            smoke:
+              - *shared
+              - ".github/workflows/release-please.yml"
+              - ".github/workflows/pages-deploy.yml"
+              - release-please-config.json
+
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -84,6 +167,12 @@ jobs:
         run: actionlint .github/workflows/*.yml
       - name: zizmor
         run: zizmor --offline --min-severity low .github/workflows/
+      # tests/test_testrun.py runs real `bun test --changed` cases, which skip without Bun 1.3.13 or later.
+      - name: Bun for the changed-only tests
+        uses: ./actions/setup-ci # zizmor: ignore[self-repository]
+        with:
+          tools: bun@1.4.5
+          install: none
       - name: pytest
         run: uv run --frozen pytest
       - name: Shared Taskfiles load and run in order
@@ -95,6 +184,10 @@ jobs:
           python3 scripts/gen_paths.py --check
           uv run --frozen scripts/gen_docs.py --check
           python3 scripts/vendor_schemas.py --check
+      # This repository's own config, with the default catalog and excludes; it must pass. It reads every
+      # tracked YAML and catalog-matched file, so it runs here, on every event, and not in a lane.
+      - name: validate-config on this repository
+        uses: ./actions/validate-config # zizmor: ignore[self-repository]
       - name: Pin check on this repository
         env:
           CIWF_ROOT: .
@@ -126,6 +219,8 @@ jobs:
           key: ${{ steps.npm-cache.outputs.cache-primary-key }}
 
   security-vulnerable:
+    needs: changes
+    if: ${{ needs.changes.outputs.security == 'true' }}
     uses: ./.github/workflows/security.yml # zizmor: ignore[self-repository]
     permissions: {contents: read, actions: read}
     with:
@@ -135,6 +230,8 @@ jobs:
       sarif: false
 
   security-clean:
+    needs: changes
+    if: ${{ needs.changes.outputs.security == 'true' }}
     uses: ./.github/workflows/security.yml # zizmor: ignore[self-repository]
     permissions: {contents: read, actions: read}
     with:
@@ -145,7 +242,8 @@ jobs:
 
   # Scorecard runs only for a public repository on schedule or workflow_dispatch.
   security-scorecard:
-    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.security == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     uses: ./.github/workflows/security.yml # zizmor: ignore[self-repository]
     permissions: {contents: read, actions: read}
     with:
@@ -158,6 +256,8 @@ jobs:
       sarif: false
 
   security-switches-off:
+    needs: changes
+    if: ${{ needs.changes.outputs.security == 'true' }}
     uses: ./.github/workflows/security.yml # zizmor: ignore[self-repository]
     permissions: {contents: read, actions: read}
     with:
@@ -171,6 +271,8 @@ jobs:
       sarif: false
 
   secrets:
+    needs: changes
+    if: ${{ needs.changes.outputs.secrets == 'true' }}
     uses: ./.github/workflows/secrets-scan.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -180,6 +282,8 @@ jobs:
       sarif: false
 
   secrets-clean:
+    needs: changes
+    if: ${{ needs.changes.outputs.secrets == 'true' }}
     uses: ./.github/workflows/secrets-scan.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -193,6 +297,8 @@ jobs:
   # GitHub's expanded-workflow size limit. self-test-blocks-e.yml calls the gate on real results.
 
   pr-title-accepted:
+    needs: changes
+    if: ${{ needs.changes.outputs.pr-title == 'true' }}
     uses: ./.github/workflows/pr-title.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -203,6 +309,8 @@ jobs:
       runs-on: '["ubuntu-latest"]'
 
   pr-title-rejected:
+    needs: changes
+    if: ${{ needs.changes.outputs.pr-title == 'true' }}
     uses: ./.github/workflows/pr-title.yml # zizmor: ignore[self-repository]
     permissions: {}
     with:
@@ -210,6 +318,8 @@ jobs:
       enforce: false
 
   docs:
+    needs: changes
+    if: ${{ needs.changes.outputs.docs == 'true' }}
     uses: ./.github/workflows/docs-publish.yml # zizmor: ignore[self-repository]
     permissions: {contents: read}
     with:
@@ -222,12 +332,16 @@ jobs:
 
   # Dry runs: validate the inputs and config, resolve bot-login; no token, no release-please run.
   release-please-github-token:
+    needs: changes
+    if: ${{ needs.changes.outputs.smoke == 'true' }}
     uses: ./.github/workflows/release-please.yml # zizmor: ignore[self-repository]
     permissions: {contents: write, pull-requests: write}
     with:
       dry-run: true
 
   release-please-app:
+    needs: changes
+    if: ${{ needs.changes.outputs.smoke == 'true' }}
     uses: ./.github/workflows/release-please.yml # zizmor: ignore[self-repository]
     permissions: {contents: write, pull-requests: write}
     with:
@@ -236,114 +350,21 @@ jobs:
       dry-run: true
 
   smoke-pages-deploy:
+    needs: changes
+    if: ${{ needs.changes.outputs.smoke == 'true' }}
     uses: ./.github/workflows/pages-deploy.yml # zizmor: ignore[self-repository]
     permissions: {pages: write, id-token: write}
     with:
       dry-run: true
 
-  assert-scorecard:
-    needs: [security-scorecard]
-    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+  # The required check. It waits for every case, runs the assertions of the lanes that ran, audits the
+  # pull request's caches, and judges the selection: a selected case must pass and any other must be
+  # skipped (scripts/selftest_gate.py).
+  self-test:
+    needs: [changes, lint, security-vulnerable, security-clean, security-scorecard, security-switches-off, secrets, secrets-clean, pr-title-accepted, pr-title-rejected, docs, release-please-github-token, release-please-app, smoke-pages-deploy]
+    if: ${{ always() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts
-      - env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/selftest_assert.py scorecard
-
-  assert-security:
-    needs: [security-vulnerable, security-clean, security-switches-off]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts
-      - env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/selftest_assert.py security
-
-  assert-secrets:
-    needs: [secrets, secrets-clean]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts
-      - env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/selftest_assert.py secrets
-
-  assert-pr-title:
-    needs: [pr-title-accepted, pr-title-rejected]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts
-      - env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/selftest_assert.py pr-title
-
-  assert-docs:
-    needs: [docs]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts
-      - env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/selftest_assert.py docs
-
-  assert-smoke:
-    needs: [release-please-github-token, release-please-app, smoke-pages-deploy]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts
-      - env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/selftest_assert.py smoke
-
-  # The pull_request cache audit (docs/caching.md#self-test), after every job of this shard: a cache
-  # written by any workflow it calls fails the shard. scripts/selftest_pr_caches.sh is shared by all shards.
-  assert-pr-caches:
-    needs: [lint, assert-scorecard, assert-security, assert-secrets, assert-pr-title, assert-docs, assert-smoke]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read # list this pull request's caches
@@ -352,8 +373,38 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts
+      - name: Assert security
+        if: ${{ !cancelled() && needs.changes.outputs.security == 'true' }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py security
+      - name: Assert scorecard
+        if: ${{ !cancelled() && needs.changes.outputs.security == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py scorecard
+      - name: Assert secrets
+        if: ${{ !cancelled() && needs.changes.outputs.secrets == 'true' }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py secrets
+      - name: Assert pr-title
+        if: ${{ !cancelled() && needs.changes.outputs.pr-title == 'true' }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py pr-title
+      - name: Assert docs
+        if: ${{ !cancelled() && needs.changes.outputs.docs == 'true' }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py docs
+      - name: Assert smoke
+        if: ${{ !cancelled() && needs.changes.outputs.smoke == 'true' }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py smoke
       - name: A pull_request run saves no cache
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -361,26 +412,14 @@ jobs:
           ATTEMPT: ${{ github.run_attempt }}
           PR: ${{ github.event.pull_request.number }}
         run: bash scripts/selftest_pr_caches.sh
-
-  self-test:
-    needs: [lint, assert-scorecard, assert-security, assert-secrets, assert-pr-title, assert-docs, assert-smoke, assert-pr-caches]
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - env:
+      - name: Verdict
+        if: ${{ always() }}
+        env:
           NEEDS: ${{ toJSON(needs) }}
+          LANES: ${{ toJSON(needs.changes.outputs) }}
           EVENT: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          # assert-scorecard runs on schedule and dispatch. Otherwise skipped is a failure.
-          bad=$(jq -r --arg event "$EVENT" '
-            to_entries[]
-            | select(.value.result != "success")
-            | select(.value.result != "skipped"
-                or (.key == "assert-scorecard" and ($event == "schedule" or $event == "workflow_dispatch"))
-                or (.key | IN("assert-scorecard") | not))
-            | "\(.key): \(.value.result)"' <<<"$NEEDS")
-          if [ -n "$bad" ]; then while IFS= read -r l; do echo "::error::$l"; done <<<"$bad"; exit 1; fi
-          echo "every self-test job passed"
+          LANE_OF: >-
+            {"security-vulnerable": "security", "security-clean": "security", "security-scorecard": "security", "security-switches-off": "security", "secrets": "secrets", "secrets-clean": "secrets", "pr-title-accepted": "pr-title", "pr-title-rejected": "pr-title", "docs": "docs", "release-please-github-token": "smoke", "release-please-app": "smoke", "smoke-pages-deploy": "smoke"}
+          ONLY_ON: >-
+            {"security-scorecard": ["schedule", "workflow_dispatch"]}
+        run: python3 scripts/selftest_gate.py

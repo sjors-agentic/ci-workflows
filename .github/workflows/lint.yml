@@ -52,10 +52,18 @@ on:
         description: Directory to lint, relative to the repository root.
         type: string
         default: .
+      exact-head:
+        description: "auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it."
+        type: string
+        default: auto
       enforce:
         description: false reports the verdict but never fails the job.
         type: boolean
         default: true
+      skip-hooks:
+        description: 'prek hook ids to skip, separated by commas or spaces (prek reads them as SKIP). For a hook that another job of the caller runs, or that cannot run on the CI runner.'
+        type: string
+        default: ""
       runs-on:
         description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners)."
         type: string
@@ -191,15 +199,56 @@ jobs:
       verdict-typecheck: ${{ matrix.group == 'typecheck' && steps.verdict.outputs.verdict || '' }}
       results-typecheck: ${{ matrix.group == 'typecheck' && steps.verdict.outputs.results || '' }}
     steps:
+      # >>> snippet exact-head
+      # Which commit the job checks out (docs/rc-gate.md#exact-head-checkouts). On pull_request, `ref` is the
+      # PR head when exact-head is true, or auto on a release-please branch of this repository (not a fork);
+      # empty keeps the merge commit. Other events ignore the input.
+      - name: Exact head
+        id: exact-head
+        env:
+          CIWF_EXACT_HEAD: ${{ inputs.exact-head }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_HEAD_REF: ${{ github.head_ref }}
+          CIWF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CIWF_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          CIWF_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ref=""
+          if [ "$CIWF_EVENT" = pull_request ]; then
+            case "$CIWF_EXACT_HEAD" in
+              true) ref="$CIWF_HEAD_SHA" ;;
+              auto)
+                # A fork branch named release-please--* keeps the merge commit.
+                if [[ "$CIWF_HEAD_REF" == release-please--* && "$CIWF_HEAD_REPO" == "$CIWF_REPO" ]]; then
+                  ref="$CIWF_HEAD_SHA"
+                fi
+                ;;
+              false) ;;
+              *) echo "::error::exact-head must be auto, true or false, not '$CIWF_EXACT_HEAD'"; exit 1 ;;
+            esac
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if [ -n "$ref" ]; then
+            echo "::notice::exact-head: checking out the PR head $ref, not the merge commit"
+          fi
+      # <<< snippet
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          # exact-head: the PR head, so a release PR's evidence names the commit rc-gate certifies. prek still
+          # compares against the PR base (--from-ref base --to-ref HEAD).
+          ref: ${{ steps.exact-head.outputs.ref }}
 
       # >>> snippet cache-plan
-      # Trusted runs save: merge_group, and push or schedule on the default branch. Every other
-      # run restores only (docs/caching.md). On the pool, the image's host caches serve cargo,
-      # sccache, uv, pnpm and Go, so `hosted` is false there and those GitHub caches are skipped.
+      # Trusted runs save: push or schedule on the default branch, and merge_group on the pool. Every
+      # other run restores only (docs/caching.md). A hosted merge group restores only: no pull request
+      # reads a cache saved on gh-readonly-queue/*. The pool's host caches have no ref scope, so a merge
+      # group there saves. bench.yml and hygiene.yml set CIWF_CACHE_QUEUE_SAVE, so a hosted merge group
+      # saves there too: a queue run seeds its own bench baseline for later jobs and reruns. On the
+      # pool, the image's host caches serve cargo, sccache, uv, pnpm and Go,
+      # so `hosted` is false there and those GitHub caches are skipped.
       - name: Cache plan
         id: cache
         env:
@@ -212,16 +261,16 @@ jobs:
         run: |
           set -euo pipefail
           save=false pool=false hosted=false
-          if [ "$CIWF_CACHE" = true ]; then
-            case "$CIWF_EVENT" in
-              merge_group) save=true ;;
-              push | schedule) if [ "$CIWF_REF" = "refs/heads/$CIWF_DEFAULT_BRANCH" ]; then save=true; fi ;;
-            esac
-          fi
           # The pool image mounts its host caches at /pool-cache; another self-hosted runner is not the pool.
           if [ "$CIWF_RUNNER_ENVIRONMENT" = self-hosted ] && [ -d "${CIWF_POOL_CACHE:-/pool-cache}" ]; then
             pool=true
             echo "UV_LINK_MODE=copy" >> "$GITHUB_ENV"
+          fi
+          if [ "$CIWF_CACHE" = true ]; then
+            case "$CIWF_EVENT" in
+              merge_group) if [ "$pool" = true ] || [ "${CIWF_CACHE_QUEUE_SAVE:-}" = true ]; then save=true; fi ;;
+              push | schedule) if [ "$CIWF_REF" = "refs/heads/$CIWF_DEFAULT_BRANCH" ]; then save=true; fi ;;
+            esac
           fi
           if [ "$CIWF_CACHE" = true ] && [ "$pool" = false ]; then hosted=true; fi
           root=${CIWF_ROOT#./}; root=${root%/}
@@ -504,6 +553,9 @@ jobs:
              f.write(markdown.rstrip("\n") + "\n")
           def env(name: str, default: str = "") -> str:
            return os.environ.get(name, default).strip()
+          def env_raw(name: str, default: str = "") -> str:
+           """The value as set, without `env`'s trimming, for a name that must match exactly (a label)."""
+           return os.environ.get(name, default)
           def env_bool(name: str, default: bool = False) -> bool:
            value = env(name, "true" if default else "false").lower()
            if value not in ("true", "false"):
@@ -776,7 +828,20 @@ jobs:
             cmd = ["prek", "run", "--show-diff-on-failure", "--from-ref", cfg["base_sha"], "--to-ref", "HEAD"]
            else:
             cmd = ["prek", "run", "--show-diff-on-failure", "--all-files"]
-           return {"name": "prek", "cmd": cmd, "cwd": root}
+           check: dict = {"name": "prek", "cmd": cmd, "cwd": root}
+           skip = skip_hooks(cfg.get("skip_hooks", ""))
+           if skip:
+            gha.annotate("notice", f"prek skips the hooks {', '.join(skip)} (skip-hooks)")
+            check["env"] = {**os.environ, "SKIP": ",".join(skip)}
+           return check
+          HOOK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
+          def skip_hooks(text: str) -> list[str]:
+           """The `skip-hooks` input: hook ids separated by commas or whitespace."""
+           ids = [i for i in re.split(r"[,\s]+", text.strip()) if i]
+           bad = [i for i in ids if not HOOK_ID.match(i)]
+           if bad:
+            raise CiwfError(f"skip-hooks must name prek hook ids, not {', '.join(repr(b) for b in bad)}")
+           return ids
           def plan_v1_checks(
               cfg: dict, files: list[str], metadata: Callable[[str], dict], *, prek: bool = True, lang: bool = True
           ) -> list[dict]:
@@ -881,6 +946,7 @@ jobs:
             gha.write_outputs({"workspaces": cache_workspaces(rust_workspaces(root, files))})
             return 0
            if sys.argv[1:] == ["parts"]:
+            skip_hooks(gha.env("CIWF_SKIP_HOOKS"))  # a bad value fails before the language toolchains are set up
             parts, elsewhere = leg_parts(parse_parts(gha.env("CIWF_PARTS")), gha.env("CIWF_GROUP", "all"))
             out = {p: str(p in parts).lower() for p in PARTS}
             out["parts"] = json.dumps(parts, separators=(",", ":"))
@@ -918,6 +984,7 @@ jobs:
                "parts": parse_parts(gha.env("CIWF_PARTS")),
                "typecheck_elsewhere": gha.env("CIWF_TYPECHECK_ELSEWHERE") == "true",
                "clippy_features": gha.env("CIWF_CLIPPY_FEATURES"),
+               "skip_hooks": gha.env("CIWF_SKIP_HOOKS"),
            }
            files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
            results: dict[str, dict] = {}
@@ -935,7 +1002,7 @@ jobs:
               cfg["clippy_skip"] = True
             checks = plan_checks(cfg, files)
            for c in checks:
-            rc = run(c["cmd"], cwd=c["cwd"])
+            rc = run(c["cmd"], cwd=c["cwd"], **({"env": c["env"]} if "env" in c else {}))
             status = "pass" if rc == 0 else ("error" if rc == 127 else "fail")
             prev = results.get(c["name"])
             if prev is None or RANK[status] > RANK[prev["status"]]:
@@ -961,6 +1028,9 @@ jobs:
                "|---|---|---|",
            ]
            lines += [f"| {k} | {v['status']} | `{v['cwd']}` |" for k, v in results.items()]
+           skipped = skip_hooks(cfg["skip_hooks"]) if "prek" in results else []
+           if skipped:
+            lines += ["", f"prek skipped these hooks (skip-hooks): {', '.join(f'`{h}`' for h in skipped)}."]
            gha.write_summary("\n".join(lines))
            print("\n".join(lines))
            return 1 if verdict in ("fail", "error") and enforce else 0
@@ -1048,6 +1118,7 @@ jobs:
           CIWF_PARTS: ${{ inputs.parts }}
           CIWF_GROUP: ${{ matrix.group }}
           CIWF_TASK: ${{ inputs.task }}
+          CIWF_SKIP_HOOKS: ${{ inputs.skip-hooks }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint parts
 
       # The v2 parts run this repository's scripts and composites from the commit the caller
@@ -1361,6 +1432,7 @@ jobs:
           CIWF_TYPECHECK_ELSEWHERE: ${{ steps.parts.outputs.typecheck-elsewhere }}
           CIWF_RUST_BLOCKED: ${{ steps.guard.outputs.blocked }}
           CIWF_CLIPPY_FEATURES: ${{ inputs.clippy-features }}
+          CIWF_SKIP_HOOKS: ${{ inputs.skip-hooks }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint
 
       - name: typecheck / ts

@@ -1,0 +1,130 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# warm-cache.yml: an opt-in guard around a cache warm-up on the default branch (docs/warm-cache.md).
+#
+# A pull request restores the caches of the default branch, and nothing else saves them in a
+# repository whose CI does not run on `push` to it. A caller's warm workflow, triggered by `push`
+# to the default branch, calls this block twice around its own warm legs: the probe first, then
+# lint.yml or test.yml with the same `with:` as ci.yml (so the cache keys match), then the mark.
+#
+# probe: refuses any event but push or schedule on the default branch and any fork (an ::error::,
+# exit 1), computes a marker key over the files that decide the legs' cache keys (ciwf.warm_cache)
+# and looks it up without a download. `cold` is false only on an exact hit; a missing key or a
+# failed lookup is cold, so the legs run. mark: the same refusal, then it saves the marker under
+# the probe's key. The caller's mark job needs every leg, so a failed leg marks nothing.
+name: warm-cache
+
+on:
+  workflow_call:
+    inputs:
+      mark:
+        description: "false: the probe call, first. true: the mark call, after every warm leg passed (docs/warm-cache.md#when-to-mark); it saves `key`."
+        type: boolean
+        default: false
+      key:
+        description: The probe's `key` output. Only the mark call reads it.
+        type: string
+        default: ""
+      hash-files:
+        description: "More fnmatch patterns for files whose change must warm again, one per line. `*` crosses `/`. Each matches at the root and under any directory. Only the probe reads it."
+        type: string
+        default: ""
+      runs-on:
+        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). A private repository passes vars.CI_RUNNER_SMALL (docs/plan.md#runners)."
+        type: string
+        default: ubuntu-latest
+    outputs:
+      cold:
+        description: "From the probe: true when the warm legs must run (no marker for this key, no key, or a failed lookup); false on an exact hit."
+        value: ${{ jobs.probe.outputs.cold }}
+      key:
+        description: From the probe; pass it to the mark call. Empty when no key could be computed.
+        value: ${{ jobs.probe.outputs.key }}
+
+permissions: {}
+
+jobs:
+  probe:
+    name: probe
+    if: ${{ !inputs.mark }}
+    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      cold: ${{ steps.lookup.outcome != 'success' || steps.lookup.outputs.cache-hit != 'true' }}
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+      - name: Marker key
+        id: key
+        env:
+          CIWF_MODE: probe
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_REF: ${{ github.ref }}
+          CIWF_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CIWF_FORK: ${{ github.event.repository.fork }}
+          CIWF_HASH_FILES: ${{ inputs.hash-files }}
+          CIWF_BLOCK_SHA: ${{ job.workflow_sha }}
+          CIWF_WORKFLOW_REF: ${{ github.workflow_ref }}
+          CIWF_REPOSITORY: ${{ github.repository }}
+        run: PYTHONPATH=.ci-workflows/scripts python3 -P -m ciwf.warm_cache
+      # lookup-only reads whether the exact key exists and downloads nothing. A failed lookup must
+      # warm, not fail the probe (which would skip the caller's legs), so only this step may fail:
+      # `cold` is false only for a successful lookup with an exact hit. The trust check stays fatal.
+      - name: Look up the marker
+        id: lookup
+        if: ${{ steps.key.outputs.key != '' }}
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ciwf-warm-marker
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+  mark:
+    name: mark
+    if: ${{ inputs.mark }}
+    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+      - name: Trust check
+        id: trust
+        env:
+          CIWF_MODE: mark
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_REF: ${{ github.ref }}
+          CIWF_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CIWF_FORK: ${{ github.event.repository.fork }}
+          CIWF_KEY: ${{ inputs.key }}
+        run: PYTHONPATH=.ci-workflows/scripts python3 -P -m ciwf.warm_cache
+      - name: Save the marker
+        if: ${{ steps.trust.outputs.save == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ciwf-warm-marker
+          key: ${{ inputs.key }}

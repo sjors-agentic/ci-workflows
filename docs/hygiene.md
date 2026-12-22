@@ -151,6 +151,7 @@ artifact (`sarif-hygiene` by default; two calls in one run need two names) for [
 | `languages` | string | `auto` | auto, or a JSON array to force ("go"), exclude ("!rust") or detect ("auto"). Names: rust, python, js, go. Others are ignored with a notice. |
 | `root` | string | `.` | Directory to check, relative to the repository root. |
 | `exclude-paths` | string | `""` | Newline-separated fnmatch globs (repository-relative, `*` crosses `/`) whose findings are dropped. |
+| `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. |
 | `mode` | string | `auto` | auto: pr on pull_request and merge_group, else full. pr: a check runs when the diff touches its files. full: every check. |
 | `checks` | string | `all` | Space or comma separated checks to run, or `all`: shear, vulture, deptry, knip, deadcode, jscpd, lizard. |
 | `enforce` | string | `""` | Space or comma separated checks whose findings (and tool errors) fail the verdict, or `all`. Empty: every check only reports. jscpd and lizard never fail. |

@@ -21,11 +21,18 @@ against intentionally broken fixtures first (`self-test.yml` and its area shards
 | `lint.yml` | prek, then a Task task or built-in checks per language (Biome and tsc for JS and TS); opt-in `typecheck`, `config`, `shell`, `spell`, `docker`, `patterns`, `imports`, `markdown` and `links` parts | any | `contents: read` | none | [doc](docs/lint.md) |
 | `contracts.yml` | contract gates per kind (TypeSpec, JSON Schema, OpenAPI, protobuf, JSON-RPC, CEL) against the base commit | pull_request, merge_group, schedule, dispatch | `contents: read` | none | [doc](docs/contracts.md) |
 | `plan.yml` | lanes, test tiers, stages and the heavy-tier switch per event, capabilities, the contracts plan | any | `contents: read` | none | [doc](docs/plan.md) |
-| `nightly-since.yml` | skip the nightly heavy tier when the default branch has no commit since the last successful nightly | schedule | `contents: read, actions: read` | none | [doc](docs/nightly-since.md) |
+| `nightly-since.yml` | skip the nightly heavy tier when the default branch has no commit since the last nightly that tested it, within `max-age-hours` (20) | schedule | `contents: read, actions: read` | none | [doc](docs/nightly-since.md) |
+| `heavy.yml` | one sharded heavy-tier suite (`SHARD=k/n`) on the PR head, and its `heavy-gate` | any but pull_request_target | `contents: read` | none | [doc](docs/heavy.md) |
+| `warm-cache.yml` | opt-in guard around a caller's cache warm-up: a lookup-only marker probe before the warm legs, and the marker save after them | push, schedule (default branch only) | `contents: read` | none | [doc](docs/warm-cache.md) |
 | `test.yml` | one test runner (nextest, pytest, vitest, bun, go, playwright, custom) over an `os` by shard matrix | any | `contents: read` | none | [doc](docs/test.md) |
+| `affected.yml` | the packages a pull request changes, per language (Rust, Python, TypeScript, Go); every package in the merge queue and on other events | any | `contents: read` | none | [doc](docs/affected.md) |
+| `mutation.yml` | mutation testing (cargo-mutants, mutmut): the PR's changes and the code its tests cover, or the whole project in `mode: release` for the release-candidate gate; report-only unless `gate` is set | pull_request, schedule, dispatch | `contents: read` | none | [doc](docs/mutation.md) |
 | `test-report.yml` | one summary of a run's JUnit and coverage artifacts: failed, flaky and quarantined tests, test cost against the default branch, a budget, diff coverage | any | `contents: read, actions: read` | none | [doc](docs/test-report.md) |
 | `flake-hunt.yml` | nightly or weekly repeat runs of tests (nextest, pytest, go) that report flaky tests and never gate a change | schedule, dispatch | `contents: read` | none | [doc](docs/flake-hunt.md) |
 | `e2e.yml` | web (Playwright), desktop (Tauri WebDriver) or cli (golden) end-to-end tests against the built artifact | any | `contents: read` | none | [doc](docs/e2e.md) |
+| `bench.yml` | one benchmark tool (criterion, gungraun, pytest-benchmark, go, vitest, hyperfine) on the head and the base commit or a stored baseline; report-only, a gate only for instruction counts | any | `contents: read` | none | [doc](docs/bench.md) |
+| `codspeed.yml` | upload benchmarks to CodSpeed (simulation on hosted runners, walltime on macro runners); report-only, never required | push, pull_request, schedule, workflow_dispatch, rc-gate (not merge_group) | `contents: read, id-token: write` | none | [doc](docs/codspeed.md) |
+| `fuzz.yml` | time-boxed fuzzing (Rust with bolero or cargo-fuzz, atheris, Go, jazzer.js, schemathesis) with a cached corpus; nightly or heavy tier only | schedule, dispatch (refuses pull_request and merge_group) | `contents: read` | none | [doc](docs/fuzz.md) |
 | `codecov.yml` | send coverage artifacts, and with `test-results` the JUnit artifacts of a public repository, to Codecov with OIDC from one hosted job | any | `contents: read, id-token: write` | none | [doc](docs/codecov.md) |
 | `pr-title.yml` | Conventional Commits title check | pull_request, merge_group | none | none | [doc](docs/pr-title.md) |
 | `release-please.yml` | release PR and releases | push | `contents, pull-requests: write` | `app-private-key` (with `app-client-id`) | [doc](docs/release-please.md) |
@@ -42,6 +49,7 @@ Composite actions, for a caller's own job steps ([actions/README.md](actions/REA
 
 | Action | Purpose | Doc |
 |---|---|---|
+| `actions/plan` | the plan.yml planner as a step of the caller's own `changes` job | [README](actions/plan/README.md) |
 | `actions/setup-ci` | tools through mise, the project install from its lockfiles, and caches that only trusted runs save | [README](actions/setup-ci/README.md) |
 | `actions/contracts` | the contract gates per kind, with breaking checks against the base commit | [README](actions/contracts/README.md) |
 | `actions/validate-config` | yamllint, schema validation of YAML, JSON and TOML config, and the `CARGO_TARGET_DIR` rule | [README](actions/validate-config/README.md) |
@@ -64,6 +72,7 @@ Composite actions, for a caller's own job steps ([actions/README.md](actions/REA
 | `actions/publish-npm` | npm trusted publishing to the tag's dist-tag | [README](actions/publish-npm/README.md) |
 | `actions/publish-crates` | crates.io trusted publishing in dependency order | [README](actions/publish-crates/README.md) |
 | `actions/publish-homebrew` | render a formula or cask and open a tap PR | [README](actions/publish-homebrew/README.md) |
+| `actions/affected` | the changed packages and their dependents, per language, from one three-dot diff | [README](actions/affected/README.md) |
 | `actions/changed-files` | the changed files of a pull request, merge group or push, as a JSON array | [README](actions/changed-files/README.md) |
 
 The publish actions run in a job of the caller's release workflow, never in a reusable workflow
@@ -71,8 +80,9 @@ of this repository. [docs/publish.md](docs/publish.md) has one caller job per re
 rules that keep a trusted publisher's binding.
 
 lint, security, supply-chain, docs-publish and codeql cache their dependencies and tools. Every
-run restores; only `merge_group` runs and default-branch `push` or `schedule` runs save. Pass
-`cache: false` to turn a call's caches off. See [docs/caching.md](docs/caching.md).
+run restores. Only default-branch `push` or `schedule` runs save, and a `merge_group` run saves
+only on the pool. Pass `cache: false` to turn a call's caches off. A repository with no `push` CI
+warms its caches with [warm-cache.yml](docs/warm-cache.md). See [docs/caching.md](docs/caching.md).
 
 ## Quick start
 
@@ -131,13 +141,17 @@ hosted runners.
 ```yaml
 # Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 name: ci
+# Code CI starts on a new head or a draft marked ready; the title check is its own workflow
+# (docs/test-tiers.md#triggers-and-concurrency).
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
+    types: [checks_requested]
 permissions: {}
 # A new push cancels the PR's older run. Merge-queue runs are never cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-{0}-{1}-{2}', github.event_name, github.sha, github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   changes:
@@ -202,7 +216,8 @@ It runs on the default branch, so it also saves the caches that pull requests re
 group's caches are invisible to them).
 
 - `since` calls [nightly-since.yml](docs/nightly-since.md). On a schedule with no commit since the
-  last successful scheduled run, plan turns the heavy tier off. Any failure of that check leaves
+  last nightly that tested the head, and less than `max-age-hours` (20) after it, plan turns the
+  heavy tier off. A daily schedule therefore runs it every day. Any failure of that check leaves
   the heavy tier on.
 - `heavy` calls the repository's own `heavy.yml`.
 - The audit and cache-saving jobs do not need `since`, so they run every night.

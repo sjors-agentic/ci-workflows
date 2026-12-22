@@ -5,14 +5,20 @@
 
 Each scenario builds a repository in a temporary directory: a base commit on main and a head
 commit (for a PR, the merge commit whose first parent is the base), writes the event payload,
-runs `python -m ciwf.plan` the way plan.yml does, and compares the outputs it names. The lane file
+runs the plan steps the way plan.yml does, and compares the outputs it names. The steps are
+`python -m ciwf.plan render`, the real dorny/paths-filter and `python -m ciwf.plan`. The lane file
 is YAML, so yq converts it, as on ubuntu-latest. tests/test_plan.py runs the same scenarios.
+
+paths-filter is fetched from GitHub at the commit actions/plan pins, into ~/.cache/ciwf, or taken from
+the checkout CIWF_PATHS_FILTER_DIR names. It needs node.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+PATHS_FILTER_REPO = "https://github.com/dorny/paths-filter.git"
 LANES = (REPO / "fixtures" / "plan" / "ci-lanes.yml").read_text(encoding="utf-8")
 BASE_FILES = {
     ".github/ci-lanes.yml": LANES,
@@ -60,6 +67,12 @@ class Scenario:
     env: dict[str, str] = field(default_factory=dict)
     repository: dict = field(default_factory=lambda: dict(ORG_PUBLIC))
     fails_with: str = ""  # a substring of the ::error:: line when plan must fail
+    checkout_pr_head: bool = False  # a pull_request run whose checkout is the PR head, not the merge commit
+    exact_head: bool = False  # the same, with the PR head in the payload: plan diffs from its merge base with the PR base
+    second_change: dict[str, str | None] = field(default_factory=dict)  # a second PR commit, after `change`
+    main_change: dict[str, str | None] = field(default_factory=dict)  # a commit only on main, after the PR branched
+    shallow: bool = False  # the checkout is a depth-1 clone of the PR head, so no merge base exists
+    warns_with: str = ""  # a substring of a ::warning:: line plan must print
 
 
 def pr(ref: str = "feature", author: str = "someone", head_repo: str = "ciwf/fixture", labels: tuple[str, ...] = ()) -> dict:
@@ -100,8 +113,79 @@ STAGE_LANES = json.dumps(
 )
 
 
+# Inline lanes for the path scenarios: a later !glob excludes, a later glob includes again, `**/` spans
+# directories, `{a,b}` alternates, a glob without a slash matches at the root only, `dir/**` is the contents.
+GLOB_LANES = json.dumps(
+    {
+        "lanes": {
+            "excluded": {"paths": ["docs/**", "!docs/a.md"]},
+            "reincluded": {"paths": ["docs/**", "!docs/a.md", "docs/a.md"]},
+            "any-dir": {"paths": ["**/CHANGELOG.md"]},
+            "braces": {"paths": ["**/*.{rs,toml}"]},
+            "root-only": {"paths": ["*.md"]},
+            "contents": {"paths": ["src/**"]},
+            "only-excluded": {"paths": ["!docs/**"]},
+        }
+    }
+)
+
+
+# Inline lanes for the exclude-list form: `paths-ignore` runs the lane for any changed path its globs do not
+# match, so a path nobody listed (a new directory, a dotfile) runs it.
+IGNORE_LANES = json.dumps({"lanes": {"app": {"paths-ignore": ["docs/**", "**/*.md"]}, "docs": {"paths": ["docs/**", "**/*.md"]}}})
+
+
 def lanes(**values: bool) -> str:
     return json.dumps(values, separators=(",", ":"))
+
+
+# Inline lanes for the single-lane fast path: one path-filtered lane whose job is its own gate.
+SINGLE_LANE = json.dumps({"lanes": {"rust": {"paths": ["src/**", "Cargo.*"]}}})
+
+# Inline lanes for the force scenarios: a PR-tier lane, a PR-only lane and a path-filtered lane.
+FORCE_LANES = json.dumps(
+    {
+        "lanes": {
+            "lint": {"tier": "pr"},
+            "title": {"events": ["pull_request"]},
+            "rust": {"paths": ["src/**"]},
+        }
+    }
+)
+
+
+# Inline lanes for the glob translations (docs/plan.md#the-lane-file): picomatch, the matcher of
+# dorny/paths-filter, reads these differently from the lane file, so ciwf.plan rewrites them.
+TRANSLATED_GLOB_LANES = json.dumps(
+    {
+        "lanes": {
+            "inside-segment": {"paths": ["**.md"]},
+            "bracket": {"paths": ["app/[id]/**"]},
+            "literal-specials": {"paths": ["a+b/(c)/**"]},
+            "dot-slash": {"paths": ["./README.md"]},
+            "one-piece-braces": {"paths": ["{docs}/**"]},
+            "name-prefix": {"paths": ["docs**"]},
+        }
+    }
+)
+
+
+# Inline lanes for the globs picomatch reads differently from the lane file even after rewriting the
+# punctuation: literal brace pieces (`|`, `..`), `?` on a character outside the BMP, and a run of stars.
+LITERAL_PIECE_LANES = json.dumps(
+    {
+        "lanes": {
+            "pipe-piece": {"paths": ["x/{a|b,c}"]},
+            "range-piece": {"paths": ["{a..z,x}"]},
+            "one-character": {"paths": [".config/?"]},
+            "three-stars": {"paths": ["docs/***/index.md"]},
+        }
+    }
+)
+
+
+def literal_piece_expect(**values: bool) -> dict[str, str]:
+    return {"lanes": json.dumps(values, separators=(",", ":"))}
 
 
 SCENARIOS = [
@@ -118,6 +202,174 @@ SCENARIOS = [
             "profile": "public",
         },
         payload=pr(),
+    ),
+    Scenario(
+        "paths-excluded-and-reincluded",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {
+            "lanes": json.dumps(
+                {
+                    "excluded": False,
+                    "reincluded": True,
+                    "any-dir": False,
+                    "braces": False,
+                    "root-only": False,
+                    "contents": False,
+                    "only-excluded": False,
+                },
+                separators=(",", ":"),
+            )
+        },
+        payload=pr(),
+        env={"CIWF_LANES": GLOB_LANES},
+    ),
+    Scenario(
+        "paths-ignore-docs-only",
+        "pull_request",
+        # One file per ignore glob: docs/logo.svg only matches docs/**, README.md only **/*.md.
+        {"docs/logo.svg": "<svg/>\n", "README.md": "# readme\n"},
+        {"lanes": lanes(app=False, docs=True)},
+        payload=pr(),
+        env={"CIWF_LANES": IGNORE_LANES},
+    ),
+    Scenario(
+        "paths-ignore-new-directory",
+        "pull_request",
+        {"tools/new/run.sh": "echo\n"},
+        {"lanes": lanes(app=True, docs=False)},
+        payload=pr(),
+        env={"CIWF_LANES": IGNORE_LANES},
+    ),
+    Scenario(
+        "paths-ignore-root-dotfile",
+        "pull_request",
+        {".editorconfig": "root = true\n"},
+        {"lanes": lanes(app=True, docs=False)},
+        payload=pr(),
+        env={"CIWF_LANES": IGNORE_LANES},
+    ),
+    Scenario(
+        "paths-dirs-braces-and-root",
+        "pull_request",
+        {
+            "docs/b.md": "# b\n",
+            "crates/x/CHANGELOG.md": "# x\n",
+            "crates/x/Cargo.toml": "[package]\n",
+            "README.md": "# readme\n",
+            "src/deep/mod.rs": "mod m;\n",
+        },
+        {
+            "lanes": json.dumps(
+                {
+                    "excluded": True,
+                    "reincluded": True,
+                    "any-dir": True,
+                    "braces": True,
+                    "root-only": True,
+                    "contents": True,
+                    "only-excluded": False,
+                },
+                separators=(",", ":"),
+            )
+        },
+        payload=pr(),
+        env={"CIWF_LANES": GLOB_LANES},
+    ),
+    Scenario(
+        "paths-root-glob-misses-a-subdirectory",
+        "pull_request",
+        {"docs/b.md": "# b\n", "crates/x/lib.py": "x = 1\n"},
+        {
+            "lanes": json.dumps(
+                {
+                    "excluded": True,
+                    "reincluded": True,
+                    "any-dir": False,
+                    "braces": False,
+                    "root-only": False,
+                    "contents": False,
+                    "only-excluded": False,
+                },
+                separators=(",", ":"),
+            )
+        },
+        payload=pr(),
+        env={"CIWF_LANES": GLOB_LANES},
+    ),
+    Scenario(
+        "paths-translated-globs-hit",
+        "pull_request",
+        {"docs/x/a.md": "# x\n", "app/[id]/page.tsx": "x\n", "a+b/(c)/f.txt": "x\n"},
+        {
+            "lanes": json.dumps(
+                {
+                    "inside-segment": True,
+                    "bracket": True,
+                    "literal-specials": True,
+                    "dot-slash": False,
+                    "one-piece-braces": True,
+                    "name-prefix": True,
+                },
+                separators=(",", ":"),
+            )
+        },
+        payload=pr(),
+        env={"CIWF_LANES": TRANSLATED_GLOB_LANES},
+    ),
+    Scenario(
+        "paths-translated-globs-miss",
+        "pull_request",
+        {"app/i/page.tsx": "x\n", "a+b/c/f.txt": "x\n", "README.md": "# r\n"},
+        {
+            "lanes": json.dumps(
+                {
+                    "inside-segment": True,
+                    "bracket": False,
+                    "literal-specials": False,
+                    "dot-slash": False,
+                    "one-piece-braces": False,
+                    "name-prefix": False,
+                },
+                separators=(",", ":"),
+            )
+        },
+        payload=pr(),
+        env={"CIWF_LANES": TRANSLATED_GLOB_LANES},
+    ),
+    Scenario(
+        "paths-literal-brace-pieces-and-wide-characters-hit",
+        "pull_request",
+        {"x/a|b": "x\n", ".config/\U0001f600": "x\n", "docs/api/index.md": "x\n"},
+        literal_piece_expect(**{"pipe-piece": True, "range-piece": False, "one-character": True, "three-stars": True}),
+        payload=pr(),
+        env={"CIWF_LANES": LITERAL_PIECE_LANES},
+    ),
+    Scenario(
+        "paths-literal-brace-pieces-and-wide-characters-miss",
+        "pull_request",
+        {"x/a": "x\n", "a": "x\n", ".config/ab": "x\n", "docs/index.md": "x\n"},
+        literal_piece_expect(**{"pipe-piece": False, "range-piece": False, "one-character": False, "three-stars": False}),
+        payload=pr(),
+        env={"CIWF_LANES": LITERAL_PIECE_LANES},
+    ),
+    Scenario(
+        "paths-range-piece-is-literal",
+        "pull_request",
+        {"a..z": "x\n"},
+        literal_piece_expect(**{"pipe-piece": False, "range-piece": True, "one-character": False, "three-stars": False}),
+        payload=pr(),
+        env={"CIWF_LANES": LITERAL_PIECE_LANES},
+    ),
+    Scenario(
+        "push-forced-has-no-diff",
+        "push",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {
+            "lanes": lanes(lint=True, rust=True, docs=True, fuzz=False, image=True, contracts=True),
+            "base-sha": "",
+        },
+        payload={"before": "@base", "ref": "refs/heads/main", "forced": True},
     ),
     Scenario(
         "pull_request-schema-deleted",
@@ -143,6 +395,30 @@ SCENARIOS = [
         },
         payload=pr(ref="release-please--branches--main", author="ciwf-release[bot]"),
         env={"CIWF_BOT_LOGIN": "ciwf-release[bot]"},
+    ),
+    Scenario(
+        "pull_request-release-files-exclude",
+        "pull_request",
+        {"CHANGELOG.md": "# Changelog\n\n## 1.1.0\n", "docs/a.md": "# a, changed\n"},
+        {"release-pr": "true", "lanes": lanes(lint=True, rust=False, docs=False, fuzz=False, image=False, contracts=True)},
+        payload=pr(ref="release-please--branches--main", author="ciwf-release[bot]"),
+        env={
+            "CIWF_BOT_LOGIN": "ciwf-release[bot]",
+            "CIWF_RELEASE_PR_FILES": '["CHANGELOG.md","docs/**","!docs/b.md"]',
+            "CIWF_RELEASE_PR_HEAVY": "false",
+        },
+    ),
+    Scenario(
+        "pull_request-release-files-excluded-path-changed",
+        "pull_request",
+        {"CHANGELOG.md": "# Changelog\n\n## 1.1.0\n", "docs/b.md": "# b\n"},
+        {"release-pr": "false", "lanes": lanes(lint=True, rust=False, docs=True, fuzz=False, image=False, contracts=True)},
+        payload=pr(ref="release-please--branches--main", author="ciwf-release[bot]"),
+        env={
+            "CIWF_BOT_LOGIN": "ciwf-release[bot]",
+            "CIWF_RELEASE_PR_FILES": '["CHANGELOG.md","docs/**","!docs/b.md"]',
+            "CIWF_RELEASE_PR_HEAVY": "false",
+        },
     ),
     Scenario(
         "pull_request-release-heavy-off",
@@ -208,7 +484,8 @@ SCENARIOS = [
         "merge_group",
         {"src/lib.rs": "pub fn g() {}\n"},
         {
-            "lanes": lanes(lint=True, rust=True, docs=False, fuzz=False, image=False, contracts=True),
+            # The queue runs every lane its tiers allow, whatever its paths (DEFAULT_QUEUE_FORCE).
+            "lanes": lanes(lint=True, rust=True, docs=True, fuzz=False, image=True, contracts=True),
             "heavy": "false",
             "tiers": '["queue"]',
             "contracts-required": '["jsonschema"]',
@@ -245,7 +522,7 @@ SCENARIOS = [
         {
             "lanes": lanes(lint=True, rust=True, docs=True, fuzz=False, image=True, contracts=True),
             "heavy": "false",
-            "heavy-reason": "schedule: no commit since the last successful nightly",
+            "heavy-reason": "schedule: nightly-since found the head tested within its window (its step summary says why)",
         },
         env={"CIWF_NIGHTLY_CHANGED": "false"},
     ),
@@ -253,7 +530,7 @@ SCENARIOS = [
         "schedule-changed",
         "schedule",
         {},
-        {"heavy": "true", "heavy-reason": "schedule: new commits since the last successful nightly"},
+        {"heavy": "true", "heavy-reason": "schedule: nightly-since asked for a run (its step summary says why)"},
         env={"CIWF_NIGHTLY_CHANGED": "true"},
     ),
     Scenario(
@@ -284,6 +561,22 @@ SCENARIOS = [
         {},
         {"heavy": "true", "base-sha": ""},
         payload={"ref": "refs/tags/rc/lib-v0.3.0-rc.2", "before": ZERO},
+    ),
+    Scenario(
+        "push-rc-tag-custom-glob-matches-without-a-slash",
+        "push",
+        {},
+        {"heavy": "true", "base-sha": ""},
+        payload={"ref": "refs/tags/v1.0-rc.1", "before": ZERO},
+        env={"CIWF_HEAVY_TAGS": '["**/*-rc.*"]'},
+    ),
+    Scenario(
+        "push-tag-custom-glob-with-an-exclude",
+        "push",
+        {},
+        {"heavy": "false", "base-sha": ""},
+        payload={"ref": "refs/tags/test/rc.1", "before": ZERO},
+        env={"CIWF_HEAVY_TAGS": '["**","!test/**"]'},
     ),
     Scenario(
         "push-stable-tag",
@@ -362,6 +655,88 @@ SCENARIOS = [
         {},
         {"lanes": json.dumps({"lint": True, "unit": True, "integration": True, "fuzz": False}, separators=(",", ":"))},
         env={"CIWF_LANES": TIER_LANES, "CIWF_NIGHTLY_CHANGED": "false"},
+    ),
+    # force (docs/plan.md#which-lanes-run): the queue runs the full suite by default, and a lane the lane
+    # file forces runs whatever its paths, tiers and events say.
+    Scenario(
+        "force-queue-default-overrides-paths",
+        "merge_group",
+        {"docs/a.md": "# a, changed\n"},
+        {"lanes": lanes(rust=True, unit=True)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={
+            "CIWF_LANES": json.dumps(
+                {"lanes": {"rust": {"paths": ["src/**"]}, "unit": {"paths": ["src/**"]}}, "force": {"push": ["rust"]}}
+            )
+        },
+    ),
+    Scenario(
+        "force-queue-default-keeps-tiers-and-events",
+        "merge_group",
+        {"docs/a.md": "# a, changed\n"},
+        {"lanes": lanes(lint=False, title=False, rust=True)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_LANES": FORCE_LANES},
+    ),
+    Scenario(
+        "force-queue-opt-out",
+        "merge_group",
+        {"docs/a.md": "# a, changed\n"},
+        {"lanes": lanes(rust=False)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_LANES": json.dumps({"lanes": {"rust": {"paths": ["src/**"]}}, "force": {"merge_group": []}})},
+    ),
+    Scenario(
+        "force-all-overrides-tiers-and-events",
+        "merge_group",
+        {"docs/a.md": "# a, changed\n"},
+        {"lanes": lanes(lint=True, title=True, rust=True)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_LANES": json.dumps({**json.loads(FORCE_LANES), "force": {"merge_group": "all"}})},
+    ),
+    Scenario(
+        "force-list-equals-all",
+        "merge_group",
+        {"docs/a.md": "# a, changed\n"},
+        {"lanes": lanes(lint=True, title=True, rust=True)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_LANES": json.dumps({**json.loads(FORCE_LANES), "force": {"merge_group": ["lint", "title", "rust"]}})},
+    ),
+    Scenario(
+        "force-queue-default-keeps-a-legacy-heavy-lane-off",
+        "merge_group",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {"heavy": "false", "lanes": lanes(lint=True, fuzz=False)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_LANES": json.dumps({"lanes": {"lint": {}, "fuzz": {"heavy": True}}})},
+    ),
+    Scenario(
+        "force-keeps-a-forced-contracts-lane-on",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {"contracts-required": "[]", "lanes": lanes(contracts=True)},
+        payload=pr(),
+        env={"CIWF_LANES": json.dumps({"lanes": {"contracts": {}}, "force": {"pull_request": "all"}}), "CIWF_CONTRACTS": "none"},
+    ),
+    Scenario(
+        "force-null-is-refused",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {},
+        payload=pr(),
+        env={"CIWF_LANES": json.dumps({"lanes": {"lint": {}}, "force": None})},
+        fails_with="force must map an event to 'all' or a list of lanes",
+    ),
+    Scenario(
+        "force-overrides-the-release-pr-lanes",
+        "pull_request",
+        {"CHANGELOG.md": "# Changelog\n\n## 1.1.0\n"},
+        {"release-pr": "true", "lanes": lanes(lint=True, rust=True)},
+        payload=pr(ref="release-please--branches--main", author="ciwf-release[bot]"),
+        env={
+            "CIWF_BOT_LOGIN": "ciwf-release[bot]",
+            "CIWF_LANES": json.dumps({"lanes": {"lint": {}, "rust": {"paths": ["src/**"]}}, "force": {"pull_request": ["rust"]}}),
+        },
     ),
     Scenario(
         "legacy-heavy-with-paths-workflow_dispatch",
@@ -511,6 +886,49 @@ SCENARIOS = [
         fails_with="release-pr-lanes: unknown lanes lnit",
     ),
     Scenario(
+        "pull_request-head-checkout-refused",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {},
+        payload=pr(),
+        fails_with="needs the merge commit of the PR into its base",
+        checkout_pr_head=True,
+    ),
+    # Two PR commits (docs in the first, src in the second) and a schemas change only on main: the merge
+    # base selects docs, rust and not schemas. HEAD^1 would miss docs; the moved base tip would select schemas.
+    Scenario(
+        "pull_request-exact-head",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {"lanes": '{"docs":true,"rust":true,"schemas":false}'},
+        payload=pr(),
+        env={
+            "CIWF_LANES": json.dumps(
+                {"lanes": {"docs": {"paths": ["docs/**"]}, "rust": {"paths": ["src/**"]}, "schemas": {"paths": ["schemas/**"]}}}
+            )
+        },
+        exact_head=True,
+        second_change={"src/lib.rs": "pub fn f() { g() }\n"},
+        main_change={"schemas/event.json": '{"type": "array"}\n'},
+    ),
+    # No merge base (a depth-1 checkout of the PR head): no diff, so every eligible lane runs, and a
+    # release PR is not narrowed to the release files.
+    Scenario(
+        "pull_request-exact-head-shallow",
+        "pull_request",
+        {"CHANGELOG.md": "# Changelog\n\n## 1.1.0\n"},
+        {
+            "release-pr": "false",
+            "base-sha": "",
+            "lanes": lanes(lint=True, rust=True, docs=True, fuzz=True, image=True, contracts=True),
+        },
+        payload=pr(ref="release-please--branches--main", author="ciwf-release[bot]"),
+        env={"CIWF_BOT_LOGIN": "ciwf-release[bot]"},
+        exact_head=True,
+        shallow=True,
+        warns_with="no merge base",
+    ),
+    Scenario(
         "pull_request_target-refused",
         "pull_request_target",
         {"docs/a.md": "# b\n"},
@@ -525,7 +943,148 @@ SCENARIOS = [
         {"lane-class": '{"image":"hosted"}', "lanes": '{"image":true}'},
         env={"CIWF_LANES": json.dumps({"lanes": {"image": {"requires": ["docker"], "class": "light"}}})},
     ),
+    # The single-lane fast path (docs/plan.md#single-lane-fast-path): the lane's own job runs the planner.
+    Scenario(
+        "single-lane-pull_request-runs",
+        "pull_request",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {"lanes": lanes(rust=True), "run": "true"},
+        payload=pr(),
+        env={"CIWF_LANES": SINGLE_LANE, "CIWF_LANE": "rust"},
+    ),
+    Scenario(
+        "single-lane-pull_request-docs-skips",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {"lanes": lanes(rust=False), "run": "false"},
+        payload=pr(),
+        env={"CIWF_LANES": SINGLE_LANE, "CIWF_LANE": "rust"},
+    ),
+    Scenario(
+        "single-lane-merge_group-docs-runs-the-full-suite",
+        "merge_group",
+        {"docs/a.md": "# a, changed\n"},
+        {"lanes": lanes(rust=True), "run": "true"},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_LANES": SINGLE_LANE, "CIWF_LANE": "rust", "CIWF_MERGE_QUEUE": "true"},
+    ),
+    Scenario(
+        "single-lane-without-lane-writes-no-run",
+        "pull_request",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {"lanes": lanes(rust=True), "run": ""},
+        payload=pr(),
+        env={"CIWF_LANES": SINGLE_LANE},
+    ),
+    Scenario(
+        "single-lane-unknown-lane",
+        "pull_request",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {},
+        payload=pr(),
+        env={"CIWF_LANES": SINGLE_LANE, "CIWF_LANE": "unit"},
+        fails_with="lane 'unit' is not in the lane file (lanes: rust)",
+    ),
+    Scenario(
+        "single-lane-with-a-second-lane-fails",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {},
+        payload=pr(),
+        env={"CIWF_LANES": json.dumps({"lanes": {"rust": {"paths": ["src/**"]}, "lint": {}}}), "CIWF_LANE": "rust"},
+        fails_with="lane 'rust' must be the only lane in the lane file, which also has lint",
+    ),
+    Scenario(
+        "single-lane-draft-fails",
+        "pull_request",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {},
+        payload={"pull_request": {**pr()["pull_request"], "draft": True}},
+        env={"CIWF_LANES": SINGLE_LANE, "CIWF_LANE": "rust"},
+        fails_with="draft PR: CI did not run",
+    ),
 ]
+
+
+class PathsFilterUnavailable(Exception):
+    """node or the pinned paths-filter is missing, so a scenario with a diff cannot run."""
+
+
+class PathsFilterFailed(Exception):
+    """paths-filter ran and exited nonzero: a broken diff or filter, which fails the scenario."""
+
+
+def paths_filter_dist() -> Path:
+    """dist/index.js of the paths-filter commit actions/plan pins (the one pin; Renovate bumps it)."""
+    if shutil.which("node") is None:
+        raise PathsFilterUnavailable("node is not on PATH")
+    given = os.environ.get("CIWF_PATHS_FILTER_DIR")
+    if given:
+        return Path(given) / "dist" / "index.js"
+    text = (REPO / "actions" / "plan" / "action.yml").read_text(encoding="utf-8")
+    found = re.search(r"dorny/paths-filter@([0-9a-f]{40})", text)
+    if not found:
+        raise PathsFilterUnavailable("actions/plan pins no dorny/paths-filter commit")
+    sha = found.group(1)
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ciwf" / f"paths-filter-{sha}"
+    dist = cache / "dist" / "index.js"
+    if not dist.is_file():
+        tmp = Path(tempfile.mkdtemp(prefix="paths-filter-"))
+        try:
+            for cmd in (
+                ["git", "init", "-q"],
+                ["git", "fetch", "-q", "--depth=1", PATHS_FILTER_REPO, sha],
+                ["git", "checkout", "-q", "FETCH_HEAD"],
+            ):
+                subprocess.run(cmd, cwd=tmp, check=True, capture_output=True)
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            shutil.rmtree(cache, ignore_errors=True)
+            shutil.copytree(tmp, cache, ignore=shutil.ignore_patterns(".git"))
+        except (subprocess.CalledProcessError, OSError) as exc:
+            raise PathsFilterUnavailable(f"cannot fetch dorny/paths-filter {sha}: {exc}") from exc
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    return dist
+
+
+def read_outputs(path: Path) -> dict[str, str]:
+    """$GITHUB_OUTPUT: `name=value` lines, and `name<<DELIMITER` blocks (what @actions/core writes)."""
+    out: dict[str, str] = {}
+    if not path.is_file():
+        return out
+    lines = iter(path.read_text(encoding="utf-8").splitlines())
+    for line in lines:
+        if "<<" in line.split("=", 1)[0]:
+            name, delimiter = line.split("<<", 1)
+            out[name] = "\n".join(iter(lambda: next(lines), delimiter))
+        elif "=" in line:
+            name, value = line.split("=", 1)
+            out[name] = value
+    return out
+
+
+def run_paths_filter(rendered: dict[str, str], root: Path, tmp: str, event: str, event_path: Path) -> dict[str, str]:
+    """The paths-filter step of actions/plan: git only (token empty), every pattern of a filter must hold."""
+    out_path = Path(tmp) / "filter-out"
+    out_path.touch()  # the runner creates the file; paths-filter appends to it
+    env = {
+        **{k: v for k, v in os.environ.items() if not k.startswith(("INPUT_", "GITHUB_"))},
+        "GITHUB_WORKSPACE": str(root),
+        "GITHUB_EVENT_NAME": event,
+        "GITHUB_EVENT_PATH": str(event_path),
+        "GITHUB_OUTPUT": str(out_path),
+        "GITHUB_REPOSITORY": "ciwf/fixture",
+        "INPUT_FILTERS": rendered["filters"],
+        "INPUT_BASE": rendered["base"],
+        "INPUT_REF": rendered["ref"],
+        "INPUT_TOKEN": "",
+        "INPUT_LIST-FILES": "none",
+        "INPUT_PREDICATE-QUANTIFIER": "every",
+    }
+    proc = subprocess.run(["node", str(paths_filter_dist())], cwd=root, env=env, capture_output=True, text=True, check=False)
+    if proc.returncode:
+        raise PathsFilterFailed(f"paths-filter exited {proc.returncode}: {proc.stdout[-600:]}{proc.stderr[-600:]}")
+    return read_outputs(out_path)
 
 
 def git(*args: str, cwd: Path) -> str:
@@ -563,10 +1122,18 @@ def build(sc: Scenario, root: Path) -> tuple[str, str]:
         write(root, sc.change)
         git("add", "-A", cwd=root)
         git("commit", "-q", "-m", "change", cwd=root)
+        if sc.second_change:
+            write(root, sc.second_change)
+            git("add", "-A", cwd=root)
+            git("commit", "-q", "-m", "second change", cwd=root)
         git("checkout", "-q", "main", cwd=root)
+        write(root, sc.main_change)
+        git("add", "-A", cwd=root)
         git("commit", "-q", "--allow-empty", "-m", "main moved on", cwd=root)
         moved = git("rev-parse", "HEAD", cwd=root)
         git("merge", "-q", "--no-ff", "-m", "merge", "feature", cwd=root)
+        if sc.checkout_pr_head or sc.exact_head:
+            git("checkout", "-q", "feature", cwd=root)
         return moved, git("rev-parse", "HEAD", cwd=root)
     write(root, sc.change)
     git("add", "-A", cwd=root)
@@ -590,7 +1157,14 @@ def run(sc: Scenario) -> list[str]:
         root = Path(tmp) / "repo"
         root.mkdir()
         base, head = build(sc, root)
+        if sc.shallow:
+            clone = Path(tmp) / "shallow"
+            git("clone", "-q", "--depth", "1", "--no-tags", "--branch", "feature", f"file://{root}", str(clone), cwd=root)
+            root = clone
         payload = {**resolve(sc.payload, base, head), "repository": sc.repository}
+        if sc.event == "pull_request":
+            payload["pull_request"]["base"] = {"sha": base}
+            payload["pull_request"]["head"]["sha"] = head if sc.exact_head else ""
         event_path = Path(tmp) / "event.json"
         event_path.write_text(json.dumps(payload), encoding="utf-8")
         out_path = Path(tmp) / "out"
@@ -603,19 +1177,33 @@ def run(sc: Scenario) -> list[str]:
             "GITHUB_OUTPUT": str(out_path),
             **sc.env,
         }
-        proc = subprocess.run(
-            [sys.executable, "-P", "-m", "ciwf.plan"], cwd=root, env=env, capture_output=True, text=True, check=False
-        )
+        plan_cmd = [sys.executable, "-P", "-m", "ciwf.plan"]
+        proc = subprocess.run([*plan_cmd, "render"], cwd=root, env=env, capture_output=True, text=True, check=False)
+        if proc.returncode == 0:
+            rendered = read_outputs(out_path)
+            out_path.unlink()
+            if rendered["diff"] == "true":
+                try:
+                    filter_out = run_paths_filter(rendered, root, tmp, sc.event, event_path)
+                except PathsFilterFailed as exc:
+                    return [f"{sc.name}: {exc}"]
+                env["CIWF_FILTER_OUTPUTS"] = json.dumps(filter_out)
+            proc = subprocess.run(plan_cmd, cwd=root, env=env, capture_output=True, text=True, check=False)
         if sc.fails_with:
             if proc.returncode == 0:
                 return [f"{sc.name}: plan succeeded, expected an error with '{sc.fails_with}'"]
             return [] if sc.fails_with in proc.stdout else [f"{sc.name}: error lacks '{sc.fails_with}': {proc.stdout[-500:]}"]
         if proc.returncode:
             return [f"{sc.name}: plan failed: {proc.stdout[-800:]}{proc.stderr[-800:]}"]
-        got = dict(line.split("=", 1) for line in out_path.read_text(encoding="utf-8").splitlines() if "=" in line)
+        if sc.warns_with and not any(ln.startswith("::warning::") and sc.warns_with in ln for ln in proc.stdout.splitlines()):
+            return [f"{sc.name}: plan printed no ::warning:: with '{sc.warns_with}': {proc.stdout[-500:]}"]
+        got = read_outputs(out_path)
         want = {**sc.expect}
         if sc.event in ("push", "merge_group") and "base-sha" not in want:
             want["base-sha"] = base
+        if sc.exact_head and not sc.shallow:
+            # The PR base moved on ("main moved on"), so the diff starts at the merge base, not at `base`.
+            want["base-sha"] = git("merge-base", base, head, cwd=root)
         if "head-sha" not in want:
             want["head-sha"] = head
         found = [f"{sc.name}: {k} is {got.get(k)!r}, expected {v!r}" for k, v in want.items() if got.get(k) != v]
@@ -627,7 +1215,10 @@ def main(argv: list[str]) -> int:
     chosen = [s for s in SCENARIOS if not argv or any(s.name.startswith(a) for a in argv)]
     problems = []
     for sc in chosen:
-        found = run(sc)
+        try:
+            found = run(sc)
+        except PathsFilterUnavailable as exc:
+            found = [f"{sc.name}: {exc}"]
         print(f"{'FAIL' if found else 'pass'} {sc.name}")
         problems += found
     for p in problems:

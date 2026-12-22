@@ -116,11 +116,37 @@ still reports it. It needs one leg: `shards: 1` and one `os`.
 
 ### Changed-only runs
 
-`affected: auto` applies to pull requests only, for vitest (`--changed`) and Playwright
-(`--only-changed`). The merge queue, pushes, schedules and the heavy tier run everything. pytest,
-nextest and go have no native mode. They run everything and print a notice. test.yml fetches full
-history when `affected` is `auto`, because the base commit must be present. Playwright's
-`--only-changed` selects changed test files, not changed application code, so it narrows little.
+`affected: auto` applies to pull requests only, for vitest (`--changed`), Bun (`--changed`, Bun
+1.3.13 or later) and Playwright (`--only-changed`). The merge queue, pushes, schedules and the heavy
+tier run everything. pytest, nextest and go have no native mode. They run everything and print a
+notice. For pytest and nextest, pass the package arguments of [actions/affected](affected.md) in
+`args`. Go returns import paths in `packages` and leaves `args` empty, so the Go run still covers `./...`.
+
+With `affected: auto`, neither `args` nor `command` may hold `--changed` (vitest, Bun) or
+`--only-changed` (Playwright): the run fails. The action adds the flag itself and withholds it on a full run, and a
+second flag would still narrow that run. Set `affected: off` to choose the selection yourself.
+
+vitest and Bun follow the module graph: they select the tests whose imports reach a changed file.
+A test that opens a fixture, reads a JSON file with `fs` or compares a snapshot does not import it.
+So when the pull request's diff (`base...HEAD`) holds a file that is not a script, the run selects
+every test and prints a notice. Scripts are `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` and
+`.cjs`. A test can also spawn a script (`bun scripts/lint.ts`) without importing it.
+So a changed entry-point script selects every test too. An entry point sits under `bin/` or
+`scripts/`, has the executable bit, or starts with a shebang line. Otherwise changed-only follows
+imports alone. A test that spawns another script without importing it runs only in the full
+suites: the merge queue, the nightly and the RC. To opt such a script in, move it under `bin/` or
+`scripts/`, or give it a shebang line. The diff covers the whole repository, not only `working-directory`. The run also selects
+every test, with a notice, in these cases:
+
+- `git diff` fails, or the checkout lacks the base commit.
+- Bun is older than 1.3.13.
+- The Bun run has a shard.
+- `command` starts with anything but `bun` (`npx`, `bunx`). The action cannot read the Bun version
+  through another launcher.
+
+Playwright checks the base commit only. Its `--only-changed` selects changed test files, not changed
+application code, so it narrows little. When `affected` is `auto`, test.yml fetches full history.
+The base commit must be present.
 
 ## Routing
 
@@ -159,7 +185,8 @@ and actions/test from its own steps instead, because a reusable workflow cannot 
 | `retries` | number | `2` | Retries per failing test when flaky is not off, 1 to 10. |
 | `quarantine` | string | `include` | include (run everything), exclude or only. nextest needs quarantine-file; pytest, vitest and playwright use the quarantine marker or the @quarantine tag. |
 | `quarantine-file` | string | `""` | nextest only - a file holding the filterset of the quarantined tests, relative to working-directory. |
-| `affected` | string | `off` | off, or auto. On a pull request, vitest and playwright run only what changed since the base sha. merge_group, push, schedule and the heavy tier run everything. |
+| `affected` | string | `off` | off, or auto. On a pull request, vitest, bun and playwright run only what changed since the base sha; vitest and bun run everything when a changed file is not a script (.ts, .js and the like), playwright has no such check. merge_group, push, schedule and the heavy tier run everything. |
+| `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. |
 | `heavy-tier` | boolean | `false` | Pass needs.plan.outputs.heavy on a heavy-tier lane; affected is then off. |
 | `xdist` | string | `off` | pytest only - off, or auto for pytest -n auto --dist <xdist-dist> (needs pytest-xdist). |
 | `xdist-dist` | string | `load` | pytest only - load, loadgroup, loadscope or worksteal. |

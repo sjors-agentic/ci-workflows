@@ -1,5 +1,80 @@
 # Changelog
 
+## [3.3.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.2.0...v3.3.0) (2026-12-22)
+
+
+### Features
+
+* **publish-npm:** add protect-latest to refuse moving latest backward ([#67](https://github.com/sjors-agentic/ci-workflows/issues/67)) ([7fcfb4f](https://github.com/sjors-agentic/ci-workflows/commit/7fcfb4f983fa7c5e2c36890e75c3a80ee157f29c))
+* **warm-cache:** opt-in warm-cache.yml guard (lookup-only marker probe, mark after every warm leg, refuses PR, merge-group, dispatch and fork events) ([4bc9776](https://github.com/sjors-agentic/ci-workflows/commit/4bc9776bb1ad579e53152bb4392ad98908ef6288))
+
+
+### Bug Fixes
+
+* **cache:** a hosted merge_group restores only in lint, security, supply-chain and docs-publish, freeing about 160-270 MB per queue run in Rust repositories near the 10 GB cap; the pool still saves into its host caches ([4bc9776](https://github.com/sjors-agentic/ci-workflows/commit/4bc9776bb1ad579e53152bb4392ad98908ef6288))
+
+## [3.2.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.1.0...v3.2.0) (2026-12-22)
+
+
+### Features
+
+* **blocks:** exact-head checkout in test-report, plan, contracts, codspeed and homebrew-tap-test ([#188](https://github.com/sjors-agentic/ci-workflows/issues/188)) ([99aaf3b](https://github.com/sjors-agentic/ci-workflows/commit/99aaf3b8674f26e9802769d3e5bd1623d0d74d0e))
+* **codspeed:** run walltime on PRs labelled bench:macro (opt-in, same-repo only) ([#187](https://github.com/sjors-agentic/ci-workflows/issues/187)) ([5f9b3d8](https://github.com/sjors-agentic/ci-workflows/commit/5f9b3d8161bd6b2473a5697ca44f941b6228adb3))
+
+
+### Bug Fixes
+
+* **certify:** fail the reconcile job when a listing read leaves targets unlisted ([#192](https://github.com/sjors-agentic/ci-workflows/issues/192)) ([2b6c59c](https://github.com/sjors-agentic/ci-workflows/commit/2b6c59cedf480b9ecdf0a657941cfdf69f3b99dc))
+* **self-test:** check out the exact head for plan-action on release PRs ([#195](https://github.com/sjors-agentic/ci-workflows/issues/195)) ([858902b](https://github.com/sjors-agentic/ci-workflows/commit/858902b53f7066f86ffc75ba004b3c400a3016ad))
+
+## [3.1.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.0.0...v3.1.0) (2026-12-22)
+
+
+### Features
+
+* **affected:** fail safe on paths nobody owns ([#166](https://github.com/sjors-agentic/ci-workflows/issues/166)) ([879e239](https://github.com/sjors-agentic/ci-workflows/commit/879e2392dac82cc8585772220a1d34a19a4799cc))
+* **blocks:** exact-head checkout on release PRs in seven blocks, the rest tracked in [#185](https://github.com/sjors-agentic/ci-workflows/issues/185) ([f4f391d](https://github.com/sjors-agentic/ci-workflows/commit/f4f391d7c36642ea84b19ffb9666aaafaad184ca))
+* **ci-wall:** read-only per-run CI wall-time collector ([#170](https://github.com/sjors-agentic/ci-workflows/issues/170)) ([d3e4e2b](https://github.com/sjors-agentic/ci-workflows/commit/d3e4e2b7ff25948a0bf37414c479d8b4755984d5))
+* **codspeed:** keep benchmarks inside the pull-request budget ([#167](https://github.com/sjors-agentic/ci-workflows/issues/167)) ([50bfa24](https://github.com/sjors-agentic/ci-workflows/commit/50bfa24c2845b995404bb20aa1c6f0fc356e7a86))
+* **heavy:** a shared sharded heavy-tier workflow with its heavy-gate ([#173](https://github.com/sjors-agentic/ci-workflows/issues/173)) ([ab755bf](https://github.com/sjors-agentic/ci-workflows/commit/ab755bf8f9eef05083401da1aefa03ebac97866c))
+* **lint:** skip-hooks, prek hook ids to skip ([#172](https://github.com/sjors-agentic/ci-workflows/issues/172)) ([368eb17](https://github.com/sjors-agentic/ci-workflows/commit/368eb17d9ff34a5fac9fbdec5734f369731585d5))
+* **nightly-since:** run the full suite at least once a day ([#178](https://github.com/sjors-agentic/ci-workflows/issues/178)) ([acbcbfa](https://github.com/sjors-agentic/ci-workflows/commit/acbcbfa599b9bb0076851d28f3e31425e911127c))
+* **plan:** paths-ignore, the exclude-list form of a lane's paths ([#179](https://github.com/sjors-agentic/ci-workflows/issues/179)) ([b5c6855](https://github.com/sjors-agentic/ci-workflows/commit/b5c685531d6008f15d598dc2672f9027c8b788e7))
+* **plan:** run the full suite in the merge queue ([#165](https://github.com/sjors-agentic/ci-workflows/issues/165)) ([dac24d2](https://github.com/sjors-agentic/ci-workflows/commit/dac24d2a2b853118f8d6fd250daa6f2b02dcb79f))
+* **plan:** single-lane fast path, a lane job that is its own gate ([#161](https://github.com/sjors-agentic/ci-workflows/issues/161)) ([9d5f324](https://github.com/sjors-agentic/ci-workflows/commit/9d5f324a53a7b65b78b91559f93b423c2fcd9c1b))
+* **test:** changed-only Bun runs that fail safe on files outside the module graph ([#169](https://github.com/sjors-agentic/ci-workflows/issues/169)) ([630f2cf](https://github.com/sjors-agentic/ci-workflows/commit/630f2cf50086e53956f5a5118b1523983262b1ad))
+
+## [3.0.0](https://github.com/sjors-agentic/ci-workflows/compare/v2.1.0...v3.0.0) (2026-12-21)
+
+
+### ⚠ BREAKING CHANGES
+
+* the inputs `recipe` (lint.yml), `build-recipe` (docs-publish.yml) and `cel-recipes` (contracts.yml, actions/contracts) are now `task`, `build-task` and `cel-tasks`, the contracts manifest key `cel.recipes` is `cel.tasks`, and they name Task tasks, not just recipes. The `suite` task receives the engine after `--`. A repository needs a Taskfile.yml instead of a justfile when it takes this release.
+
+### Features
+
+* **affected:** add the affected-selection action and workflow ([#141](https://github.com/sjors-agentic/ci-workflows/issues/141)) ([8f11a3e](https://github.com/sjors-agentic/ci-workflows/commit/8f11a3e875b3d47ce27e4e6d6109431d73c63912))
+* **bench:** add the bench and codspeed workflows ([#133](https://github.com/sjors-agentic/ci-workflows/issues/133)) ([457e991](https://github.com/sjors-agentic/ci-workflows/commit/457e991bf9830f60a947b665b385bbd8af46a424))
+* **changed-files:** add the changed-files composite action ([#124](https://github.com/sjors-agentic/ci-workflows/issues/124)) ([11c8789](https://github.com/sjors-agentic/ci-workflows/commit/11c878943843f685f6f45b276f0311638108bac7))
+* **codecov:** add the test-results input for Test Analytics ([#126](https://github.com/sjors-agentic/ci-workflows/issues/126)) ([be1aa04](https://github.com/sjors-agentic/ci-workflows/commit/be1aa0462b8bb6f057ce67d8793f99cf74831979))
+* **flake-hunt:** add the nightly and weekly flake hunt workflow ([#134](https://github.com/sjors-agentic/ci-workflows/issues/134)) ([39175a9](https://github.com/sjors-agentic/ci-workflows/commit/39175a9d88adbc0c22293c7f30627a70796ce303))
+* **fuzz:** add the fuzz workflow ([#132](https://github.com/sjors-agentic/ci-workflows/issues/132)) ([01fc143](https://github.com/sjors-agentic/ci-workflows/commit/01fc143f9badc96af3647f69b685b5310c2ef3c8))
+* **hygiene:** add the opt-in hygiene workflow ([#143](https://github.com/sjors-agentic/ci-workflows/issues/143)) ([703fc09](https://github.com/sjors-agentic/ci-workflows/commit/703fc092bcef29be0c024d9e594b71a7173c623c))
+* **lint:** add the shell, spell, docker, patterns, imports, markdown and links parts ([#127](https://github.com/sjors-agentic/ci-workflows/issues/127)) ([e5e120a](https://github.com/sjors-agentic/ci-workflows/commit/e5e120a8b43a399373daa55a6f7a10f794c00c8d))
+* **mutation:** add the mutation workflow with diff-plus-tests PR mode and release mode ([#137](https://github.com/sjors-agentic/ci-workflows/issues/137)) ([88c309e](https://github.com/sjors-agentic/ci-workflows/commit/88c309e792826c0fbc7cc0a679b046c9f2205047))
+* **plan:** match lane paths with dorny/paths-filter and run the planner as a step ([#144](https://github.com/sjors-agentic/ci-workflows/issues/144)) ([ed922b9](https://github.com/sjors-agentic/ci-workflows/commit/ed922b989ba30936380af6c7751cbc64d1fcdba4))
+* **presets:** add the opt-in hygiene presets ([#145](https://github.com/sjors-agentic/ci-workflows/issues/145)) ([955c503](https://github.com/sjors-agentic/ci-workflows/commit/955c503f20fbf43b9d21da3b9448f1e960bea5d0))
+* **presets:** add the zizmor preset and document check-jsonschema as the hook ([#125](https://github.com/sjors-agentic/ci-workflows/issues/125)) ([a24de5a](https://github.com/sjors-agentic/ci-workflows/commit/a24de5a000fa070d9ea5645080ca71bbdd5bda94))
+* run repository tasks with Task instead of just ([#136](https://github.com/sjors-agentic/ci-workflows/issues/136)) ([dd39cc5](https://github.com/sjors-agentic/ci-workflows/commit/dd39cc5c67e2f5b0d3ecb8bfd55804116919ad00))
+* **test-report:** add the test-report workflow ([#129](https://github.com/sjors-agentic/ci-workflows/issues/129)) ([94a89a9](https://github.com/sjors-agentic/ci-workflows/commit/94a89a96d86476727fffbfa337d695a2edd3122c))
+* **test:** add the durations, flaky, quarantine, affected and xdist inputs ([#128](https://github.com/sjors-agentic/ci-workflows/issues/128)) ([90e1d29](https://github.com/sjors-agentic/ci-workflows/commit/90e1d29514d14c2183fc9a93ab785215d2cf8404))
+
+
+### Bug Fixes
+
+* **flake-hunt:** deselect quarantined pytest tests in a plugin, not with -m ([#147](https://github.com/sjors-agentic/ci-workflows/issues/147)) ([a96ecb9](https://github.com/sjors-agentic/ci-workflows/commit/a96ecb9ec93eec0174a463b3942d902a48d4f2e6))
+* verifier follow-ups for mutation and test-report ([#154](https://github.com/sjors-agentic/ci-workflows/issues/154)) ([77c3c3b](https://github.com/sjors-agentic/ci-workflows/commit/77c3c3be8de6ad63efeb2013300c599fb20faaa8))
+
 ## [2.1.0](https://github.com/sjors-agentic/ci-workflows/compare/v2.0.0...v2.1.0) (2026-12-21)
 
 

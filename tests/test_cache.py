@@ -37,7 +37,7 @@ def plan(tmp_path, **env) -> tuple[dict, str]:
     ("event", "ref", "save"),
     [
         ("pull_request", "refs/pull/7/merge", "false"),
-        ("merge_group", "refs/heads/gh-readonly-queue/main/pr-7-abc", "true"),
+        ("merge_group", "refs/heads/gh-readonly-queue/main/pr-7-abc", "false"),
         ("push", "refs/heads/main", "true"),
         ("push", "refs/heads/feature", "false"),
         ("schedule", "refs/heads/main", "true"),
@@ -59,6 +59,32 @@ def test_a_pool_runner_skips_the_github_caches_and_copies_uv_links(tmp_path):
     values, genv = plan(tmp_path, CIWF_RUNNER_ENVIRONMENT="self-hosted", CIWF_POOL_CACHE=str(tmp_path))
     assert (values["pool"], values["hosted"]) == ("true", "false")
     assert "UV_LINK_MODE=copy" in genv.splitlines()
+
+
+@pytest.mark.parametrize(("environment", "save"), [("self-hosted", "true"), ("github-hosted", "false")])
+def test_a_merge_group_saves_only_into_the_pool_host_caches(tmp_path, environment, save):
+    """No pull request reads a gh-readonly-queue/* cache; the pool's host caches have no ref scope."""
+    values, _ = plan(
+        tmp_path,
+        CIWF_EVENT="merge_group",
+        CIWF_REF="refs/heads/gh-readonly-queue/main/pr-7-abc",
+        CIWF_RUNNER_ENVIRONMENT=environment,
+        CIWF_POOL_CACHE=str(tmp_path),
+    )
+    assert values["save"] == save
+
+
+def test_bench_and_hygiene_keep_the_hosted_merge_group_save(tmp_path):
+    """A queue run seeds its own bench baseline for later jobs and reruns; the change to restore-only
+    covers the dependency caches of lint, security, supply-chain and docs-publish."""
+    values, _ = plan(
+        tmp_path, CIWF_EVENT="merge_group", CIWF_REF="refs/heads/gh-readonly-queue/main/pr-7-abc", CIWF_CACHE_QUEUE_SAVE="true"
+    )
+    assert (values["save"], values["hosted"]) == ("true", "true")
+    queue_save = {
+        p.name for p in CACHING if yaml.safe_load(p.read_text(encoding="utf-8")).get("env", {}).get("CIWF_CACHE_QUEUE_SAVE")
+    }
+    assert queue_save == {"bench.yml", "hygiene.yml"}
 
 
 def test_another_self_hosted_runner_with_sccache_uses_the_github_caches(tmp_path):
@@ -96,7 +122,14 @@ CACHING = sorted(p for p in WORKFLOWS.glob("*.yml") if "steps.cache.outputs" in 
 
 
 def test_every_caching_workflow_carries_the_plan_and_a_cache_input():
-    assert {p.name for p in CACHING} == {"lint.yml", "security.yml", "supply-chain.yml", "docs-publish.yml", "hygiene.yml"}
+    assert {p.name for p in CACHING} == {
+        "lint.yml",
+        "security.yml",
+        "supply-chain.yml",
+        "docs-publish.yml",
+        "bench.yml",
+        "hygiene.yml",
+    }
     for p in CACHING:
         text = p.read_text(encoding="utf-8")
         assert "# >>> snippet cache-plan" in text, p.name
@@ -116,6 +149,8 @@ def test_every_cache_write_is_gated_on_the_save_rule(path):
                 "steps.cache.outputs.save == 'true'",
                 "env.CIWF_SELFTEST_SAVE == 'true'",
                 "steps.setup.outputs.may-save == 'true'",
+                "needs.plan.outputs.save == 'true'",  # fuzz.yml: ciwf.fuzz's cache_plan
+                "steps.trust.outputs.save == 'true'",  # warm-cache.yml: ciwf.warm_cache's trust check
             )
             assert any(g in s["if"] for g in gates), s["name"]
         if uses.startswith("astral-sh/setup-uv@") and w.get("enable-cache", "false") != "false":

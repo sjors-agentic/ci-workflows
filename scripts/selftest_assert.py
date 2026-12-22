@@ -164,8 +164,9 @@ EXPECT: dict[str, dict[str, dict]] = {
     },
     "pr-title": {"pr-title-accepted": {"verdict": "pass"}, "pr-title-rejected": {"verdict": "fail"}},
     "docs": {"docs": {"published": ""}},
-    # cache-*-cold and cache-*-warm run the same call twice; warm needs cold. Only merge_group and
-    # schedule save here (self-test has no push), so a hit is required on those events only.
+    # cache-*-cold and cache-*-warm run the same call twice; warm needs cold. Only the schedule
+    # saves here (self-test has no push, and a hosted merge group restores only), so a hit is
+    # required on the schedule only.
     "cache": {
         "cache-off": {"verdict": "pass", "cache": {"enabled": False, "on": []}},
         "cache-lint-cold": {"verdict": "pass", "cache": {"enabled": True, "on": ["uv", "js", "go", "rust"]}},
@@ -175,6 +176,12 @@ EXPECT: dict[str, dict[str, dict]] = {
             "verdict": "pass",
             "cache": {"enabled": True, "on": ["uv", "go", "cargo", "cargo-deny-db"], "warm": True},
         },
+    },
+    # warm-cache.yml on the schedule: the second probe finds the marker the mark call saved.
+    "warm-cache": {
+        "warm-probe": {"key": "^ciwf-warm-v1-"},
+        "warm-mark": {},
+        "warm-probe-again": {"cold": "false", "key": "^ciwf-warm-v1-"},
     },
     "smoke": {
         "release-please-github-token": {"committer-name": "", "committer-email": ""},
@@ -250,7 +257,7 @@ def check_cache(out: dict, exp: dict, event: str) -> list[str]:
         c = json.loads(out.get("cache") or "")
     except json.JSONDecodeError:
         return [f"cache output {out.get('cache')!r} is not JSON"]
-    trusted = event in ("merge_group", "schedule")
+    trusted = event == "schedule"  # hosted runners: a merge group restores only (docs/caching.md)
     errs = []
     if c.get("enabled") is not exp["enabled"]:
         errs.append(f"cache enabled {c.get('enabled')!r}, expected {exp['enabled']}")
@@ -417,7 +424,11 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
         return check_supply(out, exp)
     if group == "dep-review":
         r = json.loads(out.get("results") or "{}").get("dependency-review", {})
-        return [] if r.get("status") == "ran" else [f"dependency-review status {r.get('status')!r} ({r.get('reason', '')})"]
+        errs = [] if r.get("status") == "ran" else [f"dependency-review status {r.get('status')!r} ({r.get('reason', '')})"]
+        # The case runs with exact-head: 'true', which must make the audit full and say why.
+        if out.get("mode") != "full" or "exact-head" not in (out.get("mode-reason") or ""):
+            errs.append(f"mode {out.get('mode')!r} ({out.get('mode-reason')!r}), expected full for exact-head")
+        return errs
     if group == "scorecard":
         r = json.loads(out.get("results") or "{}").get("scorecard", {})
         errs = []
