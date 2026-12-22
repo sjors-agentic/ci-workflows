@@ -816,11 +816,17 @@ jobs:
       contracts-skippable: ${{ steps.plan.outputs.contracts-skippable }}
       contracts-plan-digest: ${{ steps.plan.outputs.contracts-plan-digest }}
       run: ${{ steps.plan.outputs.run }}
+    # plan-live runs plan.yml with exact-head auto: a release-please branch of this repository checks out the PR
+    # head, not the merge commit. This is the same rule as the Exact head step in plan.yml (scripts/snippets/exact-head.yml),
+    # so head-sha and base-sha match plan-live's. A caller of actions/plan makes this choice in its own checkout.
+    env:
+      EXACT_HEAD_REF: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.sha || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          ref: ${{ env.EXACT_HEAD_REF }}
+          fetch-depth: ${{ env.EXACT_HEAD_REF != '' && '0' || github.event_name == 'pull_request' && '2' || '1' }}
       - id: plan
         uses: ./actions/plan # zizmor: ignore[self-repository]
         with:
