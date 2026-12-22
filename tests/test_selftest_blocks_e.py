@@ -23,6 +23,16 @@ def test_plan_action_must_run_and_match_plan_live():
     assert "expected success" in selftest_blocks_e.check_plan_action(plan_needs("skipped"))[0]
 
 
+def test_a_release_pr_needs_the_pr_head_on_both_sides():
+    pr_head, merge_commit = "3c2fd5c65915f6cb169f95590e6ed5d1b00434c8", "9" * 40
+    live = {**OUTPUTS, "head-sha": pr_head, "release-pr": "true"}
+    needs = plan_needs("success", live)
+    needs["plan-live"]["outputs"] = live
+    assert selftest_blocks_e.check_plan_action(needs) == []
+    needs["plan-action"]["outputs"] = {**live, "head-sha": merge_commit}
+    assert selftest_blocks_e.check_plan_action(needs) == ["plan-action: outputs differ from plan-live in ['head-sha']"]
+
+
 def results(**by_job: str) -> dict:
     return {"changes": {"result": "success"}, **{job.replace("_", "-"): {"result": r} for job, r in by_job.items()}}
 

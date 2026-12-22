@@ -135,7 +135,8 @@ The caller checks out the repository with `persist-credentials: false`. It uses 
 on a pull request, where the base is the merge commit's first parent, and 1 on every other event.
 A pull request keeps the default merge ref checked out. The other accepted checkout is the PR head with the full history
 and its blobs (`fetch-depth: 0`, no filter; [exact-head](rc-gate.md#exact-head-checkouts)): the base is then the merge base of
-the payload's `base.sha` and `HEAD`. Any other `HEAD` that is not a merge commit fails the step instead of comparing only the last commit.
+the payload's `base.sha` and `HEAD`. A caller that runs actions/plan on a release-please PR and needs the exact-head
+evidence plan.yml gives (`head-sha` is the PR head) must check out the PR head itself, because the action reads the checkout it finds. Any other `HEAD` that is not a merge commit fails the step instead of comparing only the last commit.
 A merge group and a push with a known `before` commit have a base commit. The action checks it out
 into a directory it creates in the workspace (`.ciwf-plan-base.XXXXXX`), excludes it through
 `.git/info/exclude` and removes it at the end. A directory of the caller's own stays as it is.
@@ -417,7 +418,9 @@ actions/contracts (`ciwf.contracts_plan`). The two digests then agree.
 `self-test-blocks-e.yml` calls plan.yml on its own event with
 [fixtures/plan/ci-lanes-live.yml](../fixtures/plan/ci-lanes-live.yml) and checks that it writes
 no routing output. A consumer job then runs on its lanes. The `plan-action` job runs actions/plan
-on the same fixture, and the assert job checks that its outputs equal those of `plan-live`.
+on the same fixture, and the assert job checks that its outputs equal those of `plan-live`, `head-sha` included.
+On a release-please PR, plan-live checks out the PR head (exact-head `auto`), so `plan-action` runs the same Exact head step
+(embedded from `scripts/snippets/exact-head.yml` with `exact-head=auto`) and checks out its ref; a default checkout gives the merge commit and the outputs differ in `head-sha`.
 
 `scripts/selftest_plan.py` builds a git history per scenario and runs the plan steps on it:
 `ciwf.plan render`, the real dorny/paths-filter and `ciwf.plan`. It fetches paths-filter at the
