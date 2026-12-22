@@ -417,7 +417,11 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
         return check_supply(out, exp)
     if group == "dep-review":
         r = json.loads(out.get("results") or "{}").get("dependency-review", {})
-        return [] if r.get("status") == "ran" else [f"dependency-review status {r.get('status')!r} ({r.get('reason', '')})"]
+        errs = [] if r.get("status") == "ran" else [f"dependency-review status {r.get('status')!r} ({r.get('reason', '')})"]
+        # The case runs with exact-head: 'true', which must make the audit full and say why.
+        if out.get("mode") != "full" or "exact-head" not in (out.get("mode-reason") or ""):
+            errs.append(f"mode {out.get('mode')!r} ({out.get('mode-reason')!r}), expected full for exact-head")
+        return errs
     if group == "scorecard":
         r = json.loads(out.get("results") or "{}").get("scorecard", {})
         errs = []

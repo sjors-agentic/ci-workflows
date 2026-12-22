@@ -89,6 +89,7 @@ Checkov's uv cache is saved on trusted runs only ([caching.md](caching.md)).
 | `scorecard` | boolean | `true` | Run the OpenSSF Scorecard CLI, report-only. It runs only for a public repository on schedule or workflow_dispatch. |
 | `trivy` | boolean | `true` | Run trivy config on Dockerfiles, Kubernetes manifests and Helm charts. |
 | `checkov` | boolean | `true` | Run checkov on Terraform. |
+| `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. |
 | `enforce` | boolean | `true` | false reports the verdict but never fails the job. |
 | `severity` | string | `high` | Lowest severity that fails trivy: low, moderate, high or critical. actionlint, the pin check and checkov fail on any finding. |
 | `sarif` | boolean | `true` | Off pull_request, save SARIF per tool in the `sarif-security` artifact for sarif-upload.yml. |
