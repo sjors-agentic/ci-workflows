@@ -640,10 +640,13 @@ def test_case_job_names_are_unique_across_shards() -> None:
 
 @pytest.mark.parametrize("gate", SHARDS.values())
 def test_the_pr_cache_audit_runs_in_the_gate(gate: str) -> None:
-    """The audit lists the caches written during the run; the gate waits for every job that could write one."""
+    """The audit lists the caches written during the run; the gate waits for every job that could write one.
+    self-test-cache also audits a merge group, which restores only on hosted runners (docs/caching.md)."""
     job = _jobs(gate)[gate]
     (step,) = [s for s in job["steps"] if s.get("run") == "bash scripts/selftest_pr_caches.sh"]
-    assert step["if"] == "${{ !cancelled() && github.event_name == 'pull_request' }}"
+    events = "(github.event_name == 'pull_request' || github.event_name == 'merge_group')"
+    want = events if gate == "self-test-cache" else "github.event_name == 'pull_request'"
+    assert step["if"] == f"${{{{ !cancelled() && {want} }}}}"
     assert job["permissions"] == {"contents": "read", "actions": "read"}
 
 

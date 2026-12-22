@@ -6,8 +6,8 @@ workflows takes a `cache` input (boolean, default `true`). `cache: false` disabl
 for that call.
 
 [actions/setup-ci](../actions/setup-ci/README.md) applies the v2 rule (table T4 of the v2
-design) to a caller's own jobs. It differs from the table below on `merge_group`: a hosted runner
-saves there only with `cache-save: trusted`, because no later run reads a merge group's cache.
+design) to a caller's own jobs. It agrees with the table below: a hosted merge group saves
+only with `cache-save: trusted`, because no later run reads a merge group's cache.
 
 ## Who saves
 
@@ -16,8 +16,9 @@ The `Cache plan` step (`scripts/snippets/cache-plan.yml`, copied into each workf
 
 | Event | Ref | Restores | Saves |
 |---|---|---|---|
-| `merge_group` | the queue branch | yes | yes |
 | `push`, `schedule` | the default branch | yes | yes |
+| `merge_group` on the pool | the queue branch | yes | yes, into the host caches |
+| `merge_group` on a hosted runner | the queue branch | yes | no |
 | `push` | any other branch | yes | no |
 | `pull_request`, `workflow_dispatch` and every other event | any | yes | no |
 
@@ -37,11 +38,15 @@ trusted-write rule. Each cache enforces the decision in its own way:
   (the pool's host directory) unless the run saves.
 
 GitHub scopes a cache to the ref that saved it. A pull request reads its own ref's caches and the
-default branch's caches. It cannot read caches saved on `gh-readonly-queue/*`, so a merge group's
-save helps only later jobs and reruns of that group. The default branch's caches come from a run on
-`push` or `schedule` there. With a merge queue and no `push` CI, the nightly workflow on the
-default branch saves the caches that pull requests restore. In that nightly workflow, call each
-caching workflow once. The `nightly.yml` example in the README calls lint, supply-chain and security.
+default branch's caches. It cannot read caches saved on `gh-readonly-queue/*`, so a hosted merge
+group restores only. Its saves helped only later jobs and reruns of that group. In a Rust
+repository they took about 160 to 270 MB of the quota per queue run. The pool's host caches have
+no ref scope, so a merge group on the pool still saves there, as setup-ci does. The default
+branch's caches come from a run on `push` or `schedule` there. A repository with a merge queue and
+no `push` CI has two options. The nightly workflow on the default branch can save the caches that
+pull requests restore. Or a [warm-cache.yml](warm-cache.md) workflow saves them on each push that
+changes the cache inputs. In the nightly workflow, call each caching workflow once. The
+`nightly.yml` example in the README calls lint, supply-chain and security.
 
 The nightly workflow also runs the heavy tier ([test-tiers.md](test-tiers.md)).
 [nightly-since.yml](nightly-since.md) turns the heavy tier off on a schedule with no new commit.
@@ -148,7 +153,7 @@ the job summary. rust-cache and setup-uv report no partial match, so they show `
 
 GitHub keeps 10 GB of caches per repository. Above that, it evicts the least recently used
 entries. It also deletes entries that no run read for 7 days. Only trusted runs save, so the
-default branch and the merge queue hold one set of entries per lockfile state. The keys hold no
+default branch holds one set of entries per lockfile state. The keys hold no
 commit SHA or timestamp. An unchanged lockfile therefore saves nothing new. The advisory
 databases add one small entry per day. sccache's GitHub backend stores one entry per compiled
 crate. A large Rust workspace therefore fills the quota fastest.
@@ -161,11 +166,15 @@ gh cache delete -R <owner>/<repo> <key-or-id>
 ```
 
 Delete stale merge-queue entries first (`gh cache list --ref refs/heads/gh-readonly-queue/main/...`):
-nothing outside their group reads them.
+nothing outside their group reads them. Hosted merge groups no longer save. On the pool, prek,
+mise and ruby-advisory-db are still GitHub caches, so a merge group there still writes those
+small entries. setup-ci with `cache-save: trusted` and a caller's own steps can
+write them as well.
 
 ## Self-test
 
-`tests/test_cache.py` runs the `Cache plan` script for each event, ref and runner type, and
+`tests/test_cache.py` runs the `Cache plan` script for each event, ref and runner type (a merge
+group saves on the pool and not on a hosted runner), and
 checks that every save in every workflow is gated on `save`. In `self-test-cache.yml`:
 
 - `cache-off` calls lint on `fixtures/cache` with `cache: false`, and every cache must be `off`;
@@ -173,11 +182,14 @@ checks that every save in every workflow is gated on `save`. In `self-test-cache
   nested Rust workspace with serde, TypeScript, Go, and Python with pyright.
 - `cache-supply-cold`, then `cache-supply-warm`, call supply-chain on the same fixture;
 - the gate job `self-test-cache` checks each `cache` output in its `Assert cache` step. On
-  `merge_group` and `schedule`, the warm call must hit every cache (a daily database may be
-  `partial`). On `pull_request`, no call may save: the gate lists the caches on
-  `refs/pull/<n>/merge` and fails on any created during the run. Every self-test shard's gate runs
-  the same audit (`scripts/selftest_pr_caches.sh`) after all its jobs, so a cache written by any
-  shard fails that shard.
+  `schedule`, the warm call must hit every cache (a daily database may be `partial`). On
+  `pull_request` and `merge_group`, no call may save. The gate lists the caches on
+  `refs/pull/<n>/merge`, or on the merge group's `gh-readonly-queue/*` ref, and fails on any
+  created during the run. Every self-test shard's gate runs the pull request audit
+  (`scripts/selftest_pr_caches.sh`) after all its jobs, so a cache written by any shard fails that
+  shard;
+- `warm-probe`, `warm-mark` and `warm-probe-again` call [warm-cache.yml](warm-cache.md#self-test)
+  on the schedule.
 
 The cache cases run in a pull request or a merge group only when their lane's files change
 ([README.md](README.md#self-test-selection)); the nightly run always has them.

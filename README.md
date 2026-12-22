@@ -23,6 +23,7 @@ against intentionally broken fixtures first (`self-test.yml` and its area shards
 | `plan.yml` | lanes, test tiers, stages and the heavy-tier switch per event, capabilities, the contracts plan | any | `contents: read` | none | [doc](docs/plan.md) |
 | `nightly-since.yml` | skip the nightly heavy tier when the default branch has no commit since the last nightly that tested it, within `max-age-hours` (20) | schedule | `contents: read, actions: read` | none | [doc](docs/nightly-since.md) |
 | `heavy.yml` | one sharded heavy-tier suite (`SHARD=k/n`) on the PR head, and its `heavy-gate` | any but pull_request_target | `contents: read` | none | [doc](docs/heavy.md) |
+| `warm-cache.yml` | opt-in guard around a caller's cache warm-up: a lookup-only marker probe before the warm legs, and the marker save after them | push, schedule (default branch only) | `contents: read` | none | [doc](docs/warm-cache.md) |
 | `test.yml` | one test runner (nextest, pytest, vitest, bun, go, playwright, custom) over an `os` by shard matrix | any | `contents: read` | none | [doc](docs/test.md) |
 | `affected.yml` | the packages a pull request changes, per language (Rust, Python, TypeScript, Go); every package in the merge queue and on other events | any | `contents: read` | none | [doc](docs/affected.md) |
 | `mutation.yml` | mutation testing (cargo-mutants, mutmut): the PR's changes and the code its tests cover, or the whole project in `mode: release` for the release-candidate gate; report-only unless `gate` is set | pull_request, schedule, dispatch | `contents: read` | none | [doc](docs/mutation.md) |
@@ -79,8 +80,9 @@ of this repository. [docs/publish.md](docs/publish.md) has one caller job per re
 rules that keep a trusted publisher's binding.
 
 lint, security, supply-chain, docs-publish and codeql cache their dependencies and tools. Every
-run restores; only `merge_group` runs and default-branch `push` or `schedule` runs save. Pass
-`cache: false` to turn a call's caches off. See [docs/caching.md](docs/caching.md).
+run restores. Only default-branch `push` or `schedule` runs save, and a `merge_group` run saves
+only on the pool. Pass `cache: false` to turn a call's caches off. A repository with no `push` CI
+warms its caches with [warm-cache.yml](docs/warm-cache.md). See [docs/caching.md](docs/caching.md).
 
 ## Quick start
 
