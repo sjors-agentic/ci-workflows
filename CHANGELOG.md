@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.4.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.3.0...v3.4.0) (2026-12-22)
+
+
+### Features
+
+* **presets:** add the prek baseline fragments ([#151](https://github.com/sjors-agentic/ci-workflows/issues/151)) ([e240cf2](https://github.com/sjors-agentic/ci-workflows/commit/e240cf259e218b38625643d84d9cf2fe27b91ce3))
+
 ## [3.3.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.2.0...v3.3.0) (2026-12-22)
 
 
