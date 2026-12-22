@@ -1,4 +1,5 @@
 import pytest
+from ciwf import codspeed
 from ciwf.codspeed import Trigger, macro_gens, pr_labels
 from ciwf.gha import CiwfError
 
@@ -81,6 +82,11 @@ def test_a_custom_macro_label_is_matched_exactly():
     assert pr_gens(macro_label="perf", pr_labels=(LABEL, "perf")) == ["gen1", "gen2"]
 
 
+def test_a_labelled_pull_request_whose_files_miss_paths_runs_nothing():
+    assert pr_gens(paths_match=False) == []
+    assert pr_gens(paths_match=False, action="labeled", label_name=LABEL) == []
+
+
 def test_another_label_added_to_a_labelled_pull_request_runs_nothing():
     assert pr_gens(pr_labels=(LABEL, "bug"), action="labeled", label_name="bug") == []
 
@@ -107,3 +113,39 @@ def test_pr_labels_refuses_anything_but_a_list_of_strings(raw):
 def test_a_bad_macro_value_is_refused():
     with pytest.raises(CiwfError, match="macro must be"):
         gens(macro="gen3", event="push")
+
+
+def plan(monkeypatch, capsys, **env) -> str:
+    """The `macro` output of `python -m ciwf.codspeed plan` for a pull request carrying the label, with env overrides."""
+    base = {
+        "CIWF_MACRO": "gen1",
+        "CIWF_EVENT": "pull_request",
+        "CIWF_MACRO_LABEL": LABEL,
+        "CIWF_PR_LABELS": f'["{LABEL}"]',
+        "CIWF_SAME_REPO": "true",
+    }
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr("sys.argv", ["codspeed", "plan"])
+    for name, value in (base | env).items():
+        monkeypatch.setenv(name, value)
+    assert codspeed.main() == 0
+    return capsys.readouterr().out.splitlines()[0]
+
+
+def test_the_entry_point_plans_a_labelled_pull_request(monkeypatch, capsys):
+    assert plan(monkeypatch, capsys) == 'macro=["gen1"]'
+
+
+def test_the_entry_point_plans_nothing_when_the_files_miss_paths(monkeypatch, capsys):
+    assert plan(monkeypatch, capsys, CIWF_PATHS_MATCH="false") == "macro=[]"
+
+
+def test_the_entry_point_matches_the_configured_label_without_trimming(monkeypatch, capsys):
+    assert plan(monkeypatch, capsys, CIWF_MACRO_LABEL=" perf ", CIWF_PR_LABELS='["perf"]') == "macro=[]"
+    assert plan(monkeypatch, capsys, CIWF_MACRO_LABEL=" perf ", CIWF_PR_LABELS='[" perf "]') == 'macro=["gen1"]'
+
+
+def test_the_entry_point_compares_the_added_label_without_trimming(monkeypatch, capsys):
+    env = {"CIWF_PR_LABELS": f'["{LABEL}"]', "CIWF_ACTION": "labeled"}
+    assert plan(monkeypatch, capsys, **env, CIWF_LABEL_NAME=f" {LABEL} ") == "macro=[]"
+    assert plan(monkeypatch, capsys, **env, CIWF_LABEL_NAME=LABEL) == 'macro=["gen1"]'

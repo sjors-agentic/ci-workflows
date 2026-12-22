@@ -73,11 +73,12 @@ PR targets 5 minutes or less of wall time. So on a pull request:
   benchmarks, their fixtures and the manifests. A pull request that matches none writes a notice
   and starts no benchmark job. Without `paths`, every pull request runs them.
 - **No walltime by default.** The macro jobs run on a pull request only on request: label the PR
-  `bench:macro` (the `macro-label` input; an empty string turns the path off). They then run what
-  `macro` names (Gen 1, Gen 2 or both) on every push to that PR while the label stays, and a
-  `macro` of `none` runs nothing. A fork pull request never runs them, with or without the label:
-  the plan requires the head repository to equal the base repository. `pull_request_target` and
-  `merge_group` never run them either.
+  `bench:macro` (the `macro-label` input; an empty string turns the path off). The name is matched
+  exactly, without trimming whitespace. The jobs run what `macro` names (Gen 1, Gen 2 or both) on
+  every push to that PR while the label stays, and a `macro` of `none` runs nothing. A pull request
+  whose changed files miss `paths` starts no macro job, labelled or not. A fork pull request never
+  runs them, with or without the label: the plan requires the head repository to equal the base
+  repository. `pull_request_target` and `merge_group` never run them either.
 - **A label** added to a pull request starts no simulation run: `simulation` skips every `labeled`
   event. The caller keeps `labeled` in its `pull_request` types **only** when it wants `bench:macro`,
   and only in the codspeed caller, never in `ci.yml`. A `labeled` event for any other label starts
@@ -143,10 +144,21 @@ run other benchmarks than the simulation. Which legs an event starts is decided 
 - **Gen 1** (arm64) is the automatic leg, when `macro` is `gen1` or `both`:
   - a `schedule` event whose cron equals a non-empty `macro-schedule`;
   - `release: true`.
-- A pull request and the merge queue never start a macro job, also with `release: true`.
-- **Gen 2** (x64) runs only on a `workflow_dispatch` with `macro-test: true`, when `macro` is `gen2`
-  or `both`. `macro: gen2` alone starts nothing on the automatic triggers.
+- A **pull request** starts macro jobs only when it comes from the same repository, carries the
+  `macro-label` label (default `bench:macro`) and, with `paths`, changes a matching file. It then
+  runs what `macro` names, on every push while the label stays. A fork pull request never does, with
+  or without the label, and `release: true` does not change that.
+- The merge queue and `pull_request_target` never start a macro job, also with `release: true`.
+- **Gen 2** (x64) runs on a `workflow_dispatch` with `macro-test: true`, and on a labelled
+  same-repository pull request, when `macro` is `gen2` or `both`. `macro: gen2` alone starts nothing
+  on the schedule or a release candidate.
 - A plain dispatch runs simulation only, because CodSpeed uses dispatch for backtests.
+
+**Upgrading from v3.1.0.** There a pull request never started a macro job. Now a caller with
+`macro: gen1` (or `gen2`, `both`) and `labeled` in its `pull_request` types incurs charges as soon as
+someone adds `bench:macro`, with no change to its workflow. Dropping `labeled` alone does not
+restore the v3.1.0 behaviour: `synchronize` still runs the macro jobs on every push while the label
+is on the PR. Set `macro-label: ""` to restore it. A caller with `macro: none` is unaffected.
 
 Hobby includes $50 of credits a month, shared by the organization, with no rollover; when they run
 out CodSpeed pauses the macro jobs until the next month. The workflow adds no spend guard: the macro
@@ -238,7 +250,7 @@ The action is pinned by digest (`CodSpeedHQ/action`, v5.8.3). Group it with `car
 | `macro-command` | string | `""` | Benchmark command for the macro jobs. Empty uses `command`. |
 | `macro-build` | string | `""` | Build command for the macro jobs. Empty uses `build`. |
 | `macro-test` | boolean | `false` | The caller passes its workflow_dispatch input here: true lets a manual dispatch run the macro jobs. A dispatch without it runs simulation only, because CodSpeed backtests use dispatch. |
-| `macro-label` | string | `bench:macro` | A pull request from the same repository that carries this label runs the macro jobs (what macro names; the caller keeps `labeled` in its pull_request types). A fork pull request never does. Empty: no label path. |
+| `macro-label` | string | `bench:macro` | A pull request from the same repository that carries this label runs the macro jobs (what macro names; the caller keeps `labeled` in its pull_request types). A fork pull request never does, and neither does one whose changed files miss `paths`. The name is matched exactly, without trimming. Empty: no label path. |
 | `release` | boolean | `false` | True when the rc-gate calls this workflow on a release candidate. Allows the macro jobs. |
 | `timeout-minutes` | number | `30` | Timeout of each job, simulation and macro. |
 

@@ -97,7 +97,7 @@ on:
         type: boolean
         default: false
       macro-label:
-        description: 'A pull request from the same repository that carries this label runs the macro jobs (what macro names; the caller keeps `labeled` in its pull_request types). A fork pull request never does. Empty: no label path.'
+        description: 'A pull request from the same repository that carries this label runs the macro jobs (what macro names; the caller keeps `labeled` in its pull_request types). A fork pull request never does, and neither does one whose changed files miss `paths`. The name is matched exactly, without trimming. Empty: no label path.'
         type: string
         default: bench:macro
       release:
@@ -222,6 +222,7 @@ jobs:
           CIWF_SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
           CIWF_ACTION: ${{ github.event.action }}
           CIWF_LABEL_NAME: ${{ github.event.label.name }}
+          CIWF_PATHS_MATCH: ${{ steps.inputs.outputs.filtered != 'true' || steps.filter.outputs.bench == 'true' }}
         run: PYTHONPATH=.ci-workflows/scripts python3 -P -m ciwf.codspeed plan
 
   simulation:
@@ -352,8 +353,9 @@ jobs:
     # Walltime is billed. needs.check.outputs.macro lists the legs this event starts, from
     # scripts/ciwf/codspeed.py: Gen 1 on the `macro-schedule` cron and a release candidate; what `macro`
     # names on a manual dispatch with `macro-test` and on a same-repository pull request that carries
-    # `macro-label`. A fork pull request and the merge queue never run them.
-    if: ${{ needs.check.outputs.macro != '[]' }}
+    # `macro-label`. A fork pull request and the merge queue never run them. A pull request whose changed
+    # files miss `paths` starts no job, so `run` must be true as well.
+    if: ${{ needs.check.outputs.macro != '[]' && needs.check.outputs.run == 'true' }}
     runs-on: ${{ matrix.gen == 'gen1' && 'codspeed-macro-arm64-graviton-ubuntu-22-04' || 'codspeed-macro-x64-ryzen-9950x-ubuntu-24-04' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:

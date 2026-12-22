@@ -33,11 +33,15 @@ class Trigger:
     same_repo: bool = False
     action: str = ""
     label_name: str = ""
+    paths_match: bool = True
 
 
 def macro_gens(t: Trigger) -> list[str]:
     if t.macro not in GENS:
         raise CiwfError(f"macro must be none, gen1, gen2 or both, not '{t.macro}'")
+    # A pull request whose changed files miss `paths` starts no benchmark job, a paid one included.
+    if not t.paths_match:
+        return []
     # pull_request_target runs with a write token on a fork's behalf, and the queue has no room for walltime.
     if t.event in ("pull_request_target", "merge_group"):
         return []
@@ -76,11 +80,12 @@ def main() -> int:
             macro_test=gha.env_bool("CIWF_MACRO_TEST"),
             release=gha.env_bool("CIWF_RELEASE"),
             schedule=gha.env("CIWF_SCHEDULE"),
-            macro_label=gha.env("CIWF_MACRO_LABEL"),
+            macro_label=gha.env_raw("CIWF_MACRO_LABEL"),
             pr_labels=pr_labels(gha.env("CIWF_PR_LABELS")),
             same_repo=gha.env_bool("CIWF_SAME_REPO"),
             action=gha.env("CIWF_ACTION"),
-            label_name=gha.env("CIWF_LABEL_NAME"),
+            label_name=gha.env_raw("CIWF_LABEL_NAME"),
+            paths_match=gha.env_bool("CIWF_PATHS_MATCH", default=True),
         )
     )
     gha.write_outputs({"macro": json.dumps(gens, separators=(",", ":"))})
