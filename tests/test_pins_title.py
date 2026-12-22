@@ -191,7 +191,11 @@ def test_uses_pins_read_quoted_values_right_after_a_quoted_flow_key():
     [
         ("pull_request", "", "Add things", "fail"),
         ("merge_group", "", "", "pass"),
+        ("push", "", "", "pass"),
+        ("schedule", "", "", "pass"),
+        ("workflow_dispatch", "", "", "pass"),
         ("merge_group", "Add things", "", "fail"),
+        ("push", "Add things", "", "fail"),
         ("merge_group", "feat: add things", "", "pass"),
         ("pull_request", "feat: add things", "Add things", "pass"),
     ],

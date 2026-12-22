@@ -11,6 +11,7 @@ import re
 from ciwf import gha
 from ciwf.gha import CiwfError
 
+PR_EVENTS = ("pull_request", "pull_request_target")
 DEFAULT_TYPES = "feat fix perf refactor docs chore test ci build style revert"
 _TITLE = re.compile(r"^(?P<type>[A-Za-z]+)(?:\((?P<scope>[^()]*)\))?(?P<bang>!)?: (?P<subject>.*)$")
 
@@ -46,10 +47,13 @@ def check(title: str, *, types: str = DEFAULT_TYPES, scope_pattern: str = r"[a-z
 
 def main() -> int:
     override = gha.env("CIWF_TITLE_OVERRIDE")
-    # A self-test title override is checked on every event, so the merge queue run of the
-    # self-test still proves that a bad title fails.
-    if gha.env("CIWF_EVENT") == "merge_group" and not override:
-        print("merge_group: the title was checked on the PR")
+    event = gha.env("CIWF_EVENT")
+    # Only a pull request event carries a title; the others (merge_group, push, schedule,
+    # workflow_dispatch) have none, and the title was checked on the PR. A self-test title
+    # override is checked on every event, so the merge queue and main runs of the self-test
+    # still prove that a bad title fails.
+    if event not in PR_EVENTS and not override:
+        gha.annotate("notice", f"{event}: no pull request title to check; the title was checked on the PR")
         gha.write_outputs({"verdict": "pass"})
         return 0
     title = override or gha.env("CIWF_TITLE")
