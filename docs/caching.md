@@ -7,7 +7,20 @@ for that call.
 
 [actions/setup-ci](../actions/setup-ci/README.md) applies the v2 rule (table T4 of the v2
 design) to a caller's own jobs. It agrees with the table below: a hosted merge group saves
-only with `cache-save: trusted`, because no later run reads a merge group's cache.
+only with `cache-save: trusted`. Pull requests and other merge groups cannot read a merge group's
+cache. Only later jobs and reruns of the same group can.
+
+## Changed in v3.3.0
+
+On hosted runners, `merge_group` jobs in lint, security, supply-chain and docs-publish restore
+only, and the `cache` output's `save` field is `false` there. Before v3.3.0 they saved. Pool
+runners, bench and hygiene still save in a merge group.
+
+- A caller that needs an earlier job's files in the same queue group should pass them as an
+  artifact, not through the cache.
+- Callers of lint, security, or supply-chain that check `cache.save` on hosted merge groups must
+  now expect `false`.
+- A cache miss only costs time. No job fails because a queue run found no cache.
 
 ## Who saves
 
@@ -18,7 +31,7 @@ The `Cache plan` step (`scripts/snippets/cache-plan.yml`, copied into each workf
 |---|---|---|---|
 | `push`, `schedule` | the default branch | yes | yes |
 | `merge_group` on the pool | the queue branch | yes | yes, into the host caches |
-| `merge_group` on a hosted runner | the queue branch | yes | no; yes in bench and hygiene |
+| `merge_group` on a hosted runner | the queue branch | yes | no (`save` is `false`); yes in bench and hygiene |
 | `push` | any other branch | yes | no |
 | `pull_request`, `workflow_dispatch` and every other event | any | yes | no |
 

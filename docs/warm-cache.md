@@ -116,8 +116,10 @@ The marker key is `ciwf-warm-v1-<os>-<arch>-<ISO year>w<ISO week>-<digest>`. The
   cache key and are not on the list.
 
 A source change keeps the Rust cache keys, so it does not start a warm-up. The caller's `push`
-trigger has a `paths` filter with the same files, its own path and each `hash-files` pattern. So
-such a push starts no run at all. A path missing from the filter only delays the
+trigger has a `paths` filter with the same files, its own path and each `hash-files` pattern. GitHub
+anchors a `paths` pattern at the repository root, so a `hash-files` pattern such as `nextest.toml`,
+which also matches `.config/nextest.toml`, needs the trigger entry `"**/nextest.toml"`. A source-only push
+starts no run at all. A path missing from the filter only delays the
 warm-up until a push or a weekly schedule that the filter admits. The ISO week starts a
 new marker each Monday (UTC), because a toolchain such as `stable` moves without a file change.
 
