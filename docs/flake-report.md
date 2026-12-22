@@ -34,7 +34,8 @@ and `gh`, which the GitHub-hosted images ship.
   upload JUnit: every run in the window takes a call to list its artifacts.
 - The newest `max-runs` runs (default 100, at most 1,000).
 - The matching artifacts of those runs, newest first, up to `max-artifacts` (default 300, at most
-  2,000). The summary says when a cap cut something off.
+  2,000). The summary says when a cap cut something off. It lists up to 2,000 artifacts of one run
+  (20 pages of 100); a longer list leaves the rest unread, and the report says so.
 - Every `.xml` file in each artifact whose name matches `artifact-glob` (default `junit-*`).
 
 The report reads through `gh api`, over REST only, with no GraphQL. It lists runs in pages of
@@ -46,7 +47,8 @@ make 1,000 calls an hour. Four calls run at once.
 
 A result is one test's outcome in one JUnit file of one artifact. The report merges the attempts
 inside one file first. nextest writes `<flakyFailure>` and `<rerunFailure>` inside the testcase.
-pytest-rerunfailures writes one testcase per attempt. The report ignores skipped results.
+pytest-rerunfailures writes one testcase per attempt. The report ignores skipped results,
+including a GoogleTest case that did not run (`status="notrun"`, which a disabled test carries).
 
 | Class | Rule | Flaky? |
 |---|---|---|
@@ -74,8 +76,9 @@ normalises both parts first:
   `/home/runner/work/<repo>/<repo>/`, `<root>/_work/<repo>/<repo>/` and `D:/a/<repo>/<repo>/`.
   Vitest's classname is the test file path, which some runners and versions write absolute or
   Windows-style.
-- It turns a memory address of 6 or more hex digits (`0x7f3a2c1d0e50`) into `0x?`. Such an
-  address comes from a pytest parameter id that prints an object, and it changes on every run.
+- It turns an object address (`at 0x7f3a2c1d0e50`, 6 or more hex digits after `at `) into
+  `at 0x?`. Such an address comes from a pytest parameter id that prints an object, and it changes
+  on every run. A bare hex parameter such as `[0x100000]` is a value and stays.
 
 Some variations stay:
 
@@ -88,7 +91,8 @@ The artifact name is not part of the id. Shards and jobs therefore compare with 
 
 ## Fail closed
 
-- A run listing that fails stops the job with an error. A partial window would read as clean.
+- A run listing that fails stops the job with an error. So does a listing that is not a list of
+  runs, each with an integer `id`, a `head_sha` and a `created_at`. A partial window would read as clean.
 - The job annotates a warning, and the summary says that nothing was analysed, when no artifact of
   the runs matches `artifact-glob`.
 - The "Not analysed" table lists the run, the artifact, the file and the reason for each of
@@ -97,24 +101,38 @@ The artifact name is not part of the id. Shards and jobs therefore compare with 
   - an expired artifact, or one over 50 MiB
   - a download that fails, or a download that is not a zip
   - a file over the size cap
+  - a zip member that cannot be read (a CRC error, damaged compressed data)
   - a file that is not well-formed XML, declares a DTD or is not JUnit
   - an artifact with no `.xml` file
 
-  The other files of the artifact still count. The job annotates a warning when the table has
-  rows.
+  The other files of the artifact still count.
+- The "Unread" table lists what a cap left out, with the same columns:
+  - the artifacts after the first 2,000 of one run
+  - a member over the size cap
+  - a member after the 500th XML member of an artifact, and a second member of the same name.
+    Every XML member counts toward the 500, duplicates included, and only the first of a name is read.
+  - a file that takes the artifact past 200,000 test cases, and the files after it. The cases of
+    all the files of an artifact share that budget.
+
+  The job annotates a warning when either table has rows.
 - The parser is the one `test-report.yml` uses. It refuses DTDs and entities. The report opens
   zips in memory, with the same size caps. Test names reach the summary only inside escaped code
   spans.
+- On Actions the log gets only counts. Test, file and artifact names come from the caller's
+  artifacts. The runner acts on a command anywhere in a log line. The details go to the step
+  summary and the JSON file. `--json` prints nothing more there. Local runs print everything.
 
 ## Results
 
 - The step summary has a table of counts per class. Then it lists up to 50 rows for each of
-  the flaky, failing, newly failing and not-analysed entries.
+  the flaky, failing, newly failing, not-analysed and unread entries.
 - The `flake-report` artifact keeps `flake-report.json` for 30 days. Its keys:
   - `scanned`: the counts of runs, SHAs, artifacts, tests and results, and the caps hit
   - `counts`: the number of tests in each class
   - `flaky`, `failing`, `new_failures` and `recovered`: one object per test
   - `not_analysed`: what the report could not read
+  - `unread`: what a cap left out, as `{run, artifact, file, reason}` objects (also counted in `counts`)
+- `since` and the query use UTC: an offset in `lookback` (`2026-12-20T10:00:00+04:00`) is converted.
 - A flaky entry gives `test`, the pass and failure counts, and `mixed_shas` and `retried`. Its
   `evidence` lists up to 5 SHAs with their passing and failing runs and URLs. `retried_in` lists
   the runs where it passed on a retry.

@@ -6,7 +6,9 @@ import functools
 import io
 import json
 import urllib.parse
+import warnings
 import zipfile
+import zlib
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -23,8 +25,11 @@ S0, S1 = "0" * 40, "1" * 40
 
 @pytest.fixture(autouse=True)
 def one_worker(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The fake gh answers at once: starting a thread pool would cost more than the test."""
+    """The fake gh answers at once: starting a thread pool would cost more than the test. The tests run
+    in local mode, also on a runner, so they never write to its summary or outputs."""
     monkeypatch.setattr(fr, "WORKERS", 1)
+    for name in ("GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @functools.cache
@@ -65,6 +70,9 @@ def obs(test: str, outcome: str, r: fr.Run, artifact: str = "junit-1", retried: 
             "tests.test_api::test_object[<Client object at 0x?>]",
         ),
         ("", "TestBare", "TestBare"),
+        ("t", "test_p[<function f at 0x7f3a2c1d0e50>]", "t::test_p[<function f at 0x?>]"),
+        ("t", "test_p[0x100000]", "t::test_p[0x100000]"),  # a hex parameter is a value, not an address
+        ("t", "test_p[0x200000]", "t::test_p[0x200000]"),
     ],
 )
 def test_test_id_strips_runner_variations(classname: str, name: str, expected: str) -> None:
@@ -76,8 +84,8 @@ def test_test_id_strips_runner_variations(classname: str, name: str, expected: s
 
 def test_observe_reads_retries_inside_one_file_as_one_retried_pass() -> None:
     r = run(1, S1, "2026-12-20T10:00:00Z")
-    nextest, _ = fr.observe(r, "junit-shard-1", {"junit.xml": xml("nextest-shard-1.xml")})
-    pytest_obs, _ = fr.observe(r, "junit-pytest", {"pytest-junit.xml": xml("pytest.xml")})
+    nextest, *_ = fr.observe(r, "junit-shard-1", {"junit.xml": xml("nextest-shard-1.xml")})
+    pytest_obs, *_ = fr.observe(r, "junit-pytest", {"pytest-junit.xml": xml("pytest.xml")})
     by_id = {o.test: o for o in nextest + pytest_obs}
     assert by_id["demo::bin/demo::tests::fetches"].retried  # nextest flakyFailure
     assert (by_id["tests.test_api::test_retry[1]"].outcome, by_id["tests.test_api::test_retry[1]"].retried) == ("pass", True)
@@ -89,15 +97,33 @@ def test_observe_reads_retries_inside_one_file_as_one_retried_pass() -> None:
 def test_observe_lists_malformed_and_non_junit_files_and_keeps_the_rest() -> None:
     r = run(1, S1, "2026-12-20T10:00:00Z")
     files = {"a/vitest.xml": xml("vitest.xml"), "b/cut.xml": xml("malformed.xml"), "c/coverage.xml": b"<coverage/>"}
-    found, skipped = fr.observe(r, "junit-web", files)
+    found, skipped, unread = fr.observe(r, "junit-web", files)
+    assert unread == []
     assert {o.test for o in found} == {"src/math.test.ts::math > adds", "src/math.test.ts::math > divides"}
     assert [(n.file, n.reason.split(" ")[0]) for n in skipped] == [("b/cut.xml", "not"), ("c/coverage.xml", "not")]
     assert "well-formed" in skipped[0].reason and "JUnit" in skipped[1].reason
 
 
 def test_observe_an_artifact_without_xml_is_not_analysed() -> None:
-    _, skipped = fr.observe(run(1, S1, "t"), "junit-empty", {})
+    _, skipped, _ = fr.observe(run(1, S1, "t"), "junit-empty", {})
     assert [n.reason for n in skipped] == ["the artifact holds no .xml file"]
+
+
+GOOGLETEST = (
+    b'<testsuites><testsuite name="S"><testcase name="DISABLED_t" status="notrun" result="suppressed" classname="S"/>'
+    b'<testcase name="ran" status="run" result="completed" classname="S"/></testsuite></testsuites>'
+)
+
+
+def test_observe_a_googletest_notrun_case_is_a_skip_and_never_makes_a_false_flake() -> None:
+    a, b = run(1, S1, "2026-12-20T10:00:00Z"), run(2, S1, "2026-12-20T11:00:00Z")
+    found, _, _ = fr.observe(a, "junit-gtest", {"gtest.xml": GOOGLETEST})
+    assert {o.test: o.outcome for o in found} == {"S::DISABLED_t": "skip", "S::ran": "pass"}
+    failed = b'<testsuite><testcase name="DISABLED_t" classname="S"><failure/></testcase></testsuite>'
+    again, _, _ = fr.observe(b, "junit-gtest", {"gtest.xml": failed})
+    out = fr.classify(found + again)
+    assert out.flaky == []
+    assert [e["test"] for e in out.failing] == ["S::DISABLED_t"]
 
 
 # --- classify ----------------------------------------------------------------------------------------
@@ -184,7 +210,9 @@ class FakeGh:
             return json.dumps({"workflow_runs": batch}).encode()
         parts = path.split("/")
         if parts[3:5] == ["actions", "runs"] and parts[-1] == "artifacts" and int(parts[5]) in self.artifacts:
-            return json.dumps({"artifacts": self.artifacts[int(parts[5])]}).encode()
+            page, size = int(q["page"]), int(q["per_page"])
+            listed = self.artifacts[int(parts[5])]
+            return json.dumps({"total_count": len(listed), "artifacts": listed[(page - 1) * size : page * size]}).encode()
         if parts[-1] == "zip" and int(parts[-2]) in self.zips:
             return self.zips[int(parts[-2])]
         raise fr.GhError(f"gh api {path} exited 1: HTTP 404")
@@ -255,6 +283,35 @@ def test_main_classifies_fixture_artifacts_and_lists_what_it_could_not_read(caps
     assert "branch=main" in push and "status=completed" in push and "created=%3E%3D2026-12-18T12%3A00%3A00Z" in push
 
 
+HOSTILE = "::error::modern-command ##[add-mask]legacy-command ::add-mask::secret-value"
+
+
+@pytest.mark.parametrize("extra", [[], ["--json"]])
+def test_on_actions_the_log_has_counts_only_and_the_details_go_to_the_summary_and_json(
+    extra: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    summary, outputs, out = tmp_path / "summary.md", tmp_path / "output", tmp_path / "report.json"
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(outputs))
+    failing = f'<testsuite><testcase classname="c" name="{HOSTILE}"><failure/></testcase></testsuite>'.encode()
+    gh = FakeGh(
+        runs={"push": [run_meta(1, S1, "2026-12-20T10:00:00Z", "push")]},
+        artifacts={1: [art(11, "junit-a"), art(12, "junit-##[error]legacy-artifact", expired=True)]},
+        zips={11: zipped({"a.xml": failing, "::error::from-a-file.xml": b"<cut"})},
+    )
+    rc = fr.main(["--repo", REPO, "--since", "3d", "--events", "push", "--out", str(out), *extra], gh=gh, now=NOW)
+    captured = capfd.readouterr()
+    log = captured.out + captured.err
+    assert rc == 0
+    assert "flake-report: 0 flaky, 1 failing, 0 new failures, 0 recovered, 2 not analysed, 0 unread;" in log
+    for hostile in ("##[", "modern-command", "legacy-", "from-a-file", "secret-value"):
+        assert hostile not in log
+    assert "modern-command" in summary.read_text() and "legacy-artifact" in summary.read_text()
+    assert "from-a-file" in out.read_text()
+    assert "flaky=0" in outputs.read_text()
+
+
 def test_main_fail_on_flaky_exits_1(capsys: pytest.CaptureFixture[str]) -> None:
     rc, report = main_json(fixture_gh(), "--fail-on-flaky", capsys=capsys)
     assert (rc, report["counts"]["flaky"]) == (1, 3)
@@ -267,7 +324,104 @@ def test_main_warns_when_no_artifact_matches_the_glob(capsys: pytest.CaptureFixt
     assert fr.main(["--repo", REPO, "--since", "3d", "--events", "push"], gh=gh, now=NOW) == 0
     out = capsys.readouterr().out
     assert "**Nothing was analysed:** no artifact of these runs matches `junit-*`." in out
-    assert "::warning::flake-report: no artifact of the 1 runs matches 'junit-*'" in out
+    assert "::warning::flake-report: no artifact of the 1 runs matches the artifact glob" in out
+
+
+def one_artifact_gh(archive: bytes, extra_artifacts: list[dict[str, Any]] | None = None) -> FakeGh:
+    """One push run whose artifact `junit-a` (id 11) is `archive`, after `extra_artifacts` in the listing."""
+    return FakeGh(
+        runs={"push": [run_meta(1, S1, "2026-12-20T10:00:00Z", "push")]},
+        artifacts={1: [*(extra_artifacts or []), art(11, "junit-a")]},
+        zips={11: archive},
+    )
+
+
+def archive_with_a_damaged_member(kind: str) -> bytes:
+    """A zip whose `bad.xml` fails on read: a CRC mismatch (stored) or invalid deflate data, next to a healthy `good.xml`."""
+    method = zipfile.ZIP_STORED if kind == "crc" else zipfile.ZIP_DEFLATED
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("bad.xml", b"<testsuites/>" * 40, compress_type=method)
+        zf.writestr("good.xml", xml("vitest.xml"), compress_type=zipfile.ZIP_DEFLATED)
+    raw = bytearray(buf.getvalue())
+    name_len, extra_len = int.from_bytes(raw[26:28], "little"), int.from_bytes(raw[28:30], "little")
+    start = 30 + name_len + extra_len  # "bad.xml" is the first member
+    raw[start] = raw[start] ^ 0xFF if kind == "crc" else 0xFF  # 0xFF opens a deflate block of the reserved type
+    return bytes(raw)
+
+
+@pytest.mark.parametrize("kind", ["crc", "zlib"])
+def test_a_damaged_zip_member_is_listed_and_its_healthy_sibling_still_counts(
+    kind: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises((zipfile.BadZipFile, zlib.error)):  # the fixture is damaged as intended
+        zipfile.ZipFile(io.BytesIO(archive_with_a_damaged_member(kind))).read("bad.xml")
+    rc, report = main_json(one_artifact_gh(archive_with_a_damaged_member(kind)), capsys=capsys)
+    assert rc == 0
+    assert report["scanned"]["results"] == 2  # good.xml: vitest.xml's two tests
+    assert [(n["run"], n["artifact"], n["file"]) for n in report["not_analysed"]] == [(1, "junit-a", "bad.xml")]
+    assert "cannot be read from the zip" in report["not_analysed"][0]["reason"]
+
+
+def test_an_artifact_list_past_the_page_cap_is_read_as_far_as_it_goes_and_the_rest_is_unread(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(fr, "MAX_ARTIFACT_PAGES", 2)
+    others = [art(1000 + i, f"coverage-{i:03d}") for i in range(249)]  # 249 and junit-a: 250 artifacts, 3 pages of 100
+    _, report = main_json(one_artifact_gh(zipped({"j.xml": xml("vitest.xml")}), others), capsys=capsys)
+    assert report["counts"]["unread"] == 1
+    (entry,) = report["unread"]
+    assert (entry["run"], entry["artifact"], entry["file"]) == (1, "", "")
+    assert "only 200 of its 250 artifacts were listed" in entry["reason"]
+    text = fr.render(report)
+    assert "| unread (left out by a cap) | 1 |" in text and "### Unread (left out by a cap) (1)" in text
+    assert "only 200 of its 250 artifacts" in text
+
+
+def test_an_artifact_on_page_11_of_a_run_is_found(capsys: pytest.CaptureFixture[str]) -> None:
+    others = [art(1000 + i, f"coverage-{i:04d}") for i in range(1050)]  # junit-a sorts after them, on page 11
+    _, report = main_json(one_artifact_gh(zipped({"j.xml": xml("vitest.xml")}), others), capsys=capsys)
+    assert (report["scanned"]["artifacts"], report["scanned"]["results"]) == (1, 2)
+    assert report["unread"] == [] and report["not_analysed"] == []
+
+
+def test_the_case_budget_is_shared_by_the_files_of_an_artifact(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(fr.testreport, "MAX_CASES", 3)
+    two = b'<testsuite><testcase name="x1"/><testcase name="x2"/></testsuite>'
+    archive = zipped({"a.xml": two.replace(b"x", b"a"), "b.xml": two.replace(b"x", b"b"), "c.xml": b"<testsuite/>"})
+    _, report = main_json(one_artifact_gh(archive), capsys=capsys)
+    assert report["scanned"]["results"] == 2  # a.xml; b.xml would take the artifact past 3 cases
+    assert [(n["file"], n["reason"].startswith("not read")) for n in report["unread"]] == [("b.xml", False), ("c.xml", True)]
+    assert "budget of 3 test cases" in report["unread"][0]["reason"]
+
+
+def zipped_with_duplicates(members: list[tuple[str, bytes]]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf, warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # zipfile warns about a duplicate name
+        for name, data in members:
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def test_a_duplicate_zip_member_name_is_unread_and_never_overwrites_the_first(capsys: pytest.CaptureFixture[str]) -> None:
+    archive = zipped_with_duplicates([("a.xml", xml("vitest.xml")), ("a.xml", xml("pytest.xml"))])
+    _, report = main_json(one_artifact_gh(archive), capsys=capsys)
+    assert report["scanned"]["results"] == 2  # vitest.xml, the first
+    assert [(n["file"], "duplicate" in n["reason"]) for n in report["unread"]] == [("a.xml", True)]
+
+
+def test_the_member_cap_counts_every_xml_member_seen_duplicates_included(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(fr.testreport, "MAX_FILES", 2)
+    archive = zipped_with_duplicates([("a.xml", xml("vitest.xml")), ("a.xml", b"<testsuite/>"), ("b.xml", xml("pytest.xml"))])
+    _, report = main_json(one_artifact_gh(archive), capsys=capsys)
+    assert report["scanned"]["results"] == 2  # a.xml only: the duplicate took the second place
+    assert [n["file"] for n in report["unread"]] == ["a.xml", "b.xml"]
+    assert "over the cap of 2 XML members; this one and 0 more" in report["unread"][1]["reason"]
 
 
 def test_scan_pages_by_100_and_caps_runs_newest_first() -> None:
@@ -293,6 +447,31 @@ def test_scan_caps_artifacts_to_the_newest_runs() -> None:
     assert out.truncated == ["2 artifacts matched; the 1 of the newest runs were read (max-artifacts)"]
 
 
+@pytest.mark.parametrize(
+    "listing",
+    [
+        {"workflow_runs": {"1": {"id": 1, "head_sha": S1, "created_at": "2026-12-20T10:00:00Z"}}},
+        {"workflow_runs": [{"id": "1", "head_sha": S1, "created_at": "2026-12-20T10:00:00Z"}]},
+        {"workflow_runs": [{"id": 1, "created_at": "2026-12-20T10:00:00Z"}]},
+        {"workflow_runs": ["run"]},
+        {"total_count": 0},
+    ],
+)
+def test_scan_refuses_a_malformed_run_listing_instead_of_reading_it_as_empty(listing: dict[str, Any]) -> None:
+    with pytest.raises(CiwfError, match="cannot list the push runs of o/r"):
+        fr.scan(
+            lambda _endpoint: json.dumps(listing).encode(),
+            REPO,
+            workflows=[],
+            events=["push"],
+            since=NOW,
+            branch="",
+            glob="*",
+            max_runs=5,
+            max_artifacts=1,
+        )
+
+
 def test_scan_a_failed_run_listing_stops_the_report() -> None:
     def broken(endpoint: str) -> bytes:
         raise fr.GhError("gh api repos/o/r/actions/runs exited 1: HTTP 502")
@@ -303,18 +482,32 @@ def test_scan_a_failed_run_listing_stops_the_report() -> None:
 
 def test_unzip_xml_refuses_an_oversize_member(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(fr.testreport, "MAX_FILE_BYTES", 10)
-    files, problems = fr.unzip_xml(zipped({"big.xml": b"<testsuites/>", "notes.txt": b"x"}))
-    assert (files, problems) == ({}, [("big.xml", "over the size cap")])
+    members = fr.unzip_xml(zipped({"big.xml": b"<testsuites/>", "notes.txt": b"x"}))
+    assert (members.files, members.unreadable, members.unread) == ({}, [], [("big.xml", "over the size cap")])
 
 
 # --- inputs --------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    ("value", "expected"), [("7d", "2026-12-14T12:00"), ("36h", "2026-12-20T00:00"), ("2026-12-20", "2026-12-20T00:00")]
+    ("value", "expected"),
+    [
+        ("7d", "2026-12-14T12:00"),
+        ("36h", "2026-12-20T00:00"),
+        ("2026-12-20", "2026-12-20T00:00"),
+        ("2026-12-20T10:00:00+04:00", "2026-12-20T06:00"),  # converted to UTC
+    ],
 )
 def test_parse_since(value: str, expected: str) -> None:
     assert fr.parse_since(value, NOW).strftime("%Y-%m-%dT%H:%M") == expected
+
+
+def test_an_offset_lookback_queries_and_reports_the_utc_window(capsys: pytest.CaptureFixture[str]) -> None:
+    gh = fixture_gh()
+    _, report = main_json(gh, "--since", "2026-12-20T10:00:00+04:00", capsys=capsys)
+    assert report["since"] == "2026-12-20T06:00:00Z"
+    push = next(c for c in gh.calls if "event=push" in c)
+    assert "created=%3E%3D2026-12-20T06%3A00%3A00Z" in push
 
 
 @pytest.mark.parametrize("value", ["91d", "soon", "0h", "2027-01-01"])

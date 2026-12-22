@@ -11,7 +11,8 @@ A test is flaky when one head SHA has both a passing and a failing result for it
 jobs, shards or re-run attempts), or when one JUnit file shows it passing after a failed attempt.
 Tests that fail with no pass in the window, and tests that passed on older SHAs and fail on the
 newest one, are reported apart, never as flaky. An artifact or file that cannot be read is listed
-under `not_analysed`; it is never dropped silently. A run listing that fails stops the report.
+under `not_analysed`; data left unread by a cap (an artifact list, a member, a case budget) is listed
+under `unread`. Neither is dropped silently. A run listing that fails or is malformed stops the report.
 
 The artifacts are data from the caller's CI: the parser is testreport's (no DTD, no entities),
 zips are read in memory with size caps, and names reach the summary only inside escaped code spans.
@@ -29,6 +30,7 @@ import subprocess
 import sys
 import urllib.parse
 import zipfile
+import zlib
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -48,6 +50,7 @@ MAX_ARTIFACTS_CAP = 2000
 MAX_LOOKBACK_DAYS = 90  # the longest artifact retention GitHub allows
 PER_PAGE = 100
 MAX_PAGES = MAX_RUNS_CAP // PER_PAGE
+MAX_ARTIFACT_PAGES = 20  # artifacts listed per run: 2,000
 MAX_ARTIFACT_BYTES = 50 * 1024 * 1024  # the zip, before download
 EVIDENCE_CAP = 5  # SHAs per flaky test, and runs per outcome on one SHA
 LIST_CAP = 50  # rows per summary table; the JSON has every test
@@ -59,8 +62,9 @@ WORKERS = 4  # gh api calls in flight at once
 # <root>/_work/<repo>/<repo>/ (self-hosted) and D:/a/<repo>/<repo>/ (hosted Windows, after the
 # backslashes are turned into slashes). The shortest match wins, so a later `work/` stays.
 WORKSPACE = re.compile(r"^(?:[A-Za-z]:)?/(?:.*?/)?(?:_work|work|a)/[^/]+/[^/]+/")
-# A memory address in a pytest parameter id, such as <object at 0x7f3a2c1d0e50>: new on every run.
-ADDRESS = re.compile(r"\b0x[0-9a-fA-F]{6,}\b")
+# An object address as Python's repr writes it, such as <object at 0x7f3a2c1d0e50>: new on every run.
+# A bare hex parameter (`[0x100000]`) is a value, and stays.
+ADDRESS = re.compile(r"\bat 0x[0-9a-fA-F]{6,}\b")
 
 
 def test_id(classname: str, name: str) -> str:
@@ -70,13 +74,13 @@ def test_id(classname: str, name: str) -> str:
     - both are trimmed;
     - a classname gets forward slashes, loses a GitHub workspace prefix and a leading `./`
       (Vitest's file path, absolute or Windows-style on some runners and versions);
-    - a memory address in either becomes `0x?` (a pytest parameter id that prints an object).
+    - an object address (`at 0x7f3a2c1d0e50`) in either becomes `at 0x?` (a pytest parameter id that prints an object).
     nextest ids (binary id, test path) are kept as they are: they do not vary by partition or retry.
     """
     cls = classname.strip().replace("\\", "/")
     cls = WORKSPACE.sub("", cls, count=1).removeprefix("./")
-    cls = ADDRESS.sub("0x?", cls)
-    test = ADDRESS.sub("0x?", name.strip())
+    cls = ADDRESS.sub("at 0x?", cls)
+    test = ADDRESS.sub("at 0x?", name.strip())
     return f"{cls}::{test}" if cls else test
 
 
@@ -108,32 +112,46 @@ class Observation:
 
 @dataclass(frozen=True)
 class NotAnalysed:
+    """A run, artifact or file the report did not read, and why. Listed under `not_analysed` (damaged or
+    unusable) or `unread` (left out by a cap)."""
+
     run: int
     artifact: str
     reason: str
     file: str = ""
 
 
-def observe(run: Run, artifact: str, files: dict[str, bytes]) -> tuple[list[Observation], list[NotAnalysed]]:
-    """The observations in one artifact's JUnit files. A file that does not parse, or is not JUnit, is
-    not analysed; the other files still count. Attempts in one file (pytest-rerunfailures writes a
-    testcase per attempt, nextest a flakyFailure per failed try) merge into one observation first."""
+def observe(run: Run, artifact: str, files: dict[str, bytes]) -> tuple[list[Observation], list[NotAnalysed], list[NotAnalysed]]:
+    """The observations in one artifact's JUnit files, the files not analysed and the files left unread.
+    A file that does not parse, or is not JUnit, is not analysed; the other files still count. The
+    test cases of all the files share one budget (testreport.MAX_CASES): the file that overruns it, and
+    the files after it, are unread. Attempts in one file (pytest-rerunfailures writes a testcase per
+    attempt, nextest a flakyFailure per failed try) merge into one observation first."""
     observations: list[Observation] = []
     skipped: list[NotAnalysed] = []
+    unread: list[NotAnalysed] = []
     if not files:
-        return [], [NotAnalysed(run.id, artifact, "the artifact holds no .xml file")]
-    for path in sorted(files):
+        return [], [NotAnalysed(run.id, artifact, "the artifact holds no .xml file")], []
+    budget = testreport.MAX_CASES
+    paths = sorted(files)
+    for i, path in enumerate(paths):
         try:
-            cases = testreport.parse_junit(files[path], path)
+            cases = testreport.parse_junit(files[path], path, budget)
+        except testreport.CaseLimitError:
+            why = f"over the artifact's budget of {testreport.MAX_CASES} test cases"
+            unread.append(NotAnalysed(run.id, artifact, why, path))
+            unread += [NotAnalysed(run.id, artifact, f"not read: {why}", later) for later in paths[i + 1 :]]
+            break
         except testreport.NotJunitError as exc:
             skipped.append(NotAnalysed(run.id, artifact, f"not JUnit: {exc}", path))
             continue
         except testreport.ReportError as exc:
             skipped.append(NotAnalysed(run.id, artifact, str(exc), path))
             continue
+        budget -= len(cases)
         for t in testreport.merge(cases):
             observations.append(Observation(test_id(t.classname, t.name), t.outcome, run, artifact, retried=t.flaky))
-    return observations, skipped
+    return observations, skipped, unread
 
 
 def _ref(o: Observation) -> dict[str, Any]:
@@ -243,6 +261,24 @@ def _json(gh: Gh, endpoint: str) -> Any:
         raise GhError(f"gh api {endpoint.partition('?')[0]}: unreadable JSON ({exc})") from exc
 
 
+def _run_page(doc: Any) -> list[dict[str, Any]]:
+    """The runs of one listing page. A page that is not a `workflow_runs` list of runs with an integer id, a
+    head_sha and a created_at is unreadable, never an empty page."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("workflow_runs"), list):
+        raise GhError("the listing has no 'workflow_runs' list")
+    for r in doc["workflow_runs"]:
+        if not (
+            isinstance(r, dict)
+            and type(r.get("id")) is int
+            and isinstance(r.get("head_sha"), str)
+            and r["head_sha"]
+            and isinstance(r.get("created_at"), str)
+            and r["created_at"]
+        ):
+            raise GhError("a run in the listing lacks an integer id, a head_sha or a created_at")
+    return doc["workflow_runs"]
+
+
 def list_runs(
     gh: Gh, repo: str, *, workflow: str, event: str, since: datetime, branch: str, limit: int
 ) -> tuple[list[dict[str, Any]], bool]:
@@ -260,10 +296,10 @@ def list_runs(
     for page in range(1, MAX_PAGES + 1):
         endpoint = f"{path}?{urllib.parse.urlencode(params | {'page': page})}"
         try:
-            batch = _json(gh, endpoint)["workflow_runs"]
-        except (GhError, KeyError, TypeError) as exc:
+            batch = _run_page(_json(gh, endpoint))
+        except GhError as exc:
             raise CiwfError(f"cannot list the {event} runs of {repo}{f' ({workflow})' if workflow else ''}: {exc}") from exc
-        runs += [r for r in batch if isinstance(r, dict) and isinstance(r.get("id"), int)]
+        runs += batch
         if len(runs) >= limit:
             return runs[:limit], len(runs) > limit or len(batch) == PER_PAGE
         if len(batch) < PER_PAGE:
@@ -271,40 +307,80 @@ def list_runs(
     return runs, True
 
 
-def list_artifacts(gh: Gh, repo: str, run_id: int) -> list[dict[str, Any]]:
+def list_artifacts(gh: Gh, repo: str, run_id: int) -> tuple[list[dict[str, Any]], str]:
+    """The artifacts of one run, MAX_ARTIFACT_PAGES pages at most, and "" or what the cap left unlisted."""
     artifacts: list[dict[str, Any]] = []
-    for page in range(1, MAX_PAGES + 1):
+    seen = 0
+    total: Any = None
+    for page in range(1, MAX_ARTIFACT_PAGES + 1):
         doc = _json(gh, f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page={PER_PAGE}&page={page}")
         if not isinstance(doc, dict) or not isinstance(doc.get("artifacts"), list):
             raise GhError(f"the artifacts of run {run_id} have no 'artifacts' list")
         artifacts += [a for a in doc["artifacts"] if isinstance(a, dict)]
+        seen += len(doc["artifacts"])
+        total = doc.get("total_count")
         if len(doc["artifacts"]) < PER_PAGE:
-            break
-    return artifacts
+            return artifacts, ""
+    if type(total) is int and total > seen:
+        return artifacts, f"only {seen} of its {total} artifacts were listed; the rest were not read"
+    if type(total) is int:
+        return artifacts, ""
+    return artifacts, f"only the first {seen} of its artifacts were listed; more may exist and were not read"
 
 
-def unzip_xml(data: bytes) -> tuple[dict[str, bytes], list[tuple[str, str]]]:
-    """The .xml members of an artifact zip, read in memory, and (file, reason) for each one over a cap.
-    A zip that cannot be opened raises GhError."""
-    files: dict[str, bytes] = {}
-    problems: list[tuple[str, str]] = []
+# What reading one zip member can raise: a CRC mismatch, damaged deflate data, an unsupported method, a password.
+MEMBER_ERRORS = (zipfile.BadZipFile, zlib.error, OSError, EOFError, RuntimeError, NotImplementedError)
+
+
+@dataclass
+class Members:
+    """What unzip_xml found in one artifact zip: each member is read, damaged (`unreadable`) or left out (`unread`)."""
+
+    files: dict[str, bytes] = field(default_factory=dict)
+    unreadable: list[tuple[str, str]] = field(default_factory=list)  # (member, reason): it cannot be decompressed
+    unread: list[tuple[str, str]] = field(default_factory=list)  # (member, reason): a cap or a duplicate name
+
+
+def unzip_xml(data: bytes) -> Members:
+    """The .xml members of an artifact zip, read in memory. A member that cannot be read (a CRC error, bad
+    compressed data) is listed and the others are still read. The cap on files counts the members seen,
+    so a duplicate name uses a place; only the first of a name is read. A zip that cannot be opened raises GhError."""
+    out = Members()
+    names: set[str] = set()
+    members = over = 0
+    first_over = ""
     total = 0
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             for info in zf.infolist():
                 if info.is_dir() or not info.filename.lower().endswith(".xml"):
                     continue
-                if len(files) >= testreport.MAX_FILES:
-                    problems.append((info.filename, f"more than {testreport.MAX_FILES} XML files"))
-                    break
+                members += 1
+                if members > testreport.MAX_FILES:
+                    over += 1
+                    first_over = first_over or info.filename
+                    continue
+                if info.filename in names:
+                    out.unread.append((info.filename, "a member of this name came first; the duplicate was not read"))
+                    continue
+                names.add(info.filename)
                 total += info.file_size
                 if info.file_size > testreport.MAX_FILE_BYTES or total > testreport.MAX_TOTAL_BYTES:
-                    problems.append((info.filename, "over the size cap"))
+                    out.unread.append((info.filename, "over the size cap"))
                     continue
-                files[info.filename] = zf.read(info)
+                try:
+                    out.files[info.filename] = zf.read(info)
+                except MEMBER_ERRORS as exc:
+                    out.unreadable.append(
+                        (info.filename, f"cannot be read from the zip ({type(exc).__name__}: {str(exc)[:200]})")
+                    )
     except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, EOFError, RuntimeError) as exc:
         raise GhError(f"not a readable zip ({exc})") from exc
-    return files, problems
+    if over:
+        out.unread.append(
+            (first_over, f"over the cap of {testreport.MAX_FILES} XML members; this one and {over - 1} more were not read")
+        )
+    return out
 
 
 def _run(meta: dict[str, Any]) -> Run:
@@ -325,6 +401,7 @@ class Scan:
     not_analysed: list[NotAnalysed]
     artifacts: int
     truncated: list[str]
+    unread: list[NotAnalysed] = field(default_factory=list)
 
 
 def scan(
@@ -354,8 +431,9 @@ def scan(
         metas = metas[:max_runs]
     runs = [_run(m) for m in metas]
     not_analysed: list[NotAnalysed] = []
+    unread: list[NotAnalysed] = []
 
-    def artifacts_of(run: Run) -> list[dict[str, Any]] | GhError:
+    def artifacts_of(run: Run) -> tuple[list[dict[str, Any]], str] | GhError:
         try:
             return list_artifacts(gh, repo, run.id)
         except GhError as exc:
@@ -369,6 +447,9 @@ def scan(
             if isinstance(listed, GhError):
                 not_analysed.append(NotAnalysed(run.id, "", f"cannot list its artifacts: {listed}"))
                 continue
+            listed, cut = listed
+            if cut:
+                unread.append(NotAnalysed(run.id, "", cut))
             for art in sorted(listed, key=lambda a: str(a.get("name", ""))):
                 name = str(art.get("name", ""))
                 if not fnmatch.fnmatchcase(name, glob):
@@ -383,21 +464,26 @@ def scan(
             truncated.append(f"{len(todo)} artifacts matched; the {max_artifacts} of the newest runs were read (max-artifacts)")
             todo = todo[:max_artifacts]
 
-        def read(item: tuple[Run, dict[str, Any]]) -> tuple[list[Observation], list[NotAnalysed]]:
+        def read(item: tuple[Run, dict[str, Any]]) -> tuple[list[Observation], list[NotAnalysed], list[NotAnalysed]]:
             run, art = item
             name = str(art["name"])
             try:
-                files, problems = unzip_xml(gh(f"repos/{repo}/actions/artifacts/{int(art['id'])}/zip"))
+                members = unzip_xml(gh(f"repos/{repo}/actions/artifacts/{int(art['id'])}/zip"))
             except (GhError, KeyError, TypeError, ValueError) as exc:
-                return [], [NotAnalysed(run.id, name, f"cannot download it: {exc}")]
-            obs, skipped = observe(run, name, files) if files or not problems else ([], [])
-            return obs, [NotAnalysed(run.id, name, why, f) for f, why in problems] + skipped
+                return [], [NotAnalysed(run.id, name, f"cannot download it: {exc}")], []
+            damaged = [NotAnalysed(run.id, name, why, f) for f, why in members.unreadable]
+            left = [NotAnalysed(run.id, name, why, f) for f, why in members.unread]
+            if not members.files and (damaged or left):
+                return [], damaged, left
+            obs, skipped, over_budget = observe(run, name, members.files)
+            return obs, damaged + skipped, left + over_budget
 
         observations: list[Observation] = []
-        for obs, skipped in pmap(read, todo):
+        for obs, skipped, left in pmap(read, todo):
             observations += obs
             not_analysed += skipped
-    return Scan(runs, observations, not_analysed, len(todo), truncated)
+            unread += left
+    return Scan(runs, observations, not_analysed, len(todo), truncated, unread)
 
 
 # --- the report ---------------------------------------------------------------------------------
@@ -422,6 +508,7 @@ def build(scanned: Scan, classes: Classification, *, repo: str, since: datetime,
             "new_failures": len(classes.new_failures),
             "recovered": len(classes.recovered),
             "not_analysed": len(scanned.not_analysed),
+            "unread": len(scanned.unread),
         },
         "flaky": classes.flaky,
         "failing": classes.failing,
@@ -430,6 +517,7 @@ def build(scanned: Scan, classes: Classification, *, repo: str, since: datetime,
         "not_analysed": [
             {"run": n.run, "artifact": n.artifact, "file": n.file, "reason": n.reason} for n in scanned.not_analysed
         ],
+        "unread": [{"run": n.run, "artifact": n.artifact, "file": n.file, "reason": n.reason} for n in scanned.unread],
     }
 
 
@@ -450,7 +538,7 @@ def _link(ref: dict[str, Any]) -> str:
 
 def no_junit(report: dict[str, Any]) -> bool:
     """No artifact matched the glob in any run: a wrong glob or a caller that uploads no JUnit, never a clean result."""
-    return report["scanned"]["artifacts"] == 0 and report["counts"]["not_analysed"] == 0
+    return report["scanned"]["artifacts"] == 0 and report["counts"]["not_analysed"] == 0 and report["counts"]["unread"] == 0
 
 
 def render(report: dict[str, Any]) -> str:
@@ -470,6 +558,7 @@ def render(report: dict[str, Any]) -> str:
         f"| new failure (passed on older SHAs, fails on the newest) | {c['new_failures']} |",
         f"| recovered (failed on older SHAs, passes on the newest) | {c['recovered']} |",
         f"| not analysed (artifacts or files) | {c['not_analysed']} |",
+        f"| unread (left out by a cap) | {c['unread']} |",
     ]
     if s["truncated"]:
         lines += ["", "**Truncated:** " + "; ".join(s["truncated"]) + "."]
@@ -510,6 +599,15 @@ def render(report: dict[str, Any]) -> str:
             f"{testreport.code(n['reason'], 200)} |"
         ),
     )
+    lines += _rows(
+        "Unread (left out by a cap)",
+        report["unread"],
+        "| Run | Artifact | File | Reason |",
+        lambda n: (
+            f"| {n['run']} | {testreport.code(n['artifact'], 80)} | {testreport.code(n['file'], 120)} | "
+            f"{testreport.code(n['reason'], 200)} |"
+        ),
+    )
     return "\n".join(lines) + "\n"
 
 
@@ -519,7 +617,7 @@ SINCE = re.compile(r"^(\d+)([dh])$")
 
 
 def parse_since(value: str, now: datetime) -> datetime:
-    """`7d`, `72h` or an ISO date or time (UTC when it has no zone). At most MAX_LOOKBACK_DAYS back."""
+    """`7d`, `72h` or an ISO date or time (UTC when it has no zone, else converted to UTC). At most MAX_LOOKBACK_DAYS back."""
     value = value.strip()
     if m := SINCE.match(value):
         amount = int(m.group(1))
@@ -529,8 +627,7 @@ def parse_since(value: str, now: datetime) -> datetime:
             start = datetime.fromisoformat(value)
         except ValueError:
             raise CiwfError(f"since must be like 7d, 72h or 2026-01-31, not '{value}'") from None
-        if start.tzinfo is None:
-            start = start.replace(tzinfo=UTC)
+        start = start.replace(tzinfo=UTC) if start.tzinfo is None else start.astimezone(UTC)
     if start < now - timedelta(days=MAX_LOOKBACK_DAYS):
         raise CiwfError(f"since reaches back more than {MAX_LOOKBACK_DAYS} days, past any artifact retention")
     if start >= now:
@@ -605,13 +702,27 @@ def main(argv: list[str] | None = None, gh: Gh = gh_api, now: datetime | None = 
             f.write(text)
     summary = render(report)
     gha.write_summary(summary)
-    sys.stdout.write(text if args.json else summary)
     counts = report["counts"]
-    notes = sys.stderr if args.json else sys.stdout  # --json keeps stdout for the JSON
-    if counts["not_analysed"]:
-        print(f"::warning::flake-report: {counts['not_analysed']} artifacts or files were not analysed", file=notes)
+    if gha.env("GITHUB_ACTIONS") == "true":
+        # Test, file and artifact names come from the caller's artifacts, and the runner reads commands anywhere
+        # in a log line: the step summary and the JSON keep the details, the log gets only these counts.
+        print(
+            f"flake-report: {counts['flaky']} flaky, {counts['failing']} failing, {counts['new_failures']} new failures, "
+            f"{counts['recovered']} recovered, {counts['not_analysed']} not analysed, {counts['unread']} unread; "
+            "details are in the step summary and the JSON report"
+        )
+        notes = sys.stdout
+    else:
+        sys.stdout.write(text if args.json else summary)
+        notes = sys.stderr if args.json else sys.stdout  # --json keeps stdout for the JSON
+    if counts["not_analysed"] or counts["unread"]:
+        print(
+            f"::warning::flake-report: {counts['not_analysed']} artifacts or files were not analysed, "
+            f"{counts['unread']} were left unread by a cap",
+            file=notes,
+        )
     if no_junit(report):
-        print(f"::warning::flake-report: no artifact of the {len(scanned.runs)} runs matches '{glob}'", file=notes)
+        print(f"::warning::flake-report: no artifact of the {len(scanned.runs)} runs matches the artifact glob", file=notes)
     if gha.env("GITHUB_OUTPUT"):
         gha.write_outputs({"flaky": str(counts["flaky"]), "not-analysed": str(counts["not_analysed"])})
     return 1 if args.fail_on_flaky and counts["flaky"] else 0
