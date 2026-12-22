@@ -1,0 +1,7 @@
+# Sets no LANGS: check, test and ci must fail, not run zero language tasks.
+version: '3.55'
+
+includes:
+  ci:
+    taskfile: ../../../taskfiles/ci.yml
+    flatten: true

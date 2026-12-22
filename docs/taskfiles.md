@@ -19,6 +19,16 @@ tasks. Task v3.55.0 or later is required: remote Taskfiles are generally availab
 `check` and `test` run `check-<lang>` and `test-<lang>` for every word in `LANGS`, so a repository
 includes one file per language it lists. `ci` runs `lint`, `check` and `test` in that order.
 
+`check`, `test` and so `ci` fail when `LANGS` is unset, empty or only spaces. Without that, `for:
+{var: LANGS}` runs zero iterations and exits 0, so a repository that lost its `LANGS` line would pass
+CI without running anything. Task 3.55.0's `requires` rejects an unset variable but accepts an empty
+one, so a precondition covers the empty case.
+
+`lint` and `lint-changed` run prek with `SKIP=gitleaks-staged` (the staged-diff scan only makes sense
+before a commit). The value is inline and no variable changes it, so a stray `CI_SKIP` in a runner's
+environment cannot skip hooks. A repository that needs other skips excludes the shared `lint` and
+defines its own (see below).
+
 ## Use them
 
 ```yaml
@@ -65,7 +75,9 @@ remote:
   Task 3.55.0 does enforce one: a mismatch stops before any task runs, and a pinned include skips
   the trust prompt. A raw URL takes a commit SHA, so `self-test` includes the files from
   `https://raw.githubusercontent.com/sjors-agentic/ci-workflows/<sha>/taskfiles/<file>`, pinned to
-  the run's own commit (`task taskfiles-remote -- <sha>`).
+  the pull request's head (`task taskfiles-remote -- <sha>`). That task runs the script from a
+  worktree of `<sha>`, so the fixtures, the expected order and the includes are one revision. The
+  local check (`task taskfiles`) stays on the checkout, which is the merge commit in a pull request.
 - **`trusted-hosts`** stops Task asking before it runs a downloaded file. Each remote file asks
   once, and again when its content changes, so only trust a host while its tags are immutable.
   In CI the same list can come from `TASK_REMOTE_TRUSTED_HOSTS=github.com`. Without a terminal,
@@ -81,7 +93,7 @@ remote:
   find `check-<lang>`. They declare no variable defaults, because a default declared in an included
   file overrides the including file's value.
 - **Precedence.** A variable inherited from the environment overrides `env:` and an undeclared
-  template variable such as `CI_SKIP`. A `NAME=value` argument overrides global `vars:` and undeclared
+  template variable such as `{{.CI_SKIP | default "..."}}`. A `NAME=value` argument overrides global `vars:` and undeclared
   variables. Only task-level `vars:` and inline values resist both, so a shared task keeps a
   safety value inline. Arguments arrive after `--` as `{{.CLI_ARGS}}`, read with `set --` and
   quoted once.
@@ -113,9 +125,16 @@ tasks:
 ## Called from the shared workflows
 
 `lint.yml` (`task` input), `docs-publish.yml` (`build-task`) and `contracts.yml` (`cel-tasks`) run a
-named task with `task <name>`. `lint.yml` first checks `task --list-all --json`, and falls back to
-the built-in checks when the task is not listed, and skips that call when the Cargo target guard has
-blocked the run, because loading a Taskfile can run repository shell code. `lint.yml` and
-`docs-publish.yml` install Task 3.55.0 with `go-task/setup-task`. The contracts action uses a `task`
+named task with `task <name>`. `lint.yml` first checks `task --list-all --json`, and by default falls
+back to the built-in checks, with a notice, when the listing fails or the task is not listed. It skips
+that call when the Cargo target guard has blocked the run, because loading a Taskfile can run
+repository shell code.
+
+**Every caller with remote includes should set `task-required: true`.** A runner that cannot fetch an
+include has no listing, and the default fallback then runs the built-in checks, which do not run the
+repository's task, so the job can pass without it. With `task-required: true` a failed listing or a
+missing task is an error annotation and the verdict `error`, and the job fails when `enforce` is true.
+
+`lint.yml` and `docs-publish.yml` install Task 3.55.0 with `go-task/setup-task`. The contracts action uses a `task`
 already on `PATH`, or installs Task 3.55.0 through mise. All three set
 `TASK_REMOTE_TRUSTED_HOSTS=github.com`.

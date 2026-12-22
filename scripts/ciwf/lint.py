@@ -237,7 +237,12 @@ def _read(path: str) -> str:
         return ""
 
 
-def task_listed(task: str, root: str) -> bool:
+class TaskUnavailable(CiwfError):
+    """task-required is true and the Taskfile cannot be listed or lacks the task."""
+
+
+def task_listed(task: str, root: str, required: bool = False) -> bool:
+    """Whether the Taskfile under root lists task. With required, a listing failure or a missing task raises TaskUnavailable instead of falling back to the built-ins."""
     if not task:
         return False
     try:
@@ -245,15 +250,29 @@ def task_listed(task: str, root: str) -> bool:
         # `task` is the name a caller types; `name` can carry a namespace label, so aliases are added too.
         listing = json.loads(out)["tasks"]
         names = {t.get("task") or t["name"] for t in listing} | {a for t in listing for a in t.get("aliases") or []}
-    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError):
-        gha.annotate(
-            "notice", f"task '{task}' requested but `task --list-all --json` failed under '{root}'; using the built-in checks"
-        )
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError) as exc:
+        message = f"task '{task}' requested but `task --list-all --json` failed under '{root}'"
+        if required:
+            raise TaskUnavailable(
+                f"{message} ({_listing_cause(exc)}); task-required is true, so the built-in checks are not used"
+            ) from exc
+        gha.annotate("notice", f"{message}; using the built-in checks")
         return False
     listed = task in names
     if not listed:
-        gha.annotate("notice", f"task '{task}' is not in the Taskfile under '{root}'; using the built-in checks")
+        message = f"task '{task}' is not in the Taskfile under '{root}'"
+        if required:
+            raise TaskUnavailable(f"{message}; task-required is true, so the built-in checks are not used")
+        gha.annotate("notice", f"{message}; using the built-in checks")
     return listed
+
+
+def _listing_cause(exc: Exception) -> str:
+    """The last stderr line of a failed `task` run, else the exception's own text."""
+    if isinstance(exc, subprocess.CalledProcessError):
+        lines = (exc.stderr or "").strip().splitlines()
+        return f"exit {exc.returncode}: {lines[-1]}" if lines else f"exit {exc.returncode}"
+    return f"{type(exc).__name__}: {exc}"
 
 
 RANK = {"pass": 0, "fail": 1, "error": 2}
@@ -290,7 +309,10 @@ def main() -> int:
         # ci-workflows checkout, in both legs' view of the Taskfile, so remote includes resolve.
         group, full = gha.env("CIWF_GROUP", "all"), parse_parts(gha.env("CIWF_PARTS"))
         task = gha.env("CIWF_TASK")
-        covered = group == "typecheck" and "lang" in full and not task_listed(task, root)
+        try:
+            covered = group == "typecheck" and "lang" in full and not task_listed(task, root, gha.env_bool("CIWF_TASK_REQUIRED"))
+        except TaskUnavailable:
+            covered = False  # the lint leg reports the error; this leg keeps its own cargo check
         try:
             # With a bad clippy-features value and no listed task, clippy never runs in the lint leg.
             if covered:
@@ -305,6 +327,13 @@ def main() -> int:
     task = gha.env("CIWF_TASK")
     if task and not task.replace("-", "").replace("_", "").replace(":", "").isalnum():
         raise CiwfError(f"task must be a task name, not '{task}'")
+    task_error = ""
+    listed = False
+    if not blocked:
+        try:
+            listed = task_listed(task, root, gha.env_bool("CIWF_TASK_REQUIRED"))
+        except TaskUnavailable as exc:
+            task_error = str(exc)
     cfg = {
         "root": root,
         "languages": json.loads(gha.env("CIWF_LANGUAGES_RESOLVED", "[]")),
@@ -312,7 +341,7 @@ def main() -> int:
         "base_sha": gha.env("CIWF_BASE_SHA"),
         "task": task,
         # A blocked Cargo guard runs no repository command, and Task loading a Taskfile is one.
-        "task_listed": False if blocked else task_listed(task, root),
+        "task_listed": listed,
         "ruff_version": gha.env("RUFF_VERSION"),
         "pyright_version": gha.env("PYRIGHT_VERSION"),
         "parts": parse_parts(gha.env("CIWF_PARTS")),
@@ -327,8 +356,13 @@ def main() -> int:
         # The Cargo target guard failed. A hook or a task could run Cargo as well, so no
         # repository command runs; the one result is the guard's error.
         results["cargo-target-dir"] = {"status": "error", "cwd": root, "rc": None}
+    if task_error:
+        # task-required: the built-in checks are no substitute for the repository's task, and no
+        # other repository command runs. The one result is this error, so the verdict is error.
+        gha.annotate("error", task_error)
+        results["task-required"] = {"status": "error", "cwd": root, "rc": None}
     checks: list[dict] = []
-    if not blocked:
+    if not blocked and not task_error:
         if "rust" in resolved and not cfg["task_listed"] and "lang" in cfg["parts"]:
             try:
                 clippy_feature_args(cfg["clippy_features"])

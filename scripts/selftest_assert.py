@@ -105,6 +105,15 @@ EXPECT: dict[str, dict[str, dict]] = {
         "lint-ts-clean": {"verdict": "pass"},
         "lint-go-bad": {"verdict": "fail", "failed": "go-vet"},
         "lint-go-clean": {"verdict": "pass"},
+        # task-required: a listed task runs alone; an unlistable Taskfile is an error that runs nothing
+        # else; without it the same Taskfile falls back to the built-in ruff.
+        "task-required-ok": {"verdict": "pass", "checks": {"task lint": "pass"}, "absent": ["ruff-check"]},
+        "task-required-fault": {
+            "verdict": "error",
+            "checks": {"task-required": "error"},
+            "absent": ["task lint", "ruff-check"],
+        },
+        "task-fallback-default": {"verdict": "pass", "checks": {"ruff-check": "pass"}, "absent": ["task lint", "task-required"]},
     },
     # results.<part> for each tool part (shell, spell, ...): the status of every part.
     "parts": {
@@ -462,8 +471,14 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
             r = results.get(name, {})
             if r.get("status") != "fail":
                 errs.append(f"{name}: status {r.get('status')!r}, expected fail")
+    if group == "lint":
+        results = json.loads(out.get("results") or "{}")
+        for name, status in exp.get("checks", {}).items():
+            if results.get(name, {}).get("status") != status:
+                errs.append(f"{name}: status {results.get(name, {}).get('status')!r}, expected {status}")
+        errs += [f"{name} ran, expected it not to" for name in exp.get("absent", []) if name in results]
     for key, want in exp.items():
-        if key in ("fire", "clean", "off", "min_findings", "failed"):
+        if key in ("fire", "clean", "off", "min_findings", "failed", "checks", "absent"):
             continue
         if isinstance(want, str) and want.startswith("^"):
             if not out.get(key, "").startswith(want[1:]):

@@ -1,0 +1,7 @@
+# Lists `lint`: task-required passes and runs it.
+version: '3'
+
+tasks:
+  lint:
+    cmds:
+      - echo "lint ran"

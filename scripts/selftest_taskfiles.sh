@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# The shared Taskfiles load, and the entry points run their language tasks in order
-# (docs/taskfiles.md).
+# The shared Taskfiles load, the entry points run their language tasks in order, and check, test
+# and ci fail when LANGS is unset or empty, and lint ignores an inherited CI_SKIP (docs/taskfiles.md).
 #   selftest_taskfiles.sh        includes taskfiles/ by local path, from fixtures/taskfiles.
 #   selftest_taskfiles.sh <sha>  includes the same files by remote URL at that pushed commit,
-#                                each pinned with `checksum:`.
+#                                each pinned with `checksum:`. It reads the fixtures from the
+#                                checkout it runs in, so run it from a worktree of <sha>
+#                                (selftest_taskfiles_remote.sh does).
 # A pinned checksum skips Task's trust prompt, so the remote run trusts no host and reads no
 # stdin: an include that is not pinned exits 104 instead of running. The checksum comes from the
 # same URL, so the remote run proves that the files load remotely, not that they match the
@@ -20,8 +22,8 @@ if [ "$#" -eq 1 ]; then
   base="https://raw.githubusercontent.com/sjors-agentic/ci-workflows/$sha/taskfiles"
   tmp=$(mktemp -d)
   trap 'rm -rf -- "$tmp"' EXIT
-  mkdir -p "$tmp/bun"
-  for f in Taskfile.yml bun/Taskfile.yml; do
+  mkdir -p "$tmp/bun" "$tmp/nolangs" "$tmp/emptylangs"
+  for f in Taskfile.yml bun/Taskfile.yml nolangs/Taskfile.yml emptylangs/Taskfile.yml; do
     while IFS= read -r line; do
       if [[ $line =~ ^([[:space:]]*)taskfile:\ (\.\./)+taskfiles/([a-z-]+\.yml)$ ]]; then
         indent=${BASH_REMATCH[1]}
@@ -49,3 +51,21 @@ task --dry check-terraform
 task --dry docs-build
 out=$(task --color=false --taskfile bun/Taskfile.yml --dry test 2>&1) || { echo "$out"; exit 1; }
 grep -q 'bun test' <<<"$out" || { echo "Bun tasks missing"; exit 1; }
+
+# An unset or empty LANGS is an error. Left alone, `for: {var: LANGS}` runs zero iterations and exits 0.
+fails_closed() {
+  local want=$1 out; shift
+  if out=$("$@" 2>&1); then echo "passed, but should fail: $*"; echo "$out"; exit 1; fi
+  grep -q "$want" <<<"$out" || { echo "failed without '$want': $*"; echo "$out"; exit 1; }
+}
+for t in check test ci; do
+  fails_closed 'missing required variables: LANGS' task --color=false --dry --taskfile nolangs/Taskfile.yml "$t"
+  fails_closed 'LANGS is empty' task --color=false --dry --taskfile emptylangs/Taskfile.yml "$t"
+  fails_closed 'LANGS is empty' env 'LANGS= ' task --color=false --dry --taskfile nolangs/Taskfile.yml "$t"
+done
+
+# The skip list is inline: an inherited CI_SKIP must not change what lint skips.
+for t in lint lint-changed; do
+  out=$(CI_SKIP=none task --color=false --dry "$t" 2>&1) || { echo "$out"; exit 1; }
+  grep -q '^task: \[[a-z-]*\] SKIP=gitleaks-staged prek run ' <<<"$out" || { echo "$t read CI_SKIP:"; echo "$out"; exit 1; }
+done
