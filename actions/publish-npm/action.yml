@@ -21,6 +21,12 @@ inputs:
   access:
     description: public or restricted.
     default: public
+  protect-latest:
+    description: "true fails a stable publish when the latest dist-tag points at a higher version."
+    default: "false"
+  first-publish:
+    description: "true lets protect-latest treat an E404 for a package as a new package. Set it for a first publish only."
+    default: "false"
   provenance:
     description: "true passes --provenance. Pass the npm_provenance capability (design §17.4); false from a private repository, which gets none."
     default: "false"
@@ -89,6 +95,8 @@ runs:
         CIWF_DIST_TAG: ${{ inputs.dist-tag }}
         CIWF_ACCESS: ${{ inputs.access }}
         CIWF_PROVENANCE: ${{ inputs.provenance }}
+        CIWF_PROTECT_LATEST: ${{ inputs.protect-latest }}
+        CIWF_FIRST_PUBLISH: ${{ inputs.first-publish }}
         CIWF_DRY_RUN: ${{ steps.channel.outputs.dry-run }}
         CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
       run: bash "$CIWF_RUN" registry npm-publish

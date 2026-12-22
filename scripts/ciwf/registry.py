@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.error
 import urllib.request
 import zipfile
@@ -419,6 +420,22 @@ def version_tuple(text: str) -> tuple[int, ...]:
     return tuple(int(x) for x in m.groups())
 
 
+SEMVER = re.compile(
+    r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?"
+    r"(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?",
+    re.ASCII,  # \d is any Unicode digit otherwise
+)
+
+
+def semver_core(text: str) -> tuple[int, int, int]:
+    """major.minor.patch of a whole SemVer 2.0.0 string. Text around a version, or a leading `v`, is no version."""
+    m = SEMVER.fullmatch(text)
+    if not m:
+        raise CiwfError(f"'{text.strip()[:100]}' is not a SemVer version, so it has no order to compare")
+    return int(m[1]), int(m[2]), int(m[3])
+
+
 def tool_output(cmd: list[str]) -> str:
     try:
         return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
@@ -454,8 +471,9 @@ def package_json(path: str) -> dict[str, Any]:
     raise CiwfError(f"package {path} is not a directory with a package.json or a .tgz file")
 
 
-def npm_has_version(name: str, version: str) -> bool:
-    r = subprocess.run(["npm", "view", f"{name}@{version}", "version"], capture_output=True, text=True, check=False)
+def npm_has_version(name: str, version: str, destination: Destination | None = None) -> bool:
+    cmd = ["npm", "view", f"{name}@{version}", "version"] + (registry_flags(destination) if destination else [])
+    r = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if r.returncode == 0:
         return r.stdout.strip() == version
     if "E404" in r.stderr or "404" in r.stderr:
@@ -463,10 +481,136 @@ def npm_has_version(name: str, version: str) -> bool:
     raise CiwfError(f"npm view {name}@{version} failed: {r.stderr.strip()[:300]}")
 
 
+def npm_config(key: str) -> str | None:
+    r = subprocess.run(["npm", "config", "get", key], capture_output=True, text=True, check=False)
+    if r.returncode != 0:
+        raise CiwfError(f"npm config get {key} failed: {r.stderr.strip()[:300]}")
+    value = r.stdout.strip()
+    return None if value in ("", "undefined", "null") else value
+
+
+@dataclass(frozen=True)
+class Destination:
+    """The registry `npm publish` writes to, the scopes whose `@scope:registry` could override it, and the
+    default `scope` npm publishes with (publishConfig over the configuration), which a read must repeat."""
+
+    url: str
+    scopes: tuple[str, ...]
+    default_scope: str | None = None
+
+
+def npm_registry(meta: dict[str, Any], name: str) -> Destination:
+    """The registry `npm publish` writes to, as npm-registry-fetch `pickRegistry` picks it: the package
+    scope's `@scope:registry`, then the configured default `scope`'s, then `registry`. npm merges
+    publishConfig over its configuration first, so a publishConfig value beats the configured one."""
+    publish_config = meta.get("publishConfig") or {}
+
+    def setting(key: str) -> str | None:
+        return publish_config.get(key) or npm_config(key)
+
+    scopes: list[str] = []
+    if name.startswith("@") and "/" in name:
+        scopes.append(name.split("/")[0])
+    default_scope = setting("scope")
+    pinned_default = "@" + default_scope.removeprefix("@") if default_scope else None
+    if pinned_default:
+        scopes.append(pinned_default)
+    pinned = tuple(dict.fromkeys(scopes))
+    for key in [f"{scope}:registry" for scope in pinned] + ["registry"]:
+        value = setting(key)
+        if value:
+            return Destination(str(value), pinned, pinned_default)
+    raise CiwfError("npm has no registry configured; set registry in .npmrc or publishConfig")
+
+
+def registry_flags(destination: Destination) -> list[str]:
+    """Flags that make an npm read use the publish registry. `--registry` alone loses to a configured
+    `@scope:registry`, for the package scope and for the default `scope` (npm `pickRegistry`, which applies
+    the default scope to unscoped packages too). So both scopes are pinned, and the default `scope` is set to
+    the one publish uses, so an ambient `scope` in `.npmrc` cannot select another registry for the read."""
+    flags = ["--registry", destination.url, *(f"--{scope}:registry={destination.url}" for scope in destination.scopes)]
+    if destination.default_scope:
+        flags.append(f"--scope={destination.default_scope}")
+    return flags
+
+
+@dataclass(frozen=True)
+class LatestRead:
+    """What the registry said about a package's `latest` dist-tag.
+
+    found: the registry answered for the package. False is npm's E404, which also means "no read access".
+    latest: the version `latest` points at, or None when the tag map has no such tag (for example only `next`)."""
+
+    found: bool
+    latest: str | None
+
+
+TAG_LINE = re.compile(r"([\w.~-]+): (.*)", re.ASCII)
+
+
+def npm_latest(name: str, destination: Destination) -> LatestRead:
+    """Read the registry's dist-tag map of `name` with `npm dist-tag ls`.
+
+    That command fetches `/-/package/<name>/dist-tags`, which is the registry's own map. `npm view` overlays
+    the resolved version's manifest on the metadata, and a manifest-level `dist-tags` could hide a higher
+    `latest`. The read uses an empty npm cache of its own, because npm serves cached metadata when the
+    network fails. npm prints one `tag: version` line per tag and fails on an empty map. Every line must be
+    exactly `<tag>: <SemVer version>` with a tag that appears once. Any other output, and any failure other
+    than an E404, fails the check."""
+    with tempfile.TemporaryDirectory(prefix="ciwf-npm-cache-") as cache:
+        cmd = ["npm", "dist-tag", "ls", name, "--json", "--cache", cache, *registry_flags(destination)]
+        r = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if r.returncode == 0:
+        # Only `\n` ends a line: npm prints tag names unescaped, so any other separator is part of a bad line.
+        if not r.stdout.endswith("\n"):
+            raise CiwfError(f"npm dist-tag ls {name} printed no complete dist-tag lines: {r.stdout.strip()[:200]!r}")
+        lines = r.stdout.removesuffix("\n").split("\n")
+        tags: dict[str, str] = {}
+        for line in lines:
+            m = TAG_LINE.fullmatch(line)
+            if not m:
+                raise CiwfError(f"npm dist-tag ls {name} printed a line that is no 'tag: version': {line[:200]}")
+            if m[1] in tags:
+                raise CiwfError(f"npm dist-tag ls {name} printed the tag {m[1]} twice, so the map is not trustworthy")
+            semver_core(m[2])  # every version, not only latest
+            tags[m[1]] = m[2]
+        latest = tags.get("latest")
+        return LatestRead(found=True, latest=latest)
+    try:
+        code = (json.loads(r.stdout or "{}").get("error") or {}).get("code")
+    except (ValueError, AttributeError):
+        code = None
+    if code == "E404":
+        return LatestRead(found=False, latest=None)
+    raise CiwfError(f"npm dist-tag ls {name} failed ({code or 'no error code'}): {r.stderr.strip()[:300]}")
+
+
+def check_latest_moves_forward(name: str, version: str, destination: Destination, first_publish: bool) -> None:
+    """Refuse a stable publish that would point `latest` at a lower version (a preflight, not a lock).
+
+    `--tag latest` is explicit, so npm's own check (it refuses to apply latest implicitly to a version below
+    the highest one) does not run. A late re-run of an older release would otherwise move latest backward."""
+    ours = semver_core(version)
+    read = npm_latest(name, destination)
+    if not read.found and not first_publish:
+        raise CiwfError(
+            f"{name}: npm answered E404 on {destination.url}. That is a new package, and it is also an existing "
+            "package this run cannot read (restricted, or a registry that hides it), so protect-latest cannot "
+            "tell where latest points. Set first-publish to true when the package is new, or protect-latest to false"
+        )
+    if read.latest is not None and semver_core(read.latest) > ours:
+        raise CiwfError(
+            f"{name}: dist-tag latest is {read.latest}, higher than {version}; publishing {version} would move latest "
+            "backward. Publish it by hand with another dist-tag if it must be on the registry"
+        )
+
+
 def cmd_npm_publish() -> int:
     target = load_target("npm")
     dry_run = parse_dry_run()
     provenance = gha.env_bool("CIWF_PROVENANCE")
+    protect_latest = gha.env_bool("CIWF_PROTECT_LATEST")
+    first_publish = gha.env_bool("CIWF_FIRST_PUBLISH")
     access = gha.env("CIWF_ACCESS", "public")
     if access not in ("public", "restricted"):
         raise CiwfError("access must be public or restricted")
@@ -484,9 +628,13 @@ def cmd_npm_publish() -> int:
             raise CiwfError(
                 f"{path}: package version is {version}, tag {target.parsed.tag} is {target.stamp_version}; run version-stamp before publishing"
             )
-        if npm_has_version(name, version):
+        # With protect-latest, both reads go to the registry npm publishes to, so a read mirror cannot hide it.
+        destination = npm_registry(meta, name) if protect_latest and dist_tag == "latest" else None
+        if npm_has_version(name, version, destination):
             gha.annotate("notice", f"{name}@{version} is already on the registry; skipped")
             continue
+        if destination:
+            check_latest_moves_forward(name, version, destination, first_publish)
         # An absolute path: npm reads `packages/web` as a git spec and `pkgdir` as a registry name.
         cmd = ["npm", "publish", str(Path(path).resolve()), "--access", access, "--tag", dist_tag]
         if provenance:
