@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.4.1](https://github.com/sjors-agentic/ci-workflows/compare/v3.4.0...v3.4.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* check the emitted snippet body for its input; run the non-UTF-8 name test on macOS ([#207](https://github.com/sjors-agentic/ci-workflows/issues/207)) ([c3e0d33](https://github.com/sjors-agentic/ci-workflows/commit/c3e0d33683353f6012a2768db445d8d8a9f7f8b2))
+* **pr-title:** pass on events without a pull request ([#214](https://github.com/sjors-agentic/ci-workflows/issues/214)) ([bea7f13](https://github.com/sjors-agentic/ci-workflows/commit/bea7f13091bd5996132edae55d4a4e881f7ba44b))
+
 ## [3.4.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.3.0...v3.4.0) (2026-12-22)
 
 
