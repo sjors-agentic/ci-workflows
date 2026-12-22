@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import io
 import json
+import lzma
 import urllib.parse
 import warnings
 import zipfile
@@ -73,6 +74,9 @@ def obs(test: str, outcome: str, r: fr.Run, artifact: str = "junit-1", retried: 
         ("t", "test_p[<function f at 0x7f3a2c1d0e50>]", "t::test_p[<function f at 0x?>]"),
         ("t", "test_p[0x100000]", "t::test_p[0x100000]"),  # a hex parameter is a value, not an address
         ("t", "test_p[0x200000]", "t::test_p[0x200000]"),
+        ("t", "test_p[at 0x100000]", "t::test_p[at 0x100000]"),  # literal text, not an object representation
+        ("t", "test_p[at 0x200000]", "t::test_p[at 0x200000]"),
+        ("t", "test_m[<bound method A.m of <A object at 0x7f3a2c1d0e50>>]", "t::test_m[<bound method A.m of <A object at 0x?>>]"),
     ],
 )
 def test_test_id_strips_runner_variations(classname: str, name: str, expected: str) -> None:
@@ -337,8 +341,9 @@ def one_artifact_gh(archive: bytes, extra_artifacts: list[dict[str, Any]] | None
 
 
 def archive_with_a_damaged_member(kind: str) -> bytes:
-    """A zip whose `bad.xml` fails on read: a CRC mismatch (stored) or invalid deflate data, next to a healthy `good.xml`."""
-    method = zipfile.ZIP_STORED if kind == "crc" else zipfile.ZIP_DEFLATED
+    """A zip whose `bad.xml` fails on read, next to a healthy `good.xml`. `kind`: a CRC mismatch (stored), invalid
+    deflate data, invalid LZMA properties, or a local header that claims UTF-8 with a name that is not."""
+    method = {"crc": zipfile.ZIP_STORED, "zlib": zipfile.ZIP_DEFLATED, "lzma": zipfile.ZIP_LZMA, "name": zipfile.ZIP_STORED}[kind]
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("bad.xml", b"<testsuites/>" * 40, compress_type=method)
@@ -346,21 +351,40 @@ def archive_with_a_damaged_member(kind: str) -> bytes:
     raw = bytearray(buf.getvalue())
     name_len, extra_len = int.from_bytes(raw[26:28], "little"), int.from_bytes(raw[28:30], "little")
     start = 30 + name_len + extra_len  # "bad.xml" is the first member
-    raw[start] = raw[start] ^ 0xFF if kind == "crc" else 0xFF  # 0xFF opens a deflate block of the reserved type
+    if kind == "crc":
+        raw[start] ^= 0xFF
+    elif kind == "zlib":
+        raw[start] = 0xFF  # 0xFF opens a deflate block of the reserved type
+    elif kind == "lzma":
+        raw[start + 4] = 0xFF  # the LZMA properties byte, after the 4-byte zip header
+    else:
+        raw[7] |= 0x08  # the local header (not the central directory) sets the UTF-8 name flag
+        raw[30] = 0xFF  # and its name starts with a byte that is not UTF-8
     return bytes(raw)
 
 
-@pytest.mark.parametrize("kind", ["crc", "zlib"])
+@pytest.mark.parametrize("kind", ["crc", "zlib", "lzma", "name"])
 def test_a_damaged_zip_member_is_listed_and_its_healthy_sibling_still_counts(
     kind: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    with pytest.raises((zipfile.BadZipFile, zlib.error)):  # the fixture is damaged as intended
+    with pytest.raises((zipfile.BadZipFile, zlib.error, lzma.LZMAError, UnicodeDecodeError)):  # damaged as intended
         zipfile.ZipFile(io.BytesIO(archive_with_a_damaged_member(kind))).read("bad.xml")
     rc, report = main_json(one_artifact_gh(archive_with_a_damaged_member(kind)), capsys=capsys)
     assert rc == 0
     assert report["scanned"]["results"] == 2  # good.xml: vitest.xml's two tests
     assert [(n["run"], n["artifact"], n["file"]) for n in report["not_analysed"]] == [(1, "junit-a", "bad.xml")]
     assert "cannot be read from the zip" in report["not_analysed"][0]["reason"]
+
+
+def test_an_incomplete_scan_does_not_publish_zero_for_every_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    outputs = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(outputs))
+    monkeypatch.setattr(fr.testreport, "MAX_FILE_BYTES", 10)
+    _, report = main_json(one_artifact_gh(zipped({"big.xml": b"<testsuites><testsuite/></testsuites>"})), capsys=capsys)
+    assert (report["counts"]["not_analysed"], report["counts"]["unread"]) == (0, 1)
+    assert outputs.read_text().splitlines() == ["flaky=0", "not-analysed=0", "unread=1"]
 
 
 def test_an_artifact_list_past_the_page_cap_is_read_as_far_as_it_goes_and_the_rest_is_unread(

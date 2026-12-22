@@ -61,6 +61,9 @@ on:
       not-analysed:
         description: The number of artifacts and files that could not be read.
         value: ${{ jobs.report.outputs.not-analysed }}
+      unread:
+        description: The number of artifact lists, members and files that a cap left unread. A scan with unread data is incomplete.
+        value: ${{ jobs.report.outputs.unread }}
 
 permissions: {}
 
@@ -75,6 +78,7 @@ jobs:
     outputs:
       flaky: ${{ steps.report.outputs.flaky }}
       not-analysed: ${{ steps.report.outputs.not-analysed }}
+      unread: ${{ steps.report.outputs.unread }}
     defaults:
       run:
         shell: bash

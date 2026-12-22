@@ -25,6 +25,7 @@ import contextlib
 import fnmatch
 import io
 import json
+import lzma
 import re
 import subprocess
 import sys
@@ -62,9 +63,9 @@ WORKERS = 4  # gh api calls in flight at once
 # <root>/_work/<repo>/<repo>/ (self-hosted) and D:/a/<repo>/<repo>/ (hosted Windows, after the
 # backslashes are turned into slashes). The shortest match wins, so a later `work/` stays.
 WORKSPACE = re.compile(r"^(?:[A-Za-z]:)?/(?:.*?/)?(?:_work|work|a)/[^/]+/[^/]+/")
-# An object address as Python's repr writes it, such as <object at 0x7f3a2c1d0e50>: new on every run.
-# A bare hex parameter (`[0x100000]`) is a value, and stays.
-ADDRESS = re.compile(r"\bat 0x[0-9a-fA-F]{6,}\b")
+# An object address as Python's repr writes it, inside angle brackets: <Client object at 0x7f3a2c1d0e50>. It is new
+# on every run. Literal text such as `[0x100000]` or `[at 0x100000]` is a value, and stays.
+ADDRESS = re.compile(r"(<[^<>]*\bat )0x[0-9a-fA-F]{6,}(?=>)")
 
 
 def test_id(classname: str, name: str) -> str:
@@ -74,13 +75,14 @@ def test_id(classname: str, name: str) -> str:
     - both are trimmed;
     - a classname gets forward slashes, loses a GitHub workspace prefix and a leading `./`
       (Vitest's file path, absolute or Windows-style on some runners and versions);
-    - an object address (`at 0x7f3a2c1d0e50`) in either becomes `at 0x?` (a pytest parameter id that prints an object).
+    - the address in an angle-bracketed object representation (`<A object at 0x7f3a2c1d0e50>`) in either becomes
+      `0x?` (a pytest parameter id that prints an object).
     nextest ids (binary id, test path) are kept as they are: they do not vary by partition or retry.
     """
     cls = classname.strip().replace("\\", "/")
     cls = WORKSPACE.sub("", cls, count=1).removeprefix("./")
-    cls = ADDRESS.sub("at 0x?", cls)
-    test = ADDRESS.sub("at 0x?", name.strip())
+    cls = ADDRESS.sub(r"\g<1>0x?", cls)
+    test = ADDRESS.sub(r"\g<1>0x?", name.strip())
     return f"{cls}::{test}" if cls else test
 
 
@@ -328,8 +330,9 @@ def list_artifacts(gh: Gh, repo: str, run_id: int) -> tuple[list[dict[str, Any]]
     return artifacts, f"only the first {seen} of its artifacts were listed; more may exist and were not read"
 
 
-# What reading one zip member can raise: a CRC mismatch, damaged deflate data, an unsupported method, a password.
-MEMBER_ERRORS = (zipfile.BadZipFile, zlib.error, OSError, EOFError, RuntimeError, NotImplementedError)
+# What reading one zip member can raise: a CRC mismatch, damaged deflate or LZMA data, an unsupported method, a
+# password, a local-header name that does not decode (a UnicodeError, which is a ValueError).
+MEMBER_ERRORS = (zipfile.BadZipFile, zlib.error, lzma.LZMAError, OSError, EOFError, RuntimeError, NotImplementedError, ValueError)
 
 
 @dataclass
@@ -724,7 +727,9 @@ def main(argv: list[str] | None = None, gh: Gh = gh_api, now: datetime | None = 
     if no_junit(report):
         print(f"::warning::flake-report: no artifact of the {len(scanned.runs)} runs matches the artifact glob", file=notes)
     if gha.env("GITHUB_OUTPUT"):
-        gha.write_outputs({"flaky": str(counts["flaky"]), "not-analysed": str(counts["not_analysed"])})
+        gha.write_outputs(
+            {"flaky": str(counts["flaky"]), "not-analysed": str(counts["not_analysed"]), "unread": str(counts["unread"])}
+        )
     return 1 if args.fail_on_flaky and counts["flaky"] else 0
 
 

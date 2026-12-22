@@ -76,9 +76,10 @@ normalises both parts first:
   `/home/runner/work/<repo>/<repo>/`, `<root>/_work/<repo>/<repo>/` and `D:/a/<repo>/<repo>/`.
   Vitest's classname is the test file path, which some runners and versions write absolute or
   Windows-style.
-- It turns an object address (`at 0x7f3a2c1d0e50`, 6 or more hex digits after `at `) into
-  `at 0x?`. Such an address comes from a pytest parameter id that prints an object, and it changes
-  on every run. A bare hex parameter such as `[0x100000]` is a value and stays.
+- It turns the address in an angle-bracketed object representation (`<A object at 0x7f3a2c1d0e50>`,
+  6 or more hex digits) into `0x?`. Such an address comes from a pytest parameter id that prints an
+  object, and it changes on every run. Literal text such as `[0x100000]` or `[at 0x100000]` is a
+  value and stays.
 
 Some variations stay:
 
@@ -100,8 +101,7 @@ The artifact name is not part of the id. Shards and jobs therefore compare with 
   - an artifact list that fails
   - an expired artifact, or one over 50 MiB
   - a download that fails, or a download that is not a zip
-  - a file over the size cap
-  - a zip member that cannot be read (a CRC error, damaged compressed data)
+  - a zip member that cannot be read (a CRC error, damaged compressed data, a name that does not decode)
   - a file that is not well-formed XML, declares a DTD or is not JUnit
   - an artifact with no `.xml` file
 
@@ -136,7 +136,8 @@ The artifact name is not part of the id. Shards and jobs therefore compare with 
 - A flaky entry gives `test`, the pass and failure counts, and `mixed_shas` and `retried`. Its
   `evidence` lists up to 5 SHAs with their passing and failing runs and URLs. `retried_in` lists
   the runs where it passed on a retry.
-- The outputs `flaky` and `not-analysed` hold the counts.
+- The outputs `flaky`, `not-analysed` and `unread` hold the counts. A scan is complete only when
+  `not-analysed` and `unread` are both 0: a count of 0 flaky tests is not a clean result otherwise.
 
 Open one bead per flaky test. CI cannot write beads, so file them from the JSON of the local
 mode below.
@@ -178,6 +179,7 @@ file. Without `--json` it prints the Markdown summary. It needs only the standar
 |---|---|
 | `flaky` | The number of flaky tests. |
 | `not-analysed` | The number of artifacts and files that could not be read. |
+| `unread` | The number of artifact lists, members and files that a cap left unread. A scan with unread data is incomplete. |
 
 #### Secrets
 
