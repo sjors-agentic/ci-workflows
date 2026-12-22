@@ -180,6 +180,12 @@ jobs:
         run: uv run --frozen pytest
       - name: Shared Taskfiles load and run in order
         run: task taskfiles
+      # The same files by remote URL at this run's commit: the pull request's head, else the merge
+      # group's or the branch's commit.
+      - name: Shared Taskfiles load by remote URL
+        env:
+          REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: task taskfiles-remote -- "$REF"
       - name: Generated files are current
         run: |
           set -euo pipefail

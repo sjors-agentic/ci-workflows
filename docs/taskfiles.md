@@ -62,9 +62,14 @@ remote:
   bumps the tag with the `customManagers` entry in `renovate/ci-workflows.json`, together with the
   workflow pins.
 - **No `checksum:`.** The tag is immutable, and a checksum would need a manual change on every bump.
+  Task 3.55.0 does enforce one: a mismatch stops before any task runs, and a pinned include skips
+  the trust prompt. A raw URL takes a commit SHA, so `self-test` includes the files from
+  `https://raw.githubusercontent.com/sjors-agentic/ci-workflows/<sha>/taskfiles/<file>`, pinned to
+  the run's own commit (`task taskfiles-remote -- <sha>`).
 - **`trusted-hosts`** stops Task asking before it runs a downloaded file. Each remote file asks
   once, and again when its content changes, so only trust a host while its tags are immutable.
-  In CI the same list can come from `TASK_REMOTE_TRUSTED_HOSTS=github.com`.
+  In CI the same list can come from `TASK_REMOTE_TRUSTED_HOSTS=github.com`. Without a terminal,
+  an include that is neither trusted nor pinned exits 104 and runs nothing.
 - **Offline.** With the default expiry, a git include needs the network on every run. `cache-expiry:
   720h` runs from the cache, and a bumped tag is a new URL, so it still downloads. `--offline` (or
   `TASK_REMOTE_OFFLINE=1`) runs from the cache whatever its age. A first run with no cache and no
@@ -75,6 +80,11 @@ remote:
 - **`flatten: true`** puts the tasks in the repository's namespace, which `check` and `test` need to
   find `check-<lang>`. They declare no variable defaults, because a default declared in an included
   file overrides the including file's value.
+- **Precedence.** A variable inherited from the environment overrides `env:` and an undeclared
+  template variable such as `CI_SKIP`. A `NAME=value` argument overrides global `vars:` and undeclared
+  variables. Only task-level `vars:` and inline values resist both, so a shared task keeps a
+  safety value inline. Arguments arrive after `--` as `{{.CLI_ARGS}}`, read with `set --` and
+  quoted once.
 
 ## Change a shared task
 

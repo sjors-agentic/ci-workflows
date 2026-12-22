@@ -51,18 +51,17 @@ tasks:
 
   taskfiles:
     desc: Every shared Taskfile loads, and the entry points run in order against fixtures/taskfiles.
-    dir: fixtures/taskfiles
+    cmds:
+      - bash scripts/selftest_taskfiles.sh
+
+  taskfiles-remote:
+    desc: "The same, by remote URL: task taskfiles-remote -- <commit sha>."
     cmds:
       - |
-        out=$(task --color=false --dry ci 2>&1) || { echo "$out"; exit 1; }
-        order=$(echo "$out" | sed -n 's/^task: \[\(lint\|check-[a-z]*\|test-[a-z]*\)\].*/\1/p' | uniq | tr '\n' ' ')
-        want="lint check-rust check-python check-ts check-go check-shell check-terraform test-rust test-python test-ts test-go test-shell test-terraform "
-        [ "$order" = "$want" ] || { echo "ci ran: $order"; echo "wanted: $want"; exit 1; }
-      - task --dry check-terraform
-      - task --dry docs-build
-      - |
-        out=$(task --color=false --taskfile bun/Taskfile.yml --dry test 2>&1) || { echo "$out"; exit 1; }
-        echo "$out" | grep -q 'bun test' || { echo "Bun tasks missing"; exit 1; }
+        set -- {{.CLI_ARGS}}
+        usage="usage: task taskfiles-remote -- <40-hex commit sha>"
+        [ "$#" -eq 1 ] || { echo "$usage" >&2; exit 2; }
+        bash scripts/selftest_taskfiles.sh "$1"
 
   renovate:
     desc: Validate the Renovate files, then run the preset's package rules through Renovate's own evaluator.
