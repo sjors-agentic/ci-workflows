@@ -302,8 +302,12 @@ jobs:
       # <<< snippet
       # The supply-chain part's depths (2 on a pull request, a blob-less full clone in a merge group), or the
       # full history when the secrets part runs: its range needs the base commit and every blob in it.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out the caller
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # caller/ and .ci-workflows/ are siblings in the workspace: every check runs in caller/, so it
+          # reads only the caller's tree, and no caller path can overlay this repository's actions.
+          path: caller
           persist-credentials: false
           fetch-depth: ${{ inputs.secrets-scan && '0' || github.event_name == 'pull_request' && '2' || github.event_name == 'merge_group' && '0' || '1' }}
           filter: ${{ !inputs.secrets-scan && github.event_name == 'merge_group' && 'blob:none' || '' }}
@@ -329,6 +333,10 @@ jobs:
           CIWF_ROOT: ${{ inputs.supply-chain-root }}
         run: |
           set -euo pipefail
+          # root reaches GITHUB_OUTPUT as `glob`: a CR or LF in it could start another record and override `save`.
+          case "$CIWF_ROOT" in
+            *$'\n'* | *$'\r'*) echo "::error::root must be one line: it holds a line break"; exit 1 ;;
+          esac
           save=false pool=false hosted=false
           # The pool image mounts its host caches at /pool-cache; another self-hosted runner is not the pool.
           if [ "$CIWF_RUNNER_ENVIRONMENT" = self-hosted ] && [ -d "${CIWF_POOL_CACHE:-/pool-cache}" ]; then
@@ -372,6 +380,10 @@ jobs:
           CIWF_ROOT: ${{ inputs.security-root }}
         run: |
           set -euo pipefail
+          # root reaches GITHUB_OUTPUT as `glob`: a CR or LF in it could start another record and override `save`.
+          case "$CIWF_ROOT" in
+            *$'\n'* | *$'\r'*) echo "::error::root must be one line: it holds a line break"; exit 1 ;;
+          esac
           save=false pool=false hosted=false
           # The pool image mounts its host caches at /pool-cache; another self-hosted runner is not the pool.
           if [ "$CIWF_RUNNER_ENVIRONMENT" = self-hosted ] && [ -d "${CIWF_POOL_CACHE:-/pool-cache}" ]; then
@@ -398,29 +410,30 @@ jobs:
       # <<< snippet
 
       - name: Check out ci-workflows
+        id: helper
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: .ci-workflows
           persist-credentials: false
-          # No cone: only the actions and the Python they run, so no ci-workflows manifest, lockfile or
-          # workflow lands in the tree the checks read.
+          # No cone: only the actions and the Python they run.
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /actions/supply-chain/
             /actions/security/
             /actions/secrets-scan/
             /scripts/ciwf/
-      - name: Hide the checkout
-        run: printf '/.ci-workflows/\n' >> "$(git rev-parse --git-path info/exclude)"
 
-      # Each later part runs after an earlier one failed (`!cancelled()`); the Verdict step fails the job.
+      # A part runs only after the trusted setup succeeded (the helper checkout runs only when every step
+      # before it did). After that, a later part runs even when an earlier part failed (`!cancelled()`), and
+      # the Verdict step fails the job.
       - name: supply-chain
         id: supply-chain
-        if: ${{ inputs.supply-chain }}
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' && inputs.supply-chain }}
         uses: ./.ci-workflows/actions/supply-chain # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
         with:
+          path: caller
           languages: ${{ inputs.supply-chain-languages }}
           mode: ${{ inputs.supply-chain-mode }}
           dependency-review: ${{ inputs.supply-chain-dependency-review }}
@@ -443,9 +456,10 @@ jobs:
 
       - name: security
         id: security
-        if: ${{ !cancelled() && inputs.security }}
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' && inputs.security }}
         uses: ./.ci-workflows/actions/security # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
         with:
+          path: caller
           languages: ${{ inputs.security-languages }}
           root: ${{ inputs.security-root }}
           exclude-paths: ${{ inputs.security-exclude-paths }}
@@ -465,21 +479,21 @@ jobs:
       # exact head), so the part scans a worktree of the PR head: the same commits, the same config.
       - name: secrets-scan / PR head worktree
         id: secrets-head
-        if: ${{ !cancelled() && inputs.secrets-scan }}
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' && inputs.secrets-scan }}
         env:
           CIWF_PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          path=.
-          if [ -n "$CIWF_PR_HEAD" ] && [ "$(git rev-parse HEAD)" != "$CIWF_PR_HEAD" ]; then
-            dir="$RUNNER_TEMP/ciwf-secrets-head"
-            git worktree add --detach "$dir" "$CIWF_PR_HEAD"
-            path=$(realpath --relative-to="$GITHUB_WORKSPACE" "$dir")
+          path=caller
+          if [ -n "$CIWF_PR_HEAD" ] && [ "$(git -C caller rev-parse HEAD)" != "$CIWF_PR_HEAD" ]; then
+            # A third sibling of caller/ and .ci-workflows/, so the part reads neither of them.
+            git -C caller worktree add --detach "$GITHUB_WORKSPACE/secrets-head" "$CIWF_PR_HEAD"
+            path=secrets-head
           fi
           echo "path=$path" >> "$GITHUB_OUTPUT"
       - name: secrets-scan
         id: secrets-scan
-        if: ${{ !cancelled() && inputs.secrets-scan && steps.secrets-head.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' && inputs.secrets-scan && steps.secrets-head.outcome == 'success' }}
         uses: ./.ci-workflows/actions/secrets-scan # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
         with:
           mode: ${{ inputs.secrets-scan-mode }}

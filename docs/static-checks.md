@@ -15,31 +15,62 @@ and the SARIF artifacts (`sarif-supply-chain`, `sarif-security`, `sarif-secrets-
   the job summary and fails the job when any enabled part did not succeed.
 - With the secrets part on, the checkout holds the full history. On a pull request that part scans a
   worktree of the PR head, so it reads the same commits and the same `.gitleaks.toml` as
-  `secrets-scan.yml`.
+  `secrets-scan.yml` (tests/test_static_checks.py builds a history where they differ).
 - Permissions: `contents: read` and `actions: read` (the security part's Scorecard), the union of the
   three.
 
+## Layout
+
+The job checks out the caller into `caller/` and this repository, at `job.workflow_sha` and sparse, into
+`.ci-workflows/` beside it. Every part runs in `caller/`, so osv-scanner, trivy and checkov read only
+the caller's tree, and a caller path can never overlay the actions. A part runs only when that checkout
+succeeded (the checkout runs only when every step before it did). After that, a later part runs even
+when an earlier part failed. On a pull request the secrets part scans a third sibling, `secrets-head/`,
+a worktree of the PR head. `supply-chain.yml`, `security.yml` and `secrets-scan.yml` use the same
+layout.
+
 ## Adopting it
 
-Replace the three caller jobs with one. None of the three is a required check, so no ruleset changes.
+None of the three is a required check, so no ruleset changes. The change has three parts, and they go
+in one PR, because ci-gate's plan keys must equal its gated job ids ([ci-gate.md](ci-gate.md)):
 
-```yaml
-jobs:
-  static-checks:
-    needs: plan
-    uses: sjors-agentic/ci-workflows/.github/workflows/static-checks.yml@<40-hex sha> # vX.Y.Z
-    permissions: {contents: read, actions: read}
-    with:
-      supply-chain-languages: '["rust"]'
-      security-languages: auto
-      runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
-```
+1. **The job.** Replace the `supply-chain`, `security` and `secrets-scan` jobs with one
+   `static-checks` job:
 
-Rename each input with its part's prefix (`severity` on the supply-chain job becomes
-`supply-chain-severity`), and each output read (`needs.supply-chain.outputs.verdict` becomes
-`needs.static-checks.outputs.supply-chain-verdict`). `ci-gate` then gates `static-checks` in place of
-the three jobs. `nightly.yml` and `sarif-upload.yml` callers need no change: the artifact names are
-the same.
+   ```yaml
+   jobs:
+     static-checks:
+       needs: plan
+       if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.lanes).static-checks }}
+       uses: sjors-agentic/ci-workflows/.github/workflows/static-checks.yml@<40-hex sha> # vX.Y.Z
+       permissions: {contents: read, actions: read}
+       with:
+         supply-chain-languages: '["rust"]'
+         security-languages: auto
+         runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+   ```
+
+   Rename each input with its part's prefix (`severity` on the supply-chain job becomes
+   `supply-chain-severity`), and each output read (`needs.supply-chain.outputs.verdict` becomes
+   `needs.static-checks.outputs.supply-chain-verdict`).
+
+2. **The lane file.** Lane names are job ids, so the plan must stop naming the three old jobs and name
+   `static-checks` instead. Replace the three lanes with one `static-checks` lane:
+   - its `paths` or `paths-ignore` selects it when any of the three would have run. A lane that ran on
+     every change stays `{}`. Otherwise, take the union of the three path lists. A union never
+     selects less than one of the old lanes did;
+   - its `tier` and `stage` match the old lanes. When they differ, take every tier any of the
+     old lanes had, and `fast` unless all three were `slow`;
+   - `force`, and plan.yml's `release-pr-lanes` input, name `static-checks` where they named any of the three.
+
+   With `plan-adapter: booleans`, a plan that still holds `supply-chain`, `security` or
+   `secrets-scan` fails the gate, and so does a plan that lacks `static-checks`. A caller without a
+   plan (`plan-adapter: none`) changes only `needs`.
+
+3. **The gate.** In the `ci-gate` job's `needs`, replace the three jobs with `static-checks`.
+   Remove them from `advisory` too, if they were listed there.
+
+`nightly.yml` and `sarif-upload.yml` callers need no change, because the artifact names are the same.
 
 ## Interface
 

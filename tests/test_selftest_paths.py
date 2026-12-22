@@ -728,7 +728,12 @@ def _verdict(gate: str, needs: dict[str, str], lanes: dict[str, str], event: str
     env = _verdict_env(gate)
     payload = {name: {"result": result, "outputs": {}} for name, result in needs.items()}
     upstream = frozenset(json.loads(env.get("UPSTREAM_ONLY", "[]")))
-    return verdict(payload, lanes, json.loads(env["LANE_OF"]), json.loads(env.get("ONLY_ON", "{}")), event, upstream, fork)
+    lane_of, only_on = json.loads(env["LANE_OF"]), json.loads(env.get("ONLY_ON", "{}"))
+    return verdict(payload, lanes, lane_of, only_on, event, upstream, fork, _expect_fail(gate))
+
+
+def _expect_fail(gate: str) -> frozenset[str]:
+    return frozenset(json.loads(_verdict_env(gate).get("EXPECT_FAIL", "[]")))
 
 
 def _selected(gate: str, lanes: dict[str, str], event: str, *, fork: bool = False) -> dict[str, str]:
@@ -737,7 +742,7 @@ def _selected(gate: str, lanes: dict[str, str], event: str, *, fork: bool = Fals
     upstream = _upstream_only(gate)
     for name, (lane, events) in _cases(gate).items():
         on = lanes[lane] == "true" and (events is None or event in events) and not (fork and name in upstream)
-        out[name] = "success" if on else "skipped"
+        out[name] = ("failure" if name in _expect_fail(gate) else "success") if on else "skipped"
     return out
 
 
@@ -761,7 +766,11 @@ def test_gate_passes_a_correct_selection_and_fails_any_other(gate: str, event: s
         ok = _selected(gate, lanes, event)
         assert _verdict(gate, ok, lanes, event) == []
         for name, result in ok.items():
-            wrong = ["failure", "cancelled", "skipped"] if result == "success" else ["success", "failure"]
+            wrong = {
+                "success": ["failure", "cancelled", "skipped"],
+                "failure": ["success", "cancelled", "skipped"],
+                "skipped": ["success", "failure"],
+            }[result]
             for bad in wrong:
                 assert _verdict(gate, {**ok, name: bad}, lanes, event), f"{gate} {event} {chosen}: {name} {bad} must fail"
 

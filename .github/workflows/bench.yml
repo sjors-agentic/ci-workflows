@@ -122,6 +122,10 @@ jobs:
           CIWF_ROOT: ${{ inputs.root }}
         run: |
           set -euo pipefail
+          # root reaches GITHUB_OUTPUT as `glob`: a CR or LF in it could start another record and override `save`.
+          case "$CIWF_ROOT" in
+            *$'\n'* | *$'\r'*) echo "::error::root must be one line: it holds a line break"; exit 1 ;;
+          esac
           save=false pool=false hosted=false
           # The pool image mounts its host caches at /pool-cache; another self-hosted runner is not the pool.
           if [ "$CIWF_RUNNER_ENVIRONMENT" = self-hosted ] && [ -d "${CIWF_POOL_CACHE:-/pool-cache}" ]; then

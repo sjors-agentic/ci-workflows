@@ -3,7 +3,8 @@
 #
 # actions/security: the security.yml steps after the checkout (docs/security.md). security.yml and static-checks.yml
 # run it after their exact-head checkout and the cache-plan snippet, so both check the same tree with the same
-# logic. The steps run scripts/ciwf from this action's own tree ($GITHUB_ACTION_PATH/../../scripts).
+# logic. The steps run scripts/ciwf from this action's own tree ($GITHUB_ACTION_PATH/../../scripts), in the caller
+# checkout `path`, a sibling of that tree, so the checks read only the caller.
 #
 # The caller's cache plan decides the caches: `cache-hosted` turns the GitHub caches on and `may-save`
 # lets a trusted run save them. Both default to 'false', so a caller that omits them never saves.
@@ -44,6 +45,9 @@ inputs:
   sarif:
     description: "Off pull_request, save SARIF per tool in the `sarif-security` artifact for sarif-upload.yml."
     default: "true"
+  path:
+    description: "The caller's checkout, relative to the workspace. Every step runs there, so the checks read only the caller's tree, never this repository's checkout beside it."
+    default: .
   cache-plan:
     description: "toJSON(steps.cache.outputs) of the caller's cache-plan snippet (scripts/snippets/cache-plan.yml): enabled, save, pool, glob and day."
     default: "{}"
@@ -79,6 +83,7 @@ runs:
   steps:
     - name: security / tool versions
       shell: bash
+      working-directory: ${{ inputs.path }}
       env:
         # renovate: datasource=pypi depName=uv
         UV_VERSION: 0.13.16
@@ -133,6 +138,7 @@ runs:
 
     - name: security / Python
       shell: bash
+      working-directory: ${{ inputs.path }}
       env:
         CIWF_SCRIPTS: ${{ github.action_path }}/../../scripts
       run: |
@@ -155,6 +161,7 @@ runs:
         CIWF_EXCLUDE_PATHS: ${{ inputs.exclude-paths }}
         CIWF_USED: actions,docker,terraform,k8s
       shell: bash
+      working-directory: ${{ inputs.path }}
       run: PYTHONPATH="$CIWF_SCRIPTS" "$CIWF_PYTHON" -P -m ciwf.languages
 
     - name: security / Install shellcheck
@@ -167,7 +174,8 @@ runs:
     - name: security / Install checkov
       if: ${{ inputs.checkov == 'true' && steps.langs.outputs.terraform == 'true' }}
       shell: bash
-      run: |
+      working-directory: ${{ inputs.path }}
+      run: | # zizmor: ignore[github-env] fixed path $RUNNER_TEMP/ciwf-uv-bin holding checkov at a pinned version; no caller input reaches it
         set -euo pipefail
         export UV_TOOL_DIR="$RUNNER_TEMP/ciwf-uv-tools" UV_TOOL_BIN_DIR="$RUNNER_TEMP/ciwf-uv-bin"
         uv tool install --python 3.12 "checkov==$CHECKOV_VERSION"
@@ -180,7 +188,8 @@ runs:
         IAC: ${{ inputs.trivy == 'true' && (steps.langs.outputs.docker == 'true' || steps.langs.outputs.k8s == 'true') }}
         SCORECARD: ${{ inputs.scorecard == 'true' && !github.event.repository.private && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
       shell: bash
-      run: |
+      working-directory: ${{ inputs.path }}
+      run: | # zizmor: ignore[github-env] fixed path $RUNNER_TEMP/ciwf-bin holding the checksummed actionlint, trivy and scorecard releases; no caller input reaches it
         set -euo pipefail
         bin="$RUNNER_TEMP/ciwf-bin"; mkdir -p "$bin"; cd "$RUNNER_TEMP"
         case "$(uname -m)" in
@@ -229,6 +238,7 @@ runs:
         # Rate-limited per repository, not per user.
         CIWF_SCORECARD_TOKEN: ${{ github.token }}
       shell: bash
+      working-directory: ${{ inputs.path }}
       run: |
         export CIWF_SARIF_DIR="$RUNNER_TEMP/ciwf-sarif-security"
         PYTHONPATH="$CIWF_SCRIPTS" "$CIWF_PYTHON" -P -m ciwf.security
@@ -252,4 +262,5 @@ runs:
           "uv": {"on": ${{ toJSON(inputs.cache-hosted == 'true') }}, "hit": ${{ toJSON(steps.uv.outputs.cache-hit) }}, "matched": ""}
           }
       shell: bash
+      working-directory: ${{ inputs.path }}
       run: PYTHONPATH="$CIWF_SCRIPTS" "$CIWF_PYTHON" -P -m ciwf.cache

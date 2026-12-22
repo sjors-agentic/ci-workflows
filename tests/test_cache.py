@@ -108,6 +108,15 @@ def test_glob_prefixes_hash_patterns_with_root(tmp_path, root, glob):
     assert values["glob"] == glob
 
 
+@pytest.mark.parametrize("root", ["fixtures\nsave=true", "fixtures\r\nsave=true", "a\rsave=true", "\nsave=true\n"])
+def test_a_root_with_a_line_break_fails_before_any_output(tmp_path, root):
+    """A line break in root would start a second GITHUB_OUTPUT record after `save` and override it."""
+    with pytest.raises(subprocess.CalledProcessError):
+        plan(tmp_path, CIWF_EVENT="push", CIWF_REF="refs/heads/feature", CIWF_ROOT=root)
+    out = tmp_path / "out"
+    assert not out.exists() or "save=" not in out.read_text()
+
+
 def test_day_is_a_utc_date(tmp_path):
     values, _ = plan(tmp_path)
     assert len(values["day"]) == 8 and values["day"].isdigit()
