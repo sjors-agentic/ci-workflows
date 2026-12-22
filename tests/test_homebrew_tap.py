@@ -58,6 +58,18 @@ def test_changed_only_picks_what_the_change_touched(repo):
     assert homebrew_tap.select("cask", tap, "", True, base) == []  # deleted: nothing to audit
 
 
+def test_an_exact_head_lists_only_the_pr_changes_when_the_base_moved_on(repo):
+    git(repo, "checkout", "-q", "-b", "pr")
+    (repo / "tap/Formula/b.rb").write_text("y\n")
+    git(repo, "commit", "-qam", "pr change")
+    git(repo, "checkout", "-q", "main")
+    (repo / "tap/Formula/a.rb").write_text("moved\n")
+    git(repo, "commit", "-qam", "base moved")
+    base = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "pr")  # the PR head, not the merge commit
+    assert homebrew_tap.select("formula", "tap", "", True, base) == ["b"]
+
+
 def test_changed_only_without_a_base_checks_everything(repo):
     assert homebrew_tap.select("formula", "tap", "", True, "") == ["a", "b", "c"]
 

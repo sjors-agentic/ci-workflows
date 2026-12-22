@@ -245,6 +245,7 @@ The action is pinned by digest (`CodSpeedHQ/action`, v5.8.3). Group it with `car
 | `pr-mode` | string | `simulation` | The mode on a pull request, in place of mode: simulation (default), memory or simulation,memory. Each mode adds a benchmark run. |
 | `pr-arch` | string | `["x64"]` | JSON list of architectures on a pull request, in place of arch. The default runs x64 only. |
 | `paths` | string | `""` | JSON list of globs (dorny/paths-filter). A pull request runs the benchmarks only when a changed file matches one. Empty: every pull request runs them. |
+| `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. |
 | `macro` | string | `none` | Walltime jobs on CodSpeed macro runners: none, gen1 (arm64 Graviton, $0.032/min), gen2 (x64 Ryzen 9950X, $0.064/min) or both. Schedule and release candidate run Gen 1 only; a dispatch with macro-test runs what macro names. On a pull request only with macro-label, from the same repository. |
 | `macro-schedule` | string | `""` | The cron expression (the exact string in the caller's on.schedule) on which the macro jobs run. Another cron of the caller runs simulation only. Empty: no scheduled walltime. |
 | `macro-command` | string | `""` | Benchmark command for the macro jobs. Empty uses `command`. |

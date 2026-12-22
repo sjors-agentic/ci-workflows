@@ -34,9 +34,13 @@ on:
         type: string
         default: ""
       head-sha:
-        description: plan's head-sha. Empty uses the commit the event checks out.
+        description: plan's head-sha. Empty uses the commit the event checks out, the PR head under exact-head.
         type: string
         default: ""
+      exact-head:
+        description: "auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. A non-empty head-sha wins."
+        type: string
+        default: auto
       plan-digest:
         description: plan's contracts-plan-digest. A different recomputed digest fails plan-mismatch.
         type: string
@@ -218,9 +222,44 @@ jobs:
       - name: Artifact prefix
         id: prefix
         run: echo "prefix=ciwf-cel-$(cat /proc/sys/kernel/random/uuid)" >> "$GITHUB_OUTPUT"
+      # >>> snippet exact-head
+      # Which commit the job checks out (docs/rc-gate.md#exact-head-checkouts). On pull_request, `ref` is the
+      # PR head when exact-head is true, or auto on a release-please branch of this repository (not a fork);
+      # empty keeps the merge commit. Other events ignore the input.
+      - name: Exact head
+        id: exact-head
+        env:
+          CIWF_EXACT_HEAD: ${{ inputs.exact-head }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_HEAD_REF: ${{ github.head_ref }}
+          CIWF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CIWF_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          CIWF_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ref=""
+          if [ "$CIWF_EVENT" = pull_request ]; then
+            case "$CIWF_EXACT_HEAD" in
+              true) ref="$CIWF_HEAD_SHA" ;;
+              auto)
+                # A fork branch named release-please--* keeps the merge commit.
+                if [[ "$CIWF_HEAD_REF" == release-please--* && "$CIWF_HEAD_REPO" == "$CIWF_REPO" ]]; then
+                  ref="$CIWF_HEAD_SHA"
+                fi
+                ;;
+              false) ;;
+              *) echo "::error::exact-head must be auto, true or false, not '$CIWF_EXACT_HEAD'"; exit 1 ;;
+            esac
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if [ -n "$ref" ]; then
+            echo "::notice::exact-head: checking out the PR head $ref, not the merge commit"
+          fi
+      # <<< snippet
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.head-sha }}
+          # head-sha wins; else exact-head's PR head; else the commit the event checks out.
+          ref: ${{ inputs.head-sha || steps.exact-head.outputs.ref }}
           persist-credentials: false
       - name: Resolve the base
         id: base
@@ -230,6 +269,10 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          # The commit the job checks out (head-sha wins) and the PR head. When they are equal the checkout is
+          # the PR head, from exact-head or from plan's head-sha: the merge commit's first parent is no longer HEAD^1.
+          CHECKOUT_REF: ${{ inputs.head-sha || steps.exact-head.outputs.ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MG_BASE: ${{ github.event.merge_group.base_sha }}
           PUSH_BEFORE: ${{ github.event.before }}
         run: |
@@ -240,7 +283,12 @@ jobs:
             # A PR or merge group always compares with its own base: no fallback to a tag.
             case "$EVENT" in
               pull_request | pull_request_target)
-                if [[ "$PR_HEAD_REF" == release-please--* ]]; then tag=true; else BASE=$PR_BASE; why="the PR base"; fi ;;
+                if [[ "$PR_HEAD_REF" == release-please--* ]]; then tag=true
+                elif [ -n "$CHECKOUT_REF" ] && [ "$CHECKOUT_REF" = "$PR_HEAD_SHA" ]; then
+                  # The PR's own changes: the base may have moved past the point the head branched from.
+                  BASE=$(gh api "repos/$GITHUB_REPOSITORY/compare/$PR_BASE...$PR_HEAD_SHA" --jq .merge_base_commit.sha)
+                  why="the merge base of the PR base and head"
+                else BASE=$PR_BASE; why="the PR base"; fi ;;
               merge_group) BASE=$MG_BASE; why="the merge-group base" ;;
               push)
                 if [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ]; then BASE=$PUSH_BEFORE; why="the commit before the push"; else tag=true; fi ;;
@@ -376,9 +424,43 @@ jobs:
       run:
         shell: bash
     steps:
+      # >>> snippet exact-head
+      # Which commit the job checks out (docs/rc-gate.md#exact-head-checkouts). On pull_request, `ref` is the
+      # PR head when exact-head is true, or auto on a release-please branch of this repository (not a fork);
+      # empty keeps the merge commit. Other events ignore the input.
+      - name: Exact head
+        id: exact-head
+        env:
+          CIWF_EXACT_HEAD: ${{ inputs.exact-head }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_HEAD_REF: ${{ github.head_ref }}
+          CIWF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CIWF_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          CIWF_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ref=""
+          if [ "$CIWF_EVENT" = pull_request ]; then
+            case "$CIWF_EXACT_HEAD" in
+              true) ref="$CIWF_HEAD_SHA" ;;
+              auto)
+                # A fork branch named release-please--* keeps the merge commit.
+                if [[ "$CIWF_HEAD_REF" == release-please--* && "$CIWF_HEAD_REPO" == "$CIWF_REPO" ]]; then
+                  ref="$CIWF_HEAD_SHA"
+                fi
+                ;;
+              false) ;;
+              *) echo "::error::exact-head must be auto, true or false, not '$CIWF_EXACT_HEAD'"; exit 1 ;;
+            esac
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if [ -n "$ref" ]; then
+            echo "::notice::exact-head: checking out the PR head $ref, not the merge commit"
+          fi
+      # <<< snippet
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.head-sha }}
+          ref: ${{ inputs.head-sha || steps.exact-head.outputs.ref }}
           persist-credentials: false
       - name: Check out ci-workflows
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -428,7 +510,7 @@ jobs:
         uses: ./.ci-workflows/actions/contracts # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
         with:
           kinds: '["cel"]'
-          base-sha: ${{ inputs.head-sha || github.sha }}
+          base-sha: ${{ inputs.head-sha || steps.exact-head.outputs.ref || github.sha }}
           head-sha: ${{ inputs.head-sha }}
           lanes-file: ${{ inputs.lanes-file }}
           exclude: ${{ inputs.exclude }}

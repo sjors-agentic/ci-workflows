@@ -50,6 +50,7 @@ switches `homebrew/core` and `homebrew/cask` to large local clones, which a tap 
 | `install` | boolean | `true` | Install each file with brew and uninstall it again (a formula also runs brew test). |
 | `tap-dir` | string | `.` | The tap root inside the caller's checkout. The self-test points it at a fixture. |
 | `changed-only` | boolean | `true` | On a pull request, check only the files the change touched. The merge queue and any other event check every file. |
+| `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. |
 | `timeout-minutes` | number | `30` | Job timeout. |
 
 #### Secrets

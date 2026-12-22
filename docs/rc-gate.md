@@ -148,9 +148,10 @@ heavy:
 ## Exact-head checkouts
 
 On `pull_request`, `actions/checkout` checks out the test merge commit. The evidence for a
-release PR must name the head commit that rc-gate certifies. Seven blocks take an `exact-head`
-input: `lint.yml`, `security.yml`, `supply-chain.yml`, `test.yml`, `e2e.yml`, `hygiene.yml` and
-`affected.yml`. Its values:
+release PR must name the head commit that rc-gate certifies. Twelve blocks take an `exact-head`
+input: `lint.yml`, `security.yml`, `supply-chain.yml`, `test.yml`, `e2e.yml`, `hygiene.yml`,
+`affected.yml`, `test-report.yml`, `plan.yml`, `contracts.yml`, `codspeed.yml` and
+`homebrew-tap-test.yml`. Its values:
 
 - `auto` (the default) checks out `github.event.pull_request.head.sha` when the head branch starts
   with `release-please--` and lives in this repository. A fork branch with that name, and every
@@ -169,6 +170,22 @@ On an exact-head checkout, the supply-chain audit covers every file. The head ha
 whose first parent is the base. The changed-only checks in the lint, test, hygiene and affected
 blocks still compare against the PR base (`base...HEAD`); hygiene then fetches the full history
 instead of two commits.
+
+The other five blocks, on an exact-head checkout:
+
+- `test-report.yml`: diff-cover already diffs `base...HEAD`, so only the checkout changes.
+- `plan.yml`: the plan diffs from the merge base of the PR base and the head, which needs the full
+  history with its blobs. `base-sha` is that merge base, and `head-sha` the PR head. `actions/plan` has no
+  input: it recognizes the checkout by `HEAD` equal to the payload's `pull_request.head.sha`. With no merge
+  base (a shallow checkout, or no base commit in the event) plan warns and has no diff, so it selects every
+  eligible lane and applies no release-file narrowing.
+- `contracts.yml`: a non-empty `head-sha` input wins as the checkout. When the checkout is the PR head,
+  whether from exact-head or from a `head-sha` equal to it, a PR that is not a release PR compares with the
+  merge base of the PR base and head, read through the compare API.
+- `codspeed.yml`: the `paths` filter diffs from the merge base. With no merge base it warns and runs the
+  benchmarks unfiltered, never with an empty base. The walltime jobs never run on a pull
+  request, so they take no exact-head step.
+- `homebrew-tap-test.yml`: the changed-only list is `git diff base...HEAD`.
 
 ## Verdicts
 
