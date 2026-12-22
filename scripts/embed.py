@@ -20,6 +20,8 @@ A step shared by several workflows lives in scripts/snippets/<name>.yml and is c
 between `# >>> snippet <name>` and `# <<< snippet`. The file's leading comment block, up to the
 first blank line, stays out of the copy. A workflow without the snippet's input writes
 `# >>> snippet <name> <input>=<value>` to copy it with `${{ inputs.<input> }}` fixed to that literal.
+A workflow that runs the snippet once per part writes `# >>> snippet <name> prefix=<part>`: every
+`${{ inputs.<x> }}` reads `${{ inputs.<part>-<x> }}` and every step `id: <id>` becomes `id: <id>-<part>`.
 
 It also keeps the `adhoc-packages` suppressions in .github/zizmor.yml narrow: each one names the
 exact `file:line` of a run-block line tagged `# adhoc-package: <reason>` (a YAML comment cannot
@@ -45,7 +47,7 @@ WORKFLOWS = REPO / ".github" / "workflows"
 BEGIN = re.compile(r"^(?P<indent>\s*)# >>> embed ciwf (?P<mods>[a-z_ ]+)$")
 END = "# <<< embed"
 SNIPPETS = REPO / "scripts" / "snippets"
-SNIPPET_BEGIN = re.compile(r"^(?P<indent>\s*)# >>> snippet (?P<name>[a-z-]+)(?: (?P<input>[a-z-]+)=(?P<value>[a-z]+))?$")
+SNIPPET_BEGIN = re.compile(r"^(?P<indent>\s*)# >>> snippet (?P<name>[a-z-]+)(?: (?P<input>[a-z-]+)=(?P<value>[a-z-]+))?$")
 SNIPPET_END = "# <<< snippet"
 SCRIPT_BEGIN = re.compile(r"^(?P<indent>\s*)# >>> script (?P<name>[a-z-]+)$")
 SCRIPT_END = "# <<< script"
@@ -165,7 +167,10 @@ def snippet(name: str, indent: str, input_name: str | None = None, value: str | 
     if not path.is_file():
         raise SystemExit(f"embed: no snippet scripts/snippets/{name}.yml")
     text = path.read_text(encoding="utf-8")
-    if input_name:
+    if input_name == "prefix":
+        text = re.sub(r"\$\{\{ inputs\.([a-z-]+) \}\}", lambda m: "${{ inputs." + f"{value}-{m.group(1)}" + " }}", text)
+        text = re.sub(r"^(\s*)id: ([a-z-]+)$", lambda m: f"{m.group(1)}id: {m.group(2)}-{value}", text, flags=re.MULTILINE)
+    elif input_name:
         ref = "${{ inputs." + input_name + " }}"
         if ref not in text:
             raise SystemExit(f"embed: snippet {name} does not read {ref}")

@@ -65,6 +65,7 @@ jobs:
     outputs:
       security: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.security }}
       secrets: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.secrets }}
+      static-checks: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.static-checks }}
       pr-title: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.pr-title }}
       docs: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.docs }}
       smoke: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.smoke }}
@@ -104,6 +105,7 @@ jobs:
             security:
               - *shared
               - ".github/workflows/security.yml"
+              - "actions/security/**"
               - scripts/ciwf/__init__.py
               - scripts/ciwf/cache.py
               - scripts/ciwf/ecosystems.py
@@ -117,7 +119,30 @@ jobs:
             secrets:
               - *shared
               - ".github/workflows/secrets-scan.yml"
+              - "actions/secrets-scan/**"
               - "fixtures/secrets/**"
+            static-checks:
+              - *shared
+              - ".github/workflows/static-checks.yml"
+              - "actions/supply-chain/**"
+              - "actions/security/**"
+              - "actions/secrets-scan/**"
+              - scripts/ciwf/__init__.py
+              - scripts/ciwf/cache.py
+              - scripts/ciwf/cargo.py
+              - scripts/ciwf/ecosystems.py
+              - scripts/ciwf/gha.py
+              - scripts/ciwf/languages.py
+              - scripts/ciwf/pins.py
+              - scripts/ciwf/results.py
+              - scripts/ciwf/security.py
+              - scripts/ciwf/supply_plan.py
+              - scripts/ciwf/supply_run.py
+              - scripts/ciwf/supply_verdict.py
+              - "fixtures/security/**"
+              - "fixtures/secrets/**"
+              - "fixtures/supply/**"
+              - ".github/actionlint.yaml"
             pr-title:
               - *shared
               - ".github/workflows/pr-title.yml"
@@ -299,6 +324,46 @@ jobs:
   # live in tests/test_ci_gate.py, which the lint job runs: four calls here pushed self-test past
   # GitHub's expanded-workflow size limit. self-test-blocks-e.yml calls the gate on real results.
 
+  # static-checks.yml: each part on its forced-fault fixture in one job (a vulnerable lockfile, a planted
+  # secret, workflow and IaC findings), so every part must still run and report fail after the one
+  # before it; then every part on its clean fixture. The job-level verdict is tests/test_static_checks.py.
+  static-checks-faults:
+    needs: changes
+    if: ${{ needs.changes.outputs.static-checks == 'true' }}
+    uses: ./.github/workflows/static-checks.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read, actions: read}
+    with:
+      supply-chain-root: fixtures/supply/python/vulnerable
+      supply-chain-mode: full
+      supply-chain-dependency-review: off
+      supply-chain-enforce: false
+      supply-chain-sarif: false
+      security-root: fixtures/security/vulnerable
+      security-scorecard: false
+      security-enforce: false
+      security-sarif: false
+      secrets-scan-mode: history
+      secrets-scan-config: fixtures/secrets/gitleaks.toml
+      secrets-scan-enforce: false
+      secrets-scan-sarif: false
+
+  static-checks-clean:
+    needs: changes
+    if: ${{ needs.changes.outputs.static-checks == 'true' }}
+    uses: ./.github/workflows/static-checks.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read, actions: read}
+    with:
+      supply-chain-root: fixtures/supply/python/clean
+      supply-chain-mode: full
+      supply-chain-dependency-review: off
+      supply-chain-sarif: false
+      security-root: fixtures/security/clean
+      security-scorecard: false
+      security-sarif: false
+      secrets-scan-mode: history
+      secrets-scan-config: fixtures/secrets/gitleaks-clean.toml
+      secrets-scan-sarif: false
+
   pr-title-accepted:
     needs: changes
     if: ${{ needs.changes.outputs.pr-title == 'true' }}
@@ -364,7 +429,7 @@ jobs:
   # pull request's caches, and judges the selection: a selected case must pass and any other must be
   # skipped (scripts/selftest_gate.py).
   self-test:
-    needs: [changes, lint, security-vulnerable, security-clean, security-scorecard, security-switches-off, secrets, secrets-clean, pr-title-accepted, pr-title-rejected, docs, release-please-github-token, release-please-app, smoke-pages-deploy]
+    needs: [changes, lint, security-vulnerable, security-clean, security-scorecard, security-switches-off, secrets, secrets-clean, static-checks-faults, static-checks-clean, pr-title-accepted, pr-title-rejected, docs, release-please-github-token, release-please-app, smoke-pages-deploy]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -391,6 +456,11 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 scripts/selftest_assert.py secrets
+      - name: Assert static-checks
+        if: ${{ !cancelled() && needs.changes.outputs.static-checks == 'true' }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py static-checks
       - name: Assert pr-title
         if: ${{ !cancelled() && needs.changes.outputs.pr-title == 'true' }}
         env:
@@ -422,7 +492,7 @@ jobs:
           LANES: ${{ toJSON(needs.changes.outputs) }}
           EVENT: ${{ github.event_name }}
           LANE_OF: >-
-            {"security-vulnerable": "security", "security-clean": "security", "security-scorecard": "security", "security-switches-off": "security", "secrets": "secrets", "secrets-clean": "secrets", "pr-title-accepted": "pr-title", "pr-title-rejected": "pr-title", "docs": "docs", "release-please-github-token": "smoke", "release-please-app": "smoke", "smoke-pages-deploy": "smoke"}
+            {"security-vulnerable": "security", "security-clean": "security", "security-scorecard": "security", "security-switches-off": "security", "secrets": "secrets", "secrets-clean": "secrets", "static-checks-faults": "static-checks", "static-checks-clean": "static-checks", "pr-title-accepted": "pr-title", "pr-title-rejected": "pr-title", "docs": "docs", "release-please-github-token": "smoke", "release-please-app": "smoke", "smoke-pages-deploy": "smoke"}
           ONLY_ON: >-
             {"security-scorecard": ["schedule", "workflow_dispatch"]}
         run: python3 scripts/selftest_gate.py

@@ -18,5 +18,4 @@ rules:
       - hygiene.yml:1481
       - hygiene.yml:1489
       - self-test-publish.yml:201
-      - supply-chain.yml:2279
       # <<< generated

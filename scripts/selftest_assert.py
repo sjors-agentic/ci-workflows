@@ -96,6 +96,11 @@ EXPECT: dict[str, dict[str, dict]] = {
         "secrets": {"verdict": "fail", "min_findings": 1},
         "secrets-clean": {"verdict": "pass", "findings": "0"},
     },
+    # One job, three parts: each part's fault reaches its own verdict, and the clean run passes every part.
+    "static-checks": {
+        "static-checks-faults": {"supply-chain-verdict": "fail", "security-verdict": "fail", "secrets-scan-verdict": "fail"},
+        "static-checks-clean": {"supply-chain-verdict": "pass", "security-verdict": "pass", "secrets-scan-verdict": "pass"},
+    },
     "lint": {
         "lint-rust-bad": {"verdict": "fail", "failed": "cargo-fmt"},
         "lint-rust-clean": {"verdict": "pass"},

@@ -1,0 +1,453 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/supply-chain: the supply-chain.yml steps after the checkout (docs/supply-chain.md). supply-chain.yml and static-checks.yml
+# run it after their exact-head checkout and the cache-plan snippet, so both check the same tree with the same
+# logic. The steps run scripts/ciwf from this action's own tree ($GITHUB_ACTION_PATH/../../scripts).
+#
+# The caller's cache plan decides the caches: `cache-hosted` turns the GitHub caches on and `may-save`
+# lets a trusted run save them. Both default to 'false', so a caller that omits them never saves.
+name: supply-chain
+description: "The supply-chain.yml audit as steps: osv-scanner, dependency-review and the per-language auditors, with one verdict."
+
+inputs:
+  languages:
+    description: "auto, or a JSON array to force (\"rust\"), exclude (\"!go\"), detect (\"auto\"). Names: rust, python, js, go, ruby, actions. Others are ignored with a notice."
+    default: "auto"
+  mode:
+    description: "auto: diff on pull_request and merge_group, full otherwise; an exact-head checkout is full too. full: every resolved auditor. A merge group with no audited file is a no-op."
+    default: "auto"
+  full-scan-reason:
+    description: "Non-empty forces full mode on a PR or merge group, for example when your CI classifier saw a .github/actions or mise.toml change."
+    default: ""
+  dependency-review:
+    description: "auto: run actions/dependency-review-action on pull_request when the repository is public or code-security is true. off: never. It compares the whole PR, not only root."
+    default: "auto"
+  code-security:
+    description: "Set true for a private repository with GitHub Code Security (dependency graph). Public repositories have it."
+    default: "false"
+  report-only:
+    description: "Auditor names (space or comma separated) or `all` whose findings are reported but never fail. Errors still fail."
+    default: ""
+  enforce:
+    description: "false computes and outputs the verdict but never fails the job (self-test, adoption dry runs)."
+    default: "true"
+  severity:
+    description: "Lowest severity that fails: low, moderate, high or critical. Applies to osv-scanner (CVSS), dependency-review and zizmor; the other auditors fail on any finding."
+    default: "high"
+  ignore-file:
+    description: "Optional osv-scanner.toml-format file of global waivers. Per-directory osv-scanner.toml files always apply, each to its own subtree, for every auditor."
+    default: ""
+  exclude-paths:
+    description: "Newline-separated fnmatch globs (repository-relative, `*` crosses `/`) that no auditor reads; osv-scanner results under them are dropped."
+    default: ""
+  root:
+    description: "Directory to audit, relative to the repository root."
+    default: "."
+  go-version:
+    description: "Go toolchain for govulncheck and osv-scanner's Go call analysis."
+    default: "1.27.5"
+  osv-call-analysis:
+    description: "true: osv-scanner runs Go call analysis, which needs the Go toolchain to load every package (cgo packages need their system libraries). A tool error from osv-scanner is retried once without it, with a warning. false: never run it; Go vulnerabilities then count without a reachability check."
+    default: "true"
+  goos:
+    description: "JSON array of GOOS values; govulncheck runs once per value, for example [\"linux\",\"windows\"]."
+    default: "[\"linux\"]"
+  zizmor-online:
+    description: "Run zizmor's online audits with the GITHUB_TOKEN. Costs REST calls; use it weekly."
+    default: "false"
+  sarif:
+    description: "Off pull_request, write SARIF per tool and workspace into the `sarif-supply-chain` artifact. Upload it with sarif-upload.yml."
+    default: "true"
+  cache-plan:
+    description: "toJSON(steps.cache.outputs) of the caller's cache-plan snippet (scripts/snippets/cache-plan.yml): enabled, save, pool, glob and day."
+    default: "{}"
+  cache-hosted:
+    description: "'true' restores the GitHub caches: the cache plan's hosted output."
+    default: "false"
+  may-save:
+    description: "'true' lets a trusted run save the caches: the cache plan's save output, never a literal."
+    default: "false"
+
+outputs:
+  sarif:
+    description: "'true' when the run saved SARIF in the `sarif-supply-chain` artifact. A caller uploads it only then."
+    value: ${{ steps.verdict.outputs.sarif }}
+  verdict:
+    description: "pass, fail, error, empty (nothing to audit) or skipped (a merge group that changed no audited file)."
+    value: ${{ steps.verdict.outputs.verdict }}
+  findings:
+    description: "Findings at or above the threshold, summed over every auditor (report-only included)."
+    value: ${{ steps.verdict.outputs.findings }}
+  failed:
+    description: "Comma-separated auditors that failed the verdict."
+    value: ${{ steps.verdict.outputs.failed }}
+  languages:
+    description: "The resolved languages, as a JSON array."
+    value: ${{ steps.verdict.outputs.languages }}
+  mode:
+    description: "The plan the run follows: full, diff (pull_request or merge_group) or no-op (a merge group that changed no audited file)."
+    value: ${{ steps.verdict.outputs.mode }}
+  mode-reason:
+    description: "The reason for the plan in mode."
+    value: ${{ steps.verdict.outputs.mode-reason }}
+  results:
+    description: "JSON: auditor -> {\"status\": ran|empty|skipped|error, \"count\", \"ids\", \"waived\", \"report_only\", \"reason\", \"targets\"}."
+    value: ${{ steps.verdict.outputs.results }}
+  cache:
+    description: "JSON: {\"enabled\", \"save\", \"pool\", \"caches\": {name: hit|partial|miss|off}} (docs/caching.md)."
+    value: ${{ steps.cache-report.outputs.cache }}
+
+runs:
+  using: composite
+  steps:
+    - name: supply-chain / tool versions
+      shell: bash
+      env:
+        # renovate: datasource=github-releases depName=google/osv-scanner extractVersion=^v(?<version>.+)$
+        OSV_SCANNER_VERSION: 2.7.1
+        # renovate: datasource=crate depName=cargo-deny
+        CARGO_DENY_VERSION: 0.22.3
+        # renovate: datasource=pypi depName=zizmor
+        ZIZMOR_VERSION: 1.33.1
+        # renovate: datasource=pypi depName=uv
+        UV_VERSION: 0.13.16
+        # renovate: datasource=pypi depName=pip-audit
+        PIP_AUDIT_VERSION: 2.10.1
+        # renovate: datasource=go depName=golang.org/x/vuln
+        GOVULNCHECK_VERSION: v1.11.0
+        # renovate: datasource=rubygems depName=bundler-audit
+        BUNDLER_AUDIT_VERSION: 0.9.3
+        # pip-audit's own dependencies resolve as of this date; bump it with PIP_AUDIT_VERSION.
+        UV_EXCLUDE_NEWER: "2026-12-01T00:00:00Z"
+        UV_NO_PROGRESS: "1"
+        RUSTUP_VERSION: 1.29.4
+        RUSTUP_INIT_SHA256_X64: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+        RUSTUP_INIT_SHA256_ARM64: 62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125
+        # Cargo in CI: no incremental artifacts, coloured logs, and retries for flaky registry downloads.
+        CARGO_INCREMENTAL: "0"
+        CARGO_TERM_COLOR: always
+        CARGO_NET_RETRY: "10"
+
+      run: |
+        set -euo pipefail
+        {
+          echo "OSV_SCANNER_VERSION=$OSV_SCANNER_VERSION"
+          echo "CARGO_DENY_VERSION=$CARGO_DENY_VERSION"
+          echo "ZIZMOR_VERSION=$ZIZMOR_VERSION"
+          echo "UV_VERSION=$UV_VERSION"
+          echo "PIP_AUDIT_VERSION=$PIP_AUDIT_VERSION"
+          echo "GOVULNCHECK_VERSION=$GOVULNCHECK_VERSION"
+          echo "BUNDLER_AUDIT_VERSION=$BUNDLER_AUDIT_VERSION"
+          echo "UV_EXCLUDE_NEWER=$UV_EXCLUDE_NEWER"
+          echo "UV_NO_PROGRESS=$UV_NO_PROGRESS"
+          echo "RUSTUP_VERSION=$RUSTUP_VERSION"
+          echo "RUSTUP_INIT_SHA256_X64=$RUSTUP_INIT_SHA256_X64"
+          echo "RUSTUP_INIT_SHA256_ARM64=$RUSTUP_INIT_SHA256_ARM64"
+          echo "CARGO_INCREMENTAL=$CARGO_INCREMENTAL"
+          echo "CARGO_TERM_COLOR=$CARGO_TERM_COLOR"
+          echo "CARGO_NET_RETRY=$CARGO_NET_RETRY"
+        } >> "$GITHUB_ENV"
+
+    # setup-uv checks the uv archive against its bundled sha256 and caches uv's directory:
+    # pip-audit, its dependencies and what `uv export` resolves from the audited lockfiles.
+    - name: supply-chain / Install uv
+      id: uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: ${{ env.UV_VERSION }}
+        enable-cache: ${{ inputs.cache-hosted }}
+        cache-dependency-glob: ${{ fromJSON(inputs.cache-plan).glob }}**/uv.lock
+        cache-suffix: supply-uv-${{ env.UV_VERSION }}-pip-audit-${{ env.PIP_AUDIT_VERSION }}
+        save-cache: ${{ inputs.may-save }}
+        ignore-nothing-to-cache: true
+
+    - name: supply-chain / Python
+      shell: bash
+      env:
+        CIWF_SCRIPTS: ${{ github.action_path }}/../../scripts
+      run: |
+        set -euo pipefail
+        py=""
+        for c in python3 python; do
+          if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+        done
+        if [ -z "$py" ] && command -v uv >/dev/null; then
+          py=$(uv python find '>=3.11' 2>/dev/null || { uv python install 3.12 >/dev/null && uv python find '>=3.11'; })
+        fi
+        if [ -z "$py" ]; then echo "::error::ci-workflows needs Python 3.11+ or uv on the runner"; exit 1; fi
+        { echo "CIWF_PYTHON=$py"; echo "CIWF_SCRIPTS=$CIWF_SCRIPTS"; } >> "$GITHUB_ENV"
+
+    - name: supply-chain / Plan
+      id: plan
+      env:
+        CIWF_EVENT: ${{ github.event_name }}
+        CIWF_MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        CIWF_REPO_PRIVATE: ${{ github.event.repository.private }}
+        CIWF_LANGUAGES: ${{ inputs.languages }}
+        CIWF_MODE: ${{ inputs.mode }}
+        CIWF_FULL_SCAN_REASON: ${{ inputs.full-scan-reason }}
+        CIWF_DEPENDENCY_REVIEW: ${{ inputs.dependency-review }}
+        CIWF_CODE_SECURITY: ${{ inputs.code-security }}
+        CIWF_REPORT_ONLY: ${{ inputs.report-only }}
+        CIWF_ENFORCE: ${{ inputs.enforce }}
+        CIWF_SEVERITY: ${{ inputs.severity }}
+        CIWF_IGNORE_FILE: ${{ inputs.ignore-file }}
+        CIWF_EXCLUDE_PATHS: ${{ inputs.exclude-paths }}
+        CIWF_ROOT: ${{ inputs.root }}
+        CIWF_GOOS: ${{ inputs.goos }}
+        CIWF_OSV_CALL_ANALYSIS: ${{ inputs.osv-call-analysis }}
+        CIWF_ZIZMOR_ONLINE: ${{ inputs.zizmor-online }}
+        CIWF_SARIF: ${{ inputs.sarif }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        command -v git >/dev/null || { echo "::error::git is required on the runner"; exit 1; }
+        export CIWF_OUT="$RUNNER_TEMP/ciwf-supply" CIWF_SARIF_DIR="$RUNNER_TEMP/ciwf-sarif-supply-chain"
+        { echo "CIWF_OUT=$CIWF_OUT"; echo "CIWF_SARIF_DIR=$CIWF_SARIF_DIR"; } >> "$GITHUB_ENV"
+        PYTHONPATH="$CIWF_SCRIPTS" "$CIWF_PYTHON" -P -m ciwf.supply_plan
+
+    - name: supply-chain / Install auditors
+      if: ${{ steps.plan.outputs.tools != '' }}
+      uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      with:
+        tool: ${{ steps.plan.outputs.tools }}
+        fallback: none
+
+    # Caches for the auditors. Keys hold the OS, the arch, the tool versions and the lockfile
+    # hash, or the UTC day for an advisory database; restore-keys fall back to the newest entry.
+    # The save steps after Verdict run on trusted runs only, under the key computed here.
+    #
+    # The crates `cargo metadata` downloads, and cargo-deny's advisory database (refreshed daily,
+    # and fetched incrementally on top of yesterday's copy). The pool's host cache holds both.
+    - name: supply-chain / Restore cargo cache
+      id: cargo-cache
+      if: ${{ inputs.cache-hosted == 'true' && steps.plan.outputs.run-cargo-deny == 'true' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: ciwf-cargo-supply-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('{0}**/Cargo.lock', fromJSON(inputs.cache-plan).glob), format('{0}**/Cargo.toml', fromJSON(inputs.cache-plan).glob)) }}
+        restore-keys: ciwf-cargo-supply-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: supply-chain / Restore cargo-deny advisory database
+      id: deny-db-cache
+      if: ${{ inputs.cache-hosted == 'true' && steps.plan.outputs.run-cargo-deny == 'true' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cargo/advisory-dbs
+        key: ciwf-cargo-deny-db-${{ env.CARGO_DENY_VERSION }}-${{ fromJSON(inputs.cache-plan).day }}
+        restore-keys: ciwf-cargo-deny-db-${{ env.CARGO_DENY_VERSION }}-
+
+    # bundle-audit update pulls the ruby-advisory-db clone on top of the restored one.
+    - name: supply-chain / Restore ruby-advisory-db
+      id: ruby-db-cache
+      if: ${{ fromJSON(inputs.cache-plan).enabled == 'true' && steps.plan.outputs.run-bundler-audit == 'true' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.local/share/ruby-advisory-db
+        key: ciwf-ruby-advisory-db-${{ fromJSON(inputs.cache-plan).day }}
+        restore-keys: ciwf-ruby-advisory-db-
+
+    # Go serves govulncheck and osv-scanner's Go call analysis (unreached Go vulnerabilities
+    # then count as uncalled instead of failing).
+    - name: supply-chain / Set up Go
+      if: ${{ steps.plan.outputs.go == 'true' }}
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache: false
+
+    # Keys the Go cache on the toolchain setup-go resolved.
+    - name: supply-chain / Go version
+      id: go-version
+      if: ${{ inputs.cache-hosted == 'true' && steps.plan.outputs.go == 'true' }}
+      shell: bash
+      run: echo "go=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+
+    - name: supply-chain / Restore Go cache
+      id: go-cache
+      if: ${{ inputs.cache-hosted == 'true' && steps.plan.outputs.go == 'true' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: ciwf-go-supply-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-version.outputs.go }}-${{ env.GOVULNCHECK_VERSION }}-${{ hashFiles(format('{0}**/go.mod', fromJSON(inputs.cache-plan).glob), format('{0}**/go.sum', fromJSON(inputs.cache-plan).glob)) }}
+        restore-keys: ciwf-go-supply-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-version.outputs.go }}-${{ env.GOVULNCHECK_VERSION }}-
+
+    # cargo-deny runs `cargo metadata`. Hosted Ubuntu has rustup; the pool does not.
+    - name: supply-chain / Provide cargo
+      if: ${{ steps.plan.outputs.run-cargo-deny == 'true' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        if command -v cargo >/dev/null; then cargo --version; exit 0; fi
+        case "$(uname -m)" in
+          x86_64) triple=x86_64-unknown-linux-gnu; sum="$RUSTUP_INIT_SHA256_X64" ;;
+          aarch64 | arm64) triple=aarch64-unknown-linux-gnu; sum="$RUSTUP_INIT_SHA256_ARM64" ;;
+          *) echo "::error::no cargo and no rustup-init for $(uname -m): run on a hosted runner"; exit 1 ;;
+        esac
+        dir="$RUNNER_TEMP/rustup-init"; mkdir -p "$dir"; cd "$dir"
+        # A versioned installer checked against a digest pinned in this file, not the moving dist/ copy.
+        curl --proto '=https' --tlsv1.2 -fsSLo rustup-init "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$triple/rustup-init"
+        echo "$sum  rustup-init" | sha256sum -c -
+        chmod +x rustup-init
+        ./rustup-init -y --no-modify-path --profile minimal --default-toolchain stable
+        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+    - name: supply-chain / Install pip-audit
+      if: ${{ steps.plan.outputs.run-pip-audit == 'true' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        export UV_TOOL_DIR="$RUNNER_TEMP/ciwf-uv-tools" UV_TOOL_BIN_DIR="$RUNNER_TEMP/ciwf-bin"
+        uv tool install --python '>=3.11' "pip-audit==$PIP_AUDIT_VERSION"
+        echo "$UV_TOOL_BIN_DIR" >> "$GITHUB_PATH"
+
+    - name: supply-chain / Install govulncheck
+      if: ${{ steps.plan.outputs.run-govulncheck == 'true' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        GOBIN="$RUNNER_TEMP/ciwf-bin" go install "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION"
+        echo "$RUNNER_TEMP/ciwf-bin" >> "$GITHUB_PATH"
+
+    # Ruby comes from the runner; without it the bundler-audit step reports an error with the fix.
+    - name: supply-chain / Install bundler-audit
+      if: ${{ steps.plan.outputs.run-bundler-audit == 'true' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v gem >/dev/null; then echo "::warning::no Ruby on this runner"; exit 0; fi
+        export GEM_HOME="$RUNNER_TEMP/ciwf-gems"
+        gem install --no-document bundler-audit -v "$BUNDLER_AUDIT_VERSION" # adhoc-package: one tool at an exact version; there is no lockfile to install it from
+        "$GEM_HOME/bin/bundle-audit" update
+        { echo "GEM_HOME=$GEM_HOME"; } >> "$GITHUB_ENV"
+        echo "$GEM_HOME/bin" >> "$GITHUB_PATH"
+
+    - name: supply-chain / dependency-review
+      id: dependency-review
+      if: ${{ steps.plan.outputs.run-dependency-review == 'true' }}
+      continue-on-error: true
+      uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+      with:
+        fail-on-severity: ${{ steps.plan.outputs.fail-on-severity }}
+        allow-ghsas: ${{ steps.plan.outputs.allow-ghsas }}
+        comment-summary-in-pr: never
+        show-openssf-scorecard: false
+        license-check: false
+
+    - name: supply-chain / osv-scanner
+      if: ${{ steps.plan.outputs.run-osv-scanner == 'true' }}
+      continue-on-error: true
+      shell: bash
+      run: PYTHONPATH="$CIWF_SCRIPTS" "$CIWF_PYTHON" -P -m ciwf.supply_run osv-scanner
+
+    - name: supply-chain / cargo-deny
+      if: ${{ steps.plan.outputs.run-cargo-deny == 'true' }}
+      continue-on-error: true
+      env:
+        # Metadata only: do not install the toolchain a rust-toolchain.toml pins.
+        RUSTUP_TOOLCHAIN: stable
+      shell: bash
+      run: PYTHONPATH="$CIWF_SCRIPTS" "$CIWF_PYTHON" -P -m ciwf.supply_run cargo-deny
+
+    - name: supply-chain / pip-audit
+      if: ${{ steps.plan.outputs.run-pip-audit == 'true' }}
+      continue-on-error: true
+      shell: bash
+      run: PYTHONPATH="$CIWF_SCRIPTS" "$CIWF_PYTHON" -P -m ciwf.supply_run pip-audit
+
+    - name: supply-chain / govulncheck
+      if: ${{ steps.plan.outputs.run-govulncheck == 'true' }}
+      continue-on-error: true
+      shell: bash
+      run: PYTHONPATH="$CIWF_SCRIPTS" "$CIWF_PYTHON" -P -m ciwf.supply_run govulncheck
+
+    - name: supply-chain / bundler-audit
+      if: ${{ steps.plan.outputs.run-bundler-audit == 'true' }}
+      continue-on-error: true
+      shell: bash
+      run: PYTHONPATH="$CIWF_SCRIPTS" "$CIWF_PYTHON" -P -m ciwf.supply_run bundler-audit
+
+    - name: supply-chain / zizmor
+      if: ${{ steps.plan.outputs.run-zizmor == 'true' }}
+      continue-on-error: true
+      env:
+        ZIZMOR_TOKEN: ${{ inputs.zizmor-online == 'true' && github.token || '' }}
+      # zizmor reads GH_TOKEN even with --offline and rejects an empty value, so export it only online.
+      shell: bash
+      run: |
+        unset GH_TOKEN
+        if [ -n "$ZIZMOR_TOKEN" ]; then export GH_TOKEN="$ZIZMOR_TOKEN"; fi
+        PYTHONPATH="$CIWF_SCRIPTS" "$CIWF_PYTHON" -P -m ciwf.supply_run zizmor
+
+    - name: supply-chain / Verdict
+      id: verdict
+      if: ${{ !cancelled() && steps.plan.outcome == 'success' }}
+      env:
+        CIWF_DR_OUTCOME: ${{ steps.dependency-review.outcome }}
+        CIWF_DR_VULNS: ${{ steps.dependency-review.outputs.vulnerable-changes }}
+      shell: bash
+      run: PYTHONPATH="$CIWF_SCRIPTS" "$CIWF_PYTHON" -P -m ciwf.supply_verdict
+
+    - name: supply-chain / Save SARIF
+      if: ${{ !cancelled() && steps.verdict.outputs.sarif == 'true' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: sarif-supply-chain
+        path: ${{ runner.temp }}/ciwf-sarif-supply-chain/
+        if-no-files-found: error
+        retention-days: 7
+
+    - name: supply-chain / Save Go cache
+      if: ${{ inputs.may-save == 'true' && !cancelled() && steps.go-cache.outcome == 'success' && steps.go-cache.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+    - name: supply-chain / Save cargo cache
+      if: ${{ inputs.may-save == 'true' && !cancelled() && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+    - name: supply-chain / Save cargo-deny advisory database
+      if: ${{ inputs.may-save == 'true' && !cancelled() && steps.deny-db-cache.outcome == 'success' && steps.deny-db-cache.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cargo/advisory-dbs
+        key: ${{ steps.deny-db-cache.outputs.cache-primary-key }}
+
+    - name: supply-chain / Save ruby-advisory-db
+      if: ${{ inputs.may-save == 'true' && !cancelled() && steps.ruby-db-cache.outcome == 'success' && steps.ruby-db-cache.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.local/share/ruby-advisory-db
+        key: ${{ steps.ruby-db-cache.outputs.cache-primary-key }}
+
+    - name: supply-chain / Cache report
+      id: cache-report
+      if: ${{ !cancelled() }}
+      env:
+        CIWF_PLAN: ${{ inputs.cache-plan }}
+        CIWF_CACHES: >-
+          {
+          "uv": {"on": ${{ toJSON(inputs.cache-hosted == 'true') }}, "hit": ${{ toJSON(steps.uv.outputs.cache-hit) }}, "matched": ""},
+          "go": {"on": ${{ toJSON(steps.go-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.go-cache.outputs.cache-hit) }}, "matched": ${{ toJSON(steps.go-cache.outputs.cache-matched-key) }}},
+          "cargo": {"on": ${{ toJSON(steps.cargo-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.cargo-cache.outputs.cache-hit) }}, "matched": ${{ toJSON(steps.cargo-cache.outputs.cache-matched-key) }}},
+          "cargo-deny-db": {"on": ${{ toJSON(steps.deny-db-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.deny-db-cache.outputs.cache-hit) }}, "matched": ${{ toJSON(steps.deny-db-cache.outputs.cache-matched-key) }}},
+          "ruby-advisory-db": {"on": ${{ toJSON(steps.ruby-db-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.ruby-db-cache.outputs.cache-hit) }}, "matched": ${{ toJSON(steps.ruby-db-cache.outputs.cache-matched-key) }}}
+          }
+      shell: bash
+      run: PYTHONPATH="$CIWF_SCRIPTS" "$CIWF_PYTHON" -P -m ciwf.cache

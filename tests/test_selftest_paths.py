@@ -640,12 +640,16 @@ def test_shared_inputs_select_every_lane(gate: str) -> None:
     ("changed", "expected"),
     [
         ("scripts/ciwf/pr_title.py", {"self-test": {"pr-title"}}),
-        ("fixtures/secrets/gitleaks.toml", {"self-test": {"secrets"}}),
+        ("fixtures/secrets/gitleaks.toml", {"self-test": {"secrets", "static-checks"}}),
+        ("actions/secrets-scan/action.yml", {"self-test": {"secrets", "static-checks"}}),
         (".github/workflows/security.yml", {"self-test": {"security"}}),
         ("fixtures/lint/rust/clean/Cargo.toml", {"self-test-lint": {"lint"}}),
         (".github/workflows/lint.yml", {"self-test-lint": {"lint"}, "self-test-cache": {"cache"}}),
         ("actions/setup-ci/action.yml", {"self-test-lint": {"typecheck-direct"}, "self-test-cache": {"setup-ci"}}),
-        ("scripts/ciwf/supply_plan.py", {"self-test-supply": {"supply"}, "self-test-cache": {"cache"}}),
+        (
+            "scripts/ciwf/supply_plan.py",
+            {"self-test": {"static-checks"}, "self-test-supply": {"supply"}, "self-test-cache": {"cache"}},
+        ),
         ("fixtures/cache/uv.lock", {"self-test-cache": {"cache"}}),
         ("scripts/ciwf/testreport.py", {}),
         ("scripts/ciwf/plan.py", {}),

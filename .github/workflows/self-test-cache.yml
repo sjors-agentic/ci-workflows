@@ -73,6 +73,7 @@ jobs:
               - *shared
               - ".github/workflows/lint.yml"
               - ".github/workflows/supply-chain.yml"
+              - "actions/supply-chain/**"
               - ".github/workflows/warm-cache.yml"
               - Taskfile.yml
               - "actions/validate-config/**"
