@@ -37,6 +37,10 @@ on:
         description: On a pull request, check only the files the change touched. The merge queue and any other event check every file.
         type: boolean
         default: true
+      exact-head:
+        description: "auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it."
+        type: string
+        default: auto
       timeout-minutes:
         description: Job timeout.
         type: number
@@ -57,11 +61,47 @@ jobs:
       HOMEBREW_NO_ENV_HINTS: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:
+      # >>> snippet exact-head
+      # Which commit the job checks out (docs/rc-gate.md#exact-head-checkouts). On pull_request, `ref` is the
+      # PR head when exact-head is true, or auto on a release-please branch of this repository (not a fork);
+      # empty keeps the merge commit. Other events ignore the input.
+      - name: Exact head
+        id: exact-head
+        env:
+          CIWF_EXACT_HEAD: ${{ inputs.exact-head }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_HEAD_REF: ${{ github.head_ref }}
+          CIWF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CIWF_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          CIWF_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ref=""
+          if [ "$CIWF_EVENT" = pull_request ]; then
+            case "$CIWF_EXACT_HEAD" in
+              true) ref="$CIWF_HEAD_SHA" ;;
+              auto)
+                # A fork branch named release-please--* keeps the merge commit.
+                if [[ "$CIWF_HEAD_REF" == release-please--* && "$CIWF_HEAD_REPO" == "$CIWF_REPO" ]]; then
+                  ref="$CIWF_HEAD_SHA"
+                fi
+                ;;
+              false) ;;
+              *) echo "::error::exact-head must be auto, true or false, not '$CIWF_EXACT_HEAD'"; exit 1 ;;
+            esac
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if [ -n "$ref" ]; then
+            echo "::notice::exact-head: checking out the PR head $ref, not the merge commit"
+          fi
+      # <<< snippet
       - name: Check out the tap
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+          # exact-head: the PR head, so a release PR's evidence names the commit rc-gate certifies.
+          ref: ${{ steps.exact-head.outputs.ref }}
 
       - name: Unpack ciwf scripts
         run: |
@@ -193,11 +233,13 @@ jobs:
               found.append(os.path.relpath(os.path.join(root, f), tap_dir).replace(os.sep, "/"))
            return sorted(found)
           def changed_files(tap_dir: str, base: str) -> list[str]:
-           """Paths relative to tap-dir that changed from `base` to HEAD and still exist."""
+           """Paths relative to tap-dir that changed from the merge base of `base` and HEAD to HEAD and still exist.
+              Three dots: on an exact-head checkout HEAD is the PR head, and a base that moved on would list its own
+              changes."""
            try:
-            out = gha.git("diff", "--name-only", "-z", "--relative", "--diff-filter=ACMR", base, "HEAD", "--", ".", cwd=tap_dir)
+            out = gha.git("diff", "--name-only", "-z", "--relative", "--diff-filter=ACMR", f"{base}...HEAD", "--", ".", cwd=tap_dir)
            except (subprocess.CalledProcessError, OSError) as exc:
-            raise CiwfError(f"cannot diff {base}..HEAD ({exc}); check out with fetch-depth: 0") from None
+            raise CiwfError(f"cannot diff {base}...HEAD ({exc}); check out with fetch-depth: 0") from None
            return sorted(p for p in out.split("\0") if p.endswith(".rb"))
           def select(kind: str, tap_dir: str, patterns: str, changed_only: bool, base: str) -> list[str]:
            if kind not in DEFAULT_PATHS:
