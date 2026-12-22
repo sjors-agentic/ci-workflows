@@ -18,7 +18,8 @@ between `# >>> script <name>` and `# <<< script` in a `run: |` block, under the 
 
 A step shared by several workflows lives in scripts/snippets/<name>.yml and is copied, indented,
 between `# >>> snippet <name>` and `# <<< snippet`. The file's leading comment block, up to the
-first blank line, stays out of the copy.
+first blank line, stays out of the copy. A workflow without the snippet's input writes
+`# >>> snippet <name> <input>=<value>` to copy it with `${{ inputs.<input> }}` fixed to that literal.
 
 It also keeps the `adhoc-packages` suppressions in .github/zizmor.yml narrow: each one names the
 exact `file:line` of a run-block line tagged `# adhoc-package: <reason>` (a YAML comment cannot
@@ -44,7 +45,7 @@ WORKFLOWS = REPO / ".github" / "workflows"
 BEGIN = re.compile(r"^(?P<indent>\s*)# >>> embed ciwf (?P<mods>[a-z_ ]+)$")
 END = "# <<< embed"
 SNIPPETS = REPO / "scripts" / "snippets"
-SNIPPET_BEGIN = re.compile(r"^(?P<indent>\s*)# >>> snippet (?P<name>[a-z-]+)$")
+SNIPPET_BEGIN = re.compile(r"^(?P<indent>\s*)# >>> snippet (?P<name>[a-z-]+)(?: (?P<input>[a-z-]+)=(?P<value>[a-z]+))?$")
 SNIPPET_END = "# <<< snippet"
 SCRIPT_BEGIN = re.compile(r"^(?P<indent>\s*)# >>> script (?P<name>[a-z-]+)$")
 SCRIPT_END = "# <<< script"
@@ -158,11 +159,18 @@ def body(modules: list[str], indent: str) -> list[str]:
     return [(indent + line) if line else "" for line in lines]
 
 
-def snippet(name: str, indent: str) -> list[str]:
+def snippet(name: str, indent: str, input_name: str | None = None, value: str | None = None) -> list[str]:
+    """`# >>> snippet <name> <input>=<value>` fixes `${{ inputs.<input> }}` to a literal, for a workflow without that input."""
     path = SNIPPETS / f"{name}.yml"
     if not path.is_file():
         raise SystemExit(f"embed: no snippet scripts/snippets/{name}.yml")
-    lines = path.read_text(encoding="utf-8").splitlines()
+    text = path.read_text(encoding="utf-8")
+    if input_name:
+        ref = "${{ inputs." + input_name + " }}"
+        if ref not in text:
+            raise SystemExit(f"embed: snippet {name} does not read {ref}")
+        text = text.replace(ref, value or "")
+    lines = text.splitlines()
     start = lines.index("") + 1 if "" in lines else 0
     return [(indent + line) if line else "" for line in lines[start:]]
 
@@ -195,7 +203,7 @@ def render(text: str) -> str:
         if m:
             out += body(m.group("mods").split(), m.group("indent"))
         elif s:
-            out += snippet(s.group("name"), s.group("indent"))
+            out += snippet(s.group("name"), s.group("indent"), s.group("input"), s.group("value"))
         elif sc:
             out += script(sc.group("name"), sc.group("indent"))
         out.append(lines[i])

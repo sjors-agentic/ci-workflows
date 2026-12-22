@@ -419,8 +419,8 @@ actions/contracts (`ciwf.contracts_plan`). The two digests then agree.
 [fixtures/plan/ci-lanes-live.yml](../fixtures/plan/ci-lanes-live.yml) and checks that it writes
 no routing output. A consumer job then runs on its lanes. The `plan-action` job runs actions/plan
 on the same fixture, and the assert job checks that its outputs equal those of `plan-live`, `head-sha` included.
-On a release-please PR, plan-live checks out the PR head (exact-head `auto`), so `plan-action` checks out the same ref
-with the same rule; a default checkout gives the merge commit and the outputs differ in `head-sha`.
+On a release-please PR, plan-live checks out the PR head (exact-head `auto`), so `plan-action` runs the same Exact head step
+(embedded from `scripts/snippets/exact-head.yml` with `exact-head=auto`) and checks out its ref; a default checkout gives the merge commit and the outputs differ in `head-sha`.
 
 `scripts/selftest_plan.py` builds a git history per scenario and runs the plan steps on it:
 `ciwf.plan render`, the real dorny/paths-filter and `ciwf.plan`. It fetches paths-filter at the
