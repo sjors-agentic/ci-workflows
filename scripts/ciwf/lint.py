@@ -295,7 +295,15 @@ def main() -> int:
         return 0
     if sys.argv[1:] == ["parts"]:
         skip_hooks(gha.env("CIWF_SKIP_HOOKS"))  # a bad value fails before the language toolchains are set up
-        parts, elsewhere = leg_parts(parse_parts(gha.env("CIWF_PARTS")), gha.env("CIWF_GROUP", "all"))
+        full = parse_parts(gha.env("CIWF_PARTS"))
+        # The task runs in the lang part only, and every matrix leg sees the full selection here, so a
+        # required task that no part would run fails both legs before any setup.
+        if gha.env("CIWF_TASK") and gha.env_bool("CIWF_TASK_REQUIRED") and "lang" not in full:
+            raise CiwfError(
+                f"task '{gha.env('CIWF_TASK')}' is required (task-required is true) but parts has no \"lang\", "
+                'the only part that runs it; add "lang" to parts or set task-required to false'
+            )
+        parts, elsewhere = leg_parts(full, gha.env("CIWF_GROUP", "all"))
         out = {p: str(p in parts).lower() for p in PARTS}
         out["parts"] = json.dumps(parts, separators=(",", ":"))
         out["v2"] = str(bool(V2_PARTS & set(parts)) or elsewhere).lower()
@@ -389,6 +397,7 @@ def main() -> int:
     gha.write_outputs(
         {
             "verdict": verdict,
+            "task-error": str(bool(task_error)).lower(),
             "languages": json.dumps(resolved, separators=(",", ":")),
             "results": json.dumps(results, separators=(",", ":")),
         }
@@ -441,7 +450,8 @@ def final_verdict() -> int:
     # ciwf.checks merge reports the parts that left no result. When it did not run (the helper checkout
     # failed), a selected part with no result here is an error too. The Cargo guard skips parts on purpose.
     checks = json.loads(gha.env("CIWF_CHECKS") or "{}")
-    if gha.env("CIWF_RUST_BLOCKED") != "true":
+    # A required task that failed also ran nothing after it, so no part is absent for lack of a result.
+    if gha.env("CIWF_RUST_BLOCKED") != "true" and gha.env("CIWF_TASK_ERROR") != "true":
         selected = parse_parts(gha.env("CIWF_PARTS"))
         for name in CHECK_PARTS:
             if name in selected and name not in checks:

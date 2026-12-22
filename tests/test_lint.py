@@ -129,6 +129,25 @@ def test_the_verdict_reports_a_selected_part_whose_merge_output_is_missing_as_er
     assert out["verdict"] == "empty"
 
 
+def test_the_verdict_after_a_task_error_adds_no_absent_part_results(tmp_path, monkeypatch):
+    # The steps after a required task's error are skipped, so the parts they would have run have no result.
+    error = {"task-required": {"status": "error", "cwd": ".", "rc": None}}
+    for k, v in {
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+        "CIWF_LINT_VERDICT": "error",
+        "CIWF_LINT_RESULTS": json.dumps(error),
+        "CIWF_CHECKS": "",
+        "CIWF_PARTS": '["lang","spell","markdown"]',
+        "CIWF_TASK_ERROR": "true",
+        "CIWF_ENFORCE": "false",
+    }.items():
+        monkeypatch.setenv(k, v)
+    assert lint.final_verdict() == 0
+    out = dict(line.split("=", 1) for line in (tmp_path / "out").read_text().splitlines())
+    assert out["verdict"] == "error"
+    assert json.loads(out["results"]) == error
+
+
 def test_the_typecheck_part_takes_tsc_pyright_and_go_vet_out_of_lang(tmp_path):
     (tmp_path / "package-lock.json").write_text("{}")
     (tmp_path / "pyproject.toml").write_text("[tool.pyright]\n")
@@ -167,6 +186,42 @@ def test_the_parts_step_refuses_a_bad_skip_hooks_before_any_setup(tmp_path, monk
     monkeypatch.setattr(lint.sys, "argv", ["lint", "parts"])
     with pytest.raises(CiwfError, match="skip-hooks"):
         lint.main()
+
+
+def run_parts_step(tmp_path, monkeypatch, *, parts: str, task: str = "lint", required: str = "true", group: str = "all"):
+    monkeypatch.chdir(tmp_path)
+    for k, v in {
+        "CIWF_ROOT": ".",
+        "CIWF_PARTS": parts,
+        "CIWF_GROUP": group,
+        "CIWF_TASK": task,
+        "CIWF_TASK_REQUIRED": required,
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+    }.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(lint.sys, "argv", ["lint", "parts"])
+    return lint.main()
+
+
+@pytest.mark.parametrize("parts", ['["prek"]', '["prek","typecheck"]', '["config"]'])
+def test_the_parts_step_refuses_a_required_task_when_parts_omit_lang(tmp_path, monkeypatch, parts):
+    # `task` only runs in the lang part: without it a required task would pass without running.
+    group = "lint" if "typecheck" in parts else "all"
+    with pytest.raises(CiwfError, match='task-required is true.*parts has no "lang"'):
+        run_parts_step(tmp_path, monkeypatch, parts=parts, group=group)
+
+
+@pytest.mark.parametrize(
+    ("parts", "task", "required"),
+    [
+        ("", "lint", "true"),  # the default parts include lang
+        ('["prek","lang"]', "lint", "true"),
+        ('["prek"]', "lint", "false"),  # not required: the old behaviour
+        ('["prek"]', "", "true"),  # no task: nothing to require
+    ],
+)
+def test_the_parts_step_accepts_what_runs_the_required_task(tmp_path, monkeypatch, parts, task, required):
+    assert run_parts_step(tmp_path, monkeypatch, parts=parts, task=task, required=required) == 0
 
 
 @pytest.mark.parametrize("bad", ["a;b", "$(x)", "-x"])
@@ -523,6 +578,7 @@ def test_task_required_with_an_unlistable_task_fails_the_job_and_runs_no_built_i
     assert rc == 1 and ran == []
     assert outputs["verdict"] == "error"
     assert json.loads(outputs["results"]) == {"task-required": {"status": "error", "cwd": ".", "rc": None}}
+    assert outputs["task-error"] == "true"  # the typecheck, config and tool-part steps read this
     assert "::error::task 'lint' requested but `task --list-all --json` failed" in capsys.readouterr().out
 
 

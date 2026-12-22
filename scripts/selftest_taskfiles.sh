@@ -64,6 +64,12 @@ for t in check test ci; do
   fails_closed 'LANGS is empty' env 'LANGS= ' task --color=false --dry --taskfile nolangs/Taskfile.yml "$t"
 done
 
+# A LANGS value is data: the precondition must not hand it to a shell. The task then fails for want of
+# a check-<word> task; what matters is that the command substitution did not run.
+marker=$(mktemp -u)
+task --color=false --dry --taskfile nolangs/Taskfile.yml check "LANGS=\$(touch $marker)" >/dev/null 2>&1 || true
+if [ -e "$marker" ]; then rm -f -- "$marker"; echo "LANGS reached a shell: the precondition ran a command substitution"; exit 1; fi
+
 # The skip list is inline: an inherited CI_SKIP must not change what lint skips.
 for t in lint lint-changed; do
   out=$(CI_SKIP=none task --color=false --dry "$t" 2>&1) || { echo "$out"; exit 1; }

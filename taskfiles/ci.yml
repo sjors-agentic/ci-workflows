@@ -19,7 +19,8 @@
 #
 # `check`, `test` and so `ci` fail when LANGS is unset, empty or only spaces. Without that,
 # `for: {var: LANGS}` would run zero iterations and exit 0. `requires` rejects an unset variable
-# but accepts an empty one (Task 3.55.0), so a precondition covers the empty case.
+# but accepts an empty one (Task 3.55.0), so a precondition covers the empty case. Its command is
+# the fixed text `true` or `false`, chosen by the template, so a LANGS value never reaches the shell.
 # docs: https://github.com/sjors-agentic/ci-workflows/blob/main/docs/taskfiles.md
 version: '3.55'
 
@@ -48,7 +49,7 @@ tasks:
     requires:
       vars: [LANGS]
     preconditions:
-      - sh: test -n "{{.LANGS | trim}}"
+      - sh: '{{if gt (len (trim .LANGS)) 0}}true{{else}}false{{end}}'
         msg: 'LANGS is empty. Set it in the including Taskfile, for example LANGS: rust python.'
     cmds:
       - for: {var: LANGS}
@@ -59,7 +60,7 @@ tasks:
     requires:
       vars: [LANGS]
     preconditions:
-      - sh: test -n "{{.LANGS | trim}}"
+      - sh: '{{if gt (len (trim .LANGS)) 0}}true{{else}}false{{end}}'
         msg: 'LANGS is empty. Set it in the including Taskfile, for example LANGS: rust python.'
     cmds:
       - for: {var: LANGS}

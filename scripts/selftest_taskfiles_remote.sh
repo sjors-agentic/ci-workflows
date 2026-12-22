@@ -14,6 +14,13 @@ sha=$1
 if ! git cat-file -e "$sha^{commit}" 2>/dev/null; then
   git fetch --no-tags --depth=1 origin "$sha"
 fi
+# A head that branched before the remote self-test has the Taskfiles but not this check's script, so
+# there is nothing of the head's to run. Running the base's script on the head's fixtures would test
+# the head against expectations it never had (the LANGS guard, its fixtures). Skip, and say why.
+if ! git cat-file -e "$sha:scripts/selftest_taskfiles.sh" 2>/dev/null; then
+  echo "::notice title=Remote Taskfile self-test skipped::commit $sha has no scripts/selftest_taskfiles.sh, so it predates the remote self-test; the local check on the merge commit still ran"
+  exit 0
+fi
 tmp=$(mktemp -d)
 trap 'git worktree remove --force "$tmp/head" 2>/dev/null || true; rm -rf -- "$tmp"' EXIT
 git worktree add --detach "$tmp/head" "$sha"

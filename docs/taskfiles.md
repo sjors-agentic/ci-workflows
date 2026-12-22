@@ -77,7 +77,9 @@ remote:
   `https://raw.githubusercontent.com/sjors-agentic/ci-workflows/<sha>/taskfiles/<file>`, pinned to
   the pull request's head (`task taskfiles-remote -- <sha>`). That task runs the script from a
   worktree of `<sha>`, so the fixtures, the expected order and the includes are one revision. The
-  local check (`task taskfiles`) stays on the checkout, which is the merge commit in a pull request.
+  local check (`task taskfiles`) stays on the checkout, which is the merge commit in a pull request. A head that branched before this check
+  existed has no script to run, so the remote check skips it with a notice that names the missing
+  file; the local check still runs.
 - **`trusted-hosts`** stops Task asking before it runs a downloaded file. Each remote file asks
   once, and again when its content changes, so only trust a host while its tags are immutable.
   In CI the same list can come from `TASK_REMOTE_TRUSTED_HOSTS=github.com`. Without a terminal,
