@@ -1,0 +1,12 @@
+# Forced fault: the include is missing, so `task --list-all` fails.
+# Without task-required lint.yml falls back to ruff on app.py.
+version: '3'
+
+includes:
+  shared:
+    taskfile: ./missing.yml
+
+tasks:
+  lint:
+    cmds:
+      - echo "lint ran"

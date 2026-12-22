@@ -16,6 +16,11 @@
 # `check` and `test` call check-<lang> and test-<lang> for each word in LANGS, so every listed
 # language needs its own taskfiles/<lang>.yml include. This file declares no variable defaults:
 # a default here would override the including Taskfile's value.
+#
+# `check`, `test` and so `ci` fail when LANGS is unset, empty or only spaces. Without that,
+# `for: {var: LANGS}` would run zero iterations and exit 0. `requires` rejects an unset variable
+# but accepts an empty one (Task 3.55.0), so a precondition covers the empty case. Its command is
+# the fixed text `true` or `false`, chosen by the template, so a LANGS value never reaches the shell.
 # docs: https://github.com/sjors-agentic/ci-workflows/blob/main/docs/taskfiles.md
 version: '3.55'
 
@@ -29,22 +34,34 @@ tasks:
   lint:
     desc: Every hook on every file.
     cmds:
-      # The staged-diff scan only makes sense before a commit, so CI skips it. Set CI_SKIP to change that.
-      - SKIP={{.CI_SKIP | default "gitleaks-staged"}} prek run --all-files --show-diff-on-failure
+      # The staged-diff scan only makes sense before a commit, so CI skips it. The skip list is
+      # inline on purpose: a template variable here would read an inherited environment variable.
+      # A repository that needs other skips excludes this task and defines its own.
+      - SKIP=gitleaks-staged prek run --all-files --show-diff-on-failure
 
   lint-changed:
     desc: The hooks whose files changed since BASE (default origin/main), on those files.
     cmds:
-      - SKIP={{.CI_SKIP | default "gitleaks-staged"}} prek run --from-ref "{{.BASE | default "origin/main"}}" --to-ref HEAD --show-diff-on-failure
+      - SKIP=gitleaks-staged prek run --from-ref "{{.BASE | default "origin/main"}}" --to-ref HEAD --show-diff-on-failure
 
   check:
     desc: Project-wide checks that take no file list, for each language in LANGS.
+    requires:
+      vars: [LANGS]
+    preconditions:
+      - sh: '{{if gt (len (trim .LANGS)) 0}}true{{else}}false{{end}}'
+        msg: 'LANGS is empty. Set it in the including Taskfile, for example LANGS: rust python.'
     cmds:
       - for: {var: LANGS}
         task: 'check-{{.ITEM}}'
 
   test:
     desc: Every test suite, for each language in LANGS.
+    requires:
+      vars: [LANGS]
+    preconditions:
+      - sh: '{{if gt (len (trim .LANGS)) 0}}true{{else}}false{{end}}'
+        msg: 'LANGS is empty. Set it in the including Taskfile, for example LANGS: rust python.'
     cmds:
       - for: {var: LANGS}
         task: 'test-{{.ITEM}}'

@@ -1,0 +1,10 @@
+# Empty LANGS ("requires" accepts it): check, test and ci must still fail.
+version: '3.55'
+
+vars:
+  LANGS: ''
+
+includes:
+  ci:
+    taskfile: ../../../taskfiles/ci.yml
+    flatten: true
