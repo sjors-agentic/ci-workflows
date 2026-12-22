@@ -1,0 +1,132 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# flake-report.yml: a nightly report of the flaky tests in the caller's recent JUnit artifacts
+# (docs/flake-report.md).
+#
+# It reads the artifacts of the caller's own completed runs (merge_group, push to the default
+# branch, schedule and workflow_dispatch by default) through the REST API with the job's
+# GITHUB_TOKEN, and flags a test that passed and failed on one head SHA, or passed after a retry.
+# It reports: the job stays green unless `fail-on-flaky` is set and a test is flaky. An API error
+# on the run listing fails the job; an artifact it cannot read is listed as not analysed.
+#
+# It checks out only this repository's scripts at job.workflow_sha, never the caller's code, and
+# runs no caller code. `runs-on` routing is best-effort: the job needs Python 3.11+ (or uv) and gh.
+name: flake-report
+
+on:
+  workflow_call:
+    inputs:
+      workflows:
+        description: Workflow files (or ids) to scan, comma- or space-separated, for example "ci.yml nightly.yml". Empty scans every workflow; naming them saves API calls.
+        type: string
+        default: ""
+      artifact-glob:
+        description: Glob for the names of the JUnit artifacts.
+        type: string
+        default: junit-*
+      lookback:
+        description: How far back to read runs, such as 7d, 72h or an ISO date. At most 90 days.
+        type: string
+        default: 7d
+      events:
+        description: Run events to read, comma- or space-separated. A push counts only on the default branch.
+        type: string
+        default: merge_group,push,schedule,workflow_dispatch
+      max-runs:
+        description: The newest runs to read (1-1000). The summary says when older runs in the window stay unread.
+        type: number
+        default: 100
+      max-artifacts:
+        description: The artifacts to download (1-2000), from the newest runs first.
+        type: number
+        default: 300
+      fail-on-flaky:
+        description: Fail the job when a test is flaky. Off by default; the job reports only.
+        type: boolean
+        default: false
+      runs-on:
+        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Routing is best-effort."
+        type: string
+        default: ubuntu-latest
+      timeout-minutes:
+        description: Job timeout.
+        type: number
+        default: 20
+    outputs:
+      flaky:
+        description: The number of flaky tests.
+        value: ${{ jobs.report.outputs.flaky }}
+      not-analysed:
+        description: The number of artifacts and files that could not be read.
+        value: ${{ jobs.report.outputs.not-analysed }}
+
+permissions: {}
+
+jobs:
+  report:
+    name: flake-report
+    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      flaky: ${{ steps.report.outputs.flaky }}
+      not-analysed: ${{ steps.report.outputs.not-analysed }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Find Python
+        run: |
+          set -euo pipefail
+          py=""
+          for c in python3 python; do
+            if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
+          done
+          if [ -z "$py" ] && command -v uv >/dev/null; then
+            py=$(uv python find '>=3.11' 2>/dev/null || { uv python install 3.12 >/dev/null && uv python find '>=3.11'; })
+          fi
+          if [ -z "$py" ]; then echo "::error::ci-workflows needs Python 3.11+ or uv on the runner"; exit 1; fi
+          echo "CIWF_PYTHON=$py" >> "$GITHUB_ENV"
+
+      - name: Report flaky tests
+        id: report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+          WORKFLOWS: ${{ inputs.workflows }}
+          ARTIFACT_GLOB: ${{ inputs.artifact-glob }}
+          LOOKBACK: ${{ inputs.lookback }}
+          EVENTS: ${{ inputs.events }}
+          MAX_RUNS: ${{ inputs.max-runs }}
+          MAX_ARTIFACTS: ${{ inputs.max-artifacts }}
+          FAIL_ON_FLAKY: ${{ inputs.fail-on-flaky }}
+        run: |
+          set -euo pipefail
+          args=(--repo "$REPO" --since "$LOOKBACK" --workflows "$WORKFLOWS" --events "$EVENTS"
+            --artifact-glob "$ARTIFACT_GLOB" --branch "$BRANCH" --max-runs "$MAX_RUNS" --max-artifacts "$MAX_ARTIFACTS"
+            --out "$RUNNER_TEMP/flake-report.json")
+          if [ "$FAIL_ON_FLAKY" = true ]; then args+=(--fail-on-flaky); fi
+          PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.flake_report "${args[@]}"
+
+      - name: Upload the JSON report
+        if: ${{ !cancelled() && steps.report.outputs.flaky != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flake-report
+          path: ${{ runner.temp }}/flake-report.json
+          retention-days: 30
+          if-no-files-found: error
