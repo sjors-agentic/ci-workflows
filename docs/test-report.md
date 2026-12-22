@@ -162,6 +162,7 @@ and the handling of diff-cover's command and result.
 | `diff-coverage` | string | `report` | off, report (when coverage artifacts exist) or gate. A gate fails below fail-under, and missing coverage is an error. |
 | `fail-under` | number | `80` | Minimum percentage of changed lines covered, for diff-coverage gate. |
 | `compare-branch` | string | `""` | Base ref or commit for diff-cover. Empty means the pull request or merge group base. Other events skip diff coverage. |
+| `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. |
 | `fail-on` | string | `both` | never, budget, coverage or both: which gate fails the job. The gates are budget-minutes and diff-coverage gate. With neither set, nothing fails. |
 | `quarantine-pattern` | string | `quarantine` | A case-insensitive regular expression matched against test names. A match marks the test quarantined. |
 | `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). Best-effort routing. A private repository passes vars.CI_RUNNER (docs/plan.md#runners). |

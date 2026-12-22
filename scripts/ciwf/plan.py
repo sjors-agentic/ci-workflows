@@ -710,18 +710,36 @@ def git_out(*args: str, cwd: str) -> str:
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
 
 
+def exact_head_base(ev: Event, cwd: str) -> str:
+    """The base of a pull request whose checkout is the PR head (an exact-head checkout): the merge base of
+    the payload's base commit and HEAD, so `base..HEAD` is the PR's own changes, as `base...HEAD` is. It
+    needs the full history; a run that starts after the base branch moved still lists only the PR's changes."""
+    pr_base = (ev.pr.get("base") or {}).get("sha", "")
+    try:
+        if not pr_base:
+            raise subprocess.CalledProcessError(1, "git")
+        return git_out("merge-base", pr_base, "HEAD", cwd=cwd).strip()
+    except subprocess.CalledProcessError as exc:
+        raise CiwfError(
+            "plan on a pull request head needs the full history to find the merge base with the PR base "
+            "(fetch-depth 0); plan.yml's exact-head step does that"
+        ) from exc
+
+
 def resolve_base(ev: Event, cwd: str, base_dir: str) -> tuple[str, str]:
     """(base_sha, head_sha); base is "" when the event has no diff."""
     head = git_out("rev-parse", "HEAD", cwd=cwd).strip()
     if ev.name in ("pull_request", "pull_request_target"):
+        if head == (ev.pr.get("head") or {}).get("sha"):
+            return exact_head_base(ev, cwd), head
         # The merge ref, fetched at depth 2: HEAD^1 is the base the PR merges into. The PR head, which
         # has one parent, would compare only its last commit, so a head that is not a merge commit fails.
         parents = git_out("rev-list", "--parents", "-n", "1", "HEAD", cwd=cwd).split()[1:]
         if len(parents) != 2:
             raise CiwfError(
                 "plan on a pull request needs the merge commit of the PR into its base, but HEAD is not one. "
-                "Check out the default merge ref (do not set ref: to the PR head) with fetch-depth 2, "
-                "as docs/plan.md shows under 'As a step'"
+                "Check out the default merge ref with fetch-depth 2, or the PR head (plan.yml's exact-head) "
+                "with the full history, as docs/plan.md shows under 'As a step'"
             )
         try:
             return git_out("rev-parse", "HEAD^1", cwd=cwd).strip(), head

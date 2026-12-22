@@ -246,7 +246,8 @@ def test_plan_yml_and_actions_plan_share_one_interface():
     workflow = yaml.safe_load((root / ".github/workflows/plan.yml").read_text())
     call = workflow.get("on", workflow.get(True))["workflow_call"]
     action = yaml.safe_load((root / "actions/plan/action.yml").read_text())
-    assert set(call["inputs"]) == set(action["inputs"])
+    # exact-head picks plan.yml's own checkout; the action recognizes an exact-head checkout by HEAD.
+    assert set(call["inputs"]) - {"exact-head"} == set(action["inputs"])
     assert set(call["outputs"]) == set(action["outputs"])
     passed = workflow["jobs"]["plan"]["steps"][-1]["with"]
     assert set(passed) == set(action["inputs"])

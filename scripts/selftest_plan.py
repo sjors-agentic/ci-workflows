@@ -68,6 +68,7 @@ class Scenario:
     repository: dict = field(default_factory=lambda: dict(ORG_PUBLIC))
     fails_with: str = ""  # a substring of the ::error:: line when plan must fail
     checkout_pr_head: bool = False  # a pull_request run whose checkout is the PR head, not the merge commit
+    exact_head: bool = False  # the same, with the PR head in the payload: plan diffs from its merge base with the PR base
 
 
 def pr(ref: str = "feature", author: str = "someone", head_repo: str = "ciwf/fixture", labels: tuple[str, ...] = ()) -> dict:
@@ -890,6 +891,15 @@ SCENARIOS = [
         checkout_pr_head=True,
     ),
     Scenario(
+        "pull_request-exact-head",
+        "pull_request",
+        {"docs/a.md": "# a, changed\n"},
+        {"lanes": '{"docs":true,"rust":false}'},
+        payload=pr(),
+        env={"CIWF_LANES": json.dumps({"lanes": {"docs": {"paths": ["docs/**"]}, "rust": {"paths": ["src/**"]}}})},
+        exact_head=True,
+    ),
+    Scenario(
         "pull_request_target-refused",
         "pull_request_target",
         {"docs/a.md": "# b\n"},
@@ -1087,7 +1097,7 @@ def build(sc: Scenario, root: Path) -> tuple[str, str]:
         git("commit", "-q", "--allow-empty", "-m", "main moved on", cwd=root)
         moved = git("rev-parse", "HEAD", cwd=root)
         git("merge", "-q", "--no-ff", "-m", "merge", "feature", cwd=root)
-        if sc.checkout_pr_head:
+        if sc.checkout_pr_head or sc.exact_head:
             git("checkout", "-q", "feature", cwd=root)
         return moved, git("rev-parse", "HEAD", cwd=root)
     write(root, sc.change)
@@ -1115,6 +1125,7 @@ def run(sc: Scenario) -> list[str]:
         payload = {**resolve(sc.payload, base, head), "repository": sc.repository}
         if sc.event == "pull_request":
             payload["pull_request"]["base"] = {"sha": base}
+            payload["pull_request"]["head"]["sha"] = head if sc.exact_head else ""
         event_path = Path(tmp) / "event.json"
         event_path.write_text(json.dumps(payload), encoding="utf-8")
         out_path = Path(tmp) / "out"
@@ -1149,6 +1160,9 @@ def run(sc: Scenario) -> list[str]:
         want = {**sc.expect}
         if sc.event in ("push", "merge_group") and "base-sha" not in want:
             want["base-sha"] = base
+        if sc.exact_head:
+            # The PR base moved on ("main moved on"), so the diff starts at the merge base, not at `base`.
+            want["base-sha"] = git("merge-base", base, head, cwd=root)
         if "head-sha" not in want:
             want["head-sha"] = head
         found = [f"{sc.name}: {k} is {got.get(k)!r}, expected {v!r}" for k, v in want.items() if got.get(k) != v]
