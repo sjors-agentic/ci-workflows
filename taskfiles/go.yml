@@ -1,0 +1,14 @@
+# Go tasks: sjors-agentic/ci-workflows taskfiles/go.yml. Include it flattened; see ci.yml.
+version: '3.55'
+
+tasks:
+  check-go:
+    desc: go vet and golangci-lint.
+    cmds:
+      - go vet ./...
+      - golangci-lint run
+
+  test-go:
+    desc: Go tests.
+    cmds:
+      - go test ./...

@@ -343,7 +343,7 @@ def run_checks(checks: list[dict], runner: Callable[..., int] = gha.run) -> dict
             gha.annotate("error", c["refuse"])
             status, rc = "fail", None
         else:
-            rc = runner(c["cmd"], cwd=c["cwd"])
+            rc = runner(c["cmd"], cwd=c["cwd"], **({"stdout": c["stdout"]} if "stdout" in c else {}))
             status = "pass" if rc == 0 else ("error" if rc == 127 else "fail")
             if status != "pass":
                 gha.annotate(

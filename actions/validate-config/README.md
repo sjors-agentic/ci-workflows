@@ -7,7 +7,7 @@ points `CARGO_TARGET_DIR` outside the workspace.
 steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with: {persist-credentials: false}
-  - uses: srobroek/ci-workflows/actions/validate-config@<40-hex> # vX.Y.Z
+  - uses: sjors-agentic/ci-workflows/actions/validate-config@<40-hex> # vX.Y.Z
     with:
       extra: '[{"glob": "deploy/*.yml", "schema": "schemas/deploy.json"}]'
 ```
@@ -75,6 +75,33 @@ Sourcemeta rejects that schema.
 
 The catalog also leaves out `biome.json`, `tspconfig.yaml`,
 `buf.yaml` and `redocly.yaml`, because each tool validates its own config.
+
+## Schemas: CI and hooks
+
+CI validates with Sourcemeta `jsonschema`, and this action stays the check that decides a pull
+request. For editors and local runs, use [check-jsonschema](https://github.com/python-jsonschema/check-jsonschema)
+as a pre-commit hook. Add the hooks that match the files the repository has:
+
+```yaml
+repos:
+  - repo: https://github.com/python-jsonschema/check-jsonschema
+    rev: 0.40.0
+    hooks:
+      - id: check-github-workflows
+      - id: check-github-actions
+      - id: check-dependabot
+      - id: check-github-issue-forms
+      - id: check-github-issue-config
+      - id: check-compose-spec
+```
+
+Both tools read SchemaStore schemas, except for Compose. The catalog vendors the SchemaStore ones under
+[presets/schemas](../../presets/schemas) at a pinned commit, and check-jsonschema bundles its own
+copy. A pinned snapshot can differ from a newer bundle, so a file that passes the hook can still
+fail here. For Compose, the catalog vendors the `compose-spec/compose-go` schema and
+`check-compose-spec` bundles the one from `compose-spec/compose-spec`. Fix it to the CI verdict. check-jsonschema has no hook for the catalog's other files,
+such as `.pre-commit-config.yaml` and `mise.toml`. For a repository's own schema, run
+`check-jsonschema --schemafile <path> <files>` from a `local` hook.
 
 ## Tools
 

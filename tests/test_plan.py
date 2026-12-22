@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 from ciwf import plan
 from ciwf.gha import CiwfError
 
@@ -13,31 +14,139 @@ import selftest_plan
 @pytest.mark.skipif(shutil.which("yq") is None, reason="the lane file is YAML; plan converts it with yq")
 @pytest.mark.parametrize("scenario", selftest_plan.SCENARIOS, ids=lambda s: s.name)
 def test_scenario(scenario):
-    assert selftest_plan.run(scenario) == []
+    """Runs render, the real dorny/paths-filter and plan on a built history (needs node and a fetch of paths-filter)."""
+    try:
+        assert selftest_plan.run(scenario) == []
+    except selftest_plan.PathsFilterUnavailable as exc:
+        pytest.skip(str(exc))
 
 
 @pytest.mark.parametrize(
-    ("glob", "path", "want"),
+    ("glob", "want"),
     [
-        ("src/**", "src/a/b.rs", True),
-        ("src/**", "srcx/a.rs", False),
-        ("**/CHANGELOG.md", "CHANGELOG.md", True),
-        ("**/CHANGELOG.md", "crates/a/CHANGELOG.md", True),
-        ("Cargo.*", "Cargo.lock", True),
-        ("Cargo.*", "crates/a/Cargo.toml", False),
-        ("*.md", "docs/a.md", False),
-        ("**/openapi.{yaml,json}", "api/openapi.json", True),
-        ("**/openapi.{yaml,json}", "api/openapi.yml", False),
-        ("docs/?.md", "docs/ab.md", False),
+        ("src/**", ["src/**/*"]),
+        ("a/**/b/**", ["a/**/b/**/*"]),
+        ("**/CHANGELOG.md", ["**/CHANGELOG.md"]),
+        ("Cargo.*", ["Cargo.*"]),
+        ("**", ["**"]),
+        ("**/*.{rs,toml}", ["**/*.rs", "**/*.toml"]),
+        # `**` inside a segment: picomatch reads it as `*`, a lane glob as any characters.
+        ("**.md", ["*.md", "*/**/*.md"]),
+        ("docs/**.md", ["docs/*.md", "docs/*/**/*.md"]),
+        ("a**/b", ["ab", "a*/**/b"]),
+        # Characters that are literal in a lane glob and special in picomatch.
+        ("app/[id]/**", ["app/\\[id\\]/**/*"]),
+        ("a+b/(c)/x", ["a\\+b/\\(c\\)/x"]),
+        ('a$$b^^c"d', ['a\\$\\$b\\^\\^c\\"d']),
+        ("a\\b", ["a[\\\\]b"]),
+        ("./README.md", ["\\./README.md"]),
+        ("{docs}/**", ["docs/**/*"]),
+        ("{a,b+}/x", ["a/x", "b\\+/x"]),
+        ("{*.md,x}", ["\\*.md", "x"]),
+        # The pieces of a brace are literal: picomatch reads `|` and `..` in one as alternation and a range.
+        ("x/{a|b,c}", ["x/a\\|b", "x/c"]),
+        ("{a..z,x}", ["a..z", "x"]),
+        ("{a,b}/{c,d}", ["a/c", "a/d", "b/c", "b/d"]),
+        ("x{,y}", ["x", "xy"]),
+        # A run of stars reads from the left: `***` is `**` then `*`.
+        ("docs/***/index.md", ["docs/*/index.md", "docs/*/**/*/index.md"]),
     ],
 )
-def test_glob(glob, path, want):
-    assert plan.matches(path, [glob]) is want
+def test_picomatch_alternatives_read_a_lane_glob_as_the_lane_file_defines_it(glob, want):
+    assert plan.picomatch_alternatives(glob) == want
 
 
-def test_negated_glob():
-    assert plan.matches("docs/a.md", ["docs/**", "!docs/a.md"]) is False
-    assert plan.matches("docs/b.md", ["docs/**", "!docs/a.md"]) is True
+def test_a_question_mark_is_one_character_even_outside_the_bmp():
+    [pattern] = plan.picomatch_alternatives(".config/?")
+    assert pattern == ".config/" + plan.ONE_CHARACTER
+    # A surrogate pair is one character, any other UTF-16 unit but `/` too.
+    assert "[\ud800-\udbff][\udc00-\udfff]" in plan.ONE_CHARACTER
+    assert "[^/\ud800-\udfff]" in plan.ONE_CHARACTER
+
+
+def test_an_unclosed_brace_is_refused():
+    with pytest.raises(CiwfError, match="unclosed"):
+        plan.picomatch_alternatives("a/{b,c")
+
+
+def test_match_filters_one_per_glob_with_the_later_excludes():
+    assert plan.match_filters(["src/**", "Cargo.*"]) == [["src/**/*"], ["Cargo.*"]]
+    assert plan.match_filters(["docs/**", "!docs/a.md"]) == [["docs/**/*", "!docs/a.md"]]
+    # A later glob includes the path again: it is not held back by the exclude before it.
+    assert plan.match_filters(["docs/**", "!docs/a.md", "docs/a.md"]) == [["docs/**/*", "!docs/a.md"], ["docs/a.md"]]
+    assert plan.match_filters(["!docs/**"]) == []
+    assert plan.match_filters([]) == []
+
+
+def test_match_filters_make_a_filter_per_alternative_and_exclude_every_alternative():
+    assert plan.match_filters(["**.md", "!docs**"]) == [
+        ["*.md", "!docs*", "!docs*/**/*"],
+        ["*/**/*.md", "!docs*", "!docs*/**/*"],
+    ]
+
+
+def test_outside_filters_hold_for_a_path_no_glob_matches_or_a_last_exclude_takes():
+    assert plan.outside_filters([]) == [["**"]]
+    assert plan.outside_filters(["CHANGELOG.md", "**/CHANGELOG.md"]) == [["**", "!CHANGELOG.md", "!**/CHANGELOG.md"]]
+    assert plan.outside_filters(["docs/**", "!docs/a.md"]) == [["**", "!docs/**/*", "!docs/a.md"], ["docs/a.md"]]
+
+
+def test_render_filters_names_one_filter_per_lane_glob():
+    lanes = plan.parse_lanes(
+        {"lanes": {"lint": {}, "rust": {"paths": ["src/**", "!src/gen/**", "Cargo.*"]}, "docs": {"paths": ["docs/**"]}}}
+    )
+    assert plan.render_filters(lanes, ["CHANGELOG.md"]) == {
+        "lane.rust.0": ["src/**/*", "!src/gen/**/*"],
+        "lane.rust.1": ["Cargo.*"],
+        "lane.docs.0": ["docs/**/*"],
+        "release-outside.0": ["**", "!CHANGELOG.md"],
+    }
+
+
+def test_lane_hits_reads_the_paths_filter_outputs():
+    lanes = plan.parse_lanes({"lanes": {"lint": {}, "rust": {"paths": ["src/**", "Cargo.*"]}, "docs": {"paths": ["docs/**"]}}})
+    results = {"lane.rust.0": "false", "lane.rust.1": "true", "lane.docs.0": "false"}
+    assert plan.lane_hits(lanes, results) == {"rust": True, "docs": False}
+    with pytest.raises(CiwfError, match="paths-filter did not report lane.docs.0"):
+        plan.lane_hits(lanes, {"lane.rust.0": "false", "lane.rust.1": "false"})
+
+
+def test_only_release_files_needs_every_outside_filter_false():
+    assert plan.only_release_files({"release-outside.0": "false"}, ["CHANGELOG.md"])
+    assert not plan.only_release_files({"release-outside.0": "true"}, ["CHANGELOG.md"])
+    # A `!glob` adds a filter for the paths it takes back out.
+    both = ["docs/**", "!docs/a.md"]
+    assert not plan.only_release_files({"release-outside.0": "false", "release-outside.1": "true"}, both)
+
+
+def test_select_runs_a_lane_on_its_hit_and_every_lane_without_a_diff():
+    lanes = plan.parse_lanes({"lanes": {"lint": {}, "rust": {"paths": ["src/**"]}}})
+    kwargs = {"event": "pull_request", "tiers": {"pr"}, "release_lanes": None}
+    miss = plan.select(lanes, {}, hits={"rust": False}, **kwargs)
+    assert miss.lanes == {"lint": True, "rust": False}
+    assert plan.select(lanes, {}, hits={"rust": True}, **kwargs).lanes == {"lint": True, "rust": True}
+    assert plan.select(lanes, {}, hits=None, **kwargs).lanes == {"lint": True, "rust": True}
+
+
+def tag_push_runs_heavy(tag: str, tags: list[str]) -> bool:
+    heavy = plan.HeavyInputs(["schedule"], "ci:heavy", tags, False, True, "")
+    return plan.heavy_run(plan.Event("push", {"ref": f"refs/tags/{tag}"}), heavy)[0]
+
+
+def test_a_heavy_tag_matches_its_glob():
+    assert tag_push_runs_heavy("v1.2.0-rc.1", ["**-rc.*"]) is True
+    assert tag_push_runs_heavy("v1.2.0", ["**-rc.*"]) is False
+
+
+def test_a_heavy_tag_glob_keeps_the_lane_dialect_and_the_ordered_excludes():
+    # `**/` may match nothing, so `**/*-rc.*` matches a tag without a slash.
+    assert tag_push_runs_heavy("v1.0-rc.1", ["**/*-rc.*"]) is True
+    assert tag_push_runs_heavy("v1.0", ["**/*-rc.*"]) is False
+    # A later `!glob` excludes what an earlier glob matched.
+    assert tag_push_runs_heavy("test/rc.1", ["**", "!test/**"]) is False
+    assert tag_push_runs_heavy("v1.0-rc.1", ["**", "!test/**"]) is True
+    assert tag_push_runs_heavy("v1.0.0-{a,b}", ["**-{a,b}"]) is False
+    assert tag_push_runs_heavy("v1.0.0-a", ["**-{a,b}"]) is True
 
 
 @pytest.mark.parametrize(
@@ -49,8 +158,10 @@ def test_negated_glob():
         ({"lanes": {"a": {"jobs": 65}}}, "jobs must be"),
         ({"lanes": {"a": {"color": "red"}}}, "unknown keys color"),
         ({"lanes": {"a": {"requires": ["gpu"]}}}, "requires: gpu unknown"),
-        ({"lanes": {"a": {"requires": ["secrets"], "class": "heavy"}}}, "needs a hosted runner (secrets)"),
         ({"lanes": {"a": {"stage": "medium"}}}, "stage must be fast or slow, not 'medium'"),
+        ({"lanes": {"a": {"paths": ["src/**"], "paths-ignore": ["docs/**"]}}}, "set paths or paths-ignore, not both"),
+        ({"lanes": {"a": {"paths-ignore": ["docs/**", "!docs/api/**"]}}}, "paths-ignore: !docs/api/.* is negated"),
+        ({"lanes": {"a": {"tier": "heavy", "paths-ignore": ["docs/**"]}}}, "a heavy-tier lane takes no paths"),
     ],
 )
 def test_lane_file_errors(doc, error):
@@ -73,68 +184,12 @@ def test_force_unknown_lane():
         plan.parse_force({"force": {"push": ["b"]}}, lanes)
 
 
-@pytest.mark.parametrize(
-    ("n", "trusted", "want", "note"),
-    [
-        ({"light": 0, "heavy": 6}, True, {"light": "hosted", "heavy": "pool"}, False),
-        ({"light": 1, "heavy": 7}, True, {"light": "pool", "heavy": "hosted"}, True),
-        ({"light": 1, "heavy": 1}, False, {"light": "hosted", "heavy": "hosted"}, False),
-    ],
-)
-def test_routes_follow_t7(n, trusted, want, note):
-    route, notes = plan.routes(n, dict(plan.DEFAULT_CAPS), trusted)
-    assert route == want
-    assert bool(notes) is note
-
-
-@pytest.mark.parametrize(
-    "label",
-    [
-        "x64",
-        "self-hosted",
-        "linux",
-        "pool-x86-large",
-        '["ubuntu-latest"]',
-        "ubuntu-latest,x64",
-        "ubuntu-private",
-        "macos-big",
-        "windows-2099",
-        "macos-99",
-        "ubuntu-24.04 ubuntu-22.04",
-        "blacksmith-4vcpu-ubuntu-9999",
-    ],
-)
-def test_fallback_refuses_non_hosted_labels(label):
-    with pytest.raises(CiwfError, match="not one hosted runner label"):
-        plan.fallbacks(blacksmith=False, run_number=1, override=label)
-
-
-@pytest.mark.parametrize("label", ["ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025", "macos-15", "macos-latest"])
-def test_fallback_accepts_hosted_labels(label):
-    assert plan.fallbacks(blacksmith=False, run_number=1, override=label)["heavy"] == label
-
-
 def test_capabilities_private_free_and_personal():
     priv = plan.capabilities(private=True, org=True, github_plan="free", merge_queue="auto")
     assert not priv["merge_queue"] and not priv["rulesets"] and not priv["attestations"] and priv["npm_trusted_publishing"]
     personal = plan.capabilities(private=False, org=False, github_plan="free", merge_queue="auto")
     assert not personal["merge_queue"] and personal["rulesets"]
     assert plan.capabilities(private=False, org=True, github_plan="free", merge_queue="false")["merge_queue"] is False
-
-
-@pytest.mark.parametrize(
-    ("owner", "enabled", "private", "public_ok", "want"),
-    [
-        ("User", "true", True, False, False),
-        ("Organization", "true", True, False, True),
-        ("Organization", "false", True, False, False),
-        ("Organization", "", True, False, False),
-        ("Organization", "true", False, False, False),
-        ("Organization", "true", False, True, True),
-    ],
-)
-def test_blacksmith_rule(owner, enabled, private, public_ok, want):
-    assert plan.blacksmith_rule(owner_type=owner, enabled=enabled, private=private, public_ok=public_ok) is want
 
 
 def test_contracts_plan_typespec_always_required():
@@ -165,3 +220,52 @@ def test_contracts_plan_digest_tracks_pairs():
 def test_stage_defaults_to_fast_and_a_slow_lane_keeps_its_stage():
     lanes = plan.parse_lanes({"lanes": {"lint": {}, "unit": {"stage": "fast"}, "integration": {"stage": "slow"}}})
     assert {name: lane.stage for name, lane in lanes.items()} == {"lint": "fast", "unit": "fast", "integration": "slow"}
+
+
+def test_a_hosted_only_lane_with_another_class_still_plans():
+    # v2: the class is informational, so a legacy light or heavy class no longer refuses the lane.
+    lanes = plan.parse_lanes({"lanes": {"a": {"requires": ["secrets"], "class": "heavy"}}})
+    assert lanes["a"].cls == "hosted"
+
+
+def test_plan_yml_declares_no_routing_interface():
+    # v2 removed routing: a caller that still passes or reads one of these must fail loudly.
+    doc = yaml.safe_load((Path(__file__).resolve().parent.parent / ".github/workflows/plan.yml").read_text())
+    call = doc.get("on", doc.get(True))["workflow_call"]
+    removed_inputs = {"routing", "blacksmith-enabled", "blacksmith-public", "fallback", "min-idle-light", "min-idle-heavy"}
+    assert not removed_inputs & set(call.get("inputs", {}))
+    assert not set(selftest_plan.REMOVED_OUTPUTS) & set(call.get("outputs", {}))
+    assert "secrets" not in call
+    assert set(doc["jobs"]) == {"plan"}
+    assert not set(selftest_plan.REMOVED_OUTPUTS) & set(doc["jobs"]["plan"]["outputs"])
+
+
+def test_plan_yml_and_actions_plan_share_one_interface():
+    # plan.yml wraps the action: an input or output only one of them has would be dropped or left empty.
+    root = Path(__file__).resolve().parent.parent
+    workflow = yaml.safe_load((root / ".github/workflows/plan.yml").read_text())
+    call = workflow.get("on", workflow.get(True))["workflow_call"]
+    action = yaml.safe_load((root / "actions/plan/action.yml").read_text())
+    assert set(call["inputs"]) == set(action["inputs"])
+    assert set(call["outputs"]) == set(action["outputs"])
+    passed = workflow["jobs"]["plan"]["steps"][-1]["with"]
+    assert set(passed) == set(action["inputs"])
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="the fake paths-filter is a node script")
+def test_a_paths_filter_that_exits_nonzero_fails_the_scenario(tmp_path, monkeypatch):
+    # A broken diff or filter must not read as a skip: pytest would stay green.
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist" / "index.js").write_text("console.error('bad filter'); process.exit(1);\n")
+    monkeypatch.setenv("CIWF_PATHS_FILTER_DIR", str(tmp_path))
+    scenario = selftest_plan.Scenario(
+        "paths-filter-exits-nonzero",
+        "pull_request",
+        {"docs/a.md": "# b\n"},
+        {},
+        payload=selftest_plan.pr(),
+        env={"CIWF_LANES": '{"lanes": {"docs": {"paths": ["docs/**"]}}}'},
+    )
+    problems = selftest_plan.run(scenario)
+    assert len(problems) == 1
+    assert "paths-filter exited 1" in problems[0]

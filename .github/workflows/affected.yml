@@ -1,0 +1,278 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# affected.yml: the packages a pull request or merge group touches, and their dependents, per language
+# (docs/affected.md, actions/affected/README.md). It only selects: the caller's test jobs read the outputs.
+#
+# One job on a hosted ubuntu-latest runner, so a broken pool cannot block the selection (the work takes
+# seconds). It checks out the caller with full history (the three-dot diff needs the base commit, and
+# persist-credentials: false rules out a later fetch), checks out this repository at job.workflow_sha into
+# .ci-workflows/, runs setup-ci without a project install, installs the pinned tools the listed
+# languages need, and runs actions/affected. Routing is not offered: the selection must not wait for a pool slot.
+#
+# A tool that fails to install or to verify does not fail the job: its language is passed to the action as
+# unavailable and selects everything, and its tool never runs. The other languages keep their selection.
+# A setup-ci failure marks every language unavailable and skips the installs.
+name: affected
+
+on:
+  workflow_call:
+    inputs:
+      languages:
+        description: 'JSON array of language entries: "rust", "python", "typescript", "go", or objects {"id", "language", "dir", "owns", "root-tests", "collect", "collect-args", "manager"} (actions/affected). The default lists the four languages; list only yours to install fewer tools.'
+        type: string
+        default: '["rust","python","typescript","go"]'
+      mode:
+        description: "auto, pr, merge_group or full. auto maps the event. Each mode selects different packages (docs/affected.md)."
+        type: string
+        default: auto
+      base-ref:
+        description: Commit to compare against. Empty uses the pull request's base commit, or the merge group's base_sha.
+        type: string
+        default: ""
+      exact-head:
+        description: "auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it."
+        type: string
+        default: auto
+      shared-inputs:
+        description: Newline globs, anchored at the repository root. A match selects everything in the modes of shared-inputs-on. Empty uses the built-in list (docs/affected.md).
+        type: string
+        default: ""
+      shared-inputs-on:
+        description: JSON array of the modes where a shared-inputs match selects everything.
+        type: string
+        default: '["pr","merge_group"]'
+      ignore:
+        description: Newline globs. A match drops a changed path that no package owns. Empty uses the built-in list (docs/affected.md).
+        type: string
+        default: ""
+      unmapped:
+        description: "auto, ignore or all: what a changed path that no package owns does (docs/affected.md)."
+        type: string
+        default: auto
+      lanes:
+        description: The plan's lanes output (JSON, one boolean per lane). When set, the lanes output switches off each lane that names an entry id and has an empty selection.
+        type: string
+        default: ""
+      setup:
+        description: 'JSON object of actions/setup-ci inputs (tools, mise-toml, install, install-args, install-dirs). The default installs no project dependencies; a python entry with collect needs {"install": "auto"}.'
+        type: string
+        default: '{"install": "none"}'
+      timeout-minutes:
+        description: Job timeout.
+        type: number
+        default: 10
+    outputs:
+      all:
+        description: "'true' when everything is selected: a full run, a shared input, an unmapped path, or an error."
+        value: ${{ jobs.affected.outputs.all }}
+      mode:
+        description: The resolved mode, pr, merge_group or full.
+        value: ${{ jobs.affected.outputs.mode }}
+      base:
+        description: The commit the diff started from. Empty in a full run.
+        value: ${{ jobs.affected.outputs.base }}
+      head:
+        description: The checked-out commit the diff ended at. Empty in a full run.
+        value: ${{ jobs.affected.outputs.head }}
+      changed-count:
+        description: Number of paths in the diff, before ignore rules.
+        value: ${{ jobs.affected.outputs.changed-count }}
+      selection:
+        description: 'JSON object keyed by entry id: all, empty, changed, packages, args, reason. Empty when the job failed: treat as all.'
+        value: ${{ jobs.affected.outputs.selection }}
+      lanes:
+        description: The lanes input with each empty lane switched off. Empty when lanes was not given.
+        value: ${{ jobs.affected.outputs.lanes }}
+      rust:
+        description: The selection of the entry with id rust, as in selection. Empty when there is none.
+        value: ${{ jobs.affected.outputs.rust }}
+      python:
+        description: The selection of the entry with id python, as in selection. Empty when there is none.
+        value: ${{ jobs.affected.outputs.python }}
+      typescript:
+        description: The selection of the entry with id typescript, as in selection. Empty when there is none.
+        value: ${{ jobs.affected.outputs.typescript }}
+      go:
+        description: The selection of the entry with id go, as in selection. Empty when there is none.
+        value: ${{ jobs.affected.outputs.go }}
+
+permissions: {}
+
+env:
+  # setup-uv at the pinned commit bundles no checksum for this uv, so UV_SHA256 is required and checked.
+  # It is the sha256 of uv-x86_64-unknown-linux-gnu.tar.gz from the 0.14.0 release (ubuntu-latest is x86_64).
+  # Bump both together.
+  # renovate: datasource=pypi depName=uv
+  UV_VERSION: 0.14.0
+  UV_SHA256: 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
+  # gta publishes no release assets, so it is built from the module proxy. GTA_MODULE_SUM is the h1 hash of
+  # that module version (`go mod download -json`); bump both together.
+  # renovate: datasource=go depName=github.com/digitalocean/gta
+  GTA_VERSION: v0.3.0
+  GTA_MODULE_SUM: h1:X2MTPbZAazMBbdnqqvWB8gGlPqVKguE6AJmVWYqCUfU=
+
+jobs:
+  affected:
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    outputs:
+      all: ${{ steps.select.outputs.all }}
+      mode: ${{ steps.select.outputs.mode }}
+      base: ${{ steps.select.outputs.base }}
+      head: ${{ steps.select.outputs.head }}
+      changed-count: ${{ steps.select.outputs.changed-count }}
+      selection: ${{ steps.select.outputs.selection }}
+      rust: ${{ steps.select.outputs.rust }}
+      python: ${{ steps.select.outputs.python }}
+      typescript: ${{ steps.select.outputs.typescript }}
+      go: ${{ steps.select.outputs.go }}
+      lanes: ${{ steps.select.outputs.lanes }}
+    steps:
+      # >>> snippet exact-head
+      # Which commit the job checks out (docs/rc-gate.md#exact-head-checkouts). On pull_request, `ref` is the
+      # PR head when exact-head is true, or auto on a release-please branch of this repository (not a fork);
+      # empty keeps the merge commit. Other events ignore the input.
+      - name: Exact head
+        id: exact-head
+        env:
+          CIWF_EXACT_HEAD: ${{ inputs.exact-head }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_HEAD_REF: ${{ github.head_ref }}
+          CIWF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CIWF_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          CIWF_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ref=""
+          if [ "$CIWF_EVENT" = pull_request ]; then
+            case "$CIWF_EXACT_HEAD" in
+              true) ref="$CIWF_HEAD_SHA" ;;
+              auto)
+                # A fork branch named release-please--* keeps the merge commit.
+                if [[ "$CIWF_HEAD_REF" == release-please--* && "$CIWF_HEAD_REPO" == "$CIWF_REPO" ]]; then
+                  ref="$CIWF_HEAD_SHA"
+                fi
+                ;;
+              false) ;;
+              *) echo "::error::exact-head must be auto, true or false, not '$CIWF_EXACT_HEAD'"; exit 1 ;;
+            esac
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if [ -n "$ref" ]; then
+            echo "::notice::exact-head: checking out the PR head $ref, not the merge commit"
+          fi
+      # <<< snippet
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          # exact-head: the PR head; the diff still starts at the PR base.
+          ref: ${{ steps.exact-head.outputs.ref }}
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            scripts
+      - name: Hide the ci-workflows checkout
+        run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
+
+      # A setup-ci failure (its probe runs cargo metadata on a root Cargo manifest) must not stop the selection: every
+      # language is then unavailable, and the action selects everything for each path that changed under it.
+      - name: setup-ci
+        id: setup
+        continue-on-error: true
+        uses: ./.ci-workflows/actions/setup-ci # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          tools: ${{ fromJSON(inputs.setup).tools || '' }}
+          mise-toml: ${{ fromJSON(inputs.setup)['mise-toml'] || '' }}
+          install: ${{ fromJSON(inputs.setup).install || 'none' }}
+          install-args: ${{ fromJSON(inputs.setup)['install-args'] || '' }}
+          install-dirs: ${{ fromJSON(inputs.setup)['install-dirs'] && toJSON(fromJSON(inputs.setup)['install-dirs']) || '["."]' }}
+          rust-cache: none
+          cache-save: never
+
+      # Each install step may fail without failing the job (continue-on-error): the action then selects
+      # everything for that language. setup-uv checks the archive against UV_SHA256 and refuses to run without one.
+      - name: Install uv
+        id: uv
+        if: ${{ steps.setup.outcome != 'failure' && contains(inputs.languages, 'python') }}
+        continue-on-error: true
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          checksum: ${{ env.UV_SHA256 }}
+          require-checksums: true
+          enable-cache: false
+
+      # pnpm and turbo, with their platform packages, come from the committed lock: npm ci checks every
+      # tarball against the integrity in actions/affected/npm/package-lock.json. They go into RUNNER_TEMP:
+      # the runner's /usr/local is not writable on every runner.
+      - name: Install pnpm and turbo
+        id: npm
+        if: ${{ steps.setup.outcome != 'failure' && contains(inputs.languages, 'typescript') }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/ciwf-affected-tools"
+          mkdir -p "$tools"
+          cp .ci-workflows/actions/affected/npm/package.json .ci-workflows/actions/affected/npm/package-lock.json "$tools/"
+          npm ci --prefix "$tools" --ignore-scripts --no-audit --no-fund
+          echo "$tools/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - name: Install gta
+        id: gta
+        continue-on-error: true
+        if: ${{ steps.setup.outcome != 'failure' && contains(inputs.languages, 'go') }}
+        run: |
+          set -euo pipefail
+          export GOWORK=off GOFLAGS=
+          got=$(go mod download -json "github.com/digitalocean/gta@$GTA_VERSION" | jq -r .Sum)
+          if [ "$got" != "$GTA_MODULE_SUM" ]; then
+            echo "::error::gta $GTA_VERSION has the hash $got, not the pinned $GTA_MODULE_SUM; Go selects everything"
+            exit 1
+          fi
+          bin="$RUNNER_TEMP/ciwf-affected-tools/bin"
+          GOBIN="$bin" go install "github.com/digitalocean/gta/cmd/gta@$GTA_VERSION"
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Collect the tools that did not install
+        id: tools
+        env:
+          SETUP: ${{ steps.setup.outcome }}
+          UV: ${{ steps.uv.outcome }}
+          NPM: ${{ steps.npm.outcome }}
+          GTA: ${{ steps.gta.outcome }}
+        run: |
+          set -euo pipefail
+          failed=""
+          if [ "$SETUP" = failure ]; then
+            echo "::error::setup-ci failed; every language selects everything for a changed path"
+            failed=" rust python typescript go"
+          fi
+          [ "$UV" != failure ] || failed="$failed python"
+          [ "$NPM" != failure ] || failed="$failed typescript"
+          [ "$GTA" != failure ] || failed="$failed go"
+          echo "unavailable=${failed# }" >> "$GITHUB_OUTPUT"
+
+      - name: affected
+        id: select
+        uses: ./.ci-workflows/actions/affected # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          languages: ${{ inputs.languages }}
+          mode: ${{ inputs.mode }}
+          base-ref: ${{ inputs.base-ref }}
+          shared-inputs: ${{ inputs.shared-inputs }}
+          shared-inputs-on: ${{ inputs.shared-inputs-on }}
+          ignore: ${{ inputs.ignore }}
+          unmapped: ${{ inputs.unmapped }}
+          lanes: ${{ inputs.lanes }}
+          tools-unavailable: ${{ steps.tools.outputs.unavailable }}

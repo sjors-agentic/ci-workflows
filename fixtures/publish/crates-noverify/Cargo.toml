@@ -1,0 +1,7 @@
+[package]
+name = "ciwf-pubfix-c"
+version = "1.2.3"
+edition = "2021"
+description = "Publish fixture crate c: builds only with a target toolchain, so it publishes with no-verify"
+license = "Apache-2.0"
+repository = "https://github.com/sjors-agentic/ci-workflows"

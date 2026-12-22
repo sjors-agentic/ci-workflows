@@ -13,7 +13,7 @@ package and runs `ciwf-hook <name>`.
 The managed-CI header and the version line are:
 
 ```text
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 # ciwf: template vX.Y.Z (copier update to regenerate)
 ```
 
@@ -21,7 +21,7 @@ The managed-CI header and the version line are:
 
 ```yaml
 repos:
-  - repo: https://github.com/srobroek/ci-workflows
+  - repo: https://github.com/sjors-agentic/ci-workflows
     rev: v2.1.0
     hooks:
       - id: ciwf-header
@@ -42,6 +42,31 @@ A repository without `.config/ciwf/MANIFEST.json` has no managed files:
 
 - `ciwf-presets-drift` passes;
 - `ciwf-header` fails any workflow that starts with the header.
+
+## Schemas: CI and hooks
+
+CI validates config files with Sourcemeta `jsonschema` in
+[validate-config](../../actions/validate-config/README.md). It stays the check that decides a pull
+request. For editors and local runs, add check-jsonschema, which is not a ci-workflows hook:
+
+```yaml
+repos:
+  - repo: https://github.com/python-jsonschema/check-jsonschema
+    rev: 0.40.0
+    hooks:
+      - id: check-github-workflows
+      - id: check-github-actions
+      - id: check-dependabot
+      - id: check-github-issue-forms
+      - id: check-github-issue-config
+      - id: check-compose-spec
+```
+
+Both tools read SchemaStore schemas, except for Compose. validate-config vendors the SchemaStore
+ones under [presets/schemas](../../presets/schemas) at a pinned commit, and check-jsonschema
+bundles its own copy. For Compose, validate-config vendors the `compose-spec/compose-go` schema
+and `check-compose-spec` bundles the one from `compose-spec/compose-spec`. If the two differ, fix
+the file to the CI verdict.
 
 ## Errors
 

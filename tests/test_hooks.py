@@ -13,7 +13,7 @@ on: [pull_request]
 permissions: {}
 jobs:
   lint:
-    uses: srobroek/ci-workflows/.github/workflows/lint.yml@0000000000000000000000000000000000000000 # v2.0.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/lint.yml@0000000000000000000000000000000000000000 # v2.0.0
     with:
       enforce: true
 """

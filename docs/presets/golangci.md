@@ -17,6 +17,22 @@ golangci-lint v2 has no extends.
   preset key must have the preset's value, and each enabled linter must be in the list. The
   repository can enable more linters and add settings.
 
+## Hygiene linters (opt-in)
+
+The preset does not enable `unparam`, `dupl` or `gocritic`. Add them to the repository's own
+`.golangci.yml`. The manifest still records the file as `verified`, since a repository may enable more
+linters than the preset:
+
+```yaml
+linters:
+  enable:
+    - dupl # duplicated blocks; the default threshold is 150 tokens
+    - gocritic # bug, style and performance diagnostics
+    - unparam # parameters and results that never vary or are never used
+```
+
+Enable them one at a time on an existing codebase: each reports old code on its first run.
+
 ## Check
 
 ```bash

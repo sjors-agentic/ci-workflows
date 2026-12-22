@@ -143,6 +143,16 @@ jobs:
           set -euo pipefail
           jq -e 'type == "object" and (.packages | type == "object")' "$CONFIG" >/dev/null || { echo "::error::$CONFIG is not a release-please config with a packages map"; exit 1; }
           jq -e 'type == "object"' "$MANIFEST" >/dev/null || { echo "::error::$MANIFEST is not a JSON object"; exit 1; }
+          # A draft has no tag until it is published unless force-tag-creation is set, and then
+          # release-please cannot find the previous release (docs/release-please.md).
+          lazy=$(jq -r '. as $t | .packages | to_entries[] | .value as $p
+            | (if ($p | has("draft")) then $p.draft else ($t.draft // false) end) as $d
+            | (if ($p | has("force-tag-creation")) then $p["force-tag-creation"] else ($t["force-tag-creation"] // false) end) as $f
+            | select($d == true and $f != true) | .key' "$CONFIG")
+          if [ -n "$lazy" ]; then
+            echo "::error::$CONFIG sets draft: true without force-tag-creation: true for: $(echo "$lazy" | paste -sd, -); set both"
+            exit 1
+          fi
           echo "release-please config and manifest are valid; dry run: no token minted, no action run"
 
       - name: Resolve the committer identity

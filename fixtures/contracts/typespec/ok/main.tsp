@@ -9,7 +9,10 @@ using TypeSpec.JsonSchema;
 /** A fixture API for the ciwf contracts check */
 @service(#{ title: "Runs" })
 @info(#{
-  contact: #{ name: "ciwf", url: "https://github.com/srobroek/ci-workflows" },
+  contact: #{
+    name: "ciwf",
+    url: "https://github.com/sjors-agentic/ci-workflows",
+  },
   license: #{ name: "Apache-2.0", identifier: "Apache-2.0" },
 })
 @server("https://runs.example.invalid", "The fixture server")

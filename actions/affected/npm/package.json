@@ -1,0 +1,10 @@
+{
+  "name": "ciwf-affected-tools",
+  "private": true,
+  "description": "The pnpm and turbo that affected.yml installs, with npm ci, from package-lock.json. Exact versions: Renovate bumps them with the lockfile.",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "pnpm": "12.30.1",
+    "turbo": "2.11.17"
+  }
+}

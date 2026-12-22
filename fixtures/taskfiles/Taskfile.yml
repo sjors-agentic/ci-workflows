@@ -1,0 +1,33 @@
+# Includes every shared Taskfile locally, so `task taskfiles` checks that they load and that the
+# entry points run their language tasks in order. Remote includes are the same files at a tag.
+version: '3.55'
+
+vars:
+  LANGS: rust python ts go shell terraform
+  TF: tofu
+
+includes:
+  ci:
+    taskfile: ../../taskfiles/ci.yml
+    flatten: true
+  rust:
+    taskfile: ../../taskfiles/rust.yml
+    flatten: true
+  python:
+    taskfile: ../../taskfiles/python.yml
+    flatten: true
+  ts:
+    taskfile: ../../taskfiles/ts.yml
+    flatten: true
+  go:
+    taskfile: ../../taskfiles/go.yml
+    flatten: true
+  shell:
+    taskfile: ../../taskfiles/shell.yml
+    flatten: true
+  terraform:
+    taskfile: ../../taskfiles/terraform.yml
+    flatten: true
+  docs:
+    taskfile: ../../taskfiles/docs.yml
+    flatten: true

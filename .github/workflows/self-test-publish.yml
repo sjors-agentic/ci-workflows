@@ -1,4 +1,4 @@
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 ---
 # SPDX-License-Identifier: Apache-2.0
 # yamllint disable rule:line-length
@@ -13,7 +13,9 @@
 #            dry-run value is a dry run, and a malformed one fails
 #   npm      Node 24 with npm >= 11.5.1; an RC tag publishes to dist-tag next; channel none and an
 #            explicit dist-tag latest or beta fail on an RC tag
-#   crates   Rust stable; a stable tag plans ciwf-pubfix-a then ciwf-pubfix-b; an RC tag fails
+#   crates   Rust stable; a stable tag plans ciwf-pubfix-a then ciwf-pubfix-b; an RC tag fails; a named
+#            environment passes and a malformed name fails; ciwf-pubfix-c, which does not compile on
+#            the host, fails a verified dry run and passes with no-verify
 #
 # Not exercised: the upload itself, the registries' trust entries and the OIDC environment claim
 # check, which need an owner credential and a real environment.
@@ -22,8 +24,9 @@ name: self-test-publish
 on:
   pull_request:
     # Best-effort path filter (docs/README.md#self-test-path-filters): only this block's files, or a release PR
-    # (CHANGELOG.md and the manifest change), run it. The full matrix runs on merge_group, nightly and
-    # dispatch. tests/test_selftest_paths.py keeps this list covering everything the block uses.
+    # (CHANGELOG.md and the manifest change), run it. The full matrix runs nightly and on
+    # dispatch. No check requires a block self-test, so the merge queue does not run it
+    # (docs/README.md#self-test-path-filters). tests/test_selftest_paths.py keeps this list covering everything the block uses.
     paths:
       - ".github/workflows/self-test-publish.yml"
       - "actions/publish-crates/**"
@@ -46,7 +49,6 @@ on:
       - "fixtures/publish/**"
       - "CHANGELOG.md"
       - ".release-please-manifest.json"
-  merge_group:
   schedule:
     - cron: "29 4 * * *"
   workflow_dispatch:
@@ -294,16 +296,63 @@ jobs:
           families-file: ${{ env.FAMILIES }}
           working-directory: fixtures/publish/crates
           dry-run: "true"
+      - name: A named environment
+        id: named
+        uses: ./actions/publish-crates # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          tag: ${{ env.STABLE_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          working-directory: fixtures/publish/crates
+          environment: release
+          dry-run: "true"
+      - name: A malformed environment name
+        id: badenv
+        continue-on-error: true
+        uses: ./actions/publish-crates # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          tag: ${{ env.STABLE_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          working-directory: fixtures/publish/crates
+          environment: "re lease"
+          dry-run: "true"
+      - name: A crate that needs a target toolchain, verified
+        id: verify
+        continue-on-error: true
+        uses: ./actions/publish-crates # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          tag: ${{ env.STABLE_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          working-directory: fixtures/publish/crates-noverify
+          dry-run: "true"
+      - name: The same crate with no-verify
+        id: noverify
+        uses: ./actions/publish-crates # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          tag: ${{ env.STABLE_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          working-directory: fixtures/publish/crates-noverify
+          no-verify: "true"
+          dry-run: "true"
       - name: Assert the outcomes
         env:
           STABLE: ${{ steps.stable.outcome }}
           PUBLISHED: ${{ steps.stable.outputs.planned }}
           RC: ${{ steps.rc.outcome }}
+          NAMED: ${{ steps.named.outcome }}
+          BADENV: ${{ steps.badenv.outcome }}
+          VERIFY: ${{ steps.verify.outcome }}
+          NOVERIFY: ${{ steps.noverify.outcome }}
+          NOVERIFY_PLANNED: ${{ steps.noverify.outputs.planned }}
         run: |
           set -euo pipefail
           python3 scripts/selftest_publish.py outcome "stable tag" "$STABLE" success
           python3 scripts/selftest_publish.py crates-published "$PUBLISHED" ciwf-pubfix-a ciwf-pubfix-b
           python3 scripts/selftest_publish.py outcome "candidate tag" "$RC" failure
+          python3 scripts/selftest_publish.py outcome "named environment" "$NAMED" success
+          python3 scripts/selftest_publish.py outcome "malformed environment name" "$BADENV" failure
+          python3 scripts/selftest_publish.py outcome "verified build of a target-only crate" "$VERIFY" failure
+          python3 scripts/selftest_publish.py outcome "no-verify" "$NOVERIFY" success
+          python3 scripts/selftest_publish.py crates-published "$NOVERIFY_PLANNED" ciwf-pubfix-c
 
   # The required check. It fails unless every job above succeeded.
   self-test-publish:

@@ -96,7 +96,14 @@ CACHING = sorted(p for p in WORKFLOWS.glob("*.yml") if "steps.cache.outputs" in 
 
 
 def test_every_caching_workflow_carries_the_plan_and_a_cache_input():
-    assert {p.name for p in CACHING} == {"lint.yml", "security.yml", "supply-chain.yml", "docs-publish.yml"}
+    assert {p.name for p in CACHING} == {
+        "lint.yml",
+        "security.yml",
+        "supply-chain.yml",
+        "docs-publish.yml",
+        "bench.yml",
+        "hygiene.yml",
+    }
     for p in CACHING:
         text = p.read_text(encoding="utf-8")
         assert "# >>> snippet cache-plan" in text, p.name
@@ -116,6 +123,7 @@ def test_every_cache_write_is_gated_on_the_save_rule(path):
                 "steps.cache.outputs.save == 'true'",
                 "env.CIWF_SELFTEST_SAVE == 'true'",
                 "steps.setup.outputs.may-save == 'true'",
+                "needs.plan.outputs.save == 'true'",  # fuzz.yml: ciwf.fuzz's cache_plan
             )
             assert any(g in s["if"] for g in gates), s["name"]
         if uses.startswith("astral-sh/setup-uv@") and w.get("enable-cache", "false") != "false":
@@ -165,6 +173,9 @@ def test_codeql_dependency_caching_follows_the_plan():
     )
     guard = next(s for s in doc["jobs"]["guard"]["steps"] if s["name"] == "Check event and build modes")["run"]
     assert "schedule | workflow_dispatch) ;;" in guard
+    assert '"$ACTION" != published' in guard
+    assert doc["jobs"]["analyze"]["if"] == "needs.guard.outputs.skip != 'true'"
+    assert 'PRIVATE" = true' in guard and 'PRERELEASE" = true' in guard
 
 
 def test_keys_change_with_the_tool_versions():

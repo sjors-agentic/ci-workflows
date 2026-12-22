@@ -8,6 +8,12 @@ paths:
   .github/workflows/lint.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/fuzz.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/heavy.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
   .github/workflows/build.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'
@@ -17,6 +23,12 @@ paths:
       - 'unexpected key "queue" for "concurrency" section'
       - 'property "workflow_(repository|sha)" is not defined in object type'
   .github/workflows/release-candidate.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/affected.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/mutation.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'
   .github/workflows/test.yml:
@@ -37,5 +49,14 @@ paths:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'
   .github/workflows/contracts.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/codspeed.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/self-test-codspeed.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/flake-hunt.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'

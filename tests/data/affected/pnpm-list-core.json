@@ -1,0 +1,20 @@
+[
+  {
+    "name": "@w/core",
+    "version": "1.0.0",
+    "path": "/ws/packages/core",
+    "private": false
+  },
+  {
+    "name": "@w/mid",
+    "version": "1.0.0",
+    "path": "/ws/packages/mid",
+    "private": false
+  },
+  {
+    "name": "@w/app",
+    "version": "1.0.0",
+    "path": "/ws/packages/app",
+    "private": false
+  }
+]

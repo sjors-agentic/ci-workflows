@@ -29,7 +29,11 @@ on:
         type: string
         default: auto
       mode:
-        description: "auto: diff on pull_request and merge_group, full otherwise. full: every resolved auditor. A merge group with no audited file is a no-op."
+        description: "auto: diff on pull_request and merge_group, full otherwise; an exact-head checkout is full too. full: every resolved auditor. A merge group with no audited file is a no-op."
+        type: string
+        default: auto
+      exact-head:
+        description: "auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it."
         type: string
         default: auto
       full-scan-reason:
@@ -72,6 +76,10 @@ on:
         description: Go toolchain for govulncheck and osv-scanner's Go call analysis.
         type: string
         default: 1.27.5
+      osv-call-analysis:
+        description: "true: osv-scanner runs Go call analysis, which needs the Go toolchain to load every package (cgo packages need their system libraries). A tool error from osv-scanner is retried once without it, with a warning. false: never run it; Go vulnerabilities then count without a reachability check."
+        type: boolean
+        default: true
       goos:
         description: 'JSON array of GOOS values; govulncheck runs once per value, for example ["linux","windows"].'
         type: string
@@ -85,7 +93,7 @@ on:
         type: boolean
         default: true
       runs-on:
-        description: Runner label, or JSON (a select-runner output). Ruby needs a runner with Ruby (hosted has it).
+        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Ruby needs a runner with Ruby (hosted has it)."
         type: string
         default: ubuntu-latest
       timeout-minutes:
@@ -174,11 +182,48 @@ jobs:
       # On pull_request the ref is the test merge commit; depth 2 brings both parents, so the
       # planner diffs HEAD^1..HEAD without the 3,000-file API cap. On merge_group the planner diffs
       # merge_group.base_sha..HEAD: a blob-less full-history clone holds every tree it needs.
+      # >>> snippet exact-head
+      # Which commit the job checks out (docs/rc-gate.md#exact-head-checkouts). On pull_request, `ref` is the
+      # PR head when exact-head is true, or auto on a release-please branch of this repository (not a fork);
+      # empty keeps the merge commit. Other events ignore the input.
+      - name: Exact head
+        id: exact-head
+        env:
+          CIWF_EXACT_HEAD: ${{ inputs.exact-head }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_HEAD_REF: ${{ github.head_ref }}
+          CIWF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CIWF_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          CIWF_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ref=""
+          if [ "$CIWF_EVENT" = pull_request ]; then
+            case "$CIWF_EXACT_HEAD" in
+              true) ref="$CIWF_HEAD_SHA" ;;
+              auto)
+                # A fork branch named release-please--* keeps the merge commit.
+                if [[ "$CIWF_HEAD_REF" == release-please--* && "$CIWF_HEAD_REPO" == "$CIWF_REPO" ]]; then
+                  ref="$CIWF_HEAD_SHA"
+                fi
+                ;;
+              false) ;;
+              *) echo "::error::exact-head must be auto, true or false, not '$CIWF_EXACT_HEAD'"; exit 1 ;;
+            esac
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if [ -n "$ref" ]; then
+            echo "::notice::exact-head: checking out the PR head $ref, not the merge commit"
+          fi
+      # <<< snippet
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && '2' || github.event_name == 'merge_group' && '0' || '1' }}
           filter: ${{ github.event_name == 'merge_group' && 'blob:none' || '' }}
+          # exact-head: the PR head, so a release PR's evidence names the commit rc-gate certifies. The head has
+          # no test merge commit to diff, so the audit runs in full (full-scan-reason below).
+          ref: ${{ steps.exact-head.outputs.ref }}
 
       # >>> snippet cache-plan
       # Trusted runs save: merge_group, and push or schedule on the default branch. Every other
@@ -242,16 +287,9 @@ jobs:
           : > "$CIWF_LIB/ciwf/__init__.py"
           cat > "$CIWF_LIB/ciwf/ecosystems.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import functools
           import re
-
-          # Language names accepted by the `languages` input (see languages.py).
           LANGUAGES = ("rust", "python", "js", "go", "ruby", "actions", "docker", "terraform", "k8s")
-
-          # Detection: a language is present when a tracked file under the root matches one of these.
-          # k8s also matches a YAML file whose top level has both `apiVersion:` and `kind:`
-          # (languages.is_k8s_manifest).
           DETECT = {
               "rust": ("**/Cargo.toml",),
               "python": (
@@ -277,12 +315,7 @@ jobs:
               "terraform": ("**/*.tf", "**/*.tofu"),
               "k8s": ("**/Chart.yaml", "**/kustomization.yml", "**/kustomization.yaml"),
           }
-
-          # Path segments that mark vendored or generated trees; detection and auditors skip them.
           VENDORED_DIRS = ("vendor", "node_modules", "testdata", ".specify")
-
-          # Lockfiles and manifests osv-scanner v2.7.1 extracts
-          # (docs/supported_languages_and_lockfiles.md), grouped by ecosystem.
           OSV_INPUTS = {
               "cargo": ("**/Cargo.lock", "**/Cargo.toml"),
               "pypi": (
@@ -323,8 +356,6 @@ jobs:
               "conan": ("**/conan.lock", "**/conanfile.txt", "**/conanfile.py"),
               "hackage": ("**/cabal.project.freeze", "**/stack.yaml.lock"),
           }
-
-          # Files whose change alters how the audit itself behaves.
           POLICY_FILES = (
               "**/deny.toml",
               "**/.cargo/config.toml",
@@ -337,8 +368,6 @@ jobs:
               "mise.toml",
               ".mise.toml",
           )
-
-          # What each language auditor reads, and the PR changes that select it in `mode: auto`.
           AUDITOR_LANGUAGE = {
               "cargo-deny": "rust",
               "pip-audit": "python",
@@ -353,7 +382,6 @@ jobs:
               "bundler-audit": OSV_INPUTS["rubygems"],
               "zizmor": DETECT["actions"] + ("zizmor.yml", ".github/zizmor.yml"),
           }
-          # A PR that changes one of these runs every auditor (CI and audit policy changes).
           FULL_SCAN_TRIGGERS = (
               ".github/workflows/**",
               ".github/actions/**",
@@ -361,414 +389,326 @@ jobs:
               ".mise.toml",
               "**/osv-scanner.toml",
           )
-
-
           def supply_chain_paths() -> list[str]:
-              """The `on.pull_request.paths` list for a caller of supply-chain.yml, deduplicated in table order."""
-              out: list[str] = []
-              for globs in [*OSV_INPUTS.values(), POLICY_FILES, FULL_SCAN_TRIGGERS]:
-                  for g in globs:
-                      if g not in out:
-                          out.append(g)
-              return out
-
-
+           """The `on.pull_request.paths` list for a caller of supply-chain.yml, deduplicated in table order."""
+           out: list[str] = []
+           for globs in [*OSV_INPUTS.values(), POLICY_FILES, FULL_SCAN_TRIGGERS]:
+            for g in globs:
+             if g not in out:
+              out.append(g)
+           return out
           @functools.cache
           def _compile(pattern: str) -> re.Pattern[str]:
-              i, out = 0, []
-              while i < len(pattern):
-                  c = pattern[i]
-                  if pattern.startswith("**/", i):
-                      out.append("(?:.*/)?")
-                      i += 3
-                  elif pattern.startswith("**", i):
-                      out.append(".*")
-                      i += 2
-                  elif c == "*":
-                      out.append("[^/]*")
-                      i += 1
-                  elif c == "[":
-                      end = pattern.index("]", i)
-                      out.append(pattern[i : end + 1])
-                      i = end + 1
-                  else:
-                      out.append(re.escape(c))
-                      i += 1
-              return re.compile("".join(out) + r"\Z")
-
-
+           i, out = 0, []
+           while i < len(pattern):
+            c = pattern[i]
+            if pattern.startswith("**/", i):
+             out.append("(?:.*/)?")
+             i += 3
+            elif pattern.startswith("**", i):
+             out.append(".*")
+             i += 2
+            elif c == "*":
+             out.append("[^/]*")
+             i += 1
+            elif c == "[":
+             end = pattern.index("]", i)
+             out.append(pattern[i : end + 1])
+             i = end + 1
+            else:
+             out.append(re.escape(c))
+             i += 1
+           return re.compile("".join(out) + r"\Z")
           def glob_match(pattern: str, path: str) -> bool:
-              """Match a `/`-separated relative path against a GitHub `paths:` glob."""
-              return _compile(pattern).match(path) is not None
-
-
+           """Match a `/`-separated relative path against a GitHub `paths:` glob."""
+           return _compile(pattern).match(path) is not None
           def matches_any(patterns: tuple[str, ...] | list[str], path: str) -> bool:
-              return any(glob_match(p, path) for p in patterns)
-
-
+           return any(glob_match(p, path) for p in patterns)
           def is_vendored(path: str) -> bool:
-              return any(seg in VENDORED_DIRS for seg in path.split("/")[:-1])
+           return any(seg in VENDORED_DIRS for seg in path.split("/")[:-1])
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/gha.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import contextlib
           import os
           import re
           import subprocess
           import sys
-
-
           class CiwfError(Exception):
-              """An input or environment problem the caller must fix; printed as ::error:: and exit 1."""
-
-
+           """An input or environment problem the caller must fix; printed as ::error:: and exit 1."""
           def escape(msg: str) -> str:
-              return msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-
-
+           return msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
           def annotate(level: str, msg: str, file: str | None = None, line: int | None = None) -> None:
-              props = ""
-              if file:
-                  props = f" file={file}" + (f",line={line}" if line else "")
-              print(f"::{level}{props}::{escape(msg)}", flush=True)
-
-
+           props = ""
+           if file:
+            props = f" file={file}" + (f",line={line}" if line else "")
+           print(f"::{level}{props}::{escape(msg)}", flush=True)
           def write_outputs(values: dict[str, str]) -> None:
-              """Append to $GITHUB_OUTPUT (multi-line values use a delimiter); print when unset (local runs)."""
-              path = os.environ.get("GITHUB_OUTPUT")
-              lines = []
-              for key, value in values.items():
-                  if "\n" in value:
-                      lines.append(f"{key}<<CIWF_EOF\n{value}\nCIWF_EOF")
-                  else:
-                      lines.append(f"{key}={value}")
-              if path:
-                  with open(path, "a", encoding="utf-8") as f:
-                      f.write("\n".join(lines) + "\n")
-              else:
-                  print("\n".join(lines))
-
-
+           """Append to $GITHUB_OUTPUT (multi-line values use a delimiter); print when unset (local runs)."""
+           path = os.environ.get("GITHUB_OUTPUT")
+           lines = []
+           for key, value in values.items():
+            if "\n" in value:
+             lines.append(f"{key}<<CIWF_EOF\n{value}\nCIWF_EOF")
+            else:
+             lines.append(f"{key}={value}")
+           if path:
+            with open(path, "a", encoding="utf-8") as f:
+             f.write("\n".join(lines) + "\n")
+           else:
+            print("\n".join(lines))
           def write_summary(markdown: str) -> None:
-              path = os.environ.get("GITHUB_STEP_SUMMARY")
-              if path:
-                  with open(path, "a", encoding="utf-8") as f:
-                      f.write(markdown.rstrip("\n") + "\n")
-
-
+           path = os.environ.get("GITHUB_STEP_SUMMARY")
+           if path:
+            with open(path, "a", encoding="utf-8") as f:
+             f.write(markdown.rstrip("\n") + "\n")
           def env(name: str, default: str = "") -> str:
-              return os.environ.get(name, default).strip()
-
-
+           return os.environ.get(name, default).strip()
           def env_bool(name: str, default: bool = False) -> bool:
-              value = env(name, "true" if default else "false").lower()
-              if value not in ("true", "false"):
-                  raise CiwfError(f"{name.lower().removeprefix('ciwf_').replace('_', '-')} must be true or false, not '{value}'")
-              return value == "true"
-
-
+           value = env(name, "true" if default else "false").lower()
+           if value not in ("true", "false"):
+            raise CiwfError(f"{name.lower().removeprefix('ciwf_').replace('_', '-')} must be true or false, not '{value}'")
+           return value == "true"
           def git(*args: str, cwd: str | None = None) -> str:
-              return subprocess.run(["git", *args], check=True, capture_output=True, text=True, cwd=cwd).stdout
-
-
+           return subprocess.run(["git", *args], check=True, capture_output=True, text=True, cwd=cwd).stdout
           def normalize_root(root: str) -> str:
-              root = os.path.normpath(root or ".").replace(os.sep, "/")
-              if os.path.isabs(root) or root == ".." or root.startswith("../"):
-                  raise CiwfError(f"root must be a directory inside the repository, not '{root}'")
-              return root
-
-
+           root = os.path.normpath(root or ".").replace(os.sep, "/")
+           if os.path.isabs(root) or root == ".." or root.startswith("../"):
+            raise CiwfError(f"root must be a directory inside the repository, not '{root}'")
+           return root
           def to_root(path: str, root: str) -> str | None:
-              """Repository-relative path -> root-relative path, or None when it lies outside the root."""
-              if root == ".":
-                  return path
-              prefix = root + "/"
-              return path[len(prefix) :] if path.startswith(prefix) else None
-
-
+           """Repository-relative path -> root-relative path, or None when it lies outside the root."""
+           if root == ".":
+            return path
+           prefix = root + "/"
+           return path[len(prefix) :] if path.startswith(prefix) else None
           def from_root(path: str, root: str) -> str:
-              return path if root == "." else f"{root}/{path}"
-
-
+           return path if root == "." else f"{root}/{path}"
           def tracked_files(root: str, cwd: str | None = None) -> list[str]:
-              """Repository-relative paths git tracks under root, read NUL-delimited so no name is split."""
-              out = git("ls-files", "-z", "--", root, cwd=cwd)
-              return [p for p in out.split("\0") if p]
-
-
+           """Repository-relative paths git tracks under root, read NUL-delimited so no name is split."""
+           out = git("ls-files", "-z", "--", root, cwd=cwd)
+           return [p for p in out.split("\0") if p]
           def run_main(main) -> None:
-              try:
-                  code = main()
-              except CiwfError as exc:
-                  annotate("error", str(exc))
-                  sys.exit(1)
-              sys.exit(code or 0)
-
-
+           try:
+            code = main()
+           except CiwfError as exc:
+            annotate("error", str(exc))
+            sys.exit(1)
+           sys.exit(code or 0)
           def slug(path: str) -> str:
-              return re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-") or "root"
-
-
+           return re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-") or "root"
           def run(cmd: list[str], *, cwd: str | None = None, stdout: str | None = None, stderr: str | None = None, env=None) -> int:
-              print(f"::group::{' '.join(cmd)}" + (f" (in {cwd})" if cwd else ""), flush=True)
-              with contextlib.ExitStack() as stack:
-                  out = stack.enter_context(open(stdout, "w", encoding="utf-8")) if stdout else None
-                  err = stack.enter_context(open(stderr, "w", encoding="utf-8")) if stderr else None
-                  try:
-                      rc = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=err, env=env, check=False).returncode
-                  except FileNotFoundError:
-                      rc = 127
-              print("::endgroup::", flush=True)
-              print(f"exit {rc}", flush=True)
-              return rc
+           print(f"::group::{' '.join(cmd)}" + (f" (in {cwd})" if cwd else ""), flush=True)
+           with contextlib.ExitStack() as stack:
+            out = stack.enter_context(open(stdout, "w", encoding="utf-8")) if stdout else None
+            err = stack.enter_context(open(stderr, "w", encoding="utf-8")) if stderr else None
+            try:
+             rc = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=err, env=env, check=False).returncode
+            except FileNotFoundError:
+             rc = 127
+           print("::endgroup::", flush=True)
+           print(f"exit {rc}", flush=True)
+           return rc
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/languages.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import fnmatch
           import json
           import os
           import re
           from collections.abc import Callable, Iterable
           from dataclasses import dataclass, field
-
           from ciwf import ecosystems, gha
           from ciwf.gha import CiwfError
-
-
           @dataclass(frozen=True)
           class Spec:
-              auto: bool
-              forced: frozenset[str] = frozenset()
-              excluded: frozenset[str] = frozenset()
-
-
+           auto: bool
+           forced: frozenset[str] = frozenset()
+           excluded: frozenset[str] = frozenset()
           @dataclass
           class Resolution:
-              languages: list[str]  # resolved and used by the workflow, in ecosystems.LANGUAGES order
-              forced: set[str]  # forced names among `languages`
-              notices: list[str] = field(default_factory=list)
-
-              def to_json(self) -> str:
-                  return json.dumps(self.languages, separators=(",", ":"))
-
-
+           languages: list[str]  # resolved and used by the workflow, in ecosystems.LANGUAGES order
+           forced: set[str]  # forced names among `languages`
+           notices: list[str] = field(default_factory=list)
+           def to_json(self) -> str:
+            return json.dumps(self.languages, separators=(",", ":"))
           def parse(spec: str) -> Spec:
-              text = (spec or "").strip()
-              if text == "auto":
-                  return Spec(auto=True)
-              try:
-                  items = json.loads(text)
-              except json.JSONDecodeError:
-                  items = None
-              if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
-                  raise CiwfError(f"languages must be 'auto' or a JSON array of strings, for example '[\"auto\",\"!go\"]'; got '{text}'")
-              auto, forced, excluded = False, set(), set()
-              for item in items:
-                  if item == "auto":
-                      auto = True
-                      continue
-                  name = item.removeprefix("!")
-                  if name not in ecosystems.LANGUAGES:
-                      raise CiwfError(f"languages: unknown name '{name}'. Known: auto, {', '.join(ecosystems.LANGUAGES)}")
-                  (excluded if item.startswith("!") else forced).add(name)
-              both = forced & excluded
-              if both:
-                  raise CiwfError(f"languages: {', '.join(sorted(both))} both forced and excluded")
-              if excluded and not auto:
-                  raise CiwfError('languages: an exclusion ("!name") needs "auto" in the same array')
-              return Spec(auto=auto, forced=frozenset(forced), excluded=frozenset(excluded))
-
-
+           text = (spec or "").strip()
+           if text == "auto":
+            return Spec(auto=True)
+           try:
+            items = json.loads(text)
+           except json.JSONDecodeError:
+            items = None
+           if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
+            raise CiwfError(f"languages must be 'auto' or a JSON array of strings, for example '[\"auto\",\"!go\"]'; got '{text}'")
+           auto, forced, excluded = False, set(), set()
+           for item in items:
+            if item == "auto":
+             auto = True
+             continue
+            name = item.removeprefix("!")
+            if name not in ecosystems.LANGUAGES:
+             raise CiwfError(f"languages: unknown name '{name}'. Known: auto, {', '.join(ecosystems.LANGUAGES)}")
+            (excluded if item.startswith("!") else forced).add(name)
+           both = forced & excluded
+           if both:
+            raise CiwfError(f"languages: {', '.join(sorted(both))} both forced and excluded")
+           if excluded and not auto:
+            raise CiwfError('languages: an exclusion ("!name") needs "auto" in the same array')
+           return Spec(auto=auto, forced=frozenset(forced), excluded=frozenset(excluded))
           _K8S_TOP = re.compile(r"^(apiVersion|kind):", re.MULTILINE)
-
-
           def is_k8s_manifest(text: str) -> bool:
-              return {m.group(1) for m in _K8S_TOP.finditer(text)} == {"apiVersion", "kind"}
-
-
+           return {m.group(1) for m in _K8S_TOP.finditer(text)} == {"apiVersion", "kind"}
           def detect(paths: Iterable[str], read: Callable[[str], str] | None = None) -> dict[str, list[str]]:
-              """Root-relative tracked paths -> {language: matching paths}; vendored trees are skipped."""
-              found: dict[str, list[str]] = {}
-              for path in paths:
-                  if ecosystems.is_vendored(path):
-                      continue
-                  for lang, globs in ecosystems.DETECT.items():
-                      if ecosystems.matches_any(globs, path):
-                          found.setdefault(lang, []).append(path)
-                  if (
-                      read
-                      and path.endswith((".yml", ".yaml"))
-                      and path not in found.get("k8s", [])
-                      and not ecosystems.matches_any(ecosystems.DETECT["actions"], path)
-                  ):
-                      try:
-                          text = read(path)
-                      except OSError:
-                          continue
-                      if is_k8s_manifest(text):
-                          found.setdefault("k8s", []).append(path)
-              return found
-
-
+           """Root-relative tracked paths -> {language: matching paths}; vendored trees are skipped."""
+           found: dict[str, list[str]] = {}
+           for path in paths:
+            if ecosystems.is_vendored(path):
+             continue
+            for lang, globs in ecosystems.DETECT.items():
+             if ecosystems.matches_any(globs, path):
+              found.setdefault(lang, []).append(path)
+            if (
+                read
+                and path.endswith((".yml", ".yaml"))
+                and path not in found.get("k8s", [])
+                and not ecosystems.matches_any(ecosystems.DETECT["actions"], path)
+            ):
+             try:
+              text = read(path)
+             except OSError:
+              continue
+             if is_k8s_manifest(text):
+              found.setdefault("k8s", []).append(path)
+           return found
           def resolve(spec: Spec, detected: Iterable[str], used: Iterable[str]) -> Resolution:
-              used = set(used)
-              chosen = (set(detected) if spec.auto else set()) | set(spec.forced)
-              chosen -= set(spec.excluded)
-              notices = [
-                  f"languages: '{name}' has no effect on this workflow; ignored" for name in sorted((spec.forced | spec.excluded) - used)
-              ]
-              ordered = [lang for lang in ecosystems.LANGUAGES if lang in chosen and lang in used]
-              return Resolution(languages=ordered, forced=set(spec.forced) & used, notices=notices)
-
-
+           used = set(used)
+           chosen = (set(detected) if spec.auto else set()) | set(spec.forced)
+           chosen -= set(spec.excluded)
+           notices = [
+               f"languages: '{name}' has no effect on this workflow; ignored" for name in sorted((spec.forced | spec.excluded) - used)
+           ]
+           ordered = [lang for lang in ecosystems.LANGUAGES if lang in chosen and lang in used]
+           return Resolution(languages=ordered, forced=set(spec.forced) & used, notices=notices)
           def list_files(root: str, excludes: list[str], cwd: str | None = None) -> list[str]:
-              """Root-relative tracked paths under root, minus vendored trees and the caller's exclude-paths."""
-              out = []
-              for path in gha.tracked_files(root, cwd=cwd):
-                  if is_excluded(path, excludes):
-                      continue
-                  rel = gha.to_root(path, root)
-                  if rel is not None and not ecosystems.is_vendored(rel):
-                      out.append(rel)
-              return out
-
-
+           """Root-relative tracked paths under root, minus vendored trees and the caller's exclude-paths."""
+           out = []
+           for path in gha.tracked_files(root, cwd=cwd):
+            if is_excluded(path, excludes):
+             continue
+            rel = gha.to_root(path, root)
+            if rel is not None and not ecosystems.is_vendored(rel):
+             out.append(rel)
+           return out
           def parse_excludes(text: str) -> list[str]:
-              return [line.strip() for line in (text or "").splitlines() if line.strip() and not line.strip().startswith("#")]
-
-
+           return [line.strip() for line in (text or "").splitlines() if line.strip() and not line.strip().startswith("#")]
           def is_excluded(path: str, excludes: list[str]) -> bool:
-              """fnmatch globs against the repository-relative path; `*` crosses `/`, `dir/**` covers a tree."""
-              return any(fnmatch.fnmatchcase(path, g) or fnmatch.fnmatchcase(path, g.rstrip("/") + "/*") for g in excludes)
-
-
+           """fnmatch globs against the repository-relative path; `*` crosses `/`, `dir/**` covers a tree."""
+           return any(fnmatch.fnmatchcase(path, g) or fnmatch.fnmatchcase(path, g.rstrip("/") + "/*") for g in excludes)
           def main() -> int:
-              """CLI for lint.yml and security.yml: resolve and write `languages` plus one boolean per name."""
-              root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
-              used = [u for u in gha.env("CIWF_USED").split(",") if u]
-              excludes = parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", ""))
-              spec = parse(gha.env("CIWF_LANGUAGES", "auto"))
-              files = list_files(root, excludes)
-
-              def read(rel: str) -> str:
-                  with open(gha.from_root(rel, root), encoding="utf-8", errors="replace") as f:
-                      return f.read(65536)
-
-              found = detect(files, read)
-              res = resolve(spec, found, used)
-              for n in res.notices:
-                  gha.annotate("notice", n)
-              empty = sorted(name for name in res.forced if not found.get(name))
-              if empty:
-                  raise CiwfError(f"languages: forced {', '.join(empty)} but no matching files under '{root}'")
-              outputs = {"languages": res.to_json()}
-              outputs.update({lang: str(lang in res.languages).lower() for lang in used})
-              gha.write_outputs(outputs)
-              gha.write_summary(f"Languages: `{res.to_json()}` (root `{root}`)")
-              print(f"languages: {res.to_json()}")
-              return 0
-
-
+           """CLI for lint.yml and security.yml: resolve and write `languages` plus one boolean per name."""
+           root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
+           used = [u for u in gha.env("CIWF_USED").split(",") if u]
+           excludes = parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", ""))
+           spec = parse(gha.env("CIWF_LANGUAGES", "auto"))
+           files = list_files(root, excludes)
+           def read(rel: str) -> str:
+            with open(gha.from_root(rel, root), encoding="utf-8", errors="replace") as f:
+             return f.read(65536)
+           found = detect(files, read)
+           res = resolve(spec, found, used)
+           for n in res.notices:
+            gha.annotate("notice", n)
+           empty = sorted(name for name in res.forced if not found.get(name))
+           if empty:
+            raise CiwfError(f"languages: forced {', '.join(empty)} but no matching files under '{root}'")
+           outputs = {"languages": res.to_json()}
+           outputs.update({lang: str(lang in res.languages).lower() for lang in used})
+           gha.write_outputs(outputs)
+           gha.write_summary(f"Languages: `{res.to_json()}` (root `{root}`)")
+           print(f"languages: {res.to_json()}")
+           return 0
           if __name__ == "__main__":
-              gha.run_main(main)
+           gha.run_main(main)
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/results.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import json
           import os
           import urllib.parse
-
           from ciwf import languages
-
           ZIZMOR_RANK = {"informational": 0, "low": 1, "medium": 2, "high": 3}
           ZIZMOR_FLOOR = {"low": 1, "moderate": 2, "high": 3, "critical": 3}  # zizmor has no critical
-
-
           class ParseError(Exception):
-              pass
-
-
+           pass
           def finding(ids, source, title, severity=None) -> dict:
-              ids = [i for i in dict.fromkeys(ids) if i]
-              return {"ids": ids, "source": source, "title": title, "severity": severity}
-
-
+           ids = [i for i in dict.fromkeys(ids) if i]
+           return {"ids": ids, "source": source, "title": title, "severity": severity}
           def load_json(path: str):
-              try:
-                  with open(path, encoding="utf-8") as f:
-                      return json.load(f)
-              except (OSError, json.JSONDecodeError) as exc:
-                  raise ParseError(f"unreadable output {os.path.basename(path)}: {exc}") from exc
-
-
+           try:
+            with open(path, encoding="utf-8") as f:
+             return json.load(f)
+           except (OSError, json.JSONDecodeError) as exc:
+            raise ParseError(f"unreadable output {os.path.basename(path)}: {exc}") from exc
           def read_zizmor_sarif(path: str) -> tuple[list[dict], str | None]:
-              """-> (findings, error). A missing or malformed report is an error, never 0 findings (review P1-3)."""
-              try:
-                  data = load_json(path)
-                  run = data["runs"][0]
-                  if data.get("version") != "2.1.0" or run["tool"]["driver"]["name"] != "zizmor":
-                      return [], "zizmor output is not zizmor SARIF 2.1.0"
-                  out = []
-                  for r in run.get("results", []):
-                      loc = (r.get("locations") or [{}])[0].get("physicalLocation", {}).get("artifactLocation", {}).get("uri", "")
-                      sev = str(r.get("properties", {}).get("zizmor/severity", "high")).lower()
-                      msg = r.get("message", {}).get("text", "")
-                      out.append(finding([r.get("ruleId", "zizmor")], loc, msg, ZIZMOR_RANK.get(sev, 3)))
-                  return out, None
-              except ParseError as exc:
-                  return [], str(exc)
-              except (KeyError, IndexError, TypeError) as exc:
-                  return [], f"zizmor SARIF lacks {exc}"
-
-
+           """-> (findings, error). A missing or malformed report is an error, never 0 findings (review P1-3)."""
+           try:
+            data = load_json(path)
+            run = data["runs"][0]
+            if data.get("version") != "2.1.0" or run["tool"]["driver"]["name"] != "zizmor":
+             return [], "zizmor output is not zizmor SARIF 2.1.0"
+            out = []
+            for r in run.get("results", []):
+             loc = (r.get("locations") or [{}])[0].get("physicalLocation", {}).get("artifactLocation", {}).get("uri", "")
+             sev = str(r.get("properties", {}).get("zizmor/severity", "high")).lower()
+             msg = r.get("message", {}).get("text", "")
+             out.append(finding([r.get("ruleId", "zizmor")], loc, msg, ZIZMOR_RANK.get(sev, 3)))
+            return out, None
+           except ParseError as exc:
+            return [], str(exc)
+           except (KeyError, IndexError, TypeError) as exc:
+            return [], f"zizmor SARIF lacks {exc}"
           def verdict(results: dict[str, dict]) -> tuple[str, list[str]]:
-              failed = [n for n, r in results.items() if r["status"] == "error" or (r["count"] and not r["report_only"])]
-              if any(r["status"] == "error" for r in results.values()):
-                  return "error", failed
-              if failed:
-                  return "fail", failed
-              if any(r["status"] == "ran" for r in results.values()):
-                  return "pass", failed
-              return "empty", failed
-
-
+           failed = [n for n, r in results.items() if r["status"] == "error" or (r["count"] and not r["report_only"])]
+           if any(r["status"] == "error" for r in results.values()):
+            return "error", failed
+           if failed:
+            return "fail", failed
+           if any(r["status"] == "ran" for r in results.values()):
+            return "pass", failed
+           return "empty", failed
           def _repo_path(uri: str, cwd: str, base: str = ".") -> str:
-              """A SARIF artifact URI -> a repository-relative path. Relative URIs are relative to `base`."""
-              path = urllib.parse.unquote(uri.removeprefix("file://"))
-              if os.path.isabs(path):
-                  return os.path.relpath(path, cwd)
-              return os.path.normpath(os.path.join(base, path.lstrip("/")))
-
-
+           """A SARIF artifact URI -> a repository-relative path. Relative URIs are relative to `base`."""
+           path = urllib.parse.unquote(uri.removeprefix("file://"))
+           if os.path.isabs(path):
+            return os.path.relpath(path, cwd)
+           return os.path.normpath(os.path.join(base, path.lstrip("/")))
           def drop_excluded_results(sarif_path: str, excludes: list[str], cwd: str, base: str = ".") -> int:
-              """Remove SARIF results whose every location is under exclude-paths; return how many went."""
-              if not excludes:
-                  return 0
-              with open(sarif_path, encoding="utf-8") as f:
-                  data = json.load(f)
-              dropped = 0
-              for run_ in data.get("runs") or []:
-                  kept = []
-                  for r in run_.get("results") or []:
-                      uris = [
-                          loc.get("physicalLocation", {}).get("artifactLocation", {}).get("uri", "") for loc in r.get("locations") or []
-                      ]
-                      paths = [_repo_path(u, cwd, base) for u in uris if u]
-                      if paths and all(languages.is_excluded(p, excludes) for p in paths):
-                          dropped += 1
-                      else:
-                          kept.append(r)
-                  run_["results"] = kept
-              with open(sarif_path, "w", encoding="utf-8") as f:
-                  json.dump(data, f)
-              return dropped
+           """Remove SARIF results whose every location is under exclude-paths; return how many went."""
+           if not excludes:
+            return 0
+           with open(sarif_path, encoding="utf-8") as f:
+            data = json.load(f)
+           dropped = 0
+           for run_ in data.get("runs") or []:
+            kept = []
+            for r in run_.get("results") or []:
+             uris = [
+                 loc.get("physicalLocation", {}).get("artifactLocation", {}).get("uri", "") for loc in r.get("locations") or []
+             ]
+             paths = [_repo_path(u, cwd, base) for u in uris if u]
+             if paths and all(languages.is_excluded(p, excludes) for p in paths):
+              dropped += 1
+             else:
+              kept.append(r)
+            run_["results"] = kept
+           with open(sarif_path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+           return dropped
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/supply_plan.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import datetime
           import json
           import os
@@ -776,195 +716,155 @@ jobs:
           import subprocess
           import tomllib
           from collections.abc import Callable
-
           from ciwf import ecosystems, gha, languages
           from ciwf.gha import CiwfError
-
           AUDITORS = ("osv-scanner", "dependency-review", "cargo-deny", "pip-audit", "govulncheck", "bundler-audit", "zizmor")
-          # Languages supply-chain uses: one auditor each, except js (osv-scanner only, design §2.4).
           USED_LANGUAGES = ("rust", "python", "js", "go", "ruby", "actions")
           SEVERITIES = ("low", "moderate", "high", "critical")
           MERGE_GROUP_NOOP = "merge_group: no lockfile, manifest, policy file or workflow changed between base and head; nothing to audit"
-
           _PIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[^\]]*\])?\s*===?\s*[^\s;,*]+\s*(;.*)?$")
           _INCLUDE = re.compile(r"^(-r|--requirement|-c|--constraint)(\s+|=)(\S+)$")
           _IGNORED_OPTION = re.compile(
               r"^(-i|--index-url|--extra-index-url|--no-index|-f|--find-links|--trusted-host|--pre|--prefer-binary"
               r"|--require-hashes|--only-binary|--no-binary|--use-feature)\b"
           )
-
-
-          # --- git paths ---------------------------------------------------------------------------------
-
-
           def parse_name_status(out: str) -> list[str]:
-              """`git diff -z --name-status -M` output -> every path it names (old and new for renames)."""
-              tokens = out.split("\0")
-              paths, i = [], 0
-              while i < len(tokens) and tokens[i]:
-                  status = tokens[i]
-                  n = 2 if status[:1] in ("R", "C") else 1
-                  paths.extend(tokens[i + 1 : i + 1 + n])
-                  i += 1 + n
-              return [p for p in paths if p]
-
-
+           """`git diff -z --name-status -M` output -> every path it names (old and new for renames)."""
+           tokens = out.split("\0")
+           paths, i = [], 0
+           while i < len(tokens) and tokens[i]:
+            status = tokens[i]
+            n = 2 if status[:1] in ("R", "C") else 1
+            paths.extend(tokens[i + 1 : i + 1 + n])
+            i += 1 + n
+           return [p for p in paths if p]
           def pr_changes(cwd: str | None = None) -> list[str] | None:
-              """Files the PR changes, from the test merge commit's parents; None when HEAD^2 is missing."""
-              probe = subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD^2"], capture_output=True, cwd=cwd, check=False)
-              if probe.returncode != 0:
-                  return None
-              return parse_name_status(gha.git("diff", "-z", "--name-status", "-M", "HEAD^1", "HEAD", cwd=cwd))
-
-
+           """Files the PR changes, from the test merge commit's parents; None when HEAD^2 is missing."""
+           probe = subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD^2"], capture_output=True, cwd=cwd, check=False)
+           if probe.returncode != 0:
+            return None
+           return parse_name_status(gha.git("diff", "-z", "--name-status", "-M", "HEAD^1", "HEAD", cwd=cwd))
           def merge_group_changes(base: str, cwd: str | None = None) -> list[str] | None:
-              """Files changed between the merge group's base and HEAD; None when the base commit is missing.
+           """Files changed between the merge group's base and HEAD; None when the base commit is missing.
 
               The checkout is a blob-less partial clone, so renames are not detected: a rename lists both
               paths as a delete and an add, which names the same files for the trigger table.
               """
-              if not base:
-                  return None
-              probe = subprocess.run(
-                  ["git", "rev-parse", "--verify", "-q", f"{base}^{{commit}}"], capture_output=True, cwd=cwd, check=False
-              )
-              if probe.returncode != 0:
-                  return None
-              return parse_name_status(gha.git("diff", "-z", "--name-status", "--no-renames", base, "HEAD", cwd=cwd))
-
-
-          # --- waivers -----------------------------------------------------------------------------------
-
-
+           if not base:
+            return None
+           probe = subprocess.run(
+               ["git", "rev-parse", "--verify", "-q", f"{base}^{{commit}}"], capture_output=True, cwd=cwd, check=False
+           )
+           if probe.returncode != 0:
+            return None
+           return parse_name_status(gha.git("diff", "-z", "--name-status", "--no-renames", base, "HEAD", cwd=cwd))
           def _as_datetime(value) -> datetime.datetime | None:
-              if value is None or value == "":
-                  return None
-              if isinstance(value, datetime.datetime):
-                  return value if value.tzinfo else value.replace(tzinfo=datetime.UTC)
-              if isinstance(value, datetime.date):
-                  return datetime.datetime.combine(value, datetime.time(), datetime.UTC)
-              raise CiwfError(f"waiver date '{value}' is not a TOML date")
-
-
+           if value is None or value == "":
+            return None
+           if isinstance(value, datetime.datetime):
+            return value if value.tzinfo else value.replace(tzinfo=datetime.UTC)
+           if isinstance(value, datetime.date):
+            return datetime.datetime.combine(value, datetime.time(), datetime.UTC)
+           raise CiwfError(f"waiver date '{value}' is not a TOML date")
           def load_waivers(path: str, scope: str, text: str, now: datetime.datetime) -> list[dict]:
-              """Active [[IgnoredVulns]] entries. Expiry follows osv-scanner v2.7.1 internal/config/config.go:56-64:
+           """Active [[IgnoredVulns]] entries. Expiry follows osv-scanner v2.7.1 internal/config/config.go:56-64:
               effectiveUntil, falling back to the deprecated ignoreUntil; an expired entry is not a waiver."""
-              try:
-                  cfg = tomllib.loads(text)
-              except tomllib.TOMLDecodeError as exc:
-                  raise CiwfError(f"{path}: not valid TOML: {exc}") from exc
-              out = []
-              for entry in cfg.get("IgnoredVulns", []) or []:
-                  vid = str(entry.get("id", "")).strip()
-                  if not vid:
-                      continue
-                  until = _as_datetime(entry.get("effectiveUntil")) or _as_datetime(entry.get("ignoreUntil"))
-                  if until is not None and until <= now:
-                      gha.annotate("warning", f"waiver for {vid} expired on {until.date()}; the finding applies again", file=path)
-                      continue
-                  out.append({"id": vid, "scope": scope, "source": path})
-              return out
-
-
+           try:
+            cfg = tomllib.loads(text)
+           except tomllib.TOMLDecodeError as exc:
+            raise CiwfError(f"{path}: not valid TOML: {exc}") from exc
+           out = []
+           for entry in cfg.get("IgnoredVulns", []) or []:
+            vid = str(entry.get("id", "")).strip()
+            if not vid:
+             continue
+            until = _as_datetime(entry.get("effectiveUntil")) or _as_datetime(entry.get("ignoreUntil"))
+            if until is not None and until <= now:
+             gha.annotate("warning", f"waiver for {vid} expired on {until.date()}; the finding applies again", file=path)
+             continue
+            out.append({"id": vid, "scope": scope, "source": path})
+           return out
           def waiver_applies(waiver: dict, path: str) -> bool:
-              scope = waiver["scope"]
-              return scope == "" or path == scope or path.startswith(scope + "/")
-
-
-          # --- pip-audit inputs --------------------------------------------------------------------------
-
-
+           scope = waiver["scope"]
+           return scope == "" or path == scope or path.startswith(scope + "/")
           def requirements_pinned(path: str, read: Callable[[str], str], seen: set[str] | None = None) -> tuple[bool, str, set[str]]:
-              """Is every requirement `name==version`, following -r/-c includes? Returns (ok, reason, included)."""
-              seen = set() if seen is None else seen
-              if path in seen:
-                  return True, "", set()
-              seen.add(path)
-              try:
-                  text = read(path)
-              except OSError:
-                  return False, f"{path}: cannot be read", set()
-              included: set[str] = set()
-              for raw in text.replace("\\\n", " ").splitlines():
-                  line = re.sub(r"(^|\s)#.*$", "", raw).strip()
-                  line = re.sub(r"\s--hash[=\s]\S+", "", line).strip()
-                  if not line or _IGNORED_OPTION.match(line):
-                      continue
-                  inc = _INCLUDE.match(line)
-                  if inc:
-                      target = os.path.normpath(os.path.join(os.path.dirname(path), inc.group(3))).replace(os.sep, "/")
-                      included.add(target)
-                      ok, reason, more = requirements_pinned(target, read, seen)
-                      included |= more
-                      if not ok:
-                          return False, reason, included
-                      continue
-                  if not _PIN.match(line):
-                      return False, f"{path}: '{line}' is not pinned with ==", included
-              return True, "", included
-
-
+           """Is every requirement `name==version`, following -r/-c includes? Returns (ok, reason, included)."""
+           seen = set() if seen is None else seen
+           if path in seen:
+            return True, "", set()
+           seen.add(path)
+           try:
+            text = read(path)
+           except OSError:
+            return False, f"{path}: cannot be read", set()
+           included: set[str] = set()
+           for raw in text.replace("\\\n", " ").splitlines():
+            line = re.sub(r"(^|\s)#.*$", "", raw).strip()
+            line = re.sub(r"\s--hash[=\s]\S+", "", line).strip()
+            if not line or _IGNORED_OPTION.match(line):
+             continue
+            inc = _INCLUDE.match(line)
+            if inc:
+             target = os.path.normpath(os.path.join(os.path.dirname(path), inc.group(3))).replace(os.sep, "/")
+             included.add(target)
+             ok, reason, more = requirements_pinned(target, read, seen)
+             included |= more
+             if not ok:
+              return False, reason, included
+             continue
+            if not _PIN.match(line):
+             return False, f"{path}: '{line}' is not pinned with ==", included
+           return True, "", included
           def pip_targets(paths: list[str], read: Callable[[str], str]) -> tuple[list[dict], list[str]]:
-              """Repository-relative Python files -> pip-audit targets and notices for OSV-only files."""
-              targets, notices, included = [], [], set()
-              reqs = [p for p in paths if ecosystems.matches_any(("**/requirements*.txt", "**/requirements/*.txt"), p)]
-              for p in paths:
-                  base = os.path.basename(p)
-                  if base == "uv.lock":
-                      targets.append({"kind": "uv", "path": p})
-                  elif ecosystems.matches_any(("**/pylock.toml", "**/pylock.*.toml"), p):
-                      targets.append({"kind": "pylock", "path": p})
-                  elif base in ("poetry.lock", "pdm.lock", "Pipfile.lock"):
-                      notices.append(f"pip-audit does not read {p}; osv-scanner covers it")
-              pinned = []
-              for p in reqs:
-                  ok, reason, inc = requirements_pinned(p, read)
-                  included |= inc
-                  if ok:
-                      pinned.append(p)
-                  else:
-                      notices.append(f"pip-audit skips {reason}; osv-scanner still reads it")
-              targets += [{"kind": "requirements", "path": p} for p in pinned if p not in included]
-              return targets, notices
-
-
-          # --- planning ----------------------------------------------------------------------------------
-
-
+           """Repository-relative Python files -> pip-audit targets and notices for OSV-only files."""
+           targets, notices, included = [], [], set()
+           reqs = [p for p in paths if ecosystems.matches_any(("**/requirements*.txt", "**/requirements/*.txt"), p)]
+           for p in paths:
+            base = os.path.basename(p)
+            if base == "uv.lock":
+             targets.append({"kind": "uv", "path": p})
+            elif ecosystems.matches_any(("**/pylock.toml", "**/pylock.*.toml"), p):
+             targets.append({"kind": "pylock", "path": p})
+            elif base in ("poetry.lock", "pdm.lock", "Pipfile.lock"):
+             notices.append(f"pip-audit does not read {p}; osv-scanner covers it")
+           pinned = []
+           for p in reqs:
+            ok, reason, inc = requirements_pinned(p, read)
+            included |= inc
+            if ok:
+             pinned.append(p)
+            else:
+             notices.append(f"pip-audit skips {reason}; osv-scanner still reads it")
+           targets += [{"kind": "requirements", "path": p} for p in pinned if p not in included]
+           return targets, notices
           def go_module_dirs(paths: list[str]) -> list[str]:
-              dirs = set()
-              for p in paths:
-                  if os.path.basename(p) == "go.mod":
-                      d = os.path.dirname(p)
-                      if not any(seg[:1] in ("_", ".") for seg in d.split("/") if seg):
-                          dirs.add(d or ".")
-              return sorted(dirs)
-
-
+           dirs = set()
+           for p in paths:
+            if os.path.basename(p) == "go.mod":
+             d = os.path.dirname(p)
+             if not any(seg[:1] in ("_", ".") for seg in d.split("/") if seg):
+              dirs.add(d or ".")
+           return sorted(dirs)
           def parse_list(text: str, name: str, allowed: tuple[str, ...]) -> set[str]:
-              out = set()
-              for tok in re.split(r"[\s,]+", text or ""):
-                  if not tok:
-                      continue
-                  if tok == "all":
-                      out |= set(allowed)
-                  elif tok in allowed:
-                      out.add(tok)
-                  else:
-                      raise CiwfError(f"{name}: unknown auditor '{tok}'. Known: {', '.join(allowed)}, all")
-              return out
-
-
+           out = set()
+           for tok in re.split(r"[\s,]+", text or ""):
+            if not tok:
+             continue
+            if tok == "all":
+             out |= set(allowed)
+            elif tok in allowed:
+             out.add(tok)
+            else:
+             raise CiwfError(f"{name}: unknown auditor '{tok}'. Known: {', '.join(allowed)}, all")
+           return out
           def parse_goos(text: str) -> list[str]:
-              try:
-                  goos = json.loads(text or '["linux"]')
-              except json.JSONDecodeError:
-                  goos = None
-              if not isinstance(goos, list) or not goos or not all(isinstance(g, str) and re.fullmatch(r"[a-z0-9]+", g) for g in goos):
-                  raise CiwfError(f'goos must be a JSON array of GOOS names, for example ["linux","windows"]; got \'{text}\'')
-              return goos
-
-
+           try:
+            goos = json.loads(text or '["linux"]')
+           except json.JSONDecodeError:
+            goos = None
+           if not isinstance(goos, list) or not goos or not all(isinstance(g, str) and re.fullmatch(r"[a-z0-9]+", g) for g in goos):
+            raise CiwfError(f'goos must be a JSON array of GOOS names, for example ["linux","windows"]; got \'{text}\'')
+           return goos
           def build_plan(
               *,
               inputs: dict[str, str],
@@ -975,567 +875,514 @@ jobs:
               read: Callable[[str], str],
               now: datetime.datetime,
           ) -> dict:
-              """Pure planning step. `tracked` is repository-relative.
+           """Pure planning step. `tracked` is repository-relative.
 
               `changed` lists the files a pull_request or merge_group changes; None off those events or when
               the diff base is missing, which means a full scan.
               """
-              root = gha.normalize_root(inputs.get("root", "."))
-              mode = inputs.get("mode", "auto")
-              if mode not in ("auto", "full"):
-                  raise CiwfError(f"mode must be auto or full, not '{mode}'")
-              severity = inputs.get("severity", "high")
-              if severity not in SEVERITIES:
-                  raise CiwfError(f"severity must be one of {', '.join(SEVERITIES)}, not '{severity}'")
-              dep_review = inputs.get("dependency-review", "auto")
-              if dep_review not in ("auto", "off"):
-                  raise CiwfError(f"dependency-review must be auto or off, not '{dep_review}'")
-              report_only = parse_list(inputs.get("report-only", ""), "report-only", AUDITORS)
-              excludes = languages.parse_excludes(inputs.get("exclude-paths", ""))
-              spec = languages.parse(inputs.get("languages", "auto"))
-              goos = parse_goos(inputs.get("goos", '["linux"]'))
-              code_security = public or inputs.get("code-security") == "true"
-
-              rel: dict[str, str] = {}
-              for p in tracked:
-                  r = gha.to_root(p, root)
-                  if r is not None and not languages.is_excluded(p, excludes) and not ecosystems.is_vendored(r):
-                      rel[p] = r
-              files = list(rel)
-
-              def under_root(globs) -> list[str]:
-                  return sorted(p for p in files if ecosystems.matches_any(globs, rel[p]))
-
-              detected = languages.detect(list(rel.values()), lambda r: read(gha.from_root(r, root)))
-              res = languages.resolve(spec, detected, USED_LANGUAGES)
-              for n in res.notices:
-                  gha.annotate("notice", n)
-
-              # Full or diff mode.
-              full, why, hits, noop = True, f"{event} event", set(), False
-              ignore_file = inputs.get("ignore-file", "").strip()
-              if mode == "full":
-                  why = "mode: full"
-              elif inputs.get("full-scan-reason", "").strip():
-                  why = f"full-scan-reason: {inputs['full-scan-reason'].strip()}"
-              elif event in ("pull_request", "merge_group"):
-                  if changed is None:
-                      why = (
-                          "no test merge commit (HEAD^2) to diff against"
-                          if event == "pull_request"
-                          else "merge_group base commit not found"
-                      )
-                  else:
-
-                      def full_trigger(p: str) -> bool:
-                          r = gha.to_root(p, root)
-                          return (
-                              p == ignore_file
-                              or ecosystems.matches_any(ecosystems.FULL_SCAN_TRIGGERS, p)
-                              or (r is not None and ecosystems.matches_any(ecosystems.FULL_SCAN_TRIGGERS, r))
-                          )
-
-                      who = "the PR" if event == "pull_request" else "the merge group"
-                      trigger = next((p for p in changed if full_trigger(p)), None)
-                      if trigger:
-                          why = f"{who} changes {trigger}"
-                      else:
-                          full, why = False, f"{'PR' if event == 'pull_request' else 'merge_group'} diff ({len(changed)} files)"
-                          osv_hit = False
-                          for p in changed:
-                              r = gha.to_root(p, root)
-                              if r is None or languages.is_excluded(p, excludes):
-                                  continue
-                              hits |= {a for a, globs in ecosystems.AUDITOR_TRIGGERS.items() if ecosystems.matches_any(globs, r)}
-                              osv_hit = osv_hit or ecosystems.matches_any(ecosystems.supply_chain_paths(), r)
-                          # A merge group that changes no audited file finishes as a no-op. A PR always runs
-                          # the osv-scanner base layer.
-                          noop = event == "merge_group" and not hits and not osv_hit
-
-              auditors: dict[str, dict] = {}
-              notices: list[str] = []
-
-              def put(name, run, reason, targets=(), status=None):
-                  auditors[name] = {"run": run, "status": status, "reason": reason, "targets": list(targets)}
-
-              if noop:
-                  why = MERGE_GROUP_NOOP
-                  put("osv-scanner", False, MERGE_GROUP_NOOP, [root], status="skipped")
-              else:
-                  put("osv-scanner", True, "base layer: every ecosystem under the root", [root])
-              if event != "pull_request":
-                  put("dependency-review", False, "not a pull_request", status="skipped")
-              elif dep_review == "off":
-                  put("dependency-review", False, "dependency-review: off", status="skipped")
-              elif not code_security:
-                  put("dependency-review", False, "private repository without code-security", status="skipped")
-              else:
-                  put("dependency-review", True, "pull_request (compares the whole PR, not only root)")
-
-              for name, lang in ecosystems.AUDITOR_LANGUAGE.items():
-                  if lang not in res.languages:
-                      put(name, False, "excluded by languages" if lang in spec.excluded else "language not selected", status="skipped")
-                      continue
-                  if name == "cargo-deny":
-                      targets = under_root(("**/Cargo.toml",))
-                  elif name == "pip-audit":
-                      targets, pip_notices = pip_targets(under_root(ecosystems.DETECT["python"]), read)
-                      notices += pip_notices
-                  elif name == "govulncheck":
-                      targets = go_module_dirs(under_root(("**/go.mod",)))
-                  elif name == "bundler-audit":
-                      targets = under_root(("**/Gemfile.lock", "**/gems.locked"))
-                  else:
-                      targets = under_root(ecosystems.DETECT["actions"])
-                  forced = lang in res.forced
-                  if noop:
-                      put(name, False, MERGE_GROUP_NOOP, targets, status="skipped")
-                  elif not targets:
-                      if forced:
-                          put(name, False, f"{lang} is forced but {name} found no inputs under '{root}'", status="error")
-                      else:
-                          put(name, False, f"{lang} detected but nothing {name} can audit", status="empty")
-                  elif full:
-                      put(name, True, why, targets)
-                  elif forced:
-                      put(name, True, f"{lang} forced by languages", targets)
-                  elif name in hits:
-                      put(name, True, f"the {'PR' if event == 'pull_request' else 'merge group'} changes its files", targets)
-                  else:
-                      put(
-                          name,
-                          False,
-                          f"the {'PR' if event == 'pull_request' else 'merge group'} does not change its files",
-                          targets,
-                          status="skipped",
-                      )
-              if "js" in res.forced and not detected.get("js") and not noop:
-                  put("osv-scanner", True, f"js is forced but no package.json or tsconfig under '{root}'", [root])
-                  auditors["osv-scanner"]["forced_error"] = True
-
-              waivers = []
-              for p in files:
-                  if os.path.basename(p) == "osv-scanner.toml":
-                      waivers += load_waivers(p, os.path.dirname(p), read(p), now)
-              if ignore_file:
-                  try:
-                      waivers += load_waivers(ignore_file, "", read(ignore_file), now)
-                  except OSError:
-                      notices.append(f"ignore-file {ignore_file} not found: no global waivers")
-
-              go_dirs = go_module_dirs(under_root(("**/go.mod",)))
-              sarif = inputs.get("sarif", "true") == "true" and event not in ("pull_request", "pull_request_target")
-              return {
-                  "root": root,
-                  "event": event,
-                  "full": full,
-                  "noop": noop,
-                  "why": why,
-                  "severity": severity,
-                  "enforce": inputs.get("enforce", "true") == "true",
-                  "report_only": sorted(report_only),
-                  "languages": res.languages,
-                  "goos": goos,
-                  "zizmor_online": inputs.get("zizmor-online") == "true",
-                  "sarif": sarif,
-                  "excludes": excludes,
-                  "ignore_file": ignore_file,
-                  "waivers": waivers,
-                  "go_call_analysis": bool(go_dirs),
-                  "auditors": auditors,
-                  "notices": notices,
-              }
-
-
+           root = gha.normalize_root(inputs.get("root", "."))
+           mode = inputs.get("mode", "auto")
+           if mode not in ("auto", "full"):
+            raise CiwfError(f"mode must be auto or full, not '{mode}'")
+           severity = inputs.get("severity", "high")
+           if severity not in SEVERITIES:
+            raise CiwfError(f"severity must be one of {', '.join(SEVERITIES)}, not '{severity}'")
+           dep_review = inputs.get("dependency-review", "auto")
+           if dep_review not in ("auto", "off"):
+            raise CiwfError(f"dependency-review must be auto or off, not '{dep_review}'")
+           report_only = parse_list(inputs.get("report-only", ""), "report-only", AUDITORS)
+           excludes = languages.parse_excludes(inputs.get("exclude-paths", ""))
+           spec = languages.parse(inputs.get("languages", "auto"))
+           goos = parse_goos(inputs.get("goos", '["linux"]'))
+           code_security = public or inputs.get("code-security") == "true"
+           rel: dict[str, str] = {}
+           for p in tracked:
+            r = gha.to_root(p, root)
+            if r is not None and not languages.is_excluded(p, excludes) and not ecosystems.is_vendored(r):
+             rel[p] = r
+           files = list(rel)
+           def under_root(globs) -> list[str]:
+            return sorted(p for p in files if ecosystems.matches_any(globs, rel[p]))
+           detected = languages.detect(list(rel.values()), lambda r: read(gha.from_root(r, root)))
+           res = languages.resolve(spec, detected, USED_LANGUAGES)
+           for n in res.notices:
+            gha.annotate("notice", n)
+           full, why, hits, noop = True, f"{event} event", set(), False
+           ignore_file = inputs.get("ignore-file", "").strip()
+           if mode == "full":
+            why = "mode: full"
+           elif inputs.get("full-scan-reason", "").strip():
+            why = f"full-scan-reason: {inputs['full-scan-reason'].strip()}"
+           elif event in ("pull_request", "merge_group"):
+            if changed is None:
+             why = (
+                 "no test merge commit (HEAD^2) to diff against"
+                 if event == "pull_request"
+                 else "merge_group base commit not found"
+             )
+            else:
+             def full_trigger(p: str) -> bool:
+              r = gha.to_root(p, root)
+              return (
+                  p == ignore_file
+                  or ecosystems.matches_any(ecosystems.FULL_SCAN_TRIGGERS, p)
+                  or (r is not None and ecosystems.matches_any(ecosystems.FULL_SCAN_TRIGGERS, r))
+              )
+             who = "the PR" if event == "pull_request" else "the merge group"
+             trigger = next((p for p in changed if full_trigger(p)), None)
+             if trigger:
+              why = f"{who} changes {trigger}"
+             else:
+              full, why = False, f"{'PR' if event == 'pull_request' else 'merge_group'} diff ({len(changed)} files)"
+              osv_hit = False
+              for p in changed:
+               r = gha.to_root(p, root)
+               if r is None or languages.is_excluded(p, excludes):
+                continue
+               hits |= {a for a, globs in ecosystems.AUDITOR_TRIGGERS.items() if ecosystems.matches_any(globs, r)}
+               osv_hit = osv_hit or ecosystems.matches_any(ecosystems.supply_chain_paths(), r)
+              noop = event == "merge_group" and not hits and not osv_hit
+           auditors: dict[str, dict] = {}
+           notices: list[str] = []
+           def put(name, run, reason, targets=(), status=None):
+            auditors[name] = {"run": run, "status": status, "reason": reason, "targets": list(targets)}
+           if noop:
+            why = MERGE_GROUP_NOOP
+            put("osv-scanner", False, MERGE_GROUP_NOOP, [root], status="skipped")
+           else:
+            put("osv-scanner", True, "base layer: every ecosystem under the root", [root])
+           if event != "pull_request":
+            put("dependency-review", False, "not a pull_request", status="skipped")
+           elif dep_review == "off":
+            put("dependency-review", False, "dependency-review: off", status="skipped")
+           elif not code_security:
+            put("dependency-review", False, "private repository without code-security", status="skipped")
+           else:
+            put("dependency-review", True, "pull_request (compares the whole PR, not only root)")
+           for name, lang in ecosystems.AUDITOR_LANGUAGE.items():
+            if lang not in res.languages:
+             put(name, False, "excluded by languages" if lang in spec.excluded else "language not selected", status="skipped")
+             continue
+            if name == "cargo-deny":
+             targets = under_root(("**/Cargo.toml",))
+            elif name == "pip-audit":
+             targets, pip_notices = pip_targets(under_root(ecosystems.DETECT["python"]), read)
+             notices += pip_notices
+            elif name == "govulncheck":
+             targets = go_module_dirs(under_root(("**/go.mod",)))
+            elif name == "bundler-audit":
+             targets = under_root(("**/Gemfile.lock", "**/gems.locked"))
+            else:
+             targets = under_root(ecosystems.DETECT["actions"])
+            forced = lang in res.forced
+            if noop:
+             put(name, False, MERGE_GROUP_NOOP, targets, status="skipped")
+            elif not targets:
+             if forced:
+              put(name, False, f"{lang} is forced but {name} found no inputs under '{root}'", status="error")
+             else:
+              put(name, False, f"{lang} detected but nothing {name} can audit", status="empty")
+            elif full:
+             put(name, True, why, targets)
+            elif forced:
+             put(name, True, f"{lang} forced by languages", targets)
+            elif name in hits:
+             put(name, True, f"the {'PR' if event == 'pull_request' else 'merge group'} changes its files", targets)
+            else:
+             put(
+                 name,
+                 False,
+                 f"the {'PR' if event == 'pull_request' else 'merge group'} does not change its files",
+                 targets,
+                 status="skipped",
+             )
+           if "js" in res.forced and not detected.get("js") and not noop:
+            put("osv-scanner", True, f"js is forced but no package.json or tsconfig under '{root}'", [root])
+            auditors["osv-scanner"]["forced_error"] = True
+           waivers = []
+           for p in files:
+            if os.path.basename(p) == "osv-scanner.toml":
+             waivers += load_waivers(p, os.path.dirname(p), read(p), now)
+           if ignore_file:
+            try:
+             waivers += load_waivers(ignore_file, "", read(ignore_file), now)
+            except OSError:
+             notices.append(f"ignore-file {ignore_file} not found: no global waivers")
+           go_dirs = go_module_dirs(under_root(("**/go.mod",)))
+           call_analysis = inputs.get("osv-call-analysis", "true") != "false"
+           sarif = inputs.get("sarif", "true") == "true" and event not in ("pull_request", "pull_request_target")
+           return {
+               "root": root,
+               "event": event,
+               "full": full,
+               "noop": noop,
+               "why": why,
+               "severity": severity,
+               "enforce": inputs.get("enforce", "true") == "true",
+               "report_only": sorted(report_only),
+               "languages": res.languages,
+               "goos": goos,
+               "zizmor_online": inputs.get("zizmor-online") == "true",
+               "sarif": sarif,
+               "excludes": excludes,
+               "ignore_file": ignore_file,
+               "waivers": waivers,
+               "osv_call_analysis": call_analysis,
+               "go_call_analysis": bool(go_dirs) and call_analysis,
+               "auditors": auditors,
+               "notices": notices,
+           }
           def step_outputs(plan: dict, versions: dict[str, str]) -> dict[str, str]:
-              a = plan["auditors"]
-              tools = [f"{t}@{versions[t]}" for t in ("osv-scanner", "cargo-deny", "zizmor") if a[t]["run"]]
-              out = {f"run-{name}": str(a[name]["run"]).lower() for name in AUDITORS}
-              out.update(
-                  {
-                      "tools": ",".join(tools),
-                      "go": str(a["govulncheck"]["run"] or (a["osv-scanner"]["run"] and plan["go_call_analysis"])).lower(),
-                      "languages": json.dumps(plan["languages"], separators=(",", ":")),
-                      "allow-ghsas": ",".join(
-                          sorted({w["id"] for w in plan["waivers"] if w["scope"] == "" and w["id"].startswith("GHSA-")})
-                      ),
-                      "fail-on-severity": plan["severity"],
-                  }
-              )
-              return out
-
-
+           a = plan["auditors"]
+           tools = [f"{t}@{versions[t]}" for t in ("osv-scanner", "cargo-deny", "zizmor") if a[t]["run"]]
+           out = {f"run-{name}": str(a[name]["run"]).lower() for name in AUDITORS}
+           out.update(
+               {
+                   "tools": ",".join(tools),
+                   "go": str(a["govulncheck"]["run"] or (a["osv-scanner"]["run"] and plan["go_call_analysis"])).lower(),
+                   "languages": json.dumps(plan["languages"], separators=(",", ":")),
+                   "allow-ghsas": ",".join(
+                       sorted({w["id"] for w in plan["waivers"] if w["scope"] == "" and w["id"].startswith("GHSA-")})
+                   ),
+                   "fail-on-severity": plan["severity"],
+               }
+           )
+           return out
           def main() -> int:
-              names = [
-                  "languages", "mode", "full-scan-reason", "dependency-review", "code-security", "report-only", "enforce",
-                  "severity", "ignore-file", "exclude-paths", "root", "goos", "zizmor-online", "sarif",
-              ]  # fmt: skip
-              inputs = {n: os.environ.get("CIWF_" + n.upper().replace("-", "_"), "") for n in names}
-              inputs = {k: (v if k == "exclude-paths" else v.strip()) for k, v in inputs.items() if v.strip()}
-              event = gha.env("CIWF_EVENT")
-              root = gha.normalize_root(inputs.get("root", "."))
-              changed = None
-              if inputs.get("mode", "auto") == "auto":
-                  if event == "pull_request":
-                      changed = pr_changes()
-                  elif event == "merge_group":
-                      changed = merge_group_changes(gha.env("CIWF_MERGE_GROUP_BASE"))
-
-              def read(path: str) -> str:
-                  with open(path, encoding="utf-8", errors="replace") as f:
-                      return f.read()
-
-              plan = build_plan(
-                  inputs=inputs,
-                  event=event,
-                  public=gha.env("CIWF_REPO_PRIVATE") != "true",
-                  tracked=gha.tracked_files(root),
-                  changed=changed,
-                  read=read,
-                  now=datetime.datetime.now(datetime.UTC),
-              )
-              out_dir = gha.env("CIWF_OUT")
-              os.makedirs(out_dir, exist_ok=True)
-              with open(os.path.join(out_dir, "plan.json"), "w", encoding="utf-8") as f:
-                  json.dump(plan, f, indent=1)
-              versions = {
-                  "osv-scanner": gha.env("OSV_SCANNER_VERSION"),
-                  "cargo-deny": gha.env("CARGO_DENY_VERSION"),
-                  "zizmor": gha.env("ZIZMOR_VERSION"),
-              }
-              gha.write_outputs(step_outputs(plan, versions))
-              for n in plan["notices"]:
-                  gha.annotate("notice", n)
-              print(
-                  f"mode: {'no-op' if plan['noop'] else 'full' if plan['full'] else 'diff'} ({plan['why']}); root: {plan['root']}; languages: {plan['languages']}"
-              )
-              for name, a in plan["auditors"].items():
-                  print(f"  {name:18} {'run ' if a['run'] else (a['status'] or 'skip'):8} {a['reason']}")
-              return 0
-
-
+           names = [
+               "languages", "mode", "full-scan-reason", "dependency-review", "code-security", "report-only", "enforce",
+               "severity", "ignore-file", "exclude-paths", "root", "goos", "zizmor-online", "sarif",
+               "osv-call-analysis",
+           ]  # fmt: skip
+           inputs = {n: os.environ.get("CIWF_" + n.upper().replace("-", "_"), "") for n in names}
+           inputs = {k: (v if k == "exclude-paths" else v.strip()) for k, v in inputs.items() if v.strip()}
+           event = gha.env("CIWF_EVENT")
+           root = gha.normalize_root(inputs.get("root", "."))
+           changed = None
+           if inputs.get("mode", "auto") == "auto":
+            if event == "pull_request":
+             changed = pr_changes()
+            elif event == "merge_group":
+             changed = merge_group_changes(gha.env("CIWF_MERGE_GROUP_BASE"))
+           def read(path: str) -> str:
+            with open(path, encoding="utf-8", errors="replace") as f:
+             return f.read()
+           plan = build_plan(
+               inputs=inputs,
+               event=event,
+               public=gha.env("CIWF_REPO_PRIVATE") != "true",
+               tracked=gha.tracked_files(root),
+               changed=changed,
+               read=read,
+               now=datetime.datetime.now(datetime.UTC),
+           )
+           out_dir = gha.env("CIWF_OUT")
+           os.makedirs(out_dir, exist_ok=True)
+           with open(os.path.join(out_dir, "plan.json"), "w", encoding="utf-8") as f:
+            json.dump(plan, f, indent=1)
+           versions = {
+               "osv-scanner": gha.env("OSV_SCANNER_VERSION"),
+               "cargo-deny": gha.env("CARGO_DENY_VERSION"),
+               "zizmor": gha.env("ZIZMOR_VERSION"),
+           }
+           gha.write_outputs(step_outputs(plan, versions))
+           for n in plan["notices"]:
+            gha.annotate("notice", n)
+           print(
+               f"mode: {'no-op' if plan['noop'] else 'full' if plan['full'] else 'diff'} ({plan['why']}); root: {plan['root']}; languages: {plan['languages']}"
+           )
+           for name, a in plan["auditors"].items():
+            print(f"  {name:18} {'run ' if a['run'] else (a['status'] or 'skip'):8} {a['reason']}")
+           return 0
           if __name__ == "__main__":
-              gha.run_main(main)
+           gha.run_main(main)
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/supply_verdict.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import json
           import os
-
           from ciwf import gha, languages
           from ciwf.results import ZIZMOR_FLOOR, ParseError, finding, load_json, read_zizmor_sarif, verdict
           from ciwf.supply_plan import AUDITORS, waiver_applies
-
           CVSS_FLOOR = {"low": 0.1, "moderate": 4.0, "high": 7.0, "critical": 9.0}
           UNSCORED_CVSS = 4.0  # an osv group without a CVSS score ranks as moderate
-
-
           def parse_osv(path: str, cwd: str) -> tuple[int, list[dict]]:
-              """osv-scanner --all-packages JSON -> (packages extracted, findings). Uncalled groups are dropped."""
-              data = load_json(path)
-              packages, out = 0, []
-              for res in data.get("results") or []:
-                  src = os.path.relpath(res.get("source", {}).get("path", ""), cwd).replace(os.sep, "/")
-                  for pkg in res.get("packages") or []:
-                      packages += 1
-                      p = pkg.get("package", {})
-                      for g in pkg.get("groups") or []:
-                          analysis = g.get("experimental_analysis") or {}
-                          if analysis and not any(a.get("called") for a in analysis.values()):
-                              continue
-                          try:
-                              score = float(g.get("max_severity") or "")
-                          except ValueError:
-                              score = None
-                          title = f"{p.get('ecosystem')}/{p.get('name')}@{p.get('version')}"
-                          out.append(finding(list(g.get("ids", [])) + list(g.get("aliases", [])), src, title, score))
-              return packages, out
-
-
+           """osv-scanner --all-packages JSON -> (packages extracted, findings). Uncalled groups are dropped."""
+           data = load_json(path)
+           packages, out = 0, []
+           for res in data.get("results") or []:
+            src = os.path.relpath(res.get("source", {}).get("path", ""), cwd).replace(os.sep, "/")
+            for pkg in res.get("packages") or []:
+             packages += 1
+             p = pkg.get("package", {})
+             for g in pkg.get("groups") or []:
+              analysis = g.get("experimental_analysis") or {}
+              if analysis and not any(a.get("called") for a in analysis.values()):
+               continue
+              try:
+               score = float(g.get("max_severity") or "")
+              except ValueError:
+               score = None
+              title = f"{p.get('ecosystem')}/{p.get('name')}@{p.get('version')}"
+              out.append(finding(list(g.get("ids", [])) + list(g.get("aliases", [])), src, title, score))
+           return packages, out
           def parse_cargo_deny(path: str, source: str) -> list[dict]:
-              out = []
-              try:
-                  with open(path, encoding="utf-8") as f:
-                      lines = f.read().splitlines()
-              except OSError as exc:
-                  raise ParseError(f"no cargo-deny output: {exc}") from exc
-              for line in lines:
-                  try:
-                      obj = json.loads(line)
-                  except json.JSONDecodeError:
-                      continue
-                  fields = obj.get("fields", {}) if obj.get("type") == "diagnostic" else {}
-                  if fields.get("severity") != "error":
-                      continue
-                  adv = fields.get("advisory") or {}
-                  ids = [adv["id"], *adv.get("aliases", [])] if adv.get("id") else [str(fields.get("code", "cargo-deny"))]
-                  out.append(finding(ids, source, str(fields.get("message", ""))))
-              return out
-
-
+           out = []
+           try:
+            with open(path, encoding="utf-8") as f:
+             lines = f.read().splitlines()
+           except OSError as exc:
+            raise ParseError(f"no cargo-deny output: {exc}") from exc
+           for line in lines:
+            try:
+             obj = json.loads(line)
+            except json.JSONDecodeError:
+             continue
+            fields = obj.get("fields", {}) if obj.get("type") == "diagnostic" else {}
+            if fields.get("severity") != "error":
+             continue
+            adv = fields.get("advisory") or {}
+            ids = [adv["id"], *adv.get("aliases", [])] if adv.get("id") else [str(fields.get("code", "cargo-deny"))]
+            out.append(finding(ids, source, str(fields.get("message", ""))))
+           return out
           def parse_pip_audit(path: str, source: str) -> tuple[list[dict], list[str]]:
-              """-> (findings, unassessed packages). A skip_reason is unassessed, never clean (review P2)."""
-              data = load_json(path)
-              out, unassessed = [], []
-              for dep in data.get("dependencies", []):
-                  if dep.get("skip_reason"):
-                      unassessed.append(f"{dep.get('name')}: {dep['skip_reason']}")
-                      continue
-                  for v in dep.get("vulns", []):
-                      out.append(finding([v.get("id"), *v.get("aliases", [])], source, f"{dep.get('name')}=={dep.get('version')}"))
-              return out, unassessed
-
-
+           """-> (findings, unassessed packages). A skip_reason is unassessed, never clean (review P2)."""
+           data = load_json(path)
+           out, unassessed = [], []
+           for dep in data.get("dependencies", []):
+            if dep.get("skip_reason"):
+             unassessed.append(f"{dep.get('name')}: {dep['skip_reason']}")
+             continue
+            for v in dep.get("vulns", []):
+             out.append(finding([v.get("id"), *v.get("aliases", [])], source, f"{dep.get('name')}=={dep.get('version')}"))
+           return out, unassessed
           def parse_govulncheck(path: str, source: str) -> list[dict]:
-              """govulncheck -json stream -> one finding per reachable OSV id (trace[0] names a function)."""
-              try:
-                  with open(path, encoding="utf-8") as f:
-                      text = f.read()
-              except OSError as exc:
-                  raise ParseError(f"no govulncheck output: {exc}") from exc
-              dec, i, aliases, reached = json.JSONDecoder(), 0, {}, set()
-              while i < len(text):
-                  while i < len(text) and text[i].isspace():
-                      i += 1
-                  if i >= len(text):
-                      break
-                  try:
-                      obj, i = dec.raw_decode(text, i)
-                  except json.JSONDecodeError as exc:
-                      raise ParseError(f"govulncheck output is not a JSON stream: {exc}") from exc
-                  if "osv" in obj:
-                      aliases[obj["osv"]["id"]] = obj["osv"].get("aliases", [])
-                  fnd = obj.get("finding")
-                  if fnd and fnd.get("trace") and fnd["trace"][0].get("function"):
-                      reached.add(fnd["osv"])
-              return [finding([vid, *aliases.get(vid, [])], source, f"{vid} is reachable") for vid in sorted(reached)]
-
-
+           """govulncheck -json stream -> one finding per reachable OSV id (trace[0] names a function)."""
+           try:
+            with open(path, encoding="utf-8") as f:
+             text = f.read()
+           except OSError as exc:
+            raise ParseError(f"no govulncheck output: {exc}") from exc
+           dec, i, aliases, reached = json.JSONDecoder(), 0, {}, set()
+           while i < len(text):
+            while i < len(text) and text[i].isspace():
+             i += 1
+            if i >= len(text):
+             break
+            try:
+             obj, i = dec.raw_decode(text, i)
+            except json.JSONDecodeError as exc:
+             raise ParseError(f"govulncheck output is not a JSON stream: {exc}") from exc
+            if "osv" in obj:
+             aliases[obj["osv"]["id"]] = obj["osv"].get("aliases", [])
+            fnd = obj.get("finding")
+            if fnd and fnd.get("trace") and fnd["trace"][0].get("function"):
+             reached.add(fnd["osv"])
+           return [finding([vid, *aliases.get(vid, [])], source, f"{vid} is reachable") for vid in sorted(reached)]
           def parse_bundler_audit(path: str, source: str) -> list[dict]:
-              data = load_json(path)
-              out = []
-              for r in data.get("results", []):
-                  if r.get("type") == "unpatched_gem":
-                      adv, gem = r.get("advisory", {}), r.get("gem", {})
-                      ids = [adv.get("id"), adv.get("cve") and f"CVE-{adv['cve']}", adv.get("ghsa") and f"GHSA-{adv['ghsa']}"]
-                      out.append(finding(ids, source, f"{gem.get('name')}@{gem.get('version')}"))
-                  elif r.get("type") == "insecure_source":
-                      out.append(finding(["insecure-source"], source, f"insecure source {r.get('source')}"))
-                  else:
-                      raise ParseError(f"unknown bundler-audit result type {r.get('type')!r}")
-              return out
-
-
+           data = load_json(path)
+           out = []
+           for r in data.get("results", []):
+            if r.get("type") == "unpatched_gem":
+             adv, gem = r.get("advisory", {}), r.get("gem", {})
+             ids = [adv.get("id"), adv.get("cve") and f"CVE-{adv['cve']}", adv.get("ghsa") and f"GHSA-{adv['ghsa']}"]
+             out.append(finding(ids, source, f"{gem.get('name')}@{gem.get('version')}"))
+            elif r.get("type") == "insecure_source":
+             out.append(finding(["insecure-source"], source, f"insecure source {r.get('source')}"))
+            else:
+             raise ParseError(f"unknown bundler-audit result type {r.get('type')!r}")
+           return out
           def evaluate(plan: dict, records: dict[str, list[dict] | None], cwd: str, dep_review: dict) -> dict[str, dict]:
-              """Per-auditor results from the plan and the runner's records (None: the step did not run)."""
-              results = {}
-              for name in AUDITORS:
-                  sel = plan["auditors"][name]
-                  result = {"status": sel["status"] or "skipped", "count": 0, "ids": [], "waived": 0,
-                            "report_only": name in plan["report_only"], "reason": sel["reason"], "targets": len(sel["targets"])}  # fmt: skip
-                  results[name] = result
-                  if not sel["run"]:
-                      continue
-                  if name == "dependency-review":
-                      _dependency_review(result, dep_review, plan)
-                      continue
-                  recs = records.get(name)
-                  if recs is None:
-                      result.update(status="error", reason="the auditor step did not run")
-                      continue
-                  try:
-                      status, reason, found = _auditor(name, plan, recs, cwd)
-                  except ParseError as exc:
-                      status, reason, found = "error", str(exc), []
-                  if name == "osv-scanner" and sel.get("forced_error"):
-                      status, reason = "error", sel["reason"]
-                  result.update(status=status, reason=reason or result["reason"], targets=len(recs))
-                  if status == "ran":
-                      _count(result, name, plan, found)
-              return results
-
-
+           """Per-auditor results from the plan and the runner's records (None: the step did not run)."""
+           results = {}
+           for name in AUDITORS:
+            sel = plan["auditors"][name]
+            result = {"status": sel["status"] or "skipped", "count": 0, "ids": [], "waived": 0,
+                      "report_only": name in plan["report_only"], "reason": sel["reason"], "targets": len(sel["targets"])}  # fmt: skip
+            results[name] = result
+            if not sel["run"]:
+             continue
+            if name == "dependency-review":
+             _dependency_review(result, dep_review, plan)
+             continue
+            recs = records.get(name)
+            if recs is None:
+             result.update(status="error", reason="the auditor step did not run")
+             continue
+            try:
+             status, reason, found = _auditor(name, plan, recs, cwd)
+            except ParseError as exc:
+             status, reason, found = "error", str(exc), []
+            if name == "osv-scanner" and sel.get("forced_error"):
+             status, reason = "error", sel["reason"]
+            result.update(status=status, reason=reason or result["reason"], targets=len(recs))
+            if status == "ran":
+             _count(result, name, plan, found)
+           return results
           def _dependency_review(result: dict, dr: dict, plan: dict) -> None:
-              try:
-                  vulns = json.loads(dr.get("vulns") or "[]")
-              except json.JSONDecodeError:
-                  vulns = []
-              changes = vulns if isinstance(vulns, list) else []
-              # `vulnerable-changes` lists changed packages, each with its advisories under `vulnerabilities`.
-              # A change in an excluded manifest, or an advisory a subtree waiver covers, does not count.
-              advisories: list[dict] = []
-              waived = 0
-              for c in changes:
-                  if not isinstance(c, dict):
-                      continue
-                  manifest = str(c.get("manifest") or "")
-                  if manifest and languages.is_excluded(manifest, plan["excludes"]):
-                      continue
-                  nested = c.get("vulnerabilities")
-                  for a in nested if isinstance(nested, list) else [c]:
-                      if not isinstance(a, dict):
-                          continue
-                      ghsa = a.get("advisory_ghsa_id", "")
-                      if any(w["id"] == ghsa and waiver_applies(w, manifest) for w in plan["waivers"]):
-                          waived += 1
-                          continue
-                      advisories.append(a)
-              ids = sorted({a.get("advisory_ghsa_id", "") for a in advisories} - {""})
-              if dr.get("outcome") == "success" or changes:
-                  result.update(status="ran", count=len(advisories), ids=ids, waived=waived)
-              else:
-                  result.update(
-                      status="error",
-                      reason=f"dependency-review outcome {dr.get('outcome') or 'unknown'} with no vulnerable changes reported",
-                  )
-
-
+           try:
+            vulns = json.loads(dr.get("vulns") or "[]")
+           except json.JSONDecodeError:
+            vulns = []
+           changes = vulns if isinstance(vulns, list) else []
+           advisories: list[dict] = []
+           waived = 0
+           for c in changes:
+            if not isinstance(c, dict):
+             continue
+            manifest = str(c.get("manifest") or "")
+            if manifest and languages.is_excluded(manifest, plan["excludes"]):
+             continue
+            nested = c.get("vulnerabilities")
+            for a in nested if isinstance(nested, list) else [c]:
+             if not isinstance(a, dict):
+              continue
+             ghsa = a.get("advisory_ghsa_id", "")
+             if any(w["id"] == ghsa and waiver_applies(w, manifest) for w in plan["waivers"]):
+              waived += 1
+              continue
+             advisories.append(a)
+           ids = sorted({a.get("advisory_ghsa_id", "") for a in advisories} - {""})
+           if dr.get("outcome") == "success" or changes:
+            result.update(status="ran", count=len(advisories), ids=ids, waived=waived)
+           else:
+            result.update(
+                status="error",
+                reason=f"dependency-review outcome {dr.get('outcome') or 'unknown'} with no vulnerable changes reported",
+            )
           def _auditor(name: str, plan: dict, recs: list[dict], cwd: str) -> tuple[str, str, list[dict]]:
-              errors = [r["error"] for r in recs if r.get("error")]
-              if errors:
-                  return "error", "; ".join(errors), []
-              found: list[dict] = []
-              if name == "osv-scanner":
-                  rc = recs[0]["rc"]
-                  if rc == 128:
-                      return "empty", "osv-scanner extracted no packages", []
-                  if rc not in (0, 1):
-                      return "error", f"osv-scanner exited {rc}", []
-                  packages, found = parse_osv(recs[0]["out"], cwd)
-                  found = [f for f in found if not languages.is_excluded(f["source"], plan["excludes"])]
-                  return ("ran", "", found) if packages else ("empty", "osv-scanner extracted no packages", [])
-              for r in recs:
-                  rc, source = r["rc"], r["target"]
-                  if name == "cargo-deny":
-                      hits = parse_cargo_deny(r["out"], f"{source}/Cargo.toml")
-                      if rc != 0 and not hits:
-                          return "error", f"cargo-deny exited {rc} in {source} without a finding", []
-                  elif name == "pip-audit":
-                      if rc not in (0, 1):
-                          return "error", f"pip-audit exited {rc} on {source}", []
-                      hits, unassessed = parse_pip_audit(r["out"], source)
-                      if unassessed:
-                          return "error", f"pip-audit could not assess {', '.join(unassessed)} in {source}", []
-                  elif name == "govulncheck":
-                      if rc != 0:
-                          return "error", f"govulncheck exited {rc} in {source} (GOOS={r.get('goos')})", []
-                      hits = parse_govulncheck(r["out"], f"{source}/go.mod")
-                  elif name == "bundler-audit":
-                      if rc not in (0, 1):
-                          return "error", f"bundle-audit exited {rc} on {source}", []
-                      hits = parse_bundler_audit(r["out"], source)
-                  else:  # zizmor
-                      if rc != 0:
-                          return "error", f"zizmor exited {rc}", []
-                      hits, err = read_zizmor_sarif(r["out"])
-                      if err:
-                          return "error", err, []
-                  found += hits
-              return "ran", "", found
-
-
+           errors = [r["error"] for r in recs if r.get("error")]
+           if errors:
+            return "error", "; ".join(errors), []
+           found: list[dict] = []
+           if name == "osv-scanner":
+            rc = recs[0]["rc"]
+            if rc == 128:
+             return "empty", "osv-scanner extracted no packages", []
+            if rc not in (0, 1):
+             return "error", f"osv-scanner exited {rc}", []
+            packages, found = parse_osv(recs[0]["out"], cwd)
+            found = [f for f in found if not languages.is_excluded(f["source"], plan["excludes"])]
+            return ("ran", "", found) if packages else ("empty", "osv-scanner extracted no packages", [])
+           for r in recs:
+            rc, source = r["rc"], r["target"]
+            if name == "cargo-deny":
+             hits = parse_cargo_deny(r["out"], f"{source}/Cargo.toml")
+             if rc != 0 and not hits:
+              return "error", f"cargo-deny exited {rc} in {source} without a finding", []
+            elif name == "pip-audit":
+             if rc not in (0, 1):
+              return "error", f"pip-audit exited {rc} on {source}", []
+             hits, unassessed = parse_pip_audit(r["out"], source)
+             if unassessed:
+              return "error", f"pip-audit could not assess {', '.join(unassessed)} in {source}", []
+            elif name == "govulncheck":
+             if rc != 0:
+              return "error", f"govulncheck exited {rc} in {source} (GOOS={r.get('goos')})", []
+             hits = parse_govulncheck(r["out"], f"{source}/go.mod")
+            elif name == "bundler-audit":
+             if rc not in (0, 1):
+              return "error", f"bundle-audit exited {rc} on {source}", []
+             hits = parse_bundler_audit(r["out"], source)
+            else:  # zizmor
+             if rc != 0:
+              return "error", f"zizmor exited {rc}", []
+             hits, err = read_zizmor_sarif(r["out"])
+             if err:
+              return "error", err, []
+            found += hits
+           return "ran", "", found
           def _counts(name: str, plan: dict, f: dict) -> bool:
-              if name == "osv-scanner":
-                  score = UNSCORED_CVSS if f["severity"] is None else f["severity"]
-                  return score >= CVSS_FLOOR[plan["severity"]]
-              if name == "zizmor":
-                  return f["severity"] >= ZIZMOR_FLOOR[plan["severity"]]
-              return True
-
-
+           if name == "osv-scanner":
+            score = UNSCORED_CVSS if f["severity"] is None else f["severity"]
+            return score >= CVSS_FLOOR[plan["severity"]]
+           if name == "zizmor":
+            return f["severity"] >= ZIZMOR_FLOOR[plan["severity"]]
+           return True
           def _count(result: dict, name: str, plan: dict, found: list[dict]) -> None:
-              ids, count, waived, seen = set(), 0, 0, set()
-              for f in found:
-                  key = (f["source"], f["title"], f["ids"][0] if f["ids"] else "")
-                  if key in seen:
-                      continue
-                  seen.add(key)
-                  if not _counts(name, plan, f):
-                      continue
-                  if name != "zizmor" and any(w["id"] in f["ids"] and waiver_applies(w, f["source"]) for w in plan["waivers"]):
-                      waived += 1
-                      continue
-                  count += 1
-                  ids |= set(f["ids"])
-                  print(f"::error title={name}::{f['source']}: {f['title']}: {', '.join(f['ids'][:3])}", flush=True)
-              result.update(count=count, ids=sorted(ids), waived=waived)
-
-
+           ids, count, waived, seen = set(), 0, 0, set()
+           for f in found:
+            key = (f["source"], f["title"], f["ids"][0] if f["ids"] else "")
+            if key in seen:
+             continue
+            seen.add(key)
+            if not _counts(name, plan, f):
+             continue
+            if name != "zizmor" and any(w["id"] in f["ids"] and waiver_applies(w, f["source"]) for w in plan["waivers"]):
+             waived += 1
+             continue
+            count += 1
+            ids |= set(f["ids"])
+            print(f"::error title={name}::{f['source']}: {f['title']}: {', '.join(f['ids'][:3])}", flush=True)
+           result.update(count=count, ids=sorted(ids), waived=waived)
           def plan_verdict(plan: dict, results: dict[str, dict]) -> tuple[str, list[str]]:
-              """The verdict, or `skipped` for a merge group that changed no audited file (a no-op success)."""
-              if plan.get("noop"):
-                  return "skipped", []
-              return verdict(results)
-
-
+           """The verdict, or `skipped` for a merge group that changed no audited file (a no-op success)."""
+           if plan.get("noop"):
+            return "skipped", []
+           return verdict(results)
           def summary(plan: dict, results: dict[str, dict], outcome: str, sarif_files: list[str]) -> str:
-              if plan.get("noop"):
-                  return f"### supply-chain: {outcome}\n\n{plan['why']}."
-              lines = [
-                  f"### supply-chain: {outcome}",
-                  "",
-                  (
-                      f"Mode: {'full' if plan['full'] else 'diff'} ({plan['why']}). Root: `{plan['root']}`. "
-                      f"Languages: `{json.dumps(plan['languages'])}`. Fails at: {plan['severity']}."
-                  ),
-                  "",
-                  "| Auditor | Status | Findings | Waived | Note |",
-                  "|---|---|---|---|---|",
-              ]
-              for n, r in results.items():
-                  note = r["reason"] + (" (report-only)" if r["report_only"] and r["status"] == "ran" else "")
-                  lines.append(f"| {n} | {r['status']} | {r['count'] if r['status'] == 'ran' else ''} | {r['waived'] or ''} | {note} |")
-              lines.append("")
-              if sarif_files:
-                  lines.append(
-                      f"SARIF: {len(sarif_files)} file(s) saved in the `sarif-supply-chain` artifact; not uploaded by this workflow (see sarif-upload.yml)."
-                  )
-              else:
-                  lines.append("SARIF: none written (pull_request event, `sarif: false`, or no successful run).")
-              if not plan["enforce"]:
-                  lines.append("`enforce: false`: the verdict is reported and never fails the job.")
-              return "\n".join(lines)
-
-
+           if plan.get("noop"):
+            return f"### supply-chain: {outcome}\n\n{plan['why']}."
+           lines = [
+               f"### supply-chain: {outcome}",
+               "",
+               (
+                   f"Mode: {'full' if plan['full'] else 'diff'} ({plan['why']}). Root: `{plan['root']}`. "
+                   f"Languages: `{json.dumps(plan['languages'])}`. Fails at: {plan['severity']}."
+               ),
+               "",
+               "| Auditor | Status | Findings | Waived | Note |",
+               "|---|---|---|---|---|",
+           ]
+           for n, r in results.items():
+            note = r["reason"] + (" (report-only)" if r["report_only"] and r["status"] == "ran" else "")
+            lines.append(f"| {n} | {r['status']} | {r['count'] if r['status'] == 'ran' else ''} | {r['waived'] or ''} | {note} |")
+           lines.append("")
+           if sarif_files:
+            lines.append(
+                f"SARIF: {len(sarif_files)} file(s) saved in the `sarif-supply-chain` artifact; not uploaded by this workflow (see sarif-upload.yml)."
+            )
+           else:
+            lines.append("SARIF: none written (pull_request event, `sarif: false`, or no successful run).")
+           if not plan["enforce"]:
+            lines.append("`enforce: false`: the verdict is reported and never fails the job.")
+           return "\n".join(lines)
           def main() -> int:
-              out_dir = gha.env("CIWF_OUT")
-              with open(os.path.join(out_dir, "plan.json"), encoding="utf-8") as f:
-                  plan = json.load(f)
-              records = {}
-              for name in AUDITORS:
-                  p = os.path.join(out_dir, "runs", f"{name}.json")
-                  if os.path.isfile(p):
-                      with open(p, encoding="utf-8") as f:
-                          records[name] = json.load(f)
-              dep = {"outcome": gha.env("CIWF_DR_OUTCOME"), "vulns": os.environ.get("CIWF_DR_VULNS", "")}
-              results = evaluate(plan, records, os.getcwd(), dep)
-              outcome, failed = plan_verdict(plan, results)
-              sarif_dir = gha.env("CIWF_SARIF_DIR")
-              sarif_files = sorted(os.listdir(sarif_dir)) if plan["sarif"] and sarif_dir and os.path.isdir(sarif_dir) else []
-              gha.write_outputs(
-                  {
-                      "verdict": outcome,
-                      "findings": str(sum(r["count"] for r in results.values())),
-                      "failed": ",".join(failed),
-                      "languages": json.dumps(plan["languages"], separators=(",", ":")),
-                      "results": json.dumps(results, separators=(",", ":")),
-                      "sarif": str(bool(sarif_files)).lower(),
-                      "mode": "no-op" if plan.get("noop") else "full" if plan["full"] else "diff",
-                      "mode-reason": plan["why"],
-                  }
-              )
-              text = summary(plan, results, outcome, sarif_files)
-              gha.write_summary(text)
-              print(text)
-              if outcome in ("fail", "error"):
-                  gha.annotate("error" if plan["enforce"] else "warning", f"supply-chain verdict {outcome}: {', '.join(failed)}")
-                  return 1 if plan["enforce"] else 0
-              return 0
-
-
+           out_dir = gha.env("CIWF_OUT")
+           with open(os.path.join(out_dir, "plan.json"), encoding="utf-8") as f:
+            plan = json.load(f)
+           records = {}
+           for name in AUDITORS:
+            p = os.path.join(out_dir, "runs", f"{name}.json")
+            if os.path.isfile(p):
+             with open(p, encoding="utf-8") as f:
+              records[name] = json.load(f)
+           dep = {"outcome": gha.env("CIWF_DR_OUTCOME"), "vulns": os.environ.get("CIWF_DR_VULNS", "")}
+           results = evaluate(plan, records, os.getcwd(), dep)
+           outcome, failed = plan_verdict(plan, results)
+           sarif_dir = gha.env("CIWF_SARIF_DIR")
+           sarif_files = sorted(os.listdir(sarif_dir)) if plan["sarif"] and sarif_dir and os.path.isdir(sarif_dir) else []
+           gha.write_outputs(
+               {
+                   "verdict": outcome,
+                   "findings": str(sum(r["count"] for r in results.values())),
+                   "failed": ",".join(failed),
+                   "languages": json.dumps(plan["languages"], separators=(",", ":")),
+                   "results": json.dumps(results, separators=(",", ":")),
+                   "sarif": str(bool(sarif_files)).lower(),
+                   "mode": "no-op" if plan.get("noop") else "full" if plan["full"] else "diff",
+                   "mode-reason": plan["why"],
+               }
+           )
+           text = summary(plan, results, outcome, sarif_files)
+           gha.write_summary(text)
+           print(text)
+           if outcome in ("fail", "error"):
+            gha.annotate("error" if plan["enforce"] else "warning", f"supply-chain verdict {outcome}: {', '.join(failed)}")
+            return 1 if plan["enforce"] else 0
+           return 0
           if __name__ == "__main__":
-              gha.run_main(main)
+           gha.run_main(main)
           CIWF_PY
           py=""
           for c in python3 python; do
@@ -1559,89 +1406,67 @@ jobs:
           : > "$CIWF_LIB/ciwf/__init__.py"
           cat > "$CIWF_LIB/ciwf/cache.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import json
-
           from ciwf import gha
-
-
           def status(entry: dict) -> str:
-              if not entry.get("on"):
-                  return "off"
-              if entry.get("hit") == "true":
-                  return "hit"
-              return "partial" if entry.get("matched") else "miss"
-
-
+           if not entry.get("on"):
+            return "off"
+           if entry.get("hit") == "true":
+            return "hit"
+           return "partial" if entry.get("matched") else "miss"
           def report(plan: dict, caches: dict[str, dict]) -> dict:
-              return {
-                  "enabled": plan.get("enabled") == "true",
-                  "save": plan.get("save") == "true",
-                  "pool": plan.get("pool") == "true",
-                  "caches": {name: status(entry) for name, entry in caches.items()},
-              }
-
-
+           return {
+               "enabled": plan.get("enabled") == "true",
+               "save": plan.get("save") == "true",
+               "pool": plan.get("pool") == "true",
+               "caches": {name: status(entry) for name, entry in caches.items()},
+           }
           def main() -> int:
-              r = report(json.loads(gha.env("CIWF_PLAN", "{}") or "{}"), json.loads(gha.env("CIWF_CACHES", "{}")))
-              gha.write_outputs({"cache": json.dumps(r, separators=(",", ":"))})
-              lines = [f"### cache: save {str(r['save']).lower()}, pool {str(r['pool']).lower()}", "", "| Cache | Result |", "|---|---|"]
-              lines += [f"| {name} | {s} |" for name, s in r["caches"].items()]
-              gha.write_summary("\n".join(lines))
-              print("\n".join(lines))
-              return 0
-
-
+           r = report(json.loads(gha.env("CIWF_PLAN", "{}") or "{}"), json.loads(gha.env("CIWF_CACHES", "{}")))
+           gha.write_outputs({"cache": json.dumps(r, separators=(",", ":"))})
+           lines = [f"### cache: save {str(r['save']).lower()}, pool {str(r['pool']).lower()}", "", "| Cache | Result |", "|---|---|"]
+           lines += [f"| {name} | {s} |" for name, s in r["caches"].items()]
+           gha.write_summary("\n".join(lines))
+           print("\n".join(lines))
+           return 0
           if __name__ == "__main__":
-              gha.run_main(main)
+           gha.run_main(main)
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/cargo.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import json
           import os
           import subprocess
           from collections.abc import Callable
-
-
           def cargo_workspaces(manifests: list[str], metadata: Callable[[str], dict], cwd: str) -> list[dict]:
-              """Cargo.toml paths -> one entry per workspace root, found with `cargo metadata --no-deps`, not by
+           """Cargo.toml paths -> one entry per workspace root, found with `cargo metadata --no-deps`, not by
               directory ancestry: an independent nested project is its own workspace (review P2)."""
-              seen: dict[str, dict] = {}
-              for manifest in manifests:
-                  try:
-                      ws_root = metadata(manifest)["workspace_root"]
-                  except (KeyError, ValueError, subprocess.CalledProcessError) as exc:
-                      seen.setdefault(
-                          manifest, {"target": os.path.dirname(manifest) or ".", "error": f"cargo metadata failed for {manifest}: {exc}"}
-                      )
-                      continue
-                  rel = os.path.relpath(ws_root, cwd).replace(os.sep, "/")
-                  seen.setdefault(rel, {"target": rel, "locked": os.path.isfile(os.path.join(ws_root, "Cargo.lock"))})
-              return list(seen.values())
-
-
+           seen: dict[str, dict] = {}
+           for manifest in manifests:
+            try:
+             ws_root = metadata(manifest)["workspace_root"]
+            except (KeyError, ValueError, subprocess.CalledProcessError) as exc:
+             seen.setdefault(
+                 manifest, {"target": os.path.dirname(manifest) or ".", "error": f"cargo metadata failed for {manifest}: {exc}"}
+             )
+             continue
+            rel = os.path.relpath(ws_root, cwd).replace(os.sep, "/")
+            seen.setdefault(rel, {"target": rel, "locked": os.path.isfile(os.path.join(ws_root, "Cargo.lock"))})
+           return list(seen.values())
           def cargo_metadata(manifest: str) -> dict:
-              out = subprocess.run(
-                  ["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", manifest],
-                  check=True,
-                  capture_output=True,
-                  text=True,
-              ).stdout
-              return json.loads(out)
+           out = subprocess.run(
+               ["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", manifest],
+               check=True,
+               capture_output=True,
+               text=True,
+           ).stdout
+           return json.loads(out)
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/ecosystems.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import functools
           import re
-
-          # Language names accepted by the `languages` input (see languages.py).
           LANGUAGES = ("rust", "python", "js", "go", "ruby", "actions", "docker", "terraform", "k8s")
-
-          # Detection: a language is present when a tracked file under the root matches one of these.
-          # k8s also matches a YAML file whose top level has both `apiVersion:` and `kind:`
-          # (languages.is_k8s_manifest).
           DETECT = {
               "rust": ("**/Cargo.toml",),
               "python": (
@@ -1667,12 +1492,7 @@ jobs:
               "terraform": ("**/*.tf", "**/*.tofu"),
               "k8s": ("**/Chart.yaml", "**/kustomization.yml", "**/kustomization.yaml"),
           }
-
-          # Path segments that mark vendored or generated trees; detection and auditors skip them.
           VENDORED_DIRS = ("vendor", "node_modules", "testdata", ".specify")
-
-          # Lockfiles and manifests osv-scanner v2.7.1 extracts
-          # (docs/supported_languages_and_lockfiles.md), grouped by ecosystem.
           OSV_INPUTS = {
               "cargo": ("**/Cargo.lock", "**/Cargo.toml"),
               "pypi": (
@@ -1713,8 +1533,6 @@ jobs:
               "conan": ("**/conan.lock", "**/conanfile.txt", "**/conanfile.py"),
               "hackage": ("**/cabal.project.freeze", "**/stack.yaml.lock"),
           }
-
-          # Files whose change alters how the audit itself behaves.
           POLICY_FILES = (
               "**/deny.toml",
               "**/.cargo/config.toml",
@@ -1727,8 +1545,6 @@ jobs:
               "mise.toml",
               ".mise.toml",
           )
-
-          # What each language auditor reads, and the PR changes that select it in `mode: auto`.
           AUDITOR_LANGUAGE = {
               "cargo-deny": "rust",
               "pip-audit": "python",
@@ -1743,7 +1559,6 @@ jobs:
               "bundler-audit": OSV_INPUTS["rubygems"],
               "zizmor": DETECT["actions"] + ("zizmor.yml", ".github/zizmor.yml"),
           }
-          # A PR that changes one of these runs every auditor (CI and audit policy changes).
           FULL_SCAN_TRIGGERS = (
               ".github/workflows/**",
               ".github/actions/**",
@@ -1751,414 +1566,326 @@ jobs:
               ".mise.toml",
               "**/osv-scanner.toml",
           )
-
-
           def supply_chain_paths() -> list[str]:
-              """The `on.pull_request.paths` list for a caller of supply-chain.yml, deduplicated in table order."""
-              out: list[str] = []
-              for globs in [*OSV_INPUTS.values(), POLICY_FILES, FULL_SCAN_TRIGGERS]:
-                  for g in globs:
-                      if g not in out:
-                          out.append(g)
-              return out
-
-
+           """The `on.pull_request.paths` list for a caller of supply-chain.yml, deduplicated in table order."""
+           out: list[str] = []
+           for globs in [*OSV_INPUTS.values(), POLICY_FILES, FULL_SCAN_TRIGGERS]:
+            for g in globs:
+             if g not in out:
+              out.append(g)
+           return out
           @functools.cache
           def _compile(pattern: str) -> re.Pattern[str]:
-              i, out = 0, []
-              while i < len(pattern):
-                  c = pattern[i]
-                  if pattern.startswith("**/", i):
-                      out.append("(?:.*/)?")
-                      i += 3
-                  elif pattern.startswith("**", i):
-                      out.append(".*")
-                      i += 2
-                  elif c == "*":
-                      out.append("[^/]*")
-                      i += 1
-                  elif c == "[":
-                      end = pattern.index("]", i)
-                      out.append(pattern[i : end + 1])
-                      i = end + 1
-                  else:
-                      out.append(re.escape(c))
-                      i += 1
-              return re.compile("".join(out) + r"\Z")
-
-
+           i, out = 0, []
+           while i < len(pattern):
+            c = pattern[i]
+            if pattern.startswith("**/", i):
+             out.append("(?:.*/)?")
+             i += 3
+            elif pattern.startswith("**", i):
+             out.append(".*")
+             i += 2
+            elif c == "*":
+             out.append("[^/]*")
+             i += 1
+            elif c == "[":
+             end = pattern.index("]", i)
+             out.append(pattern[i : end + 1])
+             i = end + 1
+            else:
+             out.append(re.escape(c))
+             i += 1
+           return re.compile("".join(out) + r"\Z")
           def glob_match(pattern: str, path: str) -> bool:
-              """Match a `/`-separated relative path against a GitHub `paths:` glob."""
-              return _compile(pattern).match(path) is not None
-
-
+           """Match a `/`-separated relative path against a GitHub `paths:` glob."""
+           return _compile(pattern).match(path) is not None
           def matches_any(patterns: tuple[str, ...] | list[str], path: str) -> bool:
-              return any(glob_match(p, path) for p in patterns)
-
-
+           return any(glob_match(p, path) for p in patterns)
           def is_vendored(path: str) -> bool:
-              return any(seg in VENDORED_DIRS for seg in path.split("/")[:-1])
+           return any(seg in VENDORED_DIRS for seg in path.split("/")[:-1])
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/gha.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import contextlib
           import os
           import re
           import subprocess
           import sys
-
-
           class CiwfError(Exception):
-              """An input or environment problem the caller must fix; printed as ::error:: and exit 1."""
-
-
+           """An input or environment problem the caller must fix; printed as ::error:: and exit 1."""
           def escape(msg: str) -> str:
-              return msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-
-
+           return msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
           def annotate(level: str, msg: str, file: str | None = None, line: int | None = None) -> None:
-              props = ""
-              if file:
-                  props = f" file={file}" + (f",line={line}" if line else "")
-              print(f"::{level}{props}::{escape(msg)}", flush=True)
-
-
+           props = ""
+           if file:
+            props = f" file={file}" + (f",line={line}" if line else "")
+           print(f"::{level}{props}::{escape(msg)}", flush=True)
           def write_outputs(values: dict[str, str]) -> None:
-              """Append to $GITHUB_OUTPUT (multi-line values use a delimiter); print when unset (local runs)."""
-              path = os.environ.get("GITHUB_OUTPUT")
-              lines = []
-              for key, value in values.items():
-                  if "\n" in value:
-                      lines.append(f"{key}<<CIWF_EOF\n{value}\nCIWF_EOF")
-                  else:
-                      lines.append(f"{key}={value}")
-              if path:
-                  with open(path, "a", encoding="utf-8") as f:
-                      f.write("\n".join(lines) + "\n")
-              else:
-                  print("\n".join(lines))
-
-
+           """Append to $GITHUB_OUTPUT (multi-line values use a delimiter); print when unset (local runs)."""
+           path = os.environ.get("GITHUB_OUTPUT")
+           lines = []
+           for key, value in values.items():
+            if "\n" in value:
+             lines.append(f"{key}<<CIWF_EOF\n{value}\nCIWF_EOF")
+            else:
+             lines.append(f"{key}={value}")
+           if path:
+            with open(path, "a", encoding="utf-8") as f:
+             f.write("\n".join(lines) + "\n")
+           else:
+            print("\n".join(lines))
           def write_summary(markdown: str) -> None:
-              path = os.environ.get("GITHUB_STEP_SUMMARY")
-              if path:
-                  with open(path, "a", encoding="utf-8") as f:
-                      f.write(markdown.rstrip("\n") + "\n")
-
-
+           path = os.environ.get("GITHUB_STEP_SUMMARY")
+           if path:
+            with open(path, "a", encoding="utf-8") as f:
+             f.write(markdown.rstrip("\n") + "\n")
           def env(name: str, default: str = "") -> str:
-              return os.environ.get(name, default).strip()
-
-
+           return os.environ.get(name, default).strip()
           def env_bool(name: str, default: bool = False) -> bool:
-              value = env(name, "true" if default else "false").lower()
-              if value not in ("true", "false"):
-                  raise CiwfError(f"{name.lower().removeprefix('ciwf_').replace('_', '-')} must be true or false, not '{value}'")
-              return value == "true"
-
-
+           value = env(name, "true" if default else "false").lower()
+           if value not in ("true", "false"):
+            raise CiwfError(f"{name.lower().removeprefix('ciwf_').replace('_', '-')} must be true or false, not '{value}'")
+           return value == "true"
           def git(*args: str, cwd: str | None = None) -> str:
-              return subprocess.run(["git", *args], check=True, capture_output=True, text=True, cwd=cwd).stdout
-
-
+           return subprocess.run(["git", *args], check=True, capture_output=True, text=True, cwd=cwd).stdout
           def normalize_root(root: str) -> str:
-              root = os.path.normpath(root or ".").replace(os.sep, "/")
-              if os.path.isabs(root) or root == ".." or root.startswith("../"):
-                  raise CiwfError(f"root must be a directory inside the repository, not '{root}'")
-              return root
-
-
+           root = os.path.normpath(root or ".").replace(os.sep, "/")
+           if os.path.isabs(root) or root == ".." or root.startswith("../"):
+            raise CiwfError(f"root must be a directory inside the repository, not '{root}'")
+           return root
           def to_root(path: str, root: str) -> str | None:
-              """Repository-relative path -> root-relative path, or None when it lies outside the root."""
-              if root == ".":
-                  return path
-              prefix = root + "/"
-              return path[len(prefix) :] if path.startswith(prefix) else None
-
-
+           """Repository-relative path -> root-relative path, or None when it lies outside the root."""
+           if root == ".":
+            return path
+           prefix = root + "/"
+           return path[len(prefix) :] if path.startswith(prefix) else None
           def from_root(path: str, root: str) -> str:
-              return path if root == "." else f"{root}/{path}"
-
-
+           return path if root == "." else f"{root}/{path}"
           def tracked_files(root: str, cwd: str | None = None) -> list[str]:
-              """Repository-relative paths git tracks under root, read NUL-delimited so no name is split."""
-              out = git("ls-files", "-z", "--", root, cwd=cwd)
-              return [p for p in out.split("\0") if p]
-
-
+           """Repository-relative paths git tracks under root, read NUL-delimited so no name is split."""
+           out = git("ls-files", "-z", "--", root, cwd=cwd)
+           return [p for p in out.split("\0") if p]
           def run_main(main) -> None:
-              try:
-                  code = main()
-              except CiwfError as exc:
-                  annotate("error", str(exc))
-                  sys.exit(1)
-              sys.exit(code or 0)
-
-
+           try:
+            code = main()
+           except CiwfError as exc:
+            annotate("error", str(exc))
+            sys.exit(1)
+           sys.exit(code or 0)
           def slug(path: str) -> str:
-              return re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-") or "root"
-
-
+           return re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-") or "root"
           def run(cmd: list[str], *, cwd: str | None = None, stdout: str | None = None, stderr: str | None = None, env=None) -> int:
-              print(f"::group::{' '.join(cmd)}" + (f" (in {cwd})" if cwd else ""), flush=True)
-              with contextlib.ExitStack() as stack:
-                  out = stack.enter_context(open(stdout, "w", encoding="utf-8")) if stdout else None
-                  err = stack.enter_context(open(stderr, "w", encoding="utf-8")) if stderr else None
-                  try:
-                      rc = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=err, env=env, check=False).returncode
-                  except FileNotFoundError:
-                      rc = 127
-              print("::endgroup::", flush=True)
-              print(f"exit {rc}", flush=True)
-              return rc
+           print(f"::group::{' '.join(cmd)}" + (f" (in {cwd})" if cwd else ""), flush=True)
+           with contextlib.ExitStack() as stack:
+            out = stack.enter_context(open(stdout, "w", encoding="utf-8")) if stdout else None
+            err = stack.enter_context(open(stderr, "w", encoding="utf-8")) if stderr else None
+            try:
+             rc = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=err, env=env, check=False).returncode
+            except FileNotFoundError:
+             rc = 127
+           print("::endgroup::", flush=True)
+           print(f"exit {rc}", flush=True)
+           return rc
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/languages.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import fnmatch
           import json
           import os
           import re
           from collections.abc import Callable, Iterable
           from dataclasses import dataclass, field
-
           from ciwf import ecosystems, gha
           from ciwf.gha import CiwfError
-
-
           @dataclass(frozen=True)
           class Spec:
-              auto: bool
-              forced: frozenset[str] = frozenset()
-              excluded: frozenset[str] = frozenset()
-
-
+           auto: bool
+           forced: frozenset[str] = frozenset()
+           excluded: frozenset[str] = frozenset()
           @dataclass
           class Resolution:
-              languages: list[str]  # resolved and used by the workflow, in ecosystems.LANGUAGES order
-              forced: set[str]  # forced names among `languages`
-              notices: list[str] = field(default_factory=list)
-
-              def to_json(self) -> str:
-                  return json.dumps(self.languages, separators=(",", ":"))
-
-
+           languages: list[str]  # resolved and used by the workflow, in ecosystems.LANGUAGES order
+           forced: set[str]  # forced names among `languages`
+           notices: list[str] = field(default_factory=list)
+           def to_json(self) -> str:
+            return json.dumps(self.languages, separators=(",", ":"))
           def parse(spec: str) -> Spec:
-              text = (spec or "").strip()
-              if text == "auto":
-                  return Spec(auto=True)
-              try:
-                  items = json.loads(text)
-              except json.JSONDecodeError:
-                  items = None
-              if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
-                  raise CiwfError(f"languages must be 'auto' or a JSON array of strings, for example '[\"auto\",\"!go\"]'; got '{text}'")
-              auto, forced, excluded = False, set(), set()
-              for item in items:
-                  if item == "auto":
-                      auto = True
-                      continue
-                  name = item.removeprefix("!")
-                  if name not in ecosystems.LANGUAGES:
-                      raise CiwfError(f"languages: unknown name '{name}'. Known: auto, {', '.join(ecosystems.LANGUAGES)}")
-                  (excluded if item.startswith("!") else forced).add(name)
-              both = forced & excluded
-              if both:
-                  raise CiwfError(f"languages: {', '.join(sorted(both))} both forced and excluded")
-              if excluded and not auto:
-                  raise CiwfError('languages: an exclusion ("!name") needs "auto" in the same array')
-              return Spec(auto=auto, forced=frozenset(forced), excluded=frozenset(excluded))
-
-
+           text = (spec or "").strip()
+           if text == "auto":
+            return Spec(auto=True)
+           try:
+            items = json.loads(text)
+           except json.JSONDecodeError:
+            items = None
+           if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
+            raise CiwfError(f"languages must be 'auto' or a JSON array of strings, for example '[\"auto\",\"!go\"]'; got '{text}'")
+           auto, forced, excluded = False, set(), set()
+           for item in items:
+            if item == "auto":
+             auto = True
+             continue
+            name = item.removeprefix("!")
+            if name not in ecosystems.LANGUAGES:
+             raise CiwfError(f"languages: unknown name '{name}'. Known: auto, {', '.join(ecosystems.LANGUAGES)}")
+            (excluded if item.startswith("!") else forced).add(name)
+           both = forced & excluded
+           if both:
+            raise CiwfError(f"languages: {', '.join(sorted(both))} both forced and excluded")
+           if excluded and not auto:
+            raise CiwfError('languages: an exclusion ("!name") needs "auto" in the same array')
+           return Spec(auto=auto, forced=frozenset(forced), excluded=frozenset(excluded))
           _K8S_TOP = re.compile(r"^(apiVersion|kind):", re.MULTILINE)
-
-
           def is_k8s_manifest(text: str) -> bool:
-              return {m.group(1) for m in _K8S_TOP.finditer(text)} == {"apiVersion", "kind"}
-
-
+           return {m.group(1) for m in _K8S_TOP.finditer(text)} == {"apiVersion", "kind"}
           def detect(paths: Iterable[str], read: Callable[[str], str] | None = None) -> dict[str, list[str]]:
-              """Root-relative tracked paths -> {language: matching paths}; vendored trees are skipped."""
-              found: dict[str, list[str]] = {}
-              for path in paths:
-                  if ecosystems.is_vendored(path):
-                      continue
-                  for lang, globs in ecosystems.DETECT.items():
-                      if ecosystems.matches_any(globs, path):
-                          found.setdefault(lang, []).append(path)
-                  if (
-                      read
-                      and path.endswith((".yml", ".yaml"))
-                      and path not in found.get("k8s", [])
-                      and not ecosystems.matches_any(ecosystems.DETECT["actions"], path)
-                  ):
-                      try:
-                          text = read(path)
-                      except OSError:
-                          continue
-                      if is_k8s_manifest(text):
-                          found.setdefault("k8s", []).append(path)
-              return found
-
-
+           """Root-relative tracked paths -> {language: matching paths}; vendored trees are skipped."""
+           found: dict[str, list[str]] = {}
+           for path in paths:
+            if ecosystems.is_vendored(path):
+             continue
+            for lang, globs in ecosystems.DETECT.items():
+             if ecosystems.matches_any(globs, path):
+              found.setdefault(lang, []).append(path)
+            if (
+                read
+                and path.endswith((".yml", ".yaml"))
+                and path not in found.get("k8s", [])
+                and not ecosystems.matches_any(ecosystems.DETECT["actions"], path)
+            ):
+             try:
+              text = read(path)
+             except OSError:
+              continue
+             if is_k8s_manifest(text):
+              found.setdefault("k8s", []).append(path)
+           return found
           def resolve(spec: Spec, detected: Iterable[str], used: Iterable[str]) -> Resolution:
-              used = set(used)
-              chosen = (set(detected) if spec.auto else set()) | set(spec.forced)
-              chosen -= set(spec.excluded)
-              notices = [
-                  f"languages: '{name}' has no effect on this workflow; ignored" for name in sorted((spec.forced | spec.excluded) - used)
-              ]
-              ordered = [lang for lang in ecosystems.LANGUAGES if lang in chosen and lang in used]
-              return Resolution(languages=ordered, forced=set(spec.forced) & used, notices=notices)
-
-
+           used = set(used)
+           chosen = (set(detected) if spec.auto else set()) | set(spec.forced)
+           chosen -= set(spec.excluded)
+           notices = [
+               f"languages: '{name}' has no effect on this workflow; ignored" for name in sorted((spec.forced | spec.excluded) - used)
+           ]
+           ordered = [lang for lang in ecosystems.LANGUAGES if lang in chosen and lang in used]
+           return Resolution(languages=ordered, forced=set(spec.forced) & used, notices=notices)
           def list_files(root: str, excludes: list[str], cwd: str | None = None) -> list[str]:
-              """Root-relative tracked paths under root, minus vendored trees and the caller's exclude-paths."""
-              out = []
-              for path in gha.tracked_files(root, cwd=cwd):
-                  if is_excluded(path, excludes):
-                      continue
-                  rel = gha.to_root(path, root)
-                  if rel is not None and not ecosystems.is_vendored(rel):
-                      out.append(rel)
-              return out
-
-
+           """Root-relative tracked paths under root, minus vendored trees and the caller's exclude-paths."""
+           out = []
+           for path in gha.tracked_files(root, cwd=cwd):
+            if is_excluded(path, excludes):
+             continue
+            rel = gha.to_root(path, root)
+            if rel is not None and not ecosystems.is_vendored(rel):
+             out.append(rel)
+           return out
           def parse_excludes(text: str) -> list[str]:
-              return [line.strip() for line in (text or "").splitlines() if line.strip() and not line.strip().startswith("#")]
-
-
+           return [line.strip() for line in (text or "").splitlines() if line.strip() and not line.strip().startswith("#")]
           def is_excluded(path: str, excludes: list[str]) -> bool:
-              """fnmatch globs against the repository-relative path; `*` crosses `/`, `dir/**` covers a tree."""
-              return any(fnmatch.fnmatchcase(path, g) or fnmatch.fnmatchcase(path, g.rstrip("/") + "/*") for g in excludes)
-
-
+           """fnmatch globs against the repository-relative path; `*` crosses `/`, `dir/**` covers a tree."""
+           return any(fnmatch.fnmatchcase(path, g) or fnmatch.fnmatchcase(path, g.rstrip("/") + "/*") for g in excludes)
           def main() -> int:
-              """CLI for lint.yml and security.yml: resolve and write `languages` plus one boolean per name."""
-              root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
-              used = [u for u in gha.env("CIWF_USED").split(",") if u]
-              excludes = parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", ""))
-              spec = parse(gha.env("CIWF_LANGUAGES", "auto"))
-              files = list_files(root, excludes)
-
-              def read(rel: str) -> str:
-                  with open(gha.from_root(rel, root), encoding="utf-8", errors="replace") as f:
-                      return f.read(65536)
-
-              found = detect(files, read)
-              res = resolve(spec, found, used)
-              for n in res.notices:
-                  gha.annotate("notice", n)
-              empty = sorted(name for name in res.forced if not found.get(name))
-              if empty:
-                  raise CiwfError(f"languages: forced {', '.join(empty)} but no matching files under '{root}'")
-              outputs = {"languages": res.to_json()}
-              outputs.update({lang: str(lang in res.languages).lower() for lang in used})
-              gha.write_outputs(outputs)
-              gha.write_summary(f"Languages: `{res.to_json()}` (root `{root}`)")
-              print(f"languages: {res.to_json()}")
-              return 0
-
-
+           """CLI for lint.yml and security.yml: resolve and write `languages` plus one boolean per name."""
+           root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
+           used = [u for u in gha.env("CIWF_USED").split(",") if u]
+           excludes = parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", ""))
+           spec = parse(gha.env("CIWF_LANGUAGES", "auto"))
+           files = list_files(root, excludes)
+           def read(rel: str) -> str:
+            with open(gha.from_root(rel, root), encoding="utf-8", errors="replace") as f:
+             return f.read(65536)
+           found = detect(files, read)
+           res = resolve(spec, found, used)
+           for n in res.notices:
+            gha.annotate("notice", n)
+           empty = sorted(name for name in res.forced if not found.get(name))
+           if empty:
+            raise CiwfError(f"languages: forced {', '.join(empty)} but no matching files under '{root}'")
+           outputs = {"languages": res.to_json()}
+           outputs.update({lang: str(lang in res.languages).lower() for lang in used})
+           gha.write_outputs(outputs)
+           gha.write_summary(f"Languages: `{res.to_json()}` (root `{root}`)")
+           print(f"languages: {res.to_json()}")
+           return 0
           if __name__ == "__main__":
-              gha.run_main(main)
+           gha.run_main(main)
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/results.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import json
           import os
           import urllib.parse
-
           from ciwf import languages
-
           ZIZMOR_RANK = {"informational": 0, "low": 1, "medium": 2, "high": 3}
           ZIZMOR_FLOOR = {"low": 1, "moderate": 2, "high": 3, "critical": 3}  # zizmor has no critical
-
-
           class ParseError(Exception):
-              pass
-
-
+           pass
           def finding(ids, source, title, severity=None) -> dict:
-              ids = [i for i in dict.fromkeys(ids) if i]
-              return {"ids": ids, "source": source, "title": title, "severity": severity}
-
-
+           ids = [i for i in dict.fromkeys(ids) if i]
+           return {"ids": ids, "source": source, "title": title, "severity": severity}
           def load_json(path: str):
-              try:
-                  with open(path, encoding="utf-8") as f:
-                      return json.load(f)
-              except (OSError, json.JSONDecodeError) as exc:
-                  raise ParseError(f"unreadable output {os.path.basename(path)}: {exc}") from exc
-
-
+           try:
+            with open(path, encoding="utf-8") as f:
+             return json.load(f)
+           except (OSError, json.JSONDecodeError) as exc:
+            raise ParseError(f"unreadable output {os.path.basename(path)}: {exc}") from exc
           def read_zizmor_sarif(path: str) -> tuple[list[dict], str | None]:
-              """-> (findings, error). A missing or malformed report is an error, never 0 findings (review P1-3)."""
-              try:
-                  data = load_json(path)
-                  run = data["runs"][0]
-                  if data.get("version") != "2.1.0" or run["tool"]["driver"]["name"] != "zizmor":
-                      return [], "zizmor output is not zizmor SARIF 2.1.0"
-                  out = []
-                  for r in run.get("results", []):
-                      loc = (r.get("locations") or [{}])[0].get("physicalLocation", {}).get("artifactLocation", {}).get("uri", "")
-                      sev = str(r.get("properties", {}).get("zizmor/severity", "high")).lower()
-                      msg = r.get("message", {}).get("text", "")
-                      out.append(finding([r.get("ruleId", "zizmor")], loc, msg, ZIZMOR_RANK.get(sev, 3)))
-                  return out, None
-              except ParseError as exc:
-                  return [], str(exc)
-              except (KeyError, IndexError, TypeError) as exc:
-                  return [], f"zizmor SARIF lacks {exc}"
-
-
+           """-> (findings, error). A missing or malformed report is an error, never 0 findings (review P1-3)."""
+           try:
+            data = load_json(path)
+            run = data["runs"][0]
+            if data.get("version") != "2.1.0" or run["tool"]["driver"]["name"] != "zizmor":
+             return [], "zizmor output is not zizmor SARIF 2.1.0"
+            out = []
+            for r in run.get("results", []):
+             loc = (r.get("locations") or [{}])[0].get("physicalLocation", {}).get("artifactLocation", {}).get("uri", "")
+             sev = str(r.get("properties", {}).get("zizmor/severity", "high")).lower()
+             msg = r.get("message", {}).get("text", "")
+             out.append(finding([r.get("ruleId", "zizmor")], loc, msg, ZIZMOR_RANK.get(sev, 3)))
+            return out, None
+           except ParseError as exc:
+            return [], str(exc)
+           except (KeyError, IndexError, TypeError) as exc:
+            return [], f"zizmor SARIF lacks {exc}"
           def verdict(results: dict[str, dict]) -> tuple[str, list[str]]:
-              failed = [n for n, r in results.items() if r["status"] == "error" or (r["count"] and not r["report_only"])]
-              if any(r["status"] == "error" for r in results.values()):
-                  return "error", failed
-              if failed:
-                  return "fail", failed
-              if any(r["status"] == "ran" for r in results.values()):
-                  return "pass", failed
-              return "empty", failed
-
-
+           failed = [n for n, r in results.items() if r["status"] == "error" or (r["count"] and not r["report_only"])]
+           if any(r["status"] == "error" for r in results.values()):
+            return "error", failed
+           if failed:
+            return "fail", failed
+           if any(r["status"] == "ran" for r in results.values()):
+            return "pass", failed
+           return "empty", failed
           def _repo_path(uri: str, cwd: str, base: str = ".") -> str:
-              """A SARIF artifact URI -> a repository-relative path. Relative URIs are relative to `base`."""
-              path = urllib.parse.unquote(uri.removeprefix("file://"))
-              if os.path.isabs(path):
-                  return os.path.relpath(path, cwd)
-              return os.path.normpath(os.path.join(base, path.lstrip("/")))
-
-
+           """A SARIF artifact URI -> a repository-relative path. Relative URIs are relative to `base`."""
+           path = urllib.parse.unquote(uri.removeprefix("file://"))
+           if os.path.isabs(path):
+            return os.path.relpath(path, cwd)
+           return os.path.normpath(os.path.join(base, path.lstrip("/")))
           def drop_excluded_results(sarif_path: str, excludes: list[str], cwd: str, base: str = ".") -> int:
-              """Remove SARIF results whose every location is under exclude-paths; return how many went."""
-              if not excludes:
-                  return 0
-              with open(sarif_path, encoding="utf-8") as f:
-                  data = json.load(f)
-              dropped = 0
-              for run_ in data.get("runs") or []:
-                  kept = []
-                  for r in run_.get("results") or []:
-                      uris = [
-                          loc.get("physicalLocation", {}).get("artifactLocation", {}).get("uri", "") for loc in r.get("locations") or []
-                      ]
-                      paths = [_repo_path(u, cwd, base) for u in uris if u]
-                      if paths and all(languages.is_excluded(p, excludes) for p in paths):
-                          dropped += 1
-                      else:
-                          kept.append(r)
-                  run_["results"] = kept
-              with open(sarif_path, "w", encoding="utf-8") as f:
-                  json.dump(data, f)
-              return dropped
+           """Remove SARIF results whose every location is under exclude-paths; return how many went."""
+           if not excludes:
+            return 0
+           with open(sarif_path, encoding="utf-8") as f:
+            data = json.load(f)
+           dropped = 0
+           for run_ in data.get("runs") or []:
+            kept = []
+            for r in run_.get("results") or []:
+             uris = [
+                 loc.get("physicalLocation", {}).get("artifactLocation", {}).get("uri", "") for loc in r.get("locations") or []
+             ]
+             paths = [_repo_path(u, cwd, base) for u in uris if u]
+             if paths and all(languages.is_excluded(p, excludes) for p in paths):
+              dropped += 1
+             else:
+              kept.append(r)
+            run_["results"] = kept
+           with open(sarif_path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+           return dropped
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/supply_run.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import hashlib
           import json
           import os
@@ -2166,209 +1893,205 @@ jobs:
           import shutil
           import sys
           import tomllib
-
           from ciwf import gha
           from ciwf.cargo import cargo_metadata, cargo_workspaces
           from ciwf.gha import CiwfError, run, slug
           from ciwf.results import drop_excluded_results, read_zizmor_sarif
-
           CARGO_DENY_FINDINGS_MASK = 15
-
-
+          NO_GO_CALL_ANALYSIS = "--no-call-analysis=go"
+          OSV_GENERAL_ERROR = 127
+          def osv_tool_error(rc: int) -> bool:
+           """osv-scanner's general error (127). Other statuses, such as a negative signal number, are not retried."""
+           return rc == OSV_GENERAL_ERROR
           def valid_sarif(path: str) -> bool:
-              try:
-                  with open(path, encoding="utf-8") as f:
-                      data = json.load(f)
-              except (OSError, json.JSONDecodeError):
-                  return False
-              return isinstance(data, dict) and data.get("version") == "2.1.0" and isinstance(data.get("runs"), list)
-
-
+           try:
+            with open(path, encoding="utf-8") as f:
+             data = json.load(f)
+           except (OSError, json.JSONDecodeError):
+            return False
+           return isinstance(data, dict) and data.get("version") == "2.1.0" and isinstance(data.get("runs"), list)
           PKG = r'"?packages"?'
-
-
           def drop_unversioned_packages(path: str) -> tuple[list[str], int]:
-              """Drop the named pylock entries pip-audit can't assess (an unversioned directory, archive or vcs source).
+           """Drop the named pylock entries pip-audit can't assess (an unversioned directory, archive or vcs source).
 
               Returns the dropped names and the count of entries left. A lock it cannot split safely raises CiwfError.
               """
-              with open(path, encoding="utf-8") as f:
-                  text = f.read()
-              blocks = re.split(rf"(?m)^(?=(?![ \t]*\[+\s*{PKG}\s*\.)[ \t]*\[)", text)  # an entry keeps its sub-tables
-              keep, dropped, left = [], [], 0
-              for b in blocks:
-                  pkg = tomllib.loads(b)["packages"][0] if re.match(rf"\s*\[\[\s*{PKG}\s*\]\]", b) else None
-                  if pkg and pkg.get("name") and "version" not in pkg and any(pkg.get(k) for k in ("directory", "archive", "vcs")):
-                      dropped.append(pkg["name"])
-                  else:
-                      keep.append(b)
-                      left += pkg is not None
-              if not dropped:
-                  return [], left
-              kept = "".join(keep)
-              if len(tomllib.loads(kept).get("packages", [])) != left or left + len(dropped) != len(tomllib.loads(text)["packages"]):
-                  raise CiwfError(f"{path}: cannot remove the unversioned [[packages]] entries safely")
-              with open(path, "w", encoding="utf-8") as f:
-                  f.write(kept)
-              return dropped, left
-
-
+           with open(path, encoding="utf-8") as f:
+            text = f.read()
+           blocks = re.split(rf"(?m)^(?=(?![ \t]*\[+\s*{PKG}\s*\.)[ \t]*\[)", text)  # an entry keeps its sub-tables
+           keep, dropped, left = [], [], 0
+           for b in blocks:
+            pkg = tomllib.loads(b)["packages"][0] if re.match(rf"\s*\[\[\s*{PKG}\s*\]\]", b) else None
+            if pkg and pkg.get("name") and "version" not in pkg and any(pkg.get(k) for k in ("directory", "archive", "vcs")):
+             dropped.append(pkg["name"])
+            else:
+             keep.append(b)
+             left += pkg is not None
+           if not dropped:
+            return [], left
+           kept = "".join(keep)
+           if len(tomllib.loads(kept).get("packages", [])) != left or left + len(dropped) != len(tomllib.loads(text)["packages"]):
+            raise CiwfError(f"{path}: cannot remove the unversioned [[packages]] entries safely")
+           with open(path, "w", encoding="utf-8") as f:
+            f.write(kept)
+           return dropped, left
           class Runner:
-              def __init__(self, plan: dict, out_dir: str, sarif_dir: str):
-                  self.plan, self.out, self.sarif_dir = plan, out_dir, sarif_dir
-                  os.makedirs(os.path.join(out_dir, "runs"), exist_ok=True)
-                  if plan["sarif"]:
-                      os.makedirs(sarif_dir, exist_ok=True)
-
-              def path(self, *parts: str) -> str:
-                  p = os.path.join(self.out, *parts)
-                  os.makedirs(os.path.dirname(p), exist_ok=True)
-                  return p
-
-              def sarif(self, tool: str, target: str) -> str | None:
-                  if not self.plan["sarif"]:
-                      return None
-                  # The digest keeps targets whose slugs collide (svc/api and svc-api) in separate files.
-                  digest = hashlib.sha256(target.encode()).hexdigest()[:8]
-                  return os.path.join(self.sarif_dir, f"{tool}-{slug(target)}-{digest}.sarif")
-
-              def osv_scanner(self) -> list[dict]:
-                  root = self.plan["root"]
-                  args = ["osv-scanner", "scan", "source", "-r"]
-                  if self.plan["ignore_file"] and os.path.isfile(self.plan["ignore_file"]):
-                      args += ["--config", self.plan["ignore_file"]]
-                  if not shutil.which("go"):
-                      args += ["--no-call-analysis=go"]
-                  out = self.path("osv", "results.json")
-                  rc = run(args + ["--all-packages", "--format", "json", "--output-file", out, root])
-                  sarif = self.sarif("osv-scanner", root)
-                  if sarif and rc in (0, 1):
-                      run(args + ["--format", "sarif", "--output-file", sarif, root])
-                      # The verdict drops findings under exclude-paths; the uploaded alerts must match it.
-                      if os.path.isfile(sarif):
-                          drop_excluded_results(sarif, self.plan["excludes"], os.getcwd())
-                  return [{"target": root, "rc": rc, "out": out}]
-
-              def cargo_deny(self) -> list[dict]:
-                  records = []
-                  for n, ws in enumerate(cargo_workspaces(self.plan["auditors"]["cargo-deny"]["targets"], cargo_metadata, os.getcwd())):
-                      if "error" in ws:
-                          records.append(ws)
-                          continue
-                      target = ws["target"]
-                      cfg = next((c for c in (f"{target}/deny.toml", f"{target}/.cargo/deny.toml", "deny.toml") if os.path.isfile(c)), "")
-                      args = ["cargo", "deny", "--manifest-path", f"{target}/Cargo.toml", "--workspace", "--all-features"]
-                      if ws["locked"]:
-                          args.append("--locked")
-                      if cfg:
-                          args += ["--config", cfg]
-                      checks = [] if cfg else ["advisories"]
-                      if not cfg:
-                          gha.annotate(
-                              "notice",
-                              "no deny.toml: cargo-deny checks advisories only (licenses, bans and sources need a policy)",
-                              file=f"{target}/Cargo.toml",
-                          )
-                      out = self.path("cargo-deny", f"{n}.jsonl")
-                      rc = run(args + ["--format", "json", "check", *checks], stderr=out)
-                      records.append({"target": target, "rc": rc, "out": out, "locked": ws["locked"], "checks": checks or ["all"]})
-                      sarif = self.sarif("cargo-deny", target)
-                      # cargo-deny's exit code is a bitmask of the check classes with findings (advisories 1,
-                      # bans 2, licenses 4, sources 8), so any value up to 15 is a completed run.
-                      if sarif and 0 <= rc <= CARGO_DENY_FINDINGS_MASK:
-                          run(args + ["--format", "sarif", "check", *checks], stdout=sarif, stderr=os.devnull)
-                          if not valid_sarif(sarif):
-                              os.remove(sarif)
-                  return records
-
-              def pip_audit(self) -> list[dict]:
-                  records = []
-                  base = ["pip-audit", "--strict", "--progress-spinner", "off", "-f", "json"]
-                  for n, t in enumerate(self.plan["auditors"]["pip-audit"]["targets"]):
-                      report = self.path("pip-audit", f"{n}.json")
-                      if t["kind"] == "requirements":
-                          rc = run(base + ["-o", report, "-r", t["path"], "--no-deps", "--disable-pip"])
-                      else:
-                          lockdir = self.path("pip-audit", f"lock-{n}", "pylock.toml")
-                          if t["kind"] == "uv":
-                              export = [
-                                  "uv", "export", "--frozen", "--format", "pylock.toml", "--all-extras", "--all-groups",
-                                  "--all-packages", "--no-emit-workspace", "--project", os.path.dirname(t["path"]) or ".",
-                                  "-o", lockdir,
-                              ]  # fmt: skip
-                              if run(export) != 0:
-                                  records.append(
-                                      {"target": t["path"], "kind": t["kind"], "error": "uv export --frozen failed (is uv.lock current?)"}
-                                  )
-                                  continue
-                          else:
-                              shutil.copyfile(t["path"], lockdir)
-                          try:
-                              dropped, left = drop_unversioned_packages(lockdir)
-                          except (tomllib.TOMLDecodeError, CiwfError) as exc:
-                              records.append(
-                                  {"target": t["path"], "kind": t["kind"], "error": f"cannot filter the lock for pip-audit: {exc}"}
-                              )
-                              continue
-                          for name in dropped:
-                              gha.annotate(
-                                  "notice",
-                                  f"pip-audit skips local package {name} (no version); osv-scanner still reads the lock",
-                                  file=t["path"],
-                              )
-                          if dropped and not left:  # pip-audit rejects a lock without packages
-                              with open(report, "w", encoding="utf-8") as f:
-                                  json.dump({"dependencies": [], "fixes": []}, f)
-                              rc = 0
-                          else:
-                              rc = run(base + ["-o", report, "--locked", os.path.dirname(lockdir)])
-                      records.append({"target": t["path"], "kind": t["kind"], "rc": rc, "out": report})
-                  return records
-
-              def govulncheck(self) -> list[dict]:
-                  records = []
-                  # The index keeps reports apart when two targets share a slug (svc/api and svc-api).
-                  for n, d in enumerate(self.plan["auditors"]["govulncheck"]["targets"]):
-                      for goos in self.plan["goos"]:
-                          out = self.path("govulncheck", f"{n}-{slug(d)}-{goos}.json")
-                          rc = run(["govulncheck", "-format", "json", "./..."], cwd=d, stdout=out, env={**os.environ, "GOOS": goos})
-                          records.append({"target": d, "goos": goos, "rc": rc, "out": out})
-                  return records
-
-              def bundler_audit(self) -> list[dict]:
-                  if not shutil.which("ruby") or not shutil.which("bundle-audit"):
-                      return [
-                          {
-                              "target": self.plan["root"],
-                              "error": "Ruby auditing needs a hosted runner or ruby on PATH; route this call to ubuntu-latest",
-                          }
-                      ]
-                  records = []
-                  for n, lock in enumerate(self.plan["auditors"]["bundler-audit"]["targets"]):
-                      out = self.path("bundler-audit", f"{n}-{slug(lock)}.json")
-                      d = os.path.dirname(lock) or "."
-                      rc = run(
-                          ["bundle-audit", "check", "--format", "json", "--gemfile-lock", os.path.basename(lock), "."], cwd=d, stdout=out
-                      )
-                      records.append({"target": lock, "rc": rc, "out": out})
-                  return records
-
-              def zizmor(self) -> list[dict]:
-                  root = self.plan["root"]
-                  args = ["zizmor", "--format", "sarif", "--min-severity", "low"]
-                  if not self.plan["zizmor_online"]:
-                      args.append("--offline")
-                  cfg = next((c for c in (f"{root}/.github/zizmor.yml", f"{root}/zizmor.yml") if os.path.isfile(c)), "")
-                  if cfg:
-                      args += ["--config", cfg]
-                  out = self.path("zizmor", "results.sarif")
-                  rc = run(args + self.plan["auditors"]["zizmor"]["targets"], stdout=out)
-                  sarif = self.sarif("zizmor", root)
-                  if sarif and rc == 0 and read_zizmor_sarif(out)[1] is None:
-                      shutil.copyfile(out, sarif)
-                  return [{"target": root, "rc": rc, "out": out}]
-
-
+           def __init__(self, plan: dict, out_dir: str, sarif_dir: str):
+            self.plan, self.out, self.sarif_dir = plan, out_dir, sarif_dir
+            os.makedirs(os.path.join(out_dir, "runs"), exist_ok=True)
+            if plan["sarif"]:
+             os.makedirs(sarif_dir, exist_ok=True)
+           def path(self, *parts: str) -> str:
+            p = os.path.join(self.out, *parts)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            return p
+           def sarif(self, tool: str, target: str) -> str | None:
+            if not self.plan["sarif"]:
+             return None
+            digest = hashlib.sha256(target.encode()).hexdigest()[:8]
+            return os.path.join(self.sarif_dir, f"{tool}-{slug(target)}-{digest}.sarif")
+           def osv_scanner(self) -> list[dict]:
+            root = self.plan["root"]
+            args = ["osv-scanner", "scan", "source", "-r"]
+            if self.plan["ignore_file"] and os.path.isfile(self.plan["ignore_file"]):
+             args += ["--config", self.plan["ignore_file"]]
+            out = self.path("osv", "results.json")
+            record: dict = {"target": root, "out": out}
+            if not (self.plan.get("osv_call_analysis", True) and shutil.which("go")):
+             args += [NO_GO_CALL_ANALYSIS]
+            rc = run(args + ["--all-packages", "--format", "json", "--output-file", out, root])
+            if (
+                osv_tool_error(rc)
+                and self.plan["go_call_analysis"]
+                and NO_GO_CALL_ANALYSIS not in args
+                and shutil.which("osv-scanner")
+            ):
+             gha.annotate(
+                 "warning",
+                 f"osv-scanner exited {rc}; Go call analysis may have failed to load a package "
+                 "(for example cgo system libraries); re-running with --no-call-analysis=go",
+             )
+             args += [NO_GO_CALL_ANALYSIS]
+             record["first_rc"] = rc
+             rc = run(args + ["--all-packages", "--format", "json", "--output-file", out, root])
+            record["rc"] = rc
+            sarif = self.sarif("osv-scanner", root)
+            if sarif and rc in (0, 1):
+             run(args + ["--format", "sarif", "--output-file", sarif, root])
+             if os.path.isfile(sarif):
+              drop_excluded_results(sarif, self.plan["excludes"], os.getcwd())
+            return [record]
+           def cargo_deny(self) -> list[dict]:
+            records = []
+            for n, ws in enumerate(cargo_workspaces(self.plan["auditors"]["cargo-deny"]["targets"], cargo_metadata, os.getcwd())):
+             if "error" in ws:
+              records.append(ws)
+              continue
+             target = ws["target"]
+             cfg = next((c for c in (f"{target}/deny.toml", f"{target}/.cargo/deny.toml", "deny.toml") if os.path.isfile(c)), "")
+             args = ["cargo", "deny", "--manifest-path", f"{target}/Cargo.toml", "--workspace", "--all-features"]
+             if ws["locked"]:
+              args.append("--locked")
+             if cfg:
+              args += ["--config", cfg]
+             checks = [] if cfg else ["advisories"]
+             if not cfg:
+              gha.annotate(
+                  "notice",
+                  "no deny.toml: cargo-deny checks advisories only (licenses, bans and sources need a policy)",
+                  file=f"{target}/Cargo.toml",
+              )
+             out = self.path("cargo-deny", f"{n}.jsonl")
+             rc = run(args + ["--format", "json", "check", *checks], stderr=out)
+             records.append({"target": target, "rc": rc, "out": out, "locked": ws["locked"], "checks": checks or ["all"]})
+             sarif = self.sarif("cargo-deny", target)
+             if sarif and 0 <= rc <= CARGO_DENY_FINDINGS_MASK:
+              run(args + ["--format", "sarif", "check", *checks], stdout=sarif, stderr=os.devnull)
+              if not valid_sarif(sarif):
+               os.remove(sarif)
+            return records
+           def pip_audit(self) -> list[dict]:
+            records = []
+            base = ["pip-audit", "--strict", "--progress-spinner", "off", "-f", "json"]
+            for n, t in enumerate(self.plan["auditors"]["pip-audit"]["targets"]):
+             report = self.path("pip-audit", f"{n}.json")
+             if t["kind"] == "requirements":
+              rc = run(base + ["-o", report, "-r", t["path"], "--no-deps", "--disable-pip"])
+             else:
+              lockdir = self.path("pip-audit", f"lock-{n}", "pylock.toml")
+              if t["kind"] == "uv":
+               export = [
+                   "uv", "export", "--frozen", "--format", "pylock.toml", "--all-extras", "--all-groups",
+                   "--all-packages", "--no-emit-workspace", "--project", os.path.dirname(t["path"]) or ".",
+                   "-o", lockdir,
+               ]  # fmt: skip
+               if run(export) != 0:
+                records.append(
+                    {"target": t["path"], "kind": t["kind"], "error": "uv export --frozen failed (is uv.lock current?)"}
+                )
+                continue
+              else:
+               shutil.copyfile(t["path"], lockdir)
+              try:
+               dropped, left = drop_unversioned_packages(lockdir)
+              except (tomllib.TOMLDecodeError, CiwfError) as exc:
+               records.append(
+                   {"target": t["path"], "kind": t["kind"], "error": f"cannot filter the lock for pip-audit: {exc}"}
+               )
+               continue
+              for name in dropped:
+               gha.annotate(
+                   "notice",
+                   f"pip-audit skips local package {name} (no version); osv-scanner still reads the lock",
+                   file=t["path"],
+               )
+              if dropped and not left:  # pip-audit rejects a lock without packages
+               with open(report, "w", encoding="utf-8") as f:
+                json.dump({"dependencies": [], "fixes": []}, f)
+               rc = 0
+              else:
+               rc = run(base + ["-o", report, "--locked", os.path.dirname(lockdir)])
+             records.append({"target": t["path"], "kind": t["kind"], "rc": rc, "out": report})
+            return records
+           def govulncheck(self) -> list[dict]:
+            records = []
+            for n, d in enumerate(self.plan["auditors"]["govulncheck"]["targets"]):
+             for goos in self.plan["goos"]:
+              out = self.path("govulncheck", f"{n}-{slug(d)}-{goos}.json")
+              rc = run(["govulncheck", "-format", "json", "./..."], cwd=d, stdout=out, env={**os.environ, "GOOS": goos})
+              records.append({"target": d, "goos": goos, "rc": rc, "out": out})
+            return records
+           def bundler_audit(self) -> list[dict]:
+            if not shutil.which("ruby") or not shutil.which("bundle-audit"):
+             return [
+                 {
+                     "target": self.plan["root"],
+                     "error": "Ruby auditing needs a hosted runner or ruby on PATH; route this call to ubuntu-latest",
+                 }
+             ]
+            records = []
+            for n, lock in enumerate(self.plan["auditors"]["bundler-audit"]["targets"]):
+             out = self.path("bundler-audit", f"{n}-{slug(lock)}.json")
+             d = os.path.dirname(lock) or "."
+             rc = run(
+                 ["bundle-audit", "check", "--format", "json", "--gemfile-lock", os.path.basename(lock), "."], cwd=d, stdout=out
+             )
+             records.append({"target": lock, "rc": rc, "out": out})
+            return records
+           def zizmor(self) -> list[dict]:
+            root = self.plan["root"]
+            args = ["zizmor", "--format", "sarif", "--min-severity", "low"]
+            if not self.plan["zizmor_online"]:
+             args.append("--offline")
+            cfg = next((c for c in (f"{root}/.github/zizmor.yml", f"{root}/zizmor.yml") if os.path.isfile(c)), "")
+            if cfg:
+             args += ["--config", cfg]
+            out = self.path("zizmor", "results.sarif")
+            rc = run(args + self.plan["auditors"]["zizmor"]["targets"], stdout=out)
+            sarif = self.sarif("zizmor", root)
+            if sarif and rc == 0 and read_zizmor_sarif(out)[1] is None:
+             shutil.copyfile(out, sarif)
+            return [{"target": root, "rc": rc, "out": out}]
           METHODS = {
               "osv-scanner": "osv_scanner",
               "cargo-deny": "cargo_deny",
@@ -2377,24 +2100,20 @@ jobs:
               "bundler-audit": "bundler_audit",
               "zizmor": "zizmor",
           }
-
-
           def main() -> int:
-              if len(sys.argv) != 2 or sys.argv[1] not in METHODS:
-                  raise CiwfError(f"usage: supply_run <{'|'.join(METHODS)}>")
-              auditor = sys.argv[1]
-              out_dir = gha.env("CIWF_OUT")
-              with open(os.path.join(out_dir, "plan.json"), encoding="utf-8") as f:
-                  plan = json.load(f)
-              runner = Runner(plan, out_dir, gha.env("CIWF_SARIF_DIR") or os.path.join(out_dir, "sarif"))
-              records = getattr(runner, METHODS[auditor])()
-              with open(os.path.join(out_dir, "runs", f"{auditor}.json"), "w", encoding="utf-8") as f:
-                  json.dump(records, f, indent=1)
-              return 0
-
-
+           if len(sys.argv) != 2 or sys.argv[1] not in METHODS:
+            raise CiwfError(f"usage: supply_run <{'|'.join(METHODS)}>")
+           auditor = sys.argv[1]
+           out_dir = gha.env("CIWF_OUT")
+           with open(os.path.join(out_dir, "plan.json"), encoding="utf-8") as f:
+            plan = json.load(f)
+           runner = Runner(plan, out_dir, gha.env("CIWF_SARIF_DIR") or os.path.join(out_dir, "sarif"))
+           records = getattr(runner, METHODS[auditor])()
+           with open(os.path.join(out_dir, "runs", f"{auditor}.json"), "w", encoding="utf-8") as f:
+            json.dump(records, f, indent=1)
+           return 0
           if __name__ == "__main__":
-              gha.run_main(main)
+           gha.run_main(main)
           CIWF_PY
           py=""
           for c in python3 python; do
@@ -2416,7 +2135,7 @@ jobs:
           CIWF_REPO_PRIVATE: ${{ github.event.repository.private }}
           CIWF_LANGUAGES: ${{ inputs.languages }}
           CIWF_MODE: ${{ inputs.mode }}
-          CIWF_FULL_SCAN_REASON: ${{ inputs.full-scan-reason }}
+          CIWF_FULL_SCAN_REASON: ${{ inputs.full-scan-reason || (steps.exact-head.outputs.ref && 'exact-head, so the PR head has no test merge commit to diff') || '' }}
           CIWF_DEPENDENCY_REVIEW: ${{ inputs.dependency-review }}
           CIWF_CODE_SECURITY: ${{ inputs.code-security }}
           CIWF_REPORT_ONLY: ${{ inputs.report-only }}
@@ -2426,6 +2145,7 @@ jobs:
           CIWF_EXCLUDE_PATHS: ${{ inputs.exclude-paths }}
           CIWF_ROOT: ${{ inputs.root }}
           CIWF_GOOS: ${{ inputs.goos }}
+          CIWF_OSV_CALL_ANALYSIS: ${{ inputs.osv-call-analysis }}
           CIWF_ZIZMOR_ONLINE: ${{ inputs.zizmor-online }}
           CIWF_SARIF: ${{ inputs.sarif }}
         run: |

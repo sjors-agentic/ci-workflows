@@ -4,13 +4,17 @@
 #
 # codeql.yml: CodeQL advanced setup, one matrix leg per language (docs/codeql.md).
 #
-# Owner decision 4: CodeQL runs nightly (schedule) and on workflow_dispatch only; any other event
-# fails at once. Callers keep the cron (stagger it per repository) and grant the permissions:
+# Owner decision 4 (amended): CodeQL runs nightly (schedule), on workflow_dispatch and on a published
+# non-prerelease release; any other event fails at once (never pull_request or merge_group). Callers
+# keep the cron (stagger it per repository), trigger on `release: {types: [published]}`, gate the
+# job on `!github.event.release.prerelease` and grant the permissions:
 #   codeql:
-#     uses: srobroek/ci-workflows/.github/workflows/codeql.yml@<sha> # vX.Y.Z
+#     if: github.event_name != 'release' || !github.event.release.prerelease
+#     uses: sjors-agentic/ci-workflows/.github/workflows/codeql.yml@<sha> # vX.Y.Z
 #     permissions: {contents: read, security-events: write, actions: read}
 #     with:
-#       languages: '["actions", "rust"]'
+#       languages: '["actions", "rust"]'  # optional: empty detects them from the tracked files
+# A private repository on GitHub Free has no code scanning: the block skips with a notice there.
 # This file declares security-events: write itself: CodeQL is useless without it, so a caller that
 # forgets the grant fails at startup with GitHub's own message. Turn GitHub's default setup off.
 name: codeql
@@ -19,9 +23,9 @@ on:
   workflow_call:
     inputs:
       languages:
-        description: "JSON array of CodeQL languages: actions, c-cpp, csharp, go, java-kotlin, javascript-typescript, python, ruby, rust, swift."
+        description: "JSON array of CodeQL languages: actions, c-cpp, csharp, go, java-kotlin, javascript-typescript, python, ruby, rust, swift. Empty detects them from the tracked file extensions."
         type: string
-        required: true
+        default: ""
       build-mode:
         description: "JSON object language -> build mode (none or autobuild). Missing languages use none; go defaults to autobuild. manual is refused: keep such a language in a local workflow."
         type: string
@@ -35,7 +39,7 @@ on:
         type: string
         default: ""
       runs-on:
-        description: "Runner label. Keep it hosted: CodeQL needs 4+ GB and preinstalled build tools."
+        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). Keep it hosted: CodeQL needs 4+ GB and preinstalled build tools, and the job holds security-events: write."
         type: string
         default: ubuntu-latest
       timeout-minutes:
@@ -53,27 +57,92 @@ jobs:
   guard:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read # checkout, only to detect languages
+    outputs:
+      skip: ${{ steps.langs.outputs.skip || steps.check.outputs.skip }}
+      languages: ${{ steps.langs.outputs.languages }}
     steps:
       - name: Check event and build modes
+        id: check
         env:
           EVENT: ${{ github.event_name }}
           BUILD_MODE: ${{ inputs.build-mode }}
+          ACTION: ${{ github.event.action }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+          PRIVATE: ${{ github.event.repository.private }}
         run: |
           set -euo pipefail
           case "$EVENT" in
             schedule | workflow_dispatch) ;;
-            *) echo "::error::codeql runs on schedule and workflow_dispatch only, not $EVENT; move the call to a nightly workflow"; exit 1 ;;
+            release)
+              if [ "$ACTION" != published ]; then
+                echo "::error::codeql runs on a published release only, not release $ACTION; trigger the caller on release: {types: [published]}"
+                exit 1
+              fi ;;
+            *) echo "::error::codeql runs on schedule, workflow_dispatch and a published release only, not $EVENT; move the call to a nightly or release workflow"; exit 1 ;;
           esac
-          if jq -e 'to_entries | map(select(.value == "manual")) | length > 0' <<<"$BUILD_MODE" >/dev/null; then
+          skip=false
+          if [ "$EVENT" = release ] && [ "$PRERELEASE" = true ]; then
+            echo "::notice::codeql skipped: release candidates and other prereleases are not scanned"
+            skip=true
+          elif [ "$PRIVATE" = true ]; then
+            echo "::notice::codeql skipped: a private repository on GitHub Free has no code scanning"
+            skip=true
+          elif jq -e 'to_entries | map(select(.value == "manual")) | length > 0' <<<"$BUILD_MODE" >/dev/null; then
             echo "::error::build-mode manual needs build steps between init and analyze; keep that language in a local CodeQL workflow"
             exit 1
           fi
+          echo "skip=$skip" >>"$GITHUB_OUTPUT"
+      - name: Checkout, to detect languages
+        if: steps.check.outputs.skip != 'true' && inputs.languages == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve languages
+        id: langs
+        if: steps.check.outputs.skip != 'true'
+        env:
+          LANGUAGES: ${{ inputs.languages }}
+        run: |
+          set -euo pipefail
+          if [ -n "$LANGUAGES" ]; then
+            LANGUAGES=$(jq -s -c 'if length == 1 and (.[0] | type == "array" and all(type == "string")) then .[0] else error("languages must be one JSON array of strings") end' <<<"$LANGUAGES") || {
+              echo "::error::languages must be one JSON array of strings, for example [\"actions\", \"rust\"]"
+              exit 1
+            }
+          else
+            # Whole NUL-delimited paths: a newline or a quote in a file name cannot fake a match.
+            LANGUAGES=$(git ls-files -z | python3 -c '
+          import json, re, sys
+          rules = [
+              ("actions", r"^\.github/workflows/[^/]*\.ya?ml\Z"),
+              ("c-cpp", r"\.(c|cc|cpp|cxx|h|hh|hpp)\Z"),
+              ("csharp", r"\.cs\Z"),
+              ("go", r"\.go\Z"),
+              ("java-kotlin", r"\.(java|kt)\Z"),
+              ("javascript-typescript", r"\.(js|jsx|mjs|cjs|ts|tsx|mts|cts)\Z"),
+              ("python", r"\.py\Z"),
+              ("ruby", r"\.rb\Z"),
+              ("rust", r"\.rs\Z"),
+              ("swift", r"\.swift\Z"),
+          ]
+          paths = [p for p in sys.stdin.buffer.read().decode("utf-8", "replace").split("\0") if p]
+          found = sorted({name for name, rx in rules for p in paths if re.search(rx, p, re.S)})
+          print(json.dumps(found, separators=(",", ":")))
+          ')
+          fi
+          if [ "$(jq 'length' <<<"$LANGUAGES")" = 0 ]; then
+            echo "::notice::codeql skipped: no CodeQL language found in the tracked files"
+            echo "skip=true" >>"$GITHUB_OUTPUT"
+          fi
+          echo "languages=$LANGUAGES" >>"$GITHUB_OUTPUT"
 
   analyze:
     name: analyze (${{ matrix.language }})
     needs: guard
-    runs-on: ${{ inputs.runs-on }}
+    if: needs.guard.outputs.skip != 'true'
+    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read # checkout
@@ -82,7 +151,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: ${{ fromJSON(inputs.languages) }}
+        language: ${{ fromJSON(needs.guard.outputs.languages) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -93,8 +162,8 @@ jobs:
           build-mode: ${{ fromJSON(inputs.build-mode)[matrix.language] || 'none' }}
           queries: ${{ inputs.queries }}
           config-file: ${{ inputs.config-file }}
-          # The cache rule (docs/caching.md) for the two events the guard allows: none with cache
-          # off, full (restore and save) on the default branch's schedule, restore on a dispatch.
+          # The cache rule (docs/caching.md) for the events the guard allows: none with cache off,
+          # full (restore and save) on the default branch's schedule, restore on a dispatch or release.
           dependency-caching: ${{ !inputs.cache && 'none' || (github.event_name == 'schedule' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && 'full' || 'restore' }}
           # The TRAP cache has no restore-only mode: it runs only where a save is allowed.
           trap-caching: ${{ inputs.cache && github.event_name == 'schedule' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}

@@ -4,7 +4,7 @@
 #
 # release.yml: release this repository with release-please, then move the v<major> tag.
 #
-# Both jobs use the release GitHub App installed on srobroek (repository variables
+# Both jobs use the release GitHub App installed on sjors-agentic (repository variables
 # RELEASE_APP_CLIENT_ID and RELEASE_APP_BOT_LOGIN, secret RELEASE_APP_PRIVATE_KEY), so the release
 # PR triggers self-test like any other PR, and the v<major> move is made by the App.
 name: release

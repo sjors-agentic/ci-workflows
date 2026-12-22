@@ -37,7 +37,7 @@ inputs:
     description: The tag-family table.
     default: .github/release-families.yml
   environment:
-    description: "Auto checks the job's OIDC token for environment npm. None is for a repository without environments (design §17.4)."
+    description: "Auto checks the job's OIDC token for environment npm. None expects no environment (design §17.4). A name expects that environment."
     default: auto
   dry-run:
     description: "Exactly true or false. true adds npm's --dry-run and skips the environment claim check."

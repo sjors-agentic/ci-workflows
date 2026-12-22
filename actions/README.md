@@ -33,11 +33,14 @@ actions/
 | `publish-npm` | npm trusted publishing to the tag's dist-tag | [README](publish-npm/README.md) |
 | `publish-crates` | crates.io trusted publishing in dependency order | [README](publish-crates/README.md) |
 | `publish-homebrew` | render a formula or cask and open a tap PR | [README](publish-homebrew/README.md) |
+| `affected` | the changed packages and their dependents, per language, from one three-dot diff | [README](affected/README.md) |
+| `plan` | the plan.yml planner as a step: lanes, stages, tiers and the contracts plan, matched with dorny/paths-filter | [README](plan/README.md) |
+| `changed-files` | the changed files of a pull request, merge group or push, as a JSON array | [README](changed-files/README.md) |
 
 A caller pins one the same way as a workflow:
 
 ```yaml
-- uses: srobroek/ci-workflows/actions/<name>@<40-hex sha> # vX.Y.Z
+- uses: sjors-agentic/ci-workflows/actions/<name>@<40-hex sha> # vX.Y.Z
 ```
 
 The rules that hold for the workflows hold here too:

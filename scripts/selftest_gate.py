@@ -1,0 +1,72 @@
+"""The verdict of a self-test shard gate (docs/README.md#self-test-selection).
+
+`python3 scripts/selftest_gate.py` runs as the last step of each required shard's gate job, after the
+assertion steps. It reads:
+
+- NEEDS: toJSON(needs) of the gate job, the `changes` job and every case job of the shard;
+- LANES: toJSON(needs.changes.outputs), one 'true' or 'false' per lane;
+- LANE_OF: JSON object, case job -> its lane. A job with no lane runs on every event;
+- ONLY_ON: JSON object, case job -> the events it runs on, for a case that its own `if` limits;
+- EVENT: github.event_name.
+
+A case job the lane and the event select must succeed; one they do not select must be skipped. So a
+selected case that skipped fails the gate, and so does an unselected one that ran. `changes` must succeed
+and report every lane as 'true' or 'false': a missing or empty lane is a broken selection, never a skip.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+
+def verdict(needs: dict, lanes: dict, lane_of: dict, only_on: dict, event: str) -> list[str]:
+    errs: list[str] = []
+    changes = needs.get("changes")
+    if changes is None:
+        return ["changes: not in needs"]
+    if changes.get("result") != "success":
+        errs.append(f"changes: {changes.get('result')}, so no case selection is known")
+    for lane in sorted(set(lane_of.values())):
+        if lanes.get(lane) not in ("true", "false"):
+            errs.append(f"lane {lane}: {lanes.get(lane)!r} from changes, expected 'true' or 'false'")
+    for job in sorted(set(lane_of) | set(only_on)):
+        if job not in needs:
+            errs.append(f"{job}: listed for the gate but not in needs")
+    for job, need in sorted(needs.items()):
+        if job == "changes":
+            continue
+        lane = lane_of.get(job)
+        selected = (lane is None or lanes.get(lane) == "true") and (job not in only_on or event in only_on[job])
+        result = need.get("result")
+        want = "success" if selected else "skipped"
+        if result != want:
+            why = f"lane {lane} {lanes.get(lane)}" if lane else "no lane"
+            if job in only_on:
+                why += f", runs on {', '.join(only_on[job])}"
+            errs.append(f"{job}: {result}, expected {want} ({why}, event {event})")
+    return errs
+
+
+def main() -> int:
+    try:
+        needs = json.loads(os.environ["NEEDS"])
+        lanes = json.loads(os.environ.get("LANES") or "{}")
+        lane_of = json.loads(os.environ.get("LANE_OF") or "{}")
+        only_on = json.loads(os.environ.get("ONLY_ON") or "{}")
+        event = os.environ["EVENT"]
+    except (KeyError, json.JSONDecodeError) as e:
+        print(f"::error::selftest_gate: bad input: {e}")
+        return 1
+    errs = verdict(needs, lanes, lane_of, only_on, event)
+    for e in errs:
+        print(f"::error::{e}")
+    if errs:
+        return 1
+    print("every selected case passed and every other case was skipped")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

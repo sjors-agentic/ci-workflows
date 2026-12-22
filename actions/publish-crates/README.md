@@ -18,9 +18,9 @@ publish-crates:
   steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with: {persist-credentials: false}
-    - uses: srobroek/ci-workflows/actions/setup-ci@<sha> # vX.Y.Z
+    - uses: sjors-agentic/ci-workflows/actions/setup-ci@<sha> # vX.Y.Z
       with: {tools: "rust@1.100.1", install: none}
-    - uses: srobroek/ci-workflows/actions/publish-crates@<sha> # vX.Y.Z
+    - uses: sjors-agentic/ci-workflows/actions/publish-crates@<sha> # vX.Y.Z
       with:
         tag: ${{ github.ref_name }}
 ```
@@ -30,8 +30,10 @@ publish-crates:
 1. `guard` fails unless the runner is GitHub-hosted Linux.
 2. `channel` fails on a candidate tag. `dry-run` must be exactly `true` or `false`. On a real run
    the job needs `id-token: write`. With `environment: auto` the job's OIDC `environment` claim
-   must be `crates`. With `environment: none` the claim must be absent. The token step runs only
-   when the parsed `dry-run` output is `false`.
+   must be `crates`. With `environment: none` the claim must be absent. Any other value names
+   the environment the claim must equal, so a crate whose trust entry names another environment
+   (such as `release`) keeps it. The token step runs only when the parsed `dry-run` output is
+   `false`.
 3. `plan` runs `cargo metadata --no-deps` and takes the workspace crates whose manifest sits at
    or below the component's `path`. It leaves out crates that `publish` keeps from crates.io:
    `publish = false`, or a list without `crates-io`.
@@ -43,7 +45,8 @@ publish-crates:
 4. `rust-lang/crates-io-auth-action` v1.0.6 exchanges the OIDC token for a short-lived token.
    It does not run when `dry-run` is true or when nothing is left to publish.
 5. One `cargo publish --locked --registry crates-io -p a -p b ...` publishes the rest, or adds `--dry-run` with
-   `dry-run`.
+   `dry-run`. `no-verify: true` adds `--no-verify`. Use it for a crate whose default build
+   needs a toolchain that hosted runners lack, such as an esp-idf crate. Build that crate in CI.
 
 `working-directory` names the cargo workspace when it is not the repository root.
 
@@ -71,8 +74,9 @@ Register the trust entry for each crate as design §8.5 describes.
 | `component` | string | `""` | Component of the families file. Empty reads it from the tag. |
 | `families-file` | string | `.github/release-families.yml` | The tag-family table. |
 | `working-directory` | string | `.` | Directory of the cargo workspace, relative to the repository root. |
-| `environment` | string | `auto` | Auto checks the job's OIDC token for environment crates. None is for a repository without environments (design §17.4). |
+| `environment` | string | `auto` | Auto checks the job's OIDC token for environment crates. None expects no environment (design §17.4). A name expects that environment. |
 | `dry-run` | string | `false` | Exactly true or false. true runs cargo publish --dry-run and skips the token and the environment claim check. |
+| `no-verify` | string | `false` | true or false. true passes --no-verify. Use it for a crate whose default build needs a toolchain that hosted runners lack (esp-idf). |
 
 #### Outputs
 

@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/plan: plan.yml as steps (docs/plan.md#as-a-step). A caller's own `changes` job runs it after its
+# checkout, so the planner, the tier switch and the caller's other change detection share one job and one
+# runner start. plan.yml is a wrapper over this action, so both write the same outputs.
+#
+# The caller checks out the repository with `persist-credentials: false` and a fetch-depth of 2 on a
+# pull request, 1 otherwise. The action checks out the base commit of a merge group or a push into a
+# directory it creates in the workspace (`.ciwf-plan-base.XXXXXX`; plan fetches from it, and the last step
+# removes it), and finds the scripts beside itself, as actions/ci-gate does.
+# dorny/paths-filter matches the changed files against the lane globs. Its token is empty, so it runs
+# `git diff` between the two commits and never calls the REST API.
+name: plan
+description: What runs this event, as a step, with the outputs of plan.yml (lanes, tiers, stages, the heavy switch and the contracts plan).
+
+inputs:
+  lanes-file:
+    description: Lane file (YAML or JSON) read at the head and the base commit.
+    default: .github/ci-lanes.yml
+  lanes:
+    description: Inline lane file as JSON, instead of lanes-file (read at the head only).
+    default: ""
+  heavy-events:
+    description: JSON list of events that run T3. Without a merge queue, merge_group becomes pull_request.
+    default: '["schedule","workflow_dispatch"]'
+  heavy-label:
+    description: A PR with this label runs the heavy tier. Add `labeled` to the caller's pull_request types.
+    default: "ci:heavy"
+  heavy-tags:
+    description: JSON list of tag globs whose push runs the heavy tier. The default matches release candidates only.
+    default: '["**-rc.*"]'
+  release-pr-heavy:
+    description: A release-please PR runs the heavy tier. Set false when every component has require-rc true, so the RC run alone carries it.
+    default: "true"
+  nightly-changed:
+    description: "The changed output of nightly-since.yml. On a schedule, false skips the heavy tier; empty (the job failed or was skipped) runs it."
+    default: ""
+  merge-queue:
+    description: "auto: assume a queue in public organization repositories only. true or false: state it."
+    default: auto
+  release-pr-lanes:
+    description: JSON list of the lanes a release-please PR runs when it changes only release-pr-files.
+    default: '["lint"]'
+  release-pr-files:
+    description: JSON list of globs a release-please PR may change and still run only release-pr-lanes.
+    default: '["CHANGELOG.md","**/CHANGELOG.md",".release-please-manifest.json"]'
+  release-pr-head-ref:
+    description: Glob of a release PR's head branch, as the families file's release-pr.head-ref.
+    default: release-please--*
+  bot-login:
+    description: The release App's login; a release PR must be authored by it. Callers pass vars.RELEASE_APP_BOT_LOGIN.
+    default: ""
+  contracts:
+    description: "auto: the lane file's contracts section, or the default kind globs. none: no contracts."
+    default: auto
+  github-plan:
+    description: free, team or enterprise. GITHUB_TOKEN cannot read the account plan.
+    default: free
+  lane:
+    description: "Single-lane fast path: the lane whose job runs this step and is its own required gate. The step then fails on a draft PR, on a lane the lane file lacks and on a second lane, and writes run."
+    default: ""
+
+outputs:
+  lanes:
+    description: JSON object, one boolean per lane. Pass it to ci-gate as plan.
+    value: ${{ steps.plan.outputs.lanes }}
+  lane-class:
+    description: JSON object, lane to light, heavy or hosted.
+    value: ${{ steps.plan.outputs.lane-class }}
+  stages:
+    description: JSON object, lane to fast or slow (lane key stage, default fast). Pass it to ci-gate as stages.
+    value: ${{ steps.plan.outputs.stages }}
+  staged:
+    description: true when a lane is slow, so the caller runs a fast gate before the slow jobs.
+    value: ${{ steps.plan.outputs.staged }}
+  heavy:
+    description: "true when the heavy tier (T3) runs: dispatch, a schedule with new commits, the heavy label, a release PR, an RC tag."
+    value: ${{ steps.plan.outputs.heavy }}
+  heavy-reason:
+    description: Why heavy is true or false.
+    value: ${{ steps.plan.outputs.heavy-reason }}
+  tiers:
+    description: 'JSON list of the tiers this run covers, of pr, queue and heavy. Gate a job with contains(fromJSON(needs.plan.outputs.tiers), ''queue'').'
+    value: ${{ steps.plan.outputs.tiers }}
+  release-pr:
+    description: true on a release-please PR that changed only release files.
+    value: ${{ steps.plan.outputs.release-pr }}
+  profile:
+    description: public or private-free.
+    value: ${{ steps.plan.outputs.profile }}
+  capabilities:
+    description: JSON object of the capabilities in design §17.4.
+    value: ${{ steps.plan.outputs.capabilities }}
+  base-sha:
+    description: The base commit of the diff; empty on events without a diff.
+    value: ${{ steps.plan.outputs.base-sha }}
+  head-sha:
+    description: The head commit.
+    value: ${{ steps.plan.outputs.head-sha }}
+  contracts:
+    description: JSON list of the contract kinds present at the base or the head (same as contracts-present).
+    value: ${{ steps.plan.outputs.contracts-present }}
+  contracts-present:
+    description: JSON list of the contract kinds present at the base or the head.
+    value: ${{ steps.plan.outputs.contracts-present }}
+  contracts-required:
+    description: JSON list of the contract kinds required this run.
+    value: ${{ steps.plan.outputs.contracts-required }}
+  contracts-skippable:
+    description: true when no contract kind is required, so ci-gate may accept a skipped contracts job.
+    value: ${{ steps.plan.outputs.contracts-skippable }}
+  contracts-plan-digest:
+    description: SHA-256 of the contracts path pairs, for actions/contracts to check.
+    value: ${{ steps.plan.outputs.contracts-plan-digest }}
+  run:
+    description: "With lane: true when that lane runs this event, false when its job skips the work and passes. Empty without lane."
+    value: ${{ steps.plan.outputs.run }}
+
+runs:
+  using: composite
+  steps:
+    # A merge group or a push has the head checked out at depth 1. Its base commit comes beside it, into a
+    # directory this step creates, so it never replaces a directory the caller's earlier steps own.
+    - name: plan / base directory
+      id: base
+      if: ${{ github.event_name == 'merge_group' || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && !github.event.forced) }}
+      shell: bash
+      run: |
+        dir="$(mktemp -d "$GITHUB_WORKSPACE/.ciwf-plan-base.XXXXXX")"
+        printf '/%s/\n' "$(basename "$dir")" >> "$(git rev-parse --git-path info/exclude)"
+        printf 'dir=%s\n' "$(basename "$dir")" >> "$GITHUB_OUTPUT"
+    - name: plan / base commit
+      if: ${{ steps.base.outputs.dir != '' }}
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.event.merge_group.base_sha || github.event.before }}
+        path: ${{ steps.base.outputs.dir }}
+        persist-credentials: false
+
+    # render resolves the base and head commits and writes the paths-filter `filters` for the lane globs
+    # and the release files. The next step diffs those two commits, and the last one builds the plan.
+    - name: plan / render the path filters
+      id: render
+      shell: bash
+      env:
+        CIWF_LANES_FILE: ${{ inputs.lanes-file }}
+        CIWF_LANES: ${{ inputs.lanes }}
+        CIWF_RELEASE_PR_FILES: ${{ inputs.release-pr-files }}
+        CIWF_BASE_DIR: ${{ steps.base.outputs.dir }}
+        CIWF_SCRIPTS: ${{ github.action_path }}/../../scripts
+      run: PYTHONPATH="$CIWF_SCRIPTS" python3 -P -m ciwf.plan render
+    - name: plan / match the changed files
+      id: filter
+      if: ${{ steps.render.outputs.diff == 'true' }}
+      uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+      with:
+        filters: ${{ steps.render.outputs.filters }}
+        base: ${{ steps.render.outputs.base }}
+        ref: ${{ steps.render.outputs.ref }}
+        token: ""
+        predicate-quantifier: every
+    - name: plan / plan
+      id: plan
+      shell: bash
+      env:
+        CIWF_LANES_FILE: ${{ inputs.lanes-file }}
+        CIWF_LANES: ${{ inputs.lanes }}
+        CIWF_HEAVY_EVENTS: ${{ inputs.heavy-events }}
+        CIWF_HEAVY_LABEL: ${{ inputs.heavy-label }}
+        CIWF_HEAVY_TAGS: ${{ inputs.heavy-tags }}
+        CIWF_RELEASE_PR_HEAVY: ${{ inputs.release-pr-heavy }}
+        CIWF_NIGHTLY_CHANGED: ${{ inputs.nightly-changed }}
+        CIWF_MERGE_QUEUE: ${{ inputs.merge-queue }}
+        CIWF_RELEASE_PR_LANES: ${{ inputs.release-pr-lanes }}
+        CIWF_RELEASE_PR_FILES: ${{ inputs.release-pr-files }}
+        CIWF_BOT_LOGIN: ${{ inputs.bot-login }}
+        CIWF_RELEASE_PR_HEAD_REF: ${{ inputs.release-pr-head-ref }}
+        CIWF_CONTRACTS: ${{ inputs.contracts }}
+        CIWF_GITHUB_PLAN: ${{ inputs.github-plan }}
+        CIWF_LANE: ${{ inputs.lane }}
+        CIWF_FILTER_OUTPUTS: ${{ toJSON(steps.filter.outputs) }}
+        CIWF_BASE_DIR: ${{ steps.base.outputs.dir }}
+        CIWF_SCRIPTS: ${{ github.action_path }}/../../scripts
+      run: PYTHONPATH="$CIWF_SCRIPTS" python3 -P -m ciwf.plan
+    - name: plan / remove the base checkout
+      if: ${{ always() && steps.base.outputs.dir != '' }}
+      shell: bash
+      env:
+        CIWF_BASE_DIR: ${{ steps.base.outputs.dir }}
+      run: rm -rf -- "${GITHUB_WORKSPACE:?}/${CIWF_BASE_DIR:?}"

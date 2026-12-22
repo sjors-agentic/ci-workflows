@@ -1,14 +1,15 @@
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 ---
 # SPDX-License-Identifier: Apache-2.0
 # yamllint disable rule:line-length
 #
 # self-test-contracts.yml: the contracts check (v2 block B, docs/contracts.md#self-test).
 #
-#   case       one cell per fixtures/contracts/cases/<case>: scripts/selftest_contracts.py builds a
-#              two-commit repository (base and head trees), actions/contracts runs on it with the
-#              case's inputs, and the case's `expect` is asserted. Every kind has a case that
-#              passes and one that fails; breaking checks compare with the base commit.
+#   cases      one job per group of fixtures/contracts/cases/<case>: for each case,
+#              scripts/selftest_contracts.py builds a two-commit repository (base and head trees),
+#              runs the check step of actions/contracts on it with the case's inputs, and asserts the
+#              case's `expect`. Every kind has a case that passes and one that fails; breaking
+#              checks compare with the base commit.
 #   workflow-* contracts.yml called on this repository: a passing run, and a required kind that
 #              did not run (required-not-run), asserted from the workflow outputs.
 #
@@ -19,8 +20,9 @@ name: self-test-contracts
 on:
   pull_request:
     # Best-effort path filter (docs/README.md#self-test-path-filters): only this block's files, or a release PR
-    # (CHANGELOG.md and the manifest change), run it. The full matrix runs on merge_group, nightly and
-    # dispatch. tests/test_selftest_paths.py keeps this list covering everything the block uses.
+    # (CHANGELOG.md and the manifest change), run it. The full matrix runs nightly and on
+    # dispatch. No check requires a block self-test, so the merge queue does not run it
+    # (docs/README.md#self-test-path-filters). tests/test_selftest_paths.py keeps this list covering everything the block uses.
     paths:
       - ".github/workflows/contracts.yml"
       - ".github/workflows/self-test-contracts.yml"
@@ -35,7 +37,7 @@ on:
       - "scripts/ciwf/setup_ci.py"
       - "scripts/selftest_contracts.py"
       - "fixtures/contracts/**"
-      - "justfile"
+      - "Taskfile.yml"
       - "presets/contracts/**"
       - "presets/schemas/openrpc-meta-schema.json"
       - "presets/schemas/json-schema-tools-meta-schema.json"
@@ -43,7 +45,6 @@ on:
       - "contracts/breaking-allow.yml"
       - "CHANGELOG.md"
       - ".release-please-manifest.json"
-  merge_group:
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
@@ -51,126 +52,43 @@ on:
 permissions: {}
 
 # Only PR runs share a group (design §20.7, T5): a shared group replaces a pending run even
-# without cancel-in-progress, so merge_group, schedule and dispatch runs each get their own.
+# without cancel-in-progress, so schedule and dispatch runs each get their own.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('self-test-contracts-pr-{0}', github.event.pull_request.number) || format('self-test-contracts-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  cases-list:
+  # One job per group of cases (scripts/selftest_contracts.py GROUPS): the tools install once per
+  # group, not once per case.
+  cases:
+    name: cases (${{ matrix.group }})
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      cases: ${{ steps.list.outputs.cases }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: list
-        run: echo "cases=$(python3 scripts/selftest_contracts.py list)" >> "$GITHUB_OUTPUT"
-
-  # The case cells stay hosted: there are more of them than the light class's registered runners
-  # per org (presets/pool/capacity.yml, table T7), so the selector would fall back anyway.
-  case:
-    needs: [cases-list]
-    name: case (${{ matrix.case }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        case: ${{ fromJSON(needs.cases-list.outputs.cases) }}
+        group: [cel, jsonrpc, jsonschema, openapi, other]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # mise for the case setup (npm ci with a pinned Node, the corpus harness); the composite
-      # would install it too. Tool downloads only, no cache (docs/caching.md).
+      # mise for the case setup (npm ci with a pinned Node, the corpus harness) and for the check
+      # step of actions/contracts. Tool downloads only, no cache (docs/caching.md).
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           # renovate: datasource=github-releases depName=jdx/mise extractVersion=^v(?<version>.+)$
           version: 2026.12.12
           install: false
           cache: false
-      - name: Build the case repository
-        id: build
+      - name: Build each case repository, run the check and assert
         env:
-          CASE: ${{ matrix.case }}
+          GROUP: ${{ matrix.group }}
           MISE_LOCKED: "0"
-        run: mise exec uv@0.13.16 -- uv run --no-project --python ">=3.11" --with pyyaml==6.0.4 python scripts/selftest_contracts.py build "$CASE"
-      - name: contracts
-        id: contracts
-        uses: ./actions/contracts # zizmor: ignore[self-repository]
-        with:
-          working-directory: ${{ steps.build.outputs.dir }}
-          enforce: "false"
-          kinds: ${{ fromJSON(steps.build.outputs.inputs)['kinds'] || 'auto' }}
-          required: ${{ fromJSON(steps.build.outputs.inputs)['required'] || '[]' }}
-          base-sha: ${{ fromJSON(steps.build.outputs.inputs)['base-sha'] || 'auto' }}
-          head-sha: ${{ fromJSON(steps.build.outputs.inputs)['head-sha'] || '' }}
-          plan-digest: ${{ fromJSON(steps.build.outputs.inputs)['plan-digest'] || '' }}
-          lanes-file: ${{ fromJSON(steps.build.outputs.inputs)['lanes-file'] || '.github/ci-lanes.yml' }}
-          exclude: ${{ fromJSON(steps.build.outputs.inputs)['exclude'] || '' }}
-          allow-file: ${{ fromJSON(steps.build.outputs.inputs)['allow-file'] || 'contracts/breaking-allow.yml' }}
-          typespec-projects: ${{ fromJSON(steps.build.outputs.inputs)['typespec-projects'] || '' }}
-          generated-dirs: ${{ fromJSON(steps.build.outputs.inputs)['generated-dirs'] || '' }}
-          generate-command: ${{ fromJSON(steps.build.outputs.inputs)['generate-command'] || '' }}
-          conformance-command: ${{ fromJSON(steps.build.outputs.inputs)['conformance-command'] || '' }}
-          docs-output: ${{ fromJSON(steps.build.outputs.inputs)['docs-output'] || '' }}
-          typespec-version: ${{ fromJSON(steps.build.outputs.inputs)['typespec-version'] || '1.18.0' }}
-          jsonschema-paths: ${{ fromJSON(steps.build.outputs.inputs)['jsonschema-paths'] || '' }}
-          jsonschema-meta-only: ${{ fromJSON(steps.build.outputs.inputs)['jsonschema-meta-only'] || '' }}
-          jsonschema-lint-exclude: ${{ fromJSON(steps.build.outputs.inputs)['jsonschema-lint-exclude'] || '' }}
-          openapi-paths: ${{ fromJSON(steps.build.outputs.inputs)['openapi-paths'] || '' }}
-          redocly-config: ${{ fromJSON(steps.build.outputs.inputs)['redocly-config'] || '' }}
-          oasdiff-severity: ${{ fromJSON(steps.build.outputs.inputs)['oasdiff-severity'] || '' }}
-          openapi-docs: ${{ fromJSON(steps.build.outputs.inputs)['openapi-docs'] || '' }}
-          buf-modules: ${{ fromJSON(steps.build.outputs.inputs)['buf-modules'] || '' }}
-          buf-generated-dirs: ${{ fromJSON(steps.build.outputs.inputs)['buf-generated-dirs'] || '' }}
-          openrpc-paths: ${{ fromJSON(steps.build.outputs.inputs)['openrpc-paths'] || '' }}
-          mcp-snapshots: ${{ fromJSON(steps.build.outputs.inputs)['mcp-snapshots'] || '' }}
-          jsonrpc-test-command: ${{ fromJSON(steps.build.outputs.inputs)['jsonrpc-test-command'] || '' }}
-          cel-recipes: ${{ fromJSON(steps.build.outputs.inputs)['cel-recipes'] || '' }}
-          cel-engines: ${{ fromJSON(steps.build.outputs.inputs)['cel-engines'] || '' }}
-          cel-engine: ${{ fromJSON(steps.build.outputs.inputs)['cel-engine'] || '' }}
-          cel-expr-version: ${{ fromJSON(steps.build.outputs.inputs)['cel-expr-version'] || '' }}
-          mutations: ${{ fromJSON(steps.build.outputs.inputs)['mutations'] || 'true' }}
-      - name: Assert
-        env:
-          CASE: ${{ matrix.case }}
-          VERDICT: ${{ steps.contracts.outputs.verdict }}
-          RESULTS: ${{ steps.contracts.outputs.results }}
-          PROBLEMS: ${{ steps.contracts.outputs.problems }}
-        run: python3 scripts/selftest_contracts.py assert "$CASE"
-
-  # Best-effort routing of the two contracts.yml calls to the light pool class. Without the App
-  # key, or when the pool has no idle runner, they run on ubuntu-latest. This repository is
-  # user-owned, so there is no Blacksmith fallback.
-  select-light:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    outputs:
-      runs-on: ${{ steps.select.outputs.runs-on }}
-    steps:
-      - name: Select a runner
-        id: select
-        continue-on-error: true
-        uses: meabed/select-runner@3ca913ac6067da12e02b01cf4b522178f258bf29 # v3.0.0
-        with:
-          labels: self-hosted, linux, x64, pool-x86
-          min-idle: 1
-          fallback: ubuntu-latest
-          app-client-id: Iv23liL0O77mmlrJuQgw
-          app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
+        run: mise exec uv@0.13.16 -- uv run --no-project --python ">=3.11" --with pyyaml==6.0.4 python scripts/selftest_contracts.py run-group "$GROUP"
 
   workflow-pass:
-    needs: [select-light]
-    if: ${{ !cancelled() }}
     uses: ./.github/workflows/contracts.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -180,11 +98,8 @@ jobs:
       jsonschema-paths: '["fixtures/contracts/workflow/*.schema.json"]'
       exclude: '["archive/**"]'
       setup: none
-      runs-on: ${{ needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
 
   workflow-required-not-run:
-    needs: [select-light]
-    if: ${{ !cancelled() }}
     uses: ./.github/workflows/contracts.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -195,13 +110,10 @@ jobs:
       exclude: '["archive/**"]'
       setup: none
       enforce: false
-      runs-on: ${{ needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
 
   # The cel-engines matrix: a bundle built in CI (never committed) must reach each cell, and the
   # exported verdict must fail when one engine fails, also in report-only mode.
   workflow-cel:
-    needs: [select-light]
-    if: ${{ !cancelled() }}
     uses: ./.github/workflows/contracts.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -212,12 +124,9 @@ jobs:
       exclude: '["archive/**"]'
       setup: none
       enforce: false
-      runs-on: ${{ needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
 
   # A second CEL call in the same run: its artifacts must not collide with workflow-cel's.
   workflow-cel-second:
-    needs: [select-light]
-    if: ${{ !cancelled() }}
     uses: ./.github/workflows/contracts.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -228,7 +137,6 @@ jobs:
       exclude: '["archive/**"]'
       cel-engines: '["python"]'
       setup: none
-      runs-on: ${{ needs.select-light.outputs.runs-on || '"ubuntu-latest"' }}
 
   workflow-assert:
     needs: [workflow-pass, workflow-required-not-run, workflow-cel, workflow-cel-second]
@@ -270,18 +178,18 @@ jobs:
           exit "$fail"
 
   self-test-contracts:
-    needs: [case, workflow-assert]
+    needs: [cases, workflow-assert]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
       - env:
-          CASES: ${{ needs.case.result }}
+          CASES: ${{ needs.cases.result }}
           WORKFLOW: ${{ needs.workflow-assert.result }}
         run: |
           fail=0
-          if [ "$CASES" != success ]; then echo "::error::case: $CASES"; fail=1; fi
+          if [ "$CASES" != success ]; then echo "::error::cases: $CASES"; fail=1; fi
           if [ "$WORKFLOW" != success ]; then echo "::error::workflow-assert: $WORKFLOW"; fail=1; fi
           [ "$fail" = 0 ] && echo "contracts self-test passed"
           exit "$fail"

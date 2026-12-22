@@ -1,4 +1,4 @@
-"""lint.yml: prek on the change, then the repository's own recipe or the built-in checks per language.
+"""lint.yml: prek on the change, then the repository's own task or the built-in checks per language.
 
 Each check records pass | fail | error (error: the tool is missing or could not start). The
 verdict is `error` if any check errored, `fail` if any failed, `pass` if one ran, else `empty`.
@@ -76,14 +76,19 @@ def clippy_feature_args(text: str) -> list[str]:
     return ["--features", ",".join(names)]
 
 
-PARTS = ("prek", "lang", "typecheck", "config")
+# The opt-in parts that wrap one tool each (ciwf.checks).
+CHECK_PARTS = ("shell", "spell", "docker", "patterns", "imports", "markdown", "links")
+PARTS = ("prek", "lang", "typecheck", "config", *CHECK_PARTS)
 V1_PARTS = ["prek", "lang"]
+# Every part that is not v1: it runs this repository's scripts from the ci-workflows checkout, and the
+# verdict step decides the exit code.
+V2_PARTS = frozenset(PARTS) - frozenset(V1_PARTS)
 # With the typecheck part on, these lang checks move to its per-language steps (ciwf.typecheck).
 TYPECHECK_MOVES = frozenset({"js-install", "tsc", "uv-sync", "pyright", "go-vet"})
 
 
 def parse_parts(text: str) -> list[str]:
-    """The `parts` input: a JSON array of prek, lang, typecheck and config. Empty means v1's prek and lang."""
+    """The `parts` input: a JSON array of part names (PARTS). Empty means v1's prek and lang."""
     text = (text or "").strip()
     if not text:
         return list(V1_PARTS)
@@ -130,7 +135,25 @@ def prek_check(cfg: dict) -> dict | None:
         cmd = ["prek", "run", "--show-diff-on-failure", "--from-ref", cfg["base_sha"], "--to-ref", "HEAD"]
     else:
         cmd = ["prek", "run", "--show-diff-on-failure", "--all-files"]
-    return {"name": "prek", "cmd": cmd, "cwd": root}
+    check: dict = {"name": "prek", "cmd": cmd, "cwd": root}
+    skip = skip_hooks(cfg.get("skip_hooks", ""))
+    if skip:
+        # prek, like pre-commit, skips the hook ids that SKIP names.
+        gha.annotate("notice", f"prek skips the hooks {', '.join(skip)} (skip-hooks)")
+        check["env"] = {**os.environ, "SKIP": ",".join(skip)}
+    return check
+
+
+HOOK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
+
+
+def skip_hooks(text: str) -> list[str]:
+    """The `skip-hooks` input: hook ids separated by commas or whitespace."""
+    ids = [i for i in re.split(r"[,\s]+", text.strip()) if i]
+    bad = [i for i in ids if not HOOK_ID.match(i)]
+    if bad:
+        raise CiwfError(f"skip-hooks must name prek hook ids, not {', '.join(repr(b) for b in bad)}")
+    return ids
 
 
 def plan_v1_checks(
@@ -142,8 +165,8 @@ def plan_v1_checks(
     checks: list[dict] = [first] if first else []
     if not lang:
         return checks
-    if cfg["recipe_listed"]:
-        checks.append({"name": f"just {cfg['recipe']}", "cmd": ["just", cfg["recipe"]], "cwd": root})
+    if cfg["task_listed"]:
+        checks.append({"name": f"task {cfg['task']}", "cmd": ["task", cfg["task"]], "cwd": root})
         return checks
     langs = cfg["languages"]
     if "rust" in langs:
@@ -214,19 +237,22 @@ def _read(path: str) -> str:
         return ""
 
 
-def recipe_listed(recipe: str, root: str) -> bool:
-    if not recipe:
+def task_listed(task: str, root: str) -> bool:
+    if not task:
         return False
     try:
-        out = subprocess.run(["just", "--summary"], cwd=root, capture_output=True, text=True, check=True).stdout
-    except (OSError, subprocess.CalledProcessError):
+        out = subprocess.run(["task", "--list-all", "--json"], cwd=root, capture_output=True, text=True, check=True).stdout
+        # `task` is the name a caller types; `name` can carry a namespace label, so aliases are added too.
+        listing = json.loads(out)["tasks"]
+        names = {t.get("task") or t["name"] for t in listing} | {a for t in listing for a in t.get("aliases") or []}
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError):
         gha.annotate(
-            "notice", f"recipe '{recipe}' requested but `just --summary` failed under '{root}'; using the built-in checks"
+            "notice", f"task '{task}' requested but `task --list-all --json` failed under '{root}'; using the built-in checks"
         )
         return False
-    listed = recipe in out.split()
+    listed = task in names
     if not listed:
-        gha.annotate("notice", f"recipe '{recipe}' is not in the justfile under '{root}'; using the built-in checks")
+        gha.annotate("notice", f"task '{task}' is not in the Taskfile under '{root}'; using the built-in checks")
     return listed
 
 
@@ -249,22 +275,24 @@ def main() -> int:
         gha.write_outputs({"workspaces": cache_workspaces(rust_workspaces(root, files))})
         return 0
     if sys.argv[1:] == ["parts"]:
+        skip_hooks(gha.env("CIWF_SKIP_HOOKS"))  # a bad value fails before the language toolchains are set up
         parts, elsewhere = leg_parts(parse_parts(gha.env("CIWF_PARTS")), gha.env("CIWF_GROUP", "all"))
         out = {p: str(p in parts).lower() for p in PARTS}
         out["parts"] = json.dumps(parts, separators=(",", ":"))
-        out["v2"] = str(bool({"typecheck", "config"} & set(parts)) or elsewhere).lower()
+        out["v2"] = str(bool(V2_PARTS & set(parts)) or elsewhere).lower()
+        out["checks"] = str(bool(set(CHECK_PARTS) & set(parts))).lower()
         out["typecheck-elsewhere"] = str(elsewhere).lower()
         gha.write_outputs(out)
         return 0
     if sys.argv[1:] == ["clippy-elsewhere"]:
         # The typecheck leg skips `cargo check` when the lint leg's built-in clippy covers Rust. A
-        # listed recipe replaces that clippy; an unlisted one falls back to it. Run after the
-        # ci-workflows checkout, in both legs' view of the justfile, so `import` lines resolve.
+        # listed task replaces that clippy; an unlisted one falls back to it. Run after the
+        # ci-workflows checkout, in both legs' view of the Taskfile, so remote includes resolve.
         group, full = gha.env("CIWF_GROUP", "all"), parse_parts(gha.env("CIWF_PARTS"))
-        recipe = gha.env("CIWF_RECIPE")
-        covered = group == "typecheck" and "lang" in full and not recipe_listed(recipe, root)
+        task = gha.env("CIWF_TASK")
+        covered = group == "typecheck" and "lang" in full and not task_listed(task, root)
         try:
-            # With a bad clippy-features value and no listed recipe, clippy never runs in the lint leg.
+            # With a bad clippy-features value and no listed task, clippy never runs in the lint leg.
             if covered:
                 clippy_feature_args(gha.env("CIWF_CLIPPY_FEATURES"))
         except FeatureError:
@@ -273,33 +301,35 @@ def main() -> int:
         return 0
     if sys.argv[1:] == ["verdict"]:
         return final_verdict()
-    recipe = gha.env("CIWF_RECIPE")
-    if recipe and not recipe.replace("-", "").replace("_", "").replace(":", "").isalnum():
-        raise CiwfError(f"recipe must be a just recipe name, not '{recipe}'")
+    blocked = gha.env("CIWF_RUST_BLOCKED") == "true"
+    task = gha.env("CIWF_TASK")
+    if task and not task.replace("-", "").replace("_", "").replace(":", "").isalnum():
+        raise CiwfError(f"task must be a task name, not '{task}'")
     cfg = {
         "root": root,
         "languages": json.loads(gha.env("CIWF_LANGUAGES_RESOLVED", "[]")),
         "event": gha.env("CIWF_EVENT"),
         "base_sha": gha.env("CIWF_BASE_SHA"),
-        "recipe": recipe,
-        "recipe_listed": recipe_listed(recipe, root),
+        "task": task,
+        # A blocked Cargo guard runs no repository command, and Task loading a Taskfile is one.
+        "task_listed": False if blocked else task_listed(task, root),
         "ruff_version": gha.env("RUFF_VERSION"),
         "pyright_version": gha.env("PYRIGHT_VERSION"),
         "parts": parse_parts(gha.env("CIWF_PARTS")),
         "typecheck_elsewhere": gha.env("CIWF_TYPECHECK_ELSEWHERE") == "true",
         "clippy_features": gha.env("CIWF_CLIPPY_FEATURES"),
+        "skip_hooks": gha.env("CIWF_SKIP_HOOKS"),
     }
     files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
     results: dict[str, dict] = {}
     resolved = cfg["languages"]
-    blocked = gha.env("CIWF_RUST_BLOCKED") == "true"
     if blocked:
-        # The Cargo target guard failed. A hook or a recipe could run Cargo as well, so no
+        # The Cargo target guard failed. A hook or a task could run Cargo as well, so no
         # repository command runs; the one result is the guard's error.
         results["cargo-target-dir"] = {"status": "error", "cwd": root, "rc": None}
     checks: list[dict] = []
     if not blocked:
-        if "rust" in resolved and not cfg["recipe_listed"] and "lang" in cfg["parts"]:
+        if "rust" in resolved and not cfg["task_listed"] and "lang" in cfg["parts"]:
             try:
                 clippy_feature_args(cfg["clippy_features"])
             except FeatureError as exc:
@@ -310,7 +340,7 @@ def main() -> int:
                 cfg["clippy_skip"] = True
         checks = plan_checks(cfg, files)
     for c in checks:
-        rc = run(c["cmd"], cwd=c["cwd"])
+        rc = run(c["cmd"], cwd=c["cwd"], **({"env": c["env"]} if "env" in c else {}))
         status = "pass" if rc == 0 else ("error" if rc == 127 else "fail")
         # One entry per tool: the worst status over every directory it ran in.
         prev = results.get(c["name"])
@@ -319,8 +349,8 @@ def main() -> int:
         if status != "pass":
             gha.annotate("error", f"{c['name']} {'failed' if status == 'fail' else 'could not run'} in {c['cwd']} (exit {rc})")
     verdict = outcome(results)
-    # With the typecheck or config part on, the verdict step after them decides the exit code.
-    v2 = {"typecheck", "config"} & set(cfg["parts"]) or cfg["typecheck_elsewhere"]
+    # With any v2 part on, the verdict step after them decides the exit code.
+    v2 = V2_PARTS & set(cfg["parts"]) or cfg["typecheck_elsewhere"]
     enforce = gha.env_bool("CIWF_ENFORCE", True) and not v2
     gha.write_outputs(
         {
@@ -338,12 +368,20 @@ def main() -> int:
         "|---|---|---|",
     ]
     lines += [f"| {k} | {v['status']} | `{v['cwd']}` |" for k, v in results.items()]
+    skipped = skip_hooks(cfg["skip_hooks"]) if "prek" in results else []
+    if skipped:
+        lines += ["", f"prek skipped these hooks (skip-hooks): {', '.join(f'`{h}`' for h in skipped)}."]
     gha.write_summary("\n".join(lines))
     print("\n".join(lines))
     return 1 if verdict in ("fail", "error") and enforce else 0
 
 
 PART_RANK = {"pass": 1, "fail": 2, "error": 3}
+
+
+def absent_part_result() -> dict:
+    """The result of a selected check part whose step died before it wrote one."""
+    return {"status": "error", "reason": "the step ended without a result", "checks": {}}
 
 
 def combine(lint_verdict: str, parts: dict[str, str]) -> str:
@@ -354,7 +392,7 @@ def combine(lint_verdict: str, parts: dict[str, str]) -> str:
 
 
 def final_verdict() -> int:
-    """lint.yml's verdict step: lint results plus results.typecheck and results.config."""
+    """lint.yml's verdict step: lint results plus results.typecheck, results.config and results.<part> for each check part."""
     results = json.loads(gha.env("CIWF_LINT_RESULTS") or "{}")
     parts: dict[str, str] = {}
     typecheck = gha.env("CIWF_TYPECHECK")
@@ -366,6 +404,17 @@ def final_verdict() -> int:
         status = gha.env("CIWF_CONFIG_VERDICT") or "error"
         results["config"] = {"status": status, "checks": config}
         parts["config"] = status
+    # ciwf.checks merge reports the parts that left no result. When it did not run (the helper checkout
+    # failed), a selected part with no result here is an error too. The Cargo guard skips parts on purpose.
+    checks = json.loads(gha.env("CIWF_CHECKS") or "{}")
+    if gha.env("CIWF_RUST_BLOCKED") != "true":
+        selected = parse_parts(gha.env("CIWF_PARTS"))
+        for name in CHECK_PARTS:
+            if name in selected and name not in checks:
+                checks[name] = absent_part_result()
+    for name, result in checks.items():
+        results[name] = result
+        parts[name] = result["status"]
     verdict = combine(gha.env("CIWF_LINT_VERDICT") or "empty", parts)
     gha.write_outputs({"verdict": verdict, "results": json.dumps(results, separators=(",", ":"))})
     print(f"lint verdict: {verdict} ({', '.join(f'{k} {v}' for k, v in parts.items())})")

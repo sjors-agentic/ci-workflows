@@ -24,7 +24,7 @@ files it reads, and each has its own input switch:
 Call it nightly, where Scorecard runs:
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 on:
   schedule:
     - cron: "23 3 * * *"
@@ -33,7 +33,7 @@ permissions:
   contents: read
 jobs:
   security:
-    uses: srobroek/ci-workflows/.github/workflows/security.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/security.yml@<sha> # vX.Y.Z
     permissions:
       contents: read
       actions: read
@@ -89,10 +89,11 @@ Checkov's uv cache is saved on trusted runs only ([caching.md](caching.md)).
 | `scorecard` | boolean | `true` | Run the OpenSSF Scorecard CLI, report-only. It runs only for a public repository on schedule or workflow_dispatch. |
 | `trivy` | boolean | `true` | Run trivy config on Dockerfiles, Kubernetes manifests and Helm charts. |
 | `checkov` | boolean | `true` | Run checkov on Terraform. |
+| `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. |
 | `enforce` | boolean | `true` | false reports the verdict but never fails the job. |
 | `severity` | string | `high` | Lowest severity that fails trivy: low, moderate, high or critical. actionlint, the pin check and checkov fail on any finding. |
 | `sarif` | boolean | `true` | Off pull_request, save SARIF per tool in the `sarif-security` artifact for sarif-upload.yml. |
-| `runs-on` | string | `ubuntu-latest` | Runner label, or JSON (a select-runner output). |
+| `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). |
 | `timeout-minutes` | number | `15` | Job timeout. |
 | `cache` | boolean | `true` | Restore the uv cache that holds checkov. Only trusted runs save it (docs/caching.md). false disables it. |
 

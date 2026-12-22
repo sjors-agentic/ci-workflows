@@ -1,0 +1,12 @@
+[project]
+name = "codspeed-fixture"
+version = "0.0.0"
+description = "Benchmarks that self-test-codspeed uploads to CodSpeed."
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-codspeed>=4"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -7,29 +7,26 @@ job runs [actions/contracts](../actions/contracts/README.md). When CEL rules are
 ```yaml
 jobs:
   plan:
-    uses: srobroek/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
-    secrets:
-      RUNNER_SELECT_APP_KEY: ${{ secrets.RUNNER_SELECT_APP_KEY }}
 
   contracts:
     needs: [plan]
     if: ${{ !cancelled() && fromJSON(needs.plan.outputs.lanes).contracts }}
-    uses: srobroek/ci-workflows/.github/workflows/contracts.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/contracts.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
     with:
       required: ${{ needs.plan.outputs.contracts-required }}
       base-sha: ${{ needs.plan.outputs.base-sha }}
       head-sha: ${{ needs.plan.outputs.head-sha }}
       plan-digest: ${{ needs.plan.outputs.contracts-plan-digest }}
-      runs-on: ${{ needs.plan.outputs.runs-on-light }}
       openapi-docs: docs/api/{stem}.html
-      conformance-command: just contracts-conformance
+      conformance-command: task contracts-conformance
 
   ci-gate:
     needs: [plan, contracts]
     if: always()
-    uses: srobroek/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
     with:
       needs: ${{ toJSON(needs) }}
       plan: ${{ needs.plan.outputs.lanes }}
@@ -111,7 +108,7 @@ commits, so a change in a referenced file alone is compared too.
   list. A removed tool fails. So does a narrowed input or output schema;
 - stdio: `jsonrpc-test-command`.
 
-`cel` runs the `business-rules-ci` recipes through `just`. Every step needs a recipe:
+`cel` runs the `business-rules-ci` tasks through `task`. Every step needs a task. The `suite` task gets the engine as its CLI argument (`task <suite-task> -- <engine>`):
 
 - drift, check, bundle and conformance;
 - `cli-tests`, with `cel-expr` 0.4.0 (`cel-expr-version`), verified before use;
@@ -200,17 +197,17 @@ mutation can change. Bump oasdiff only after these mutations pass.
       jsonschema:
         paths: ["**/*.schema.json", "packages/schemas/events.json"]
         inputs: ["scripts/gen-schemas.py"]
-        generate: just check-contracts-ts
+        generate: task check-contracts-ts
         generated: ["packages/contracts/src/generated"]
         lint-exclude: ["empty_object_as_true"]
       typespec:
         emits: ["jsonschema", "openapi"]
         generated: ["contracts/generated"]
-        conformance: just contracts-conformance
+        conformance: task contracts-conformance
       cel:
         paths: ["rules/**"]
         engines: ["go", "python"]
-        recipes: {drift: cel-drift}
+        tasks: {drift: cel-drift}
   ```
 
 - The action recomputes the plan's path pairs from both manifests and both trees with
@@ -258,9 +255,11 @@ the new one instead of reporting a removal.
 
 ## Self-test
 
-`self-test-contracts.yml` runs one job per case in `fixtures/contracts/cases/<case>/`. Each case
-holds a base tree, a head tree and the expected result. `scripts/selftest_contracts.py` builds
-the two commits, runs the action, and compares the outputs with the expectation. Each kind has a
+`self-test-contracts.yml` runs one job per group of cases (`cel`, `jsonrpc`, `jsonschema`, `openapi`
+and `other`) in `fixtures/contracts/cases/<case>/`. Each case holds a base tree, a head tree and
+the expected result. `scripts/selftest_contracts.py` builds the two commits, runs the check step
+of the action, and compares the outputs with the expectation. The `with:` plumbing of the composite
+itself is covered by the `contracts.yml` calls below. Each kind has a
 passing case and a failing case. The breaking checks compare the head with the base commit.
 The workflow also calls `contracts.yml` on this repository four times:
 
@@ -315,7 +314,7 @@ Not exercised:
 | `openrpc-paths` | string | `""` | JSON list of OpenRPC document globs. |
 | `mcp-snapshots` | string | `""` | JSON list of committed MCP tools/list snapshot globs. |
 | `jsonrpc-test-command` | string | `""` | The scripted-peer test over the committed frame corpus. |
-| `cel-recipes` | string | `""` | JSON map from CEL step to just recipe (business-rules-ci names by default). |
+| `cel-tasks` | string | `""` | JSON map from CEL step to task name (business-rules-ci names by default). |
 | `cel-engines` | string | `""` | JSON list of CEL engines. Empty uses the manifest's engines. |
 | `cel-expr-version` | string | `0.4.0` | The cel-expr release for the cli-tests step. The action verifies it first. |
 | `cel-bundle` | string | `""` | The CEL bundle directory. Empty uses the manifest's bundle. Each cel-engines cell gets the verified bundle. |
@@ -323,7 +322,7 @@ Not exercised:
 | `setup` | string | `{}` | JSON object of setup-ci inputs (tools, install, install-dirs, ...), or "none" to skip setup-ci. |
 | `enforce` | boolean | `true` | false reports the verdict but never fails the job. |
 | `dry-run` | boolean | `false` | Same as enforce false. |
-| `runs-on` | string | `"ubuntu-latest"` | JSON runs-on, normally plan.yml's runs-on-light. |
+| `runs-on` | string | `"ubuntu-latest"` | JSON runs-on, a JSON string or label list. A private repository passes vars.CI_RUNNER (docs/plan.md#runners). |
 | `timeout-minutes` | number | `20` | Job timeout on hosted runners. |
 | `pool-timeout-minutes` | number | `35` | Job timeout when runs-on is a pool runner; it includes the wait for a slot (design §20.7). |
 

@@ -2,22 +2,27 @@
 # SPDX-License-Identifier: Apache-2.0
 # yamllint disable rule:line-length
 #
-# lint.yml: prek hooks on the change, then the repository's own lint recipe or the built-in
+# lint.yml: prek hooks on the change, then the repository's own lint task or the built-in
 # checks per language (docs/lint.md).
 #
 #   prek       pull_request: --from-ref <base> --to-ref HEAD; otherwise --all-files.
 #              Skipped with a notice when root has no .pre-commit-config.yaml.
-#   recipe     when set and `just --summary` lists it, `just <recipe>` replaces the built-ins.
+#   task       when set and `task --list-all` lists it, `task <name>` replaces the built-ins.
 #   built-ins  rust: cargo fmt --check, clippy -D warnings. js: biome ci (lint and format, with
 #              the repository's biome.json), then a frozen install without scripts and
 #              tsc --noEmit per tsconfig.json. python: ruff check, ruff format --check,
 #              pyright when configured. go: go vet, golangci-lint.
 #
-#   parts      (v2, opt-in) a JSON array of prek, lang, typecheck and config. The default is v1's
-#              prek and lang. typecheck runs one step per language (ciwf.typecheck; tsc, pyright
-#              or mypy, cargo check unless clippy ran, go build and vet, sh -n, terraform validate)
-#              and takes tsc, pyright and go vet out of lang. config runs actions/validate-config.
-#              Both come from a checkout of this repository at job.workflow_sha (.ci-workflows/).
+#   parts      (v2, opt-in) a JSON array of prek, lang, typecheck, config, shell, spell, docker,
+#              patterns, imports, markdown and links. The default is v1's prek and lang. typecheck
+#              runs one step per language (ciwf.typecheck; tsc, pyright or mypy, cargo check unless
+#              clippy ran, go build and vet, sh -n, terraform validate) and takes tsc, pyright and
+#              go vet out of lang. config runs actions/validate-config. shell, spell, docker,
+#              patterns, imports, markdown and links each wrap one tool (ciwf.checks: shellcheck and
+#              shfmt, typos, hadolint, ast-grep, import-linter, markdownlint-cli2, lychee), take
+#              their options from parts-config, and install only the tools the selected parts need.
+#              All of them come from a checkout of this repository at job.workflow_sha
+#              (.ci-workflows/).
 #
 # Tools: mise when `toolchain` is mise, or auto with a mise.toml; otherwise checksummed
 # installs (taiki-e, setup-node and setup-go only for resolved languages, rustup-init checked
@@ -31,8 +36,8 @@ on:
         description: 'auto, or a JSON array to force ("rust"), exclude ("!go") or detect ("auto"). Names: rust, python, js, go. Others are ignored with a notice.'
         type: string
         default: auto
-      recipe:
-        description: A just recipe that replaces the built-in checks when the justfile lists it. Empty means built-ins.
+      task:
+        description: A task that replaces the built-in checks when the Taskfile lists it. Empty means built-ins.
         type: string
         default: ""
       toolchain:
@@ -47,12 +52,20 @@ on:
         description: Directory to lint, relative to the repository root.
         type: string
         default: .
+      exact-head:
+        description: "auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it."
+        type: string
+        default: auto
       enforce:
         description: false reports the verdict but never fails the job.
         type: boolean
         default: true
+      skip-hooks:
+        description: 'prek hook ids to skip, separated by commas or spaces (prek reads them as SKIP). For a hook that another job of the caller runs, or that cannot run on the CI runner.'
+        type: string
+        default: ""
       runs-on:
-        description: Runner label, or JSON (a select-runner output). This is the job the pool selector routes.
+        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners)."
         type: string
         default: ubuntu-latest
       timeout-minutes:
@@ -64,9 +77,13 @@ on:
         type: boolean
         default: true
       parts:
-        description: 'JSON array of prek, lang, typecheck and config. Empty means v1: ["prek","lang"].'
+        description: 'JSON array of prek, lang, typecheck, config, shell, spell, docker, patterns, imports, markdown and links. Empty means v1: ["prek","lang"].'
         type: string
         default: ""
+      parts-config:
+        description: 'JSON object of options per tool part, for example {"shell":{"shfmt-args":"-i 2 -ci"},"docker":{"failure-threshold":"warning"}}. An unknown part or option fails the step.'
+        type: string
+        default: "{}"
       typecheck-required:
         description: Fail when a detected language has no configured type checker (not run). false reports it as not run.
         type: boolean
@@ -76,7 +93,7 @@ on:
         type: boolean
         default: false
       clippy-features:
-        description: "Cargo features for the built-in clippy: empty (the default features, as before), 'all' for --all-features, or a comma-separated list for --features. Ignored when a listed recipe replaces the built-ins."
+        description: "Cargo features for the built-in clippy: empty (the default features, as before), 'all' for --all-features, or a comma-separated list for --features. Ignored when a listed task replaces the built-ins."
         type: string
         default: ""
       config:
@@ -91,11 +108,14 @@ on:
         description: The resolved languages, as a JSON array.
         value: ${{ jobs.lint.outputs.languages }}
       results:
-        description: 'JSON: check -> {"status": pass|fail|error, "cwd", "rc"}. With the typecheck or config part, also "typecheck" ({"status", "languages"}) and "config" ({"status", "checks"}).'
+        description: 'JSON: check -> {"status": pass|fail|error, "cwd", "rc"}. With the typecheck or config part, also "typecheck" ({"status", "languages"}) and "config" ({"status", "checks"}). Each tool part adds <part> ({"status": pass|fail|error|not-run, "reason", "checks"}).'
         value: ${{ jobs.verdict.outputs.results || jobs.lint.outputs.results }}
       cache:
         description: 'JSON: {"enabled", "save", "pool", "caches": {name: hit|partial|miss|off}} (docs/caching.md).'
         value: ${{ jobs.lint.outputs.cache }}
+      sarif:
+        description: "'true' when the docker part saved hadolint SARIF in the `sarif-lint` artifact (schedule runs). A caller uploads it only then."
+        value: ${{ jobs.lint.outputs.sarif-artifact-id != '' }}
 
 permissions: {}
 
@@ -104,18 +124,40 @@ env:
   UV_VERSION: 0.13.16
   # renovate: datasource=pypi depName=prek
   PREK_VERSION: 0.6.1
-  # renovate: datasource=crate depName=just
-  JUST_VERSION: 1.59.0
+  # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
+  TASK_VERSION: 3.55.0
+  TASK_REMOTE_TRUSTED_HOSTS: github.com
   # renovate: datasource=pypi depName=ruff
-  RUFF_VERSION: 0.17.7
+  RUFF_VERSION: 0.17.8
   # renovate: datasource=pypi depName=pyright
   PYRIGHT_VERSION: 1.1.414
   # renovate: datasource=pypi depName=mypy
   MYPY_VERSION: 2.5.0
   # renovate: datasource=npm depName=@biomejs/biome
-  BIOME_VERSION: 2.6.10
+  BIOME_VERSION: 2.6.11
   # renovate: datasource=github-releases depName=mozilla/sccache
   SCCACHE_VERSION: v0.21.0
+  # shellcheck, shfmt and typos install through taiki-e, which checks each release against its manifest.
+  # renovate: datasource=github-releases depName=koalaman/shellcheck extractVersion=^v(?<version>.+)$
+  SHELLCHECK_VERSION: 0.12.0
+  # renovate: datasource=github-releases depName=mvdan/sh extractVersion=^v(?<version>.+)$
+  SHFMT_VERSION: 3.15.0
+  # renovate: datasource=github-releases depName=crate-ci/typos extractVersion=^v(?<version>.+)$
+  TYPOS_VERSION: 1.53.0
+  # hadolint and lychee are release binaries checked against these sha256 values, from each release's
+  # checksums file. Renovate skips them: bump the version and both sha256 values together.
+  HADOLINT_VERSION: 2.17.0
+  HADOLINT_SHA256_X64: f6b18723466c74b16396a3d9a7018a7822592978a7246ddb6f4e2de1357706b3
+  HADOLINT_SHA256_ARM64: 10253e832d05a2a0abeae267260d2b046517b7e6249340f55672b6eb300f6ecf
+  LYCHEE_VERSION: 0.24.2
+  LYCHEE_SHA256_X64: 73657a111819a30c47c08352896796f23d64e4eb2b3ed39b6d32149241566fc5
+  LYCHEE_SHA256_ARM64: 5d0b0e3aeab240f41920c633a6eaf97599be6eedda034b36e858ede7dba5e535
+  # renovate: datasource=pypi depName=ast-grep-cli
+  AST_GREP_VERSION: 0.51.4
+  # renovate: datasource=pypi depName=import-linter
+  IMPORT_LINTER_VERSION: "2.18"
+  # renovate: datasource=npm depName=markdownlint-cli2
+  MARKDOWNLINT_CLI2_VERSION: 0.25.0
   GOLANGCI_LINT_VERSION: 2.16.0
   GOLANGCI_LINT_SHA256_X64: 9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758
   GOLANGCI_LINT_SHA256_ARM64: 528fd13315d32c624407cbd1f8e0193cbb469c3911ff5c998fbc5a40091e1066
@@ -147,6 +189,9 @@ jobs:
       languages: ${{ steps.lint.outputs.languages }}
       results: ${{ steps.verdict.outputs.results || steps.lint.outputs.results }}
       cache: ${{ steps.cache-report.outputs.cache }}
+      # Set only by the leg that uploaded the artifact; the other leg leaves it empty, and an empty output
+      # does not replace a set one. The `sarif` output is derived from it after the matrix finishes.
+      sarif-artifact-id: ${{ steps.save-sarif.outputs.artifact-id }}
       # Per-leg outputs for the verdict job. A leg leaves the other leg's names empty, and an empty
       # output does not replace a set one.
       verdict-lint: ${{ matrix.group == 'lint' && (steps.verdict.outputs.verdict || steps.lint.outputs.verdict) || '' }}
@@ -154,10 +199,47 @@ jobs:
       verdict-typecheck: ${{ matrix.group == 'typecheck' && steps.verdict.outputs.verdict || '' }}
       results-typecheck: ${{ matrix.group == 'typecheck' && steps.verdict.outputs.results || '' }}
     steps:
+      # >>> snippet exact-head
+      # Which commit the job checks out (docs/rc-gate.md#exact-head-checkouts). On pull_request, `ref` is the
+      # PR head when exact-head is true, or auto on a release-please branch of this repository (not a fork);
+      # empty keeps the merge commit. Other events ignore the input.
+      - name: Exact head
+        id: exact-head
+        env:
+          CIWF_EXACT_HEAD: ${{ inputs.exact-head }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_HEAD_REF: ${{ github.head_ref }}
+          CIWF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CIWF_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          CIWF_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ref=""
+          if [ "$CIWF_EVENT" = pull_request ]; then
+            case "$CIWF_EXACT_HEAD" in
+              true) ref="$CIWF_HEAD_SHA" ;;
+              auto)
+                # A fork branch named release-please--* keeps the merge commit.
+                if [[ "$CIWF_HEAD_REF" == release-please--* && "$CIWF_HEAD_REPO" == "$CIWF_REPO" ]]; then
+                  ref="$CIWF_HEAD_SHA"
+                fi
+                ;;
+              false) ;;
+              *) echo "::error::exact-head must be auto, true or false, not '$CIWF_EXACT_HEAD'"; exit 1 ;;
+            esac
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if [ -n "$ref" ]; then
+            echo "::notice::exact-head: checking out the PR head $ref, not the merge commit"
+          fi
+      # <<< snippet
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          # exact-head: the PR head, so a release PR's evidence names the commit rc-gate certifies. prek still
+          # compares against the PR base (--from-ref base --to-ref HEAD).
+          ref: ${{ steps.exact-head.outputs.ref }}
 
       # >>> snippet cache-plan
       # Trusted runs save: merge_group, and push or schedule on the default branch. Every other
@@ -212,11 +294,16 @@ jobs:
           save-cache: ${{ steps.cache.outputs.save }}
           ignore-nothing-to-cache: true
 
-      - name: Install prek and just
+      - name: Install prek
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: prek@${{ env.PREK_VERSION }},just@${{ env.JUST_VERSION }}
+          tool: prek@${{ env.PREK_VERSION }}
           fallback: none
+
+      - name: Install Task
+        uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: ${{ env.TASK_VERSION }}
 
       - name: Unpack ciwf scripts
         run: |
@@ -227,89 +314,67 @@ jobs:
           : > "$CIWF_LIB/ciwf/__init__.py"
           cat > "$CIWF_LIB/ciwf/cache.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import json
-
           from ciwf import gha
-
-
           def status(entry: dict) -> str:
-              if not entry.get("on"):
-                  return "off"
-              if entry.get("hit") == "true":
-                  return "hit"
-              return "partial" if entry.get("matched") else "miss"
-
-
+           if not entry.get("on"):
+            return "off"
+           if entry.get("hit") == "true":
+            return "hit"
+           return "partial" if entry.get("matched") else "miss"
           def report(plan: dict, caches: dict[str, dict]) -> dict:
-              return {
-                  "enabled": plan.get("enabled") == "true",
-                  "save": plan.get("save") == "true",
-                  "pool": plan.get("pool") == "true",
-                  "caches": {name: status(entry) for name, entry in caches.items()},
-              }
-
-
+           return {
+               "enabled": plan.get("enabled") == "true",
+               "save": plan.get("save") == "true",
+               "pool": plan.get("pool") == "true",
+               "caches": {name: status(entry) for name, entry in caches.items()},
+           }
           def main() -> int:
-              r = report(json.loads(gha.env("CIWF_PLAN", "{}") or "{}"), json.loads(gha.env("CIWF_CACHES", "{}")))
-              gha.write_outputs({"cache": json.dumps(r, separators=(",", ":"))})
-              lines = [f"### cache: save {str(r['save']).lower()}, pool {str(r['pool']).lower()}", "", "| Cache | Result |", "|---|---|"]
-              lines += [f"| {name} | {s} |" for name, s in r["caches"].items()]
-              gha.write_summary("\n".join(lines))
-              print("\n".join(lines))
-              return 0
-
-
+           r = report(json.loads(gha.env("CIWF_PLAN", "{}") or "{}"), json.loads(gha.env("CIWF_CACHES", "{}")))
+           gha.write_outputs({"cache": json.dumps(r, separators=(",", ":"))})
+           lines = [f"### cache: save {str(r['save']).lower()}, pool {str(r['pool']).lower()}", "", "| Cache | Result |", "|---|---|"]
+           lines += [f"| {name} | {s} |" for name, s in r["caches"].items()]
+           gha.write_summary("\n".join(lines))
+           print("\n".join(lines))
+           return 0
           if __name__ == "__main__":
-              gha.run_main(main)
+           gha.run_main(main)
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/cargo.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import json
           import os
           import subprocess
           from collections.abc import Callable
-
-
           def cargo_workspaces(manifests: list[str], metadata: Callable[[str], dict], cwd: str) -> list[dict]:
-              """Cargo.toml paths -> one entry per workspace root, found with `cargo metadata --no-deps`, not by
+           """Cargo.toml paths -> one entry per workspace root, found with `cargo metadata --no-deps`, not by
               directory ancestry: an independent nested project is its own workspace (review P2)."""
-              seen: dict[str, dict] = {}
-              for manifest in manifests:
-                  try:
-                      ws_root = metadata(manifest)["workspace_root"]
-                  except (KeyError, ValueError, subprocess.CalledProcessError) as exc:
-                      seen.setdefault(
-                          manifest, {"target": os.path.dirname(manifest) or ".", "error": f"cargo metadata failed for {manifest}: {exc}"}
-                      )
-                      continue
-                  rel = os.path.relpath(ws_root, cwd).replace(os.sep, "/")
-                  seen.setdefault(rel, {"target": rel, "locked": os.path.isfile(os.path.join(ws_root, "Cargo.lock"))})
-              return list(seen.values())
-
-
+           seen: dict[str, dict] = {}
+           for manifest in manifests:
+            try:
+             ws_root = metadata(manifest)["workspace_root"]
+            except (KeyError, ValueError, subprocess.CalledProcessError) as exc:
+             seen.setdefault(
+                 manifest, {"target": os.path.dirname(manifest) or ".", "error": f"cargo metadata failed for {manifest}: {exc}"}
+             )
+             continue
+            rel = os.path.relpath(ws_root, cwd).replace(os.sep, "/")
+            seen.setdefault(rel, {"target": rel, "locked": os.path.isfile(os.path.join(ws_root, "Cargo.lock"))})
+           return list(seen.values())
           def cargo_metadata(manifest: str) -> dict:
-              out = subprocess.run(
-                  ["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", manifest],
-                  check=True,
-                  capture_output=True,
-                  text=True,
-              ).stdout
-              return json.loads(out)
+           out = subprocess.run(
+               ["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", manifest],
+               check=True,
+               capture_output=True,
+               text=True,
+           ).stdout
+           return json.loads(out)
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/ecosystems.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import functools
           import re
-
-          # Language names accepted by the `languages` input (see languages.py).
           LANGUAGES = ("rust", "python", "js", "go", "ruby", "actions", "docker", "terraform", "k8s")
-
-          # Detection: a language is present when a tracked file under the root matches one of these.
-          # k8s also matches a YAML file whose top level has both `apiVersion:` and `kind:`
-          # (languages.is_k8s_manifest).
           DETECT = {
               "rust": ("**/Cargo.toml",),
               "python": (
@@ -335,12 +400,7 @@ jobs:
               "terraform": ("**/*.tf", "**/*.tofu"),
               "k8s": ("**/Chart.yaml", "**/kustomization.yml", "**/kustomization.yaml"),
           }
-
-          # Path segments that mark vendored or generated trees; detection and auditors skip them.
           VENDORED_DIRS = ("vendor", "node_modules", "testdata", ".specify")
-
-          # Lockfiles and manifests osv-scanner v2.7.1 extracts
-          # (docs/supported_languages_and_lockfiles.md), grouped by ecosystem.
           OSV_INPUTS = {
               "cargo": ("**/Cargo.lock", "**/Cargo.toml"),
               "pypi": (
@@ -381,8 +441,6 @@ jobs:
               "conan": ("**/conan.lock", "**/conanfile.txt", "**/conanfile.py"),
               "hackage": ("**/cabal.project.freeze", "**/stack.yaml.lock"),
           }
-
-          # Files whose change alters how the audit itself behaves.
           POLICY_FILES = (
               "**/deny.toml",
               "**/.cargo/config.toml",
@@ -395,8 +453,6 @@ jobs:
               "mise.toml",
               ".mise.toml",
           )
-
-          # What each language auditor reads, and the PR changes that select it in `mode: auto`.
           AUDITOR_LANGUAGE = {
               "cargo-deny": "rust",
               "pip-audit": "python",
@@ -411,7 +467,6 @@ jobs:
               "bundler-audit": OSV_INPUTS["rubygems"],
               "zizmor": DETECT["actions"] + ("zizmor.yml", ".github/zizmor.yml"),
           }
-          # A PR that changes one of these runs every auditor (CI and audit policy changes).
           FULL_SCAN_TRIGGERS = (
               ".github/workflows/**",
               ".github/actions/**",
@@ -419,690 +474,596 @@ jobs:
               ".mise.toml",
               "**/osv-scanner.toml",
           )
-
-
           def supply_chain_paths() -> list[str]:
-              """The `on.pull_request.paths` list for a caller of supply-chain.yml, deduplicated in table order."""
-              out: list[str] = []
-              for globs in [*OSV_INPUTS.values(), POLICY_FILES, FULL_SCAN_TRIGGERS]:
-                  for g in globs:
-                      if g not in out:
-                          out.append(g)
-              return out
-
-
+           """The `on.pull_request.paths` list for a caller of supply-chain.yml, deduplicated in table order."""
+           out: list[str] = []
+           for globs in [*OSV_INPUTS.values(), POLICY_FILES, FULL_SCAN_TRIGGERS]:
+            for g in globs:
+             if g not in out:
+              out.append(g)
+           return out
           @functools.cache
           def _compile(pattern: str) -> re.Pattern[str]:
-              i, out = 0, []
-              while i < len(pattern):
-                  c = pattern[i]
-                  if pattern.startswith("**/", i):
-                      out.append("(?:.*/)?")
-                      i += 3
-                  elif pattern.startswith("**", i):
-                      out.append(".*")
-                      i += 2
-                  elif c == "*":
-                      out.append("[^/]*")
-                      i += 1
-                  elif c == "[":
-                      end = pattern.index("]", i)
-                      out.append(pattern[i : end + 1])
-                      i = end + 1
-                  else:
-                      out.append(re.escape(c))
-                      i += 1
-              return re.compile("".join(out) + r"\Z")
-
-
+           i, out = 0, []
+           while i < len(pattern):
+            c = pattern[i]
+            if pattern.startswith("**/", i):
+             out.append("(?:.*/)?")
+             i += 3
+            elif pattern.startswith("**", i):
+             out.append(".*")
+             i += 2
+            elif c == "*":
+             out.append("[^/]*")
+             i += 1
+            elif c == "[":
+             end = pattern.index("]", i)
+             out.append(pattern[i : end + 1])
+             i = end + 1
+            else:
+             out.append(re.escape(c))
+             i += 1
+           return re.compile("".join(out) + r"\Z")
           def glob_match(pattern: str, path: str) -> bool:
-              """Match a `/`-separated relative path against a GitHub `paths:` glob."""
-              return _compile(pattern).match(path) is not None
-
-
+           """Match a `/`-separated relative path against a GitHub `paths:` glob."""
+           return _compile(pattern).match(path) is not None
           def matches_any(patterns: tuple[str, ...] | list[str], path: str) -> bool:
-              return any(glob_match(p, path) for p in patterns)
-
-
+           return any(glob_match(p, path) for p in patterns)
           def is_vendored(path: str) -> bool:
-              return any(seg in VENDORED_DIRS for seg in path.split("/")[:-1])
+           return any(seg in VENDORED_DIRS for seg in path.split("/")[:-1])
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/gha.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import contextlib
           import os
           import re
           import subprocess
           import sys
-
-
           class CiwfError(Exception):
-              """An input or environment problem the caller must fix; printed as ::error:: and exit 1."""
-
-
+           """An input or environment problem the caller must fix; printed as ::error:: and exit 1."""
           def escape(msg: str) -> str:
-              return msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-
-
+           return msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
           def annotate(level: str, msg: str, file: str | None = None, line: int | None = None) -> None:
-              props = ""
-              if file:
-                  props = f" file={file}" + (f",line={line}" if line else "")
-              print(f"::{level}{props}::{escape(msg)}", flush=True)
-
-
+           props = ""
+           if file:
+            props = f" file={file}" + (f",line={line}" if line else "")
+           print(f"::{level}{props}::{escape(msg)}", flush=True)
           def write_outputs(values: dict[str, str]) -> None:
-              """Append to $GITHUB_OUTPUT (multi-line values use a delimiter); print when unset (local runs)."""
-              path = os.environ.get("GITHUB_OUTPUT")
-              lines = []
-              for key, value in values.items():
-                  if "\n" in value:
-                      lines.append(f"{key}<<CIWF_EOF\n{value}\nCIWF_EOF")
-                  else:
-                      lines.append(f"{key}={value}")
-              if path:
-                  with open(path, "a", encoding="utf-8") as f:
-                      f.write("\n".join(lines) + "\n")
-              else:
-                  print("\n".join(lines))
-
-
+           """Append to $GITHUB_OUTPUT (multi-line values use a delimiter); print when unset (local runs)."""
+           path = os.environ.get("GITHUB_OUTPUT")
+           lines = []
+           for key, value in values.items():
+            if "\n" in value:
+             lines.append(f"{key}<<CIWF_EOF\n{value}\nCIWF_EOF")
+            else:
+             lines.append(f"{key}={value}")
+           if path:
+            with open(path, "a", encoding="utf-8") as f:
+             f.write("\n".join(lines) + "\n")
+           else:
+            print("\n".join(lines))
           def write_summary(markdown: str) -> None:
-              path = os.environ.get("GITHUB_STEP_SUMMARY")
-              if path:
-                  with open(path, "a", encoding="utf-8") as f:
-                      f.write(markdown.rstrip("\n") + "\n")
-
-
+           path = os.environ.get("GITHUB_STEP_SUMMARY")
+           if path:
+            with open(path, "a", encoding="utf-8") as f:
+             f.write(markdown.rstrip("\n") + "\n")
           def env(name: str, default: str = "") -> str:
-              return os.environ.get(name, default).strip()
-
-
+           return os.environ.get(name, default).strip()
           def env_bool(name: str, default: bool = False) -> bool:
-              value = env(name, "true" if default else "false").lower()
-              if value not in ("true", "false"):
-                  raise CiwfError(f"{name.lower().removeprefix('ciwf_').replace('_', '-')} must be true or false, not '{value}'")
-              return value == "true"
-
-
+           value = env(name, "true" if default else "false").lower()
+           if value not in ("true", "false"):
+            raise CiwfError(f"{name.lower().removeprefix('ciwf_').replace('_', '-')} must be true or false, not '{value}'")
+           return value == "true"
           def git(*args: str, cwd: str | None = None) -> str:
-              return subprocess.run(["git", *args], check=True, capture_output=True, text=True, cwd=cwd).stdout
-
-
+           return subprocess.run(["git", *args], check=True, capture_output=True, text=True, cwd=cwd).stdout
           def normalize_root(root: str) -> str:
-              root = os.path.normpath(root or ".").replace(os.sep, "/")
-              if os.path.isabs(root) or root == ".." or root.startswith("../"):
-                  raise CiwfError(f"root must be a directory inside the repository, not '{root}'")
-              return root
-
-
+           root = os.path.normpath(root or ".").replace(os.sep, "/")
+           if os.path.isabs(root) or root == ".." or root.startswith("../"):
+            raise CiwfError(f"root must be a directory inside the repository, not '{root}'")
+           return root
           def to_root(path: str, root: str) -> str | None:
-              """Repository-relative path -> root-relative path, or None when it lies outside the root."""
-              if root == ".":
-                  return path
-              prefix = root + "/"
-              return path[len(prefix) :] if path.startswith(prefix) else None
-
-
+           """Repository-relative path -> root-relative path, or None when it lies outside the root."""
+           if root == ".":
+            return path
+           prefix = root + "/"
+           return path[len(prefix) :] if path.startswith(prefix) else None
           def from_root(path: str, root: str) -> str:
-              return path if root == "." else f"{root}/{path}"
-
-
+           return path if root == "." else f"{root}/{path}"
           def tracked_files(root: str, cwd: str | None = None) -> list[str]:
-              """Repository-relative paths git tracks under root, read NUL-delimited so no name is split."""
-              out = git("ls-files", "-z", "--", root, cwd=cwd)
-              return [p for p in out.split("\0") if p]
-
-
+           """Repository-relative paths git tracks under root, read NUL-delimited so no name is split."""
+           out = git("ls-files", "-z", "--", root, cwd=cwd)
+           return [p for p in out.split("\0") if p]
           def run_main(main) -> None:
-              try:
-                  code = main()
-              except CiwfError as exc:
-                  annotate("error", str(exc))
-                  sys.exit(1)
-              sys.exit(code or 0)
-
-
+           try:
+            code = main()
+           except CiwfError as exc:
+            annotate("error", str(exc))
+            sys.exit(1)
+           sys.exit(code or 0)
           def slug(path: str) -> str:
-              return re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-") or "root"
-
-
+           return re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-") or "root"
           def run(cmd: list[str], *, cwd: str | None = None, stdout: str | None = None, stderr: str | None = None, env=None) -> int:
-              print(f"::group::{' '.join(cmd)}" + (f" (in {cwd})" if cwd else ""), flush=True)
-              with contextlib.ExitStack() as stack:
-                  out = stack.enter_context(open(stdout, "w", encoding="utf-8")) if stdout else None
-                  err = stack.enter_context(open(stderr, "w", encoding="utf-8")) if stderr else None
-                  try:
-                      rc = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=err, env=env, check=False).returncode
-                  except FileNotFoundError:
-                      rc = 127
-              print("::endgroup::", flush=True)
-              print(f"exit {rc}", flush=True)
-              return rc
+           print(f"::group::{' '.join(cmd)}" + (f" (in {cwd})" if cwd else ""), flush=True)
+           with contextlib.ExitStack() as stack:
+            out = stack.enter_context(open(stdout, "w", encoding="utf-8")) if stdout else None
+            err = stack.enter_context(open(stderr, "w", encoding="utf-8")) if stderr else None
+            try:
+             rc = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=err, env=env, check=False).returncode
+            except FileNotFoundError:
+             rc = 127
+           print("::endgroup::", flush=True)
+           print(f"exit {rc}", flush=True)
+           return rc
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/languages.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import fnmatch
           import json
           import os
           import re
           from collections.abc import Callable, Iterable
           from dataclasses import dataclass, field
-
           from ciwf import ecosystems, gha
           from ciwf.gha import CiwfError
-
-
           @dataclass(frozen=True)
           class Spec:
-              auto: bool
-              forced: frozenset[str] = frozenset()
-              excluded: frozenset[str] = frozenset()
-
-
+           auto: bool
+           forced: frozenset[str] = frozenset()
+           excluded: frozenset[str] = frozenset()
           @dataclass
           class Resolution:
-              languages: list[str]  # resolved and used by the workflow, in ecosystems.LANGUAGES order
-              forced: set[str]  # forced names among `languages`
-              notices: list[str] = field(default_factory=list)
-
-              def to_json(self) -> str:
-                  return json.dumps(self.languages, separators=(",", ":"))
-
-
+           languages: list[str]  # resolved and used by the workflow, in ecosystems.LANGUAGES order
+           forced: set[str]  # forced names among `languages`
+           notices: list[str] = field(default_factory=list)
+           def to_json(self) -> str:
+            return json.dumps(self.languages, separators=(",", ":"))
           def parse(spec: str) -> Spec:
-              text = (spec or "").strip()
-              if text == "auto":
-                  return Spec(auto=True)
-              try:
-                  items = json.loads(text)
-              except json.JSONDecodeError:
-                  items = None
-              if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
-                  raise CiwfError(f"languages must be 'auto' or a JSON array of strings, for example '[\"auto\",\"!go\"]'; got '{text}'")
-              auto, forced, excluded = False, set(), set()
-              for item in items:
-                  if item == "auto":
-                      auto = True
-                      continue
-                  name = item.removeprefix("!")
-                  if name not in ecosystems.LANGUAGES:
-                      raise CiwfError(f"languages: unknown name '{name}'. Known: auto, {', '.join(ecosystems.LANGUAGES)}")
-                  (excluded if item.startswith("!") else forced).add(name)
-              both = forced & excluded
-              if both:
-                  raise CiwfError(f"languages: {', '.join(sorted(both))} both forced and excluded")
-              if excluded and not auto:
-                  raise CiwfError('languages: an exclusion ("!name") needs "auto" in the same array')
-              return Spec(auto=auto, forced=frozenset(forced), excluded=frozenset(excluded))
-
-
+           text = (spec or "").strip()
+           if text == "auto":
+            return Spec(auto=True)
+           try:
+            items = json.loads(text)
+           except json.JSONDecodeError:
+            items = None
+           if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
+            raise CiwfError(f"languages must be 'auto' or a JSON array of strings, for example '[\"auto\",\"!go\"]'; got '{text}'")
+           auto, forced, excluded = False, set(), set()
+           for item in items:
+            if item == "auto":
+             auto = True
+             continue
+            name = item.removeprefix("!")
+            if name not in ecosystems.LANGUAGES:
+             raise CiwfError(f"languages: unknown name '{name}'. Known: auto, {', '.join(ecosystems.LANGUAGES)}")
+            (excluded if item.startswith("!") else forced).add(name)
+           both = forced & excluded
+           if both:
+            raise CiwfError(f"languages: {', '.join(sorted(both))} both forced and excluded")
+           if excluded and not auto:
+            raise CiwfError('languages: an exclusion ("!name") needs "auto" in the same array')
+           return Spec(auto=auto, forced=frozenset(forced), excluded=frozenset(excluded))
           _K8S_TOP = re.compile(r"^(apiVersion|kind):", re.MULTILINE)
-
-
           def is_k8s_manifest(text: str) -> bool:
-              return {m.group(1) for m in _K8S_TOP.finditer(text)} == {"apiVersion", "kind"}
-
-
+           return {m.group(1) for m in _K8S_TOP.finditer(text)} == {"apiVersion", "kind"}
           def detect(paths: Iterable[str], read: Callable[[str], str] | None = None) -> dict[str, list[str]]:
-              """Root-relative tracked paths -> {language: matching paths}; vendored trees are skipped."""
-              found: dict[str, list[str]] = {}
-              for path in paths:
-                  if ecosystems.is_vendored(path):
-                      continue
-                  for lang, globs in ecosystems.DETECT.items():
-                      if ecosystems.matches_any(globs, path):
-                          found.setdefault(lang, []).append(path)
-                  if (
-                      read
-                      and path.endswith((".yml", ".yaml"))
-                      and path not in found.get("k8s", [])
-                      and not ecosystems.matches_any(ecosystems.DETECT["actions"], path)
-                  ):
-                      try:
-                          text = read(path)
-                      except OSError:
-                          continue
-                      if is_k8s_manifest(text):
-                          found.setdefault("k8s", []).append(path)
-              return found
-
-
+           """Root-relative tracked paths -> {language: matching paths}; vendored trees are skipped."""
+           found: dict[str, list[str]] = {}
+           for path in paths:
+            if ecosystems.is_vendored(path):
+             continue
+            for lang, globs in ecosystems.DETECT.items():
+             if ecosystems.matches_any(globs, path):
+              found.setdefault(lang, []).append(path)
+            if (
+                read
+                and path.endswith((".yml", ".yaml"))
+                and path not in found.get("k8s", [])
+                and not ecosystems.matches_any(ecosystems.DETECT["actions"], path)
+            ):
+             try:
+              text = read(path)
+             except OSError:
+              continue
+             if is_k8s_manifest(text):
+              found.setdefault("k8s", []).append(path)
+           return found
           def resolve(spec: Spec, detected: Iterable[str], used: Iterable[str]) -> Resolution:
-              used = set(used)
-              chosen = (set(detected) if spec.auto else set()) | set(spec.forced)
-              chosen -= set(spec.excluded)
-              notices = [
-                  f"languages: '{name}' has no effect on this workflow; ignored" for name in sorted((spec.forced | spec.excluded) - used)
-              ]
-              ordered = [lang for lang in ecosystems.LANGUAGES if lang in chosen and lang in used]
-              return Resolution(languages=ordered, forced=set(spec.forced) & used, notices=notices)
-
-
+           used = set(used)
+           chosen = (set(detected) if spec.auto else set()) | set(spec.forced)
+           chosen -= set(spec.excluded)
+           notices = [
+               f"languages: '{name}' has no effect on this workflow; ignored" for name in sorted((spec.forced | spec.excluded) - used)
+           ]
+           ordered = [lang for lang in ecosystems.LANGUAGES if lang in chosen and lang in used]
+           return Resolution(languages=ordered, forced=set(spec.forced) & used, notices=notices)
           def list_files(root: str, excludes: list[str], cwd: str | None = None) -> list[str]:
-              """Root-relative tracked paths under root, minus vendored trees and the caller's exclude-paths."""
-              out = []
-              for path in gha.tracked_files(root, cwd=cwd):
-                  if is_excluded(path, excludes):
-                      continue
-                  rel = gha.to_root(path, root)
-                  if rel is not None and not ecosystems.is_vendored(rel):
-                      out.append(rel)
-              return out
-
-
+           """Root-relative tracked paths under root, minus vendored trees and the caller's exclude-paths."""
+           out = []
+           for path in gha.tracked_files(root, cwd=cwd):
+            if is_excluded(path, excludes):
+             continue
+            rel = gha.to_root(path, root)
+            if rel is not None and not ecosystems.is_vendored(rel):
+             out.append(rel)
+           return out
           def parse_excludes(text: str) -> list[str]:
-              return [line.strip() for line in (text or "").splitlines() if line.strip() and not line.strip().startswith("#")]
-
-
+           return [line.strip() for line in (text or "").splitlines() if line.strip() and not line.strip().startswith("#")]
           def is_excluded(path: str, excludes: list[str]) -> bool:
-              """fnmatch globs against the repository-relative path; `*` crosses `/`, `dir/**` covers a tree."""
-              return any(fnmatch.fnmatchcase(path, g) or fnmatch.fnmatchcase(path, g.rstrip("/") + "/*") for g in excludes)
-
-
+           """fnmatch globs against the repository-relative path; `*` crosses `/`, `dir/**` covers a tree."""
+           return any(fnmatch.fnmatchcase(path, g) or fnmatch.fnmatchcase(path, g.rstrip("/") + "/*") for g in excludes)
           def main() -> int:
-              """CLI for lint.yml and security.yml: resolve and write `languages` plus one boolean per name."""
-              root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
-              used = [u for u in gha.env("CIWF_USED").split(",") if u]
-              excludes = parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", ""))
-              spec = parse(gha.env("CIWF_LANGUAGES", "auto"))
-              files = list_files(root, excludes)
-
-              def read(rel: str) -> str:
-                  with open(gha.from_root(rel, root), encoding="utf-8", errors="replace") as f:
-                      return f.read(65536)
-
-              found = detect(files, read)
-              res = resolve(spec, found, used)
-              for n in res.notices:
-                  gha.annotate("notice", n)
-              empty = sorted(name for name in res.forced if not found.get(name))
-              if empty:
-                  raise CiwfError(f"languages: forced {', '.join(empty)} but no matching files under '{root}'")
-              outputs = {"languages": res.to_json()}
-              outputs.update({lang: str(lang in res.languages).lower() for lang in used})
-              gha.write_outputs(outputs)
-              gha.write_summary(f"Languages: `{res.to_json()}` (root `{root}`)")
-              print(f"languages: {res.to_json()}")
-              return 0
-
-
+           """CLI for lint.yml and security.yml: resolve and write `languages` plus one boolean per name."""
+           root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
+           used = [u for u in gha.env("CIWF_USED").split(",") if u]
+           excludes = parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", ""))
+           spec = parse(gha.env("CIWF_LANGUAGES", "auto"))
+           files = list_files(root, excludes)
+           def read(rel: str) -> str:
+            with open(gha.from_root(rel, root), encoding="utf-8", errors="replace") as f:
+             return f.read(65536)
+           found = detect(files, read)
+           res = resolve(spec, found, used)
+           for n in res.notices:
+            gha.annotate("notice", n)
+           empty = sorted(name for name in res.forced if not found.get(name))
+           if empty:
+            raise CiwfError(f"languages: forced {', '.join(empty)} but no matching files under '{root}'")
+           outputs = {"languages": res.to_json()}
+           outputs.update({lang: str(lang in res.languages).lower() for lang in used})
+           gha.write_outputs(outputs)
+           gha.write_summary(f"Languages: `{res.to_json()}` (root `{root}`)")
+           print(f"languages: {res.to_json()}")
+           return 0
           if __name__ == "__main__":
-              gha.run_main(main)
+           gha.run_main(main)
           CIWF_PY
           cat > "$CIWF_LIB/ciwf/lint.py" <<'CIWF_PY'
           from __future__ import annotations
-
           import json
           import os
           import re
           import subprocess
           import sys
           from collections.abc import Callable
-
           from ciwf import gha, languages
           from ciwf.cargo import cargo_metadata, cargo_workspaces
           from ciwf.gha import CiwfError, run
-
-
           def js_install(pkg_dir: str, root_abs: str) -> tuple[list[str], str] | None:
-              """(frozen, script-free install command, its directory) for the lockfile nearest to pkg_dir."""
-              d = pkg_dir
-              while True:
-                  for lock, cmd in (
-                      ("package-lock.json", ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline"]),
-                      ("pnpm-lock.yaml", ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts", "--prefer-offline"]),
-                      ("yarn.lock", ["yarn", "install", "--frozen-lockfile", "--ignore-scripts", "--prefer-offline"]),
-                      ("bun.lock", ["bun", "install", "--frozen-lockfile", "--ignore-scripts"]),
-                  ):
-                      if os.path.isfile(os.path.join(d, lock)):
-                          return cmd, d
-                  if os.path.abspath(d) == root_abs or d in (".", ""):
-                      return None
-                  d = os.path.dirname(d) or "."
-
-
+           """(frozen, script-free install command, its directory) for the lockfile nearest to pkg_dir."""
+           d = pkg_dir
+           while True:
+            for lock, cmd in (
+                ("package-lock.json", ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline"]),
+                ("pnpm-lock.yaml", ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts", "--prefer-offline"]),
+                ("yarn.lock", ["yarn", "install", "--frozen-lockfile", "--ignore-scripts", "--prefer-offline"]),
+                ("bun.lock", ["bun", "install", "--frozen-lockfile", "--ignore-scripts"]),
+            ):
+             if os.path.isfile(os.path.join(d, lock)):
+              return cmd, d
+            if os.path.abspath(d) == root_abs or d in (".", ""):
+             return None
+            d = os.path.dirname(d) or "."
           def rust_workspaces(root: str, files: list[str], metadata: Callable[[str], dict] = cargo_metadata) -> list[dict]:
-              """Cargo workspace roots under root, from `cargo metadata`, not directory ancestry: a nested
+           """Cargo workspace roots under root, from `cargo metadata`, not directory ancestry: a nested
               project with its own [workspace] is its own entry. Paths in `files` are root-relative."""
-              at = lambda d: gha.from_root(d, root) if d != "." else root
-              manifests = sorted(at(p) for p in files if os.path.basename(p) == "Cargo.toml")
-              return cargo_workspaces(manifests, metadata, os.getcwd())
-
-
+           at = lambda d: gha.from_root(d, root) if d != "." else root
+           manifests = sorted(at(p) for p in files if os.path.basename(p) == "Cargo.toml")
+           return cargo_workspaces(manifests, metadata, os.getcwd())
           def cache_workspaces(workspaces: list[dict]) -> str:
-              """Swatinem/rust-cache `workspaces` lines (`<dir> -> target`) for the workspaces cargo resolved."""
-              return "\n".join(f"{ws['target']} -> target" for ws in workspaces if "error" not in ws)
-
-
+           """Swatinem/rust-cache `workspaces` lines (`<dir> -> target`) for the workspaces cargo resolved."""
+           return "\n".join(f"{ws['target']} -> target" for ws in workspaces if "error" not in ws)
           class FeatureError(CiwfError):
-              """The `clippy-features` input is not empty, 'all' or a list of feature names."""
-
-
+           """The `clippy-features` input is not empty, 'all' or a list of feature names."""
           def feature_name(name: str) -> bool:
-              """A Cargo feature name: `_`, a digit or an XID start character first, then XID continue
+           """A Cargo feature name: `_`, a digit or an XID start character first, then XID continue
               characters and `-`, `+`, `.`, `/`, `:`. `str.isidentifier` applies the XID rules."""
-              if not name:
-                  return False
-              first = name[0] == "_" or name[0].isdecimal() or name[0].isidentifier()
-              return first and all(("a" + c).isidentifier() or c in "-+./:" for c in name[1:])
-
-
+           if not name:
+            return False
+           first = name[0] == "_" or name[0].isdecimal() or name[0].isidentifier()
+           return first and all(("a" + c).isidentifier() or c in "-+./:" for c in name[1:])
           def clippy_feature_args(text: str) -> list[str]:
-              """The `clippy-features` input as clippy flags. Empty is today's behaviour (the default
+           """The `clippy-features` input as clippy flags. Empty is today's behaviour (the default
               features), `all` is `--all-features`, and anything else is a comma or space separated list of
               feature names for `--features`."""
-              text = (text or "").strip()
-              if not text:
-                  return []
-              if text == "all":
-                  return ["--all-features"]
-              names = [n for n in re.split(r"[,\s]+", text) if n]
-              if not names or not all(feature_name(n) for n in names):
-                  raise FeatureError(f"clippy-features must be empty, 'all' or a list of feature names, not '{text}'")
-              return ["--features", ",".join(names)]
-
-
-          PARTS = ("prek", "lang", "typecheck", "config")
+           text = (text or "").strip()
+           if not text:
+            return []
+           if text == "all":
+            return ["--all-features"]
+           names = [n for n in re.split(r"[,\s]+", text) if n]
+           if not names or not all(feature_name(n) for n in names):
+            raise FeatureError(f"clippy-features must be empty, 'all' or a list of feature names, not '{text}'")
+           return ["--features", ",".join(names)]
+          CHECK_PARTS = ("shell", "spell", "docker", "patterns", "imports", "markdown", "links")
+          PARTS = ("prek", "lang", "typecheck", "config", *CHECK_PARTS)
           V1_PARTS = ["prek", "lang"]
-          # With the typecheck part on, these lang checks move to its per-language steps (ciwf.typecheck).
+          V2_PARTS = frozenset(PARTS) - frozenset(V1_PARTS)
           TYPECHECK_MOVES = frozenset({"js-install", "tsc", "uv-sync", "pyright", "go-vet"})
-
-
           def parse_parts(text: str) -> list[str]:
-              """The `parts` input: a JSON array of prek, lang, typecheck and config. Empty means v1's prek and lang."""
-              text = (text or "").strip()
-              if not text:
-                  return list(V1_PARTS)
-              try:
-                  parts = json.loads(text)
-              except json.JSONDecodeError:
-                  parts = None
-              if not isinstance(parts, list) or not all(isinstance(p, str) for p in parts):
-                  raise CiwfError(f'parts must be a JSON array, for example \'["prek","lang","typecheck","config"]\'; got \'{text}\'')
-              unknown = [p for p in parts if p not in PARTS]
-              if unknown:
-                  raise CiwfError(f"parts: unknown {', '.join(unknown)}. Known: {', '.join(PARTS)}")
-              return [p for p in PARTS if p in parts]
-
-
+           """The `parts` input: a JSON array of part names (PARTS). Empty means v1's prek and lang."""
+           text = (text or "").strip()
+           if not text:
+            return list(V1_PARTS)
+           try:
+            parts = json.loads(text)
+           except json.JSONDecodeError:
+            parts = None
+           if not isinstance(parts, list) or not all(isinstance(p, str) for p in parts):
+            raise CiwfError(f'parts must be a JSON array, for example \'["prek","lang","typecheck","config"]\'; got \'{text}\'')
+           unknown = [p for p in parts if p not in PARTS]
+           if unknown:
+            raise CiwfError(f"parts: unknown {', '.join(unknown)}. Known: {', '.join(PARTS)}")
+           return [p for p in PARTS if p in parts]
           def leg_parts(parts: list[str], group: str) -> tuple[list[str], bool]:
-              """typecheck-job splits the job in two matrix legs: `lint` runs every part but typecheck (and
+           """typecheck-job splits the job in two matrix legs: `lint` runs every part but typecheck (and
               leaves tsc, pyright and go vet to the other leg), `typecheck` runs typecheck alone. `all` is the
               one-job form. -> (this leg's parts, whether the typecheck part runs in the other leg)."""
-              if group == "all":
-                  return parts, False
-              if "typecheck" not in parts:
-                  raise CiwfError('typecheck-job is true, but parts has no "typecheck"')
-              if group == "typecheck":
-                  return ["typecheck"], False
-              return [p for p in parts if p != "typecheck"], True
-
-
+           if group == "all":
+            return parts, False
+           if "typecheck" not in parts:
+            raise CiwfError('typecheck-job is true, but parts has no "typecheck"')
+           if group == "typecheck":
+            return ["typecheck"], False
+           return [p for p in parts if p != "typecheck"], True
           def plan_checks(cfg: dict, files: list[str], metadata: Callable[[str], dict] = cargo_metadata) -> list[dict]:
-              """-> [{name, cmd, cwd}] in run order. Paths in `files` are root-relative."""
-              parts = cfg.get("parts", V1_PARTS)
-              checks = plan_v1_checks(cfg, files, metadata, prek="prek" in parts, lang="lang" in parts)
-              if "typecheck" in parts or cfg.get("typecheck_elsewhere"):
-                  checks = [c for c in checks if c["name"] not in TYPECHECK_MOVES]
-              return checks
-
-
+           """-> [{name, cmd, cwd}] in run order. Paths in `files` are root-relative."""
+           parts = cfg.get("parts", V1_PARTS)
+           checks = plan_v1_checks(cfg, files, metadata, prek="prek" in parts, lang="lang" in parts)
+           if "typecheck" in parts or cfg.get("typecheck_elsewhere"):
+            checks = [c for c in checks if c["name"] not in TYPECHECK_MOVES]
+           return checks
           def prek_check(cfg: dict) -> dict | None:
-              root = cfg["root"]
-              if not os.path.isfile(os.path.join(root, ".pre-commit-config.yaml")):
-                  gha.annotate("notice", f"no .pre-commit-config.yaml under '{root}': prek skipped")
-                  return None
-              if cfg["event"] == "pull_request" and cfg["base_sha"]:
-                  cmd = ["prek", "run", "--show-diff-on-failure", "--from-ref", cfg["base_sha"], "--to-ref", "HEAD"]
-              else:
-                  cmd = ["prek", "run", "--show-diff-on-failure", "--all-files"]
-              return {"name": "prek", "cmd": cmd, "cwd": root}
-
-
+           root = cfg["root"]
+           if not os.path.isfile(os.path.join(root, ".pre-commit-config.yaml")):
+            gha.annotate("notice", f"no .pre-commit-config.yaml under '{root}': prek skipped")
+            return None
+           if cfg["event"] == "pull_request" and cfg["base_sha"]:
+            cmd = ["prek", "run", "--show-diff-on-failure", "--from-ref", cfg["base_sha"], "--to-ref", "HEAD"]
+           else:
+            cmd = ["prek", "run", "--show-diff-on-failure", "--all-files"]
+           check: dict = {"name": "prek", "cmd": cmd, "cwd": root}
+           skip = skip_hooks(cfg.get("skip_hooks", ""))
+           if skip:
+            gha.annotate("notice", f"prek skips the hooks {', '.join(skip)} (skip-hooks)")
+            check["env"] = {**os.environ, "SKIP": ",".join(skip)}
+           return check
+          HOOK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
+          def skip_hooks(text: str) -> list[str]:
+           """The `skip-hooks` input: hook ids separated by commas or whitespace."""
+           ids = [i for i in re.split(r"[,\s]+", text.strip()) if i]
+           bad = [i for i in ids if not HOOK_ID.match(i)]
+           if bad:
+            raise CiwfError(f"skip-hooks must name prek hook ids, not {', '.join(repr(b) for b in bad)}")
+           return ids
           def plan_v1_checks(
               cfg: dict, files: list[str], metadata: Callable[[str], dict], *, prek: bool = True, lang: bool = True
           ) -> list[dict]:
-              root = cfg["root"]
-              at = lambda d: gha.from_root(d, root) if d != "." else root
-              first = prek_check(cfg) if prek else None
-              checks: list[dict] = [first] if first else []
-              if not lang:
-                  return checks
-              if cfg["recipe_listed"]:
-                  checks.append({"name": f"just {cfg['recipe']}", "cmd": ["just", cfg["recipe"]], "cwd": root})
-                  return checks
-              langs = cfg["languages"]
-              if "rust" in langs:
-                  for ws in rust_workspaces(root, files, metadata):
-                      d = ws["target"]
-                      if "error" in ws:
-                          gha.annotate("warning", ws["error"])
-                      checks.append({"name": "cargo-fmt", "cmd": ["cargo", "fmt", "--all", "--check"], "cwd": d})
-                      if not cfg.get("clippy_skip"):
-                          checks.append(
-                              {
-                                  "name": "clippy",
-                                  "cmd": [
-                                      "cargo",
-                                      "clippy",
-                                      "--workspace",
-                                      "--all-targets",
-                                      "--locked",
-                                      *clippy_feature_args(cfg.get("clippy_features", "")),
-                                      "--",
-                                      "-D",
-                                      "warnings",
-                                  ],
-                                  "cwd": d,
-                              }
-                          )
-              if "js" in langs:
-                  # Biome lints and format-checks every JS, TS and JSON file under root, with the repository's
-                  # biome.json when it has one. It runs before the install, so node_modules does not exist yet.
-                  # It skips git-ignored files, such as a target/ that clippy or the Rust cache wrote.
-                  vcs = ["--vcs-enabled=true", "--vcs-client-kind=git", "--vcs-use-ignore-file=true", f"--vcs-root={os.getcwd()}"]
-                  checks.append({"name": "biome", "cmd": ["biome", "ci", *vcs, "."], "cwd": root})
-                  tsconfigs = sorted(p for p in files if os.path.basename(p) == "tsconfig.json")
-                  if not tsconfigs:
-                      gha.annotate("notice", "js: no tsconfig.json, so no type check")
-                  installed = set()
-                  for t in tsconfigs:
-                      d = at(os.path.dirname(t) or ".")
-                      install = js_install(d, os.path.abspath(root))
-                      if install and install[1] not in installed:
-                          installed.add(install[1])
-                          checks.append({"name": "js-install", "cmd": install[0], "cwd": install[1]})
-                      checks.append({"name": "tsc", "cmd": ["npx", "--no-install", "tsc", "--noEmit", "-p", "tsconfig.json"], "cwd": d})
-              if "python" in langs:
-                  ruff = f"ruff@{cfg['ruff_version']}"
-                  checks.append({"name": "ruff-check", "cmd": ["uvx", ruff, "check", "."], "cwd": root})
-                  checks.append({"name": "ruff-format", "cmd": ["uvx", ruff, "format", "--check", "."], "cwd": root})
-                  if os.path.isfile(os.path.join(root, "pyrightconfig.json")) or "[tool.pyright]" in _read(
-                      os.path.join(root, "pyproject.toml")
-                  ):
-                      if os.path.isfile(os.path.join(root, "uv.lock")):
-                          checks.append({"name": "uv-sync", "cmd": ["uv", "sync", "--frozen"], "cwd": root})
-                      pyright = ["uv", "run", "--with", f"pyright[nodejs]=={cfg['pyright_version']}", "pyright"]
-                      checks.append({"name": "pyright", "cmd": pyright, "cwd": root})
-              if "go" in langs:
-                  # `./...` stops at module boundaries, so every module root is linted on its own.
-                  for d in sorted({os.path.dirname(p) or "." for p in files if os.path.basename(p) == "go.mod"}):
-                      checks.append({"name": "go-vet", "cmd": ["go", "vet", "./..."], "cwd": at(d)})
-                      checks.append({"name": "golangci-lint", "cmd": ["golangci-lint", "run", "./..."], "cwd": at(d)})
-              return checks
-
-
-          def _read(path: str) -> str:
-              try:
-                  with open(path, encoding="utf-8") as f:
-                      return f.read()
-              except OSError:
-                  return ""
-
-
-          def recipe_listed(recipe: str, root: str) -> bool:
-              if not recipe:
-                  return False
-              try:
-                  out = subprocess.run(["just", "--summary"], cwd=root, capture_output=True, text=True, check=True).stdout
-              except (OSError, subprocess.CalledProcessError):
-                  gha.annotate(
-                      "notice", f"recipe '{recipe}' requested but `just --summary` failed under '{root}'; using the built-in checks"
-                  )
-                  return False
-              listed = recipe in out.split()
-              if not listed:
-                  gha.annotate("notice", f"recipe '{recipe}' is not in the justfile under '{root}'; using the built-in checks")
-              return listed
-
-
-          RANK = {"pass": 0, "fail": 1, "error": 2}
-
-
-          def outcome(results: dict[str, dict]) -> str:
-              statuses = [r["status"] for r in results.values()]
-              if "error" in statuses:
-                  return "error"
-              if "fail" in statuses:
-                  return "fail"
-              return "pass" if "pass" in statuses else "empty"
-
-
-          def main() -> int:
-              root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
-              if sys.argv[1:] == ["rust-workspaces"]:
-                  files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
-                  gha.write_outputs({"workspaces": cache_workspaces(rust_workspaces(root, files))})
-                  return 0
-              if sys.argv[1:] == ["parts"]:
-                  parts, elsewhere = leg_parts(parse_parts(gha.env("CIWF_PARTS")), gha.env("CIWF_GROUP", "all"))
-                  out = {p: str(p in parts).lower() for p in PARTS}
-                  out["parts"] = json.dumps(parts, separators=(",", ":"))
-                  out["v2"] = str(bool({"typecheck", "config"} & set(parts)) or elsewhere).lower()
-                  out["typecheck-elsewhere"] = str(elsewhere).lower()
-                  gha.write_outputs(out)
-                  return 0
-              if sys.argv[1:] == ["clippy-elsewhere"]:
-                  # The typecheck leg skips `cargo check` when the lint leg's built-in clippy covers Rust. A
-                  # listed recipe replaces that clippy; an unlisted one falls back to it. Run after the
-                  # ci-workflows checkout, in both legs' view of the justfile, so `import` lines resolve.
-                  group, full = gha.env("CIWF_GROUP", "all"), parse_parts(gha.env("CIWF_PARTS"))
-                  recipe = gha.env("CIWF_RECIPE")
-                  covered = group == "typecheck" and "lang" in full and not recipe_listed(recipe, root)
-                  try:
-                      # With a bad clippy-features value and no listed recipe, clippy never runs in the lint leg.
-                      if covered:
-                          clippy_feature_args(gha.env("CIWF_CLIPPY_FEATURES"))
-                  except FeatureError:
-                      covered = False
-                  gha.write_outputs({"clippy-elsewhere": str(covered).lower()})
-                  return 0
-              if sys.argv[1:] == ["verdict"]:
-                  return final_verdict()
-              recipe = gha.env("CIWF_RECIPE")
-              if recipe and not recipe.replace("-", "").replace("_", "").replace(":", "").isalnum():
-                  raise CiwfError(f"recipe must be a just recipe name, not '{recipe}'")
-              cfg = {
-                  "root": root,
-                  "languages": json.loads(gha.env("CIWF_LANGUAGES_RESOLVED", "[]")),
-                  "event": gha.env("CIWF_EVENT"),
-                  "base_sha": gha.env("CIWF_BASE_SHA"),
-                  "recipe": recipe,
-                  "recipe_listed": recipe_listed(recipe, root),
-                  "ruff_version": gha.env("RUFF_VERSION"),
-                  "pyright_version": gha.env("PYRIGHT_VERSION"),
-                  "parts": parse_parts(gha.env("CIWF_PARTS")),
-                  "typecheck_elsewhere": gha.env("CIWF_TYPECHECK_ELSEWHERE") == "true",
-                  "clippy_features": gha.env("CIWF_CLIPPY_FEATURES"),
-              }
-              files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
-              results: dict[str, dict] = {}
-              resolved = cfg["languages"]
-              blocked = gha.env("CIWF_RUST_BLOCKED") == "true"
-              if blocked:
-                  # The Cargo target guard failed. A hook or a recipe could run Cargo as well, so no
-                  # repository command runs; the one result is the guard's error.
-                  results["cargo-target-dir"] = {"status": "error", "cwd": root, "rc": None}
-              checks: list[dict] = []
-              if not blocked:
-                  if "rust" in resolved and not cfg["recipe_listed"] and "lang" in cfg["parts"]:
-                      try:
-                          clippy_feature_args(cfg["clippy_features"])
-                      except FeatureError as exc:
-                          # A bad input fails one check, not the run: clippy is skipped, the rest still runs, and
-                          # the verdict is error.
-                          gha.annotate("error", str(exc))
-                          results["clippy-features"] = {"status": "error", "cwd": root, "rc": None}
-                          cfg["clippy_skip"] = True
-                  checks = plan_checks(cfg, files)
-              for c in checks:
-                  rc = run(c["cmd"], cwd=c["cwd"])
-                  status = "pass" if rc == 0 else ("error" if rc == 127 else "fail")
-                  # One entry per tool: the worst status over every directory it ran in.
-                  prev = results.get(c["name"])
-                  if prev is None or RANK[status] > RANK[prev["status"]]:
-                      results[c["name"]] = {"status": status, "cwd": c["cwd"], "rc": rc}
-                  if status != "pass":
-                      gha.annotate("error", f"{c['name']} {'failed' if status == 'fail' else 'could not run'} in {c['cwd']} (exit {rc})")
-              verdict = outcome(results)
-              # With the typecheck or config part on, the verdict step after them decides the exit code.
-              v2 = {"typecheck", "config"} & set(cfg["parts"]) or cfg["typecheck_elsewhere"]
-              enforce = gha.env_bool("CIWF_ENFORCE", True) and not v2
-              gha.write_outputs(
+           root = cfg["root"]
+           at = lambda d: gha.from_root(d, root) if d != "." else root
+           first = prek_check(cfg) if prek else None
+           checks: list[dict] = [first] if first else []
+           if not lang:
+            return checks
+           if cfg["task_listed"]:
+            checks.append({"name": f"task {cfg['task']}", "cmd": ["task", cfg["task"]], "cwd": root})
+            return checks
+           langs = cfg["languages"]
+           if "rust" in langs:
+            for ws in rust_workspaces(root, files, metadata):
+             d = ws["target"]
+             if "error" in ws:
+              gha.annotate("warning", ws["error"])
+             checks.append({"name": "cargo-fmt", "cmd": ["cargo", "fmt", "--all", "--check"], "cwd": d})
+             if not cfg.get("clippy_skip"):
+              checks.append(
                   {
-                      "verdict": verdict,
-                      "languages": json.dumps(resolved, separators=(",", ":")),
-                      "results": json.dumps(results, separators=(",", ":")),
+                      "name": "clippy",
+                      "cmd": [
+                          "cargo",
+                          "clippy",
+                          "--workspace",
+                          "--all-targets",
+                          "--locked",
+                          *clippy_feature_args(cfg.get("clippy_features", "")),
+                          "--",
+                          "-D",
+                          "warnings",
+                      ],
+                      "cwd": d,
                   }
               )
-              lines = [
-                  f"### lint: {verdict}",
-                  "",
-                  f"Root: `{root}`. Languages: `{json.dumps(resolved)}`.",
-                  "",
-                  "| Check | Status | Directory |",
-                  "|---|---|---|",
-              ]
-              lines += [f"| {k} | {v['status']} | `{v['cwd']}` |" for k, v in results.items()]
-              gha.write_summary("\n".join(lines))
-              print("\n".join(lines))
-              return 1 if verdict in ("fail", "error") and enforce else 0
-
-
+           if "js" in langs:
+            vcs = ["--vcs-enabled=true", "--vcs-client-kind=git", "--vcs-use-ignore-file=true", f"--vcs-root={os.getcwd()}"]
+            checks.append({"name": "biome", "cmd": ["biome", "ci", *vcs, "."], "cwd": root})
+            tsconfigs = sorted(p for p in files if os.path.basename(p) == "tsconfig.json")
+            if not tsconfigs:
+             gha.annotate("notice", "js: no tsconfig.json, so no type check")
+            installed = set()
+            for t in tsconfigs:
+             d = at(os.path.dirname(t) or ".")
+             install = js_install(d, os.path.abspath(root))
+             if install and install[1] not in installed:
+              installed.add(install[1])
+              checks.append({"name": "js-install", "cmd": install[0], "cwd": install[1]})
+             checks.append({"name": "tsc", "cmd": ["npx", "--no-install", "tsc", "--noEmit", "-p", "tsconfig.json"], "cwd": d})
+           if "python" in langs:
+            ruff = f"ruff@{cfg['ruff_version']}"
+            checks.append({"name": "ruff-check", "cmd": ["uvx", ruff, "check", "."], "cwd": root})
+            checks.append({"name": "ruff-format", "cmd": ["uvx", ruff, "format", "--check", "."], "cwd": root})
+            if os.path.isfile(os.path.join(root, "pyrightconfig.json")) or "[tool.pyright]" in _read(
+                os.path.join(root, "pyproject.toml")
+            ):
+             if os.path.isfile(os.path.join(root, "uv.lock")):
+              checks.append({"name": "uv-sync", "cmd": ["uv", "sync", "--frozen"], "cwd": root})
+             pyright = ["uv", "run", "--with", f"pyright[nodejs]=={cfg['pyright_version']}", "pyright"]
+             checks.append({"name": "pyright", "cmd": pyright, "cwd": root})
+           if "go" in langs:
+            for d in sorted({os.path.dirname(p) or "." for p in files if os.path.basename(p) == "go.mod"}):
+             checks.append({"name": "go-vet", "cmd": ["go", "vet", "./..."], "cwd": at(d)})
+             checks.append({"name": "golangci-lint", "cmd": ["golangci-lint", "run", "./..."], "cwd": at(d)})
+           return checks
+          def _read(path: str) -> str:
+           try:
+            with open(path, encoding="utf-8") as f:
+             return f.read()
+           except OSError:
+            return ""
+          def task_listed(task: str, root: str) -> bool:
+           if not task:
+            return False
+           try:
+            out = subprocess.run(["task", "--list-all", "--json"], cwd=root, capture_output=True, text=True, check=True).stdout
+            listing = json.loads(out)["tasks"]
+            names = {t.get("task") or t["name"] for t in listing} | {a for t in listing for a in t.get("aliases") or []}
+           except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError):
+            gha.annotate(
+                "notice", f"task '{task}' requested but `task --list-all --json` failed under '{root}'; using the built-in checks"
+            )
+            return False
+           listed = task in names
+           if not listed:
+            gha.annotate("notice", f"task '{task}' is not in the Taskfile under '{root}'; using the built-in checks")
+           return listed
+          RANK = {"pass": 0, "fail": 1, "error": 2}
+          def outcome(results: dict[str, dict]) -> str:
+           statuses = [r["status"] for r in results.values()]
+           if "error" in statuses:
+            return "error"
+           if "fail" in statuses:
+            return "fail"
+           return "pass" if "pass" in statuses else "empty"
+          def main() -> int:
+           root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
+           if sys.argv[1:] == ["rust-workspaces"]:
+            files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
+            gha.write_outputs({"workspaces": cache_workspaces(rust_workspaces(root, files))})
+            return 0
+           if sys.argv[1:] == ["parts"]:
+            skip_hooks(gha.env("CIWF_SKIP_HOOKS"))  # a bad value fails before the language toolchains are set up
+            parts, elsewhere = leg_parts(parse_parts(gha.env("CIWF_PARTS")), gha.env("CIWF_GROUP", "all"))
+            out = {p: str(p in parts).lower() for p in PARTS}
+            out["parts"] = json.dumps(parts, separators=(",", ":"))
+            out["v2"] = str(bool(V2_PARTS & set(parts)) or elsewhere).lower()
+            out["checks"] = str(bool(set(CHECK_PARTS) & set(parts))).lower()
+            out["typecheck-elsewhere"] = str(elsewhere).lower()
+            gha.write_outputs(out)
+            return 0
+           if sys.argv[1:] == ["clippy-elsewhere"]:
+            group, full = gha.env("CIWF_GROUP", "all"), parse_parts(gha.env("CIWF_PARTS"))
+            task = gha.env("CIWF_TASK")
+            covered = group == "typecheck" and "lang" in full and not task_listed(task, root)
+            try:
+             if covered:
+              clippy_feature_args(gha.env("CIWF_CLIPPY_FEATURES"))
+            except FeatureError:
+             covered = False
+            gha.write_outputs({"clippy-elsewhere": str(covered).lower()})
+            return 0
+           if sys.argv[1:] == ["verdict"]:
+            return final_verdict()
+           blocked = gha.env("CIWF_RUST_BLOCKED") == "true"
+           task = gha.env("CIWF_TASK")
+           if task and not task.replace("-", "").replace("_", "").replace(":", "").isalnum():
+            raise CiwfError(f"task must be a task name, not '{task}'")
+           cfg = {
+               "root": root,
+               "languages": json.loads(gha.env("CIWF_LANGUAGES_RESOLVED", "[]")),
+               "event": gha.env("CIWF_EVENT"),
+               "base_sha": gha.env("CIWF_BASE_SHA"),
+               "task": task,
+               "task_listed": False if blocked else task_listed(task, root),
+               "ruff_version": gha.env("RUFF_VERSION"),
+               "pyright_version": gha.env("PYRIGHT_VERSION"),
+               "parts": parse_parts(gha.env("CIWF_PARTS")),
+               "typecheck_elsewhere": gha.env("CIWF_TYPECHECK_ELSEWHERE") == "true",
+               "clippy_features": gha.env("CIWF_CLIPPY_FEATURES"),
+               "skip_hooks": gha.env("CIWF_SKIP_HOOKS"),
+           }
+           files = languages.list_files(root, languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")))
+           results: dict[str, dict] = {}
+           resolved = cfg["languages"]
+           if blocked:
+            results["cargo-target-dir"] = {"status": "error", "cwd": root, "rc": None}
+           checks: list[dict] = []
+           if not blocked:
+            if "rust" in resolved and not cfg["task_listed"] and "lang" in cfg["parts"]:
+             try:
+              clippy_feature_args(cfg["clippy_features"])
+             except FeatureError as exc:
+              gha.annotate("error", str(exc))
+              results["clippy-features"] = {"status": "error", "cwd": root, "rc": None}
+              cfg["clippy_skip"] = True
+            checks = plan_checks(cfg, files)
+           for c in checks:
+            rc = run(c["cmd"], cwd=c["cwd"], **({"env": c["env"]} if "env" in c else {}))
+            status = "pass" if rc == 0 else ("error" if rc == 127 else "fail")
+            prev = results.get(c["name"])
+            if prev is None or RANK[status] > RANK[prev["status"]]:
+             results[c["name"]] = {"status": status, "cwd": c["cwd"], "rc": rc}
+            if status != "pass":
+             gha.annotate("error", f"{c['name']} {'failed' if status == 'fail' else 'could not run'} in {c['cwd']} (exit {rc})")
+           verdict = outcome(results)
+           v2 = V2_PARTS & set(cfg["parts"]) or cfg["typecheck_elsewhere"]
+           enforce = gha.env_bool("CIWF_ENFORCE", True) and not v2
+           gha.write_outputs(
+               {
+                   "verdict": verdict,
+                   "languages": json.dumps(resolved, separators=(",", ":")),
+                   "results": json.dumps(results, separators=(",", ":")),
+               }
+           )
+           lines = [
+               f"### lint: {verdict}",
+               "",
+               f"Root: `{root}`. Languages: `{json.dumps(resolved)}`.",
+               "",
+               "| Check | Status | Directory |",
+               "|---|---|---|",
+           ]
+           lines += [f"| {k} | {v['status']} | `{v['cwd']}` |" for k, v in results.items()]
+           skipped = skip_hooks(cfg["skip_hooks"]) if "prek" in results else []
+           if skipped:
+            lines += ["", f"prek skipped these hooks (skip-hooks): {', '.join(f'`{h}`' for h in skipped)}."]
+           gha.write_summary("\n".join(lines))
+           print("\n".join(lines))
+           return 1 if verdict in ("fail", "error") and enforce else 0
           PART_RANK = {"pass": 1, "fail": 2, "error": 3}
-
-
+          def absent_part_result() -> dict:
+           """The result of a selected check part whose step died before it wrote one."""
+           return {"status": "error", "reason": "the step ended without a result", "checks": {}}
           def combine(lint_verdict: str, parts: dict[str, str]) -> str:
-              """The job verdict over lint's own verdict and each part's status. not-run and empty never pass."""
-              statuses = [lint_verdict, *parts.values()]
-              ranked = [s for s in statuses if s in PART_RANK]
-              return max(ranked, key=PART_RANK.__getitem__) if ranked else "empty"
-
-
+           """The job verdict over lint's own verdict and each part's status. not-run and empty never pass."""
+           statuses = [lint_verdict, *parts.values()]
+           ranked = [s for s in statuses if s in PART_RANK]
+           return max(ranked, key=PART_RANK.__getitem__) if ranked else "empty"
           def final_verdict() -> int:
-              """lint.yml's verdict step: lint results plus results.typecheck and results.config."""
-              results = json.loads(gha.env("CIWF_LINT_RESULTS") or "{}")
-              parts: dict[str, str] = {}
-              typecheck = gha.env("CIWF_TYPECHECK")
-              if typecheck:
-                  results["typecheck"] = json.loads(typecheck)
-                  parts["typecheck"] = results["typecheck"]["status"]
-              if gha.env("CIWF_CONFIG_RAN") == "true":
-                  config = json.loads(gha.env("CIWF_CONFIG_RESULTS") or "{}")
-                  status = gha.env("CIWF_CONFIG_VERDICT") or "error"
-                  results["config"] = {"status": status, "checks": config}
-                  parts["config"] = status
-              verdict = combine(gha.env("CIWF_LINT_VERDICT") or "empty", parts)
-              gha.write_outputs({"verdict": verdict, "results": json.dumps(results, separators=(",", ":"))})
-              print(f"lint verdict: {verdict} ({', '.join(f'{k} {v}' for k, v in parts.items())})")
-              return 1 if verdict in ("fail", "error") and gha.env_bool("CIWF_ENFORCE", True) else 0
-
-
+           """lint.yml's verdict step: lint results plus results.typecheck, results.config and results.<part> for each check part."""
+           results = json.loads(gha.env("CIWF_LINT_RESULTS") or "{}")
+           parts: dict[str, str] = {}
+           typecheck = gha.env("CIWF_TYPECHECK")
+           if typecheck:
+            results["typecheck"] = json.loads(typecheck)
+            parts["typecheck"] = results["typecheck"]["status"]
+           if gha.env("CIWF_CONFIG_RAN") == "true":
+            config = json.loads(gha.env("CIWF_CONFIG_RESULTS") or "{}")
+            status = gha.env("CIWF_CONFIG_VERDICT") or "error"
+            results["config"] = {"status": status, "checks": config}
+            parts["config"] = status
+           checks = json.loads(gha.env("CIWF_CHECKS") or "{}")
+           if gha.env("CIWF_RUST_BLOCKED") != "true":
+            selected = parse_parts(gha.env("CIWF_PARTS"))
+            for name in CHECK_PARTS:
+             if name in selected and name not in checks:
+              checks[name] = absent_part_result()
+           for name, result in checks.items():
+            results[name] = result
+            parts[name] = result["status"]
+           verdict = combine(gha.env("CIWF_LINT_VERDICT") or "empty", parts)
+           gha.write_outputs({"verdict": verdict, "results": json.dumps(results, separators=(",", ":"))})
+           print(f"lint verdict: {verdict} ({', '.join(f'{k} {v}' for k, v in parts.items())})")
+           return 1 if verdict in ("fail", "error") and gha.env_bool("CIWF_ENFORCE", True) else 0
           if __name__ == "__main__":
-              gha.run_main(main)
+           gha.run_main(main)
           CIWF_PY
           py=""
           for c in python3 python; do
@@ -1139,6 +1100,8 @@ jobs:
             echo "go-mod=${gomod:+$ROOT/$gomod}"
             echo "toolchain=$t"
             command -v node >/dev/null && echo "has-node=true" || echo "has-node=false"
+            # markdownlint-cli2 needs Node 22 or newer.
+            if command -v node >/dev/null && node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then echo "has-node-22=true"; else echo "has-node-22=false"; fi
             command -v cargo >/dev/null && echo "has-cargo=true" || echo "has-cargo=false"
           } >> "$GITHUB_OUTPUT"
 
@@ -1147,7 +1110,8 @@ jobs:
         env:
           CIWF_PARTS: ${{ inputs.parts }}
           CIWF_GROUP: ${{ matrix.group }}
-          CIWF_RECIPE: ${{ inputs.recipe }}
+          CIWF_TASK: ${{ inputs.task }}
+          CIWF_SKIP_HOOKS: ${{ inputs.skip-hooks }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint parts
 
       # The v2 parts run this repository's scripts and composites from the commit the caller
@@ -1187,8 +1151,53 @@ jobs:
           tool: biome@${{ env.BIOME_VERSION }}
           fallback: none
 
+      # The tool parts (docs/lint.md#tool-parts). Each install runs only when its part is selected.
+      - name: Install shellcheck and shfmt
+        if: ${{ steps.parts.outputs.shell == 'true' }}
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: shellcheck@${{ env.SHELLCHECK_VERSION }},shfmt@${{ env.SHFMT_VERSION }}
+          fallback: none
+
+      - name: Install typos
+        if: ${{ steps.parts.outputs.spell == 'true' }}
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: typos@${{ env.TYPOS_VERSION }}
+          fallback: none
+
+      # Into a directory under RUNNER_TEMP, so the install needs no root and no writable /usr/local.
+      - name: Install hadolint and lychee
+        if: ${{ steps.parts.outputs.docker == 'true' || steps.parts.outputs.links == 'true' }}
+        env:
+          DOCKER: ${{ steps.parts.outputs.docker }}
+          LINKS: ${{ steps.parts.outputs.links }}
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/ciwf-bin"; mkdir -p "$bin"; cd "$RUNNER_TEMP"
+          case "$(uname -m)" in
+            x86_64) a=x64 ;;
+            aarch64 | arm64) a=arm64 ;;
+            *) echo "::error::no pinned builds for $(uname -m)"; exit 1 ;;
+          esac
+          fetch() { # url sha256 file
+            curl --proto '=https' --tlsv1.2 -fsSLo "$3" "$1"
+            echo "$2  $3" | sha256sum -c -
+          }
+          if [ "$DOCKER" = true ]; then
+            if [ $a = x64 ]; then f=hadolint-linux-x86_64; s=$HADOLINT_SHA256_X64; else f=hadolint-linux-arm64; s=$HADOLINT_SHA256_ARM64; fi
+            fetch "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/$f" "$s" "$f"
+            install -m 0755 "$f" "$bin/hadolint"
+          fi
+          if [ "$LINKS" = true ]; then
+            if [ $a = x64 ]; then d=lychee-x86_64-unknown-linux-musl; s=$LYCHEE_SHA256_X64; else d=lychee-aarch64-unknown-linux-musl; s=$LYCHEE_SHA256_ARM64; fi
+            fetch "https://github.com/lycheeverse/lychee/releases/download/lychee-v${LYCHEE_VERSION}/$d.tar.gz" "$s" "$d.tar.gz"
+            tar -xzf "$d.tar.gz" --strip-components=1 -C "$bin" "$d/lychee"
+          fi
+          echo "$bin" >> "$GITHUB_PATH"
+
       - name: Set up Node
-        if: ${{ steps.langs.outputs.toolchain == 'builtin' && steps.langs.outputs.js == 'true' && steps.langs.outputs.has-node != 'true' }}
+        if: ${{ steps.langs.outputs.toolchain == 'builtin' && ((steps.langs.outputs.js == 'true' && steps.langs.outputs.has-node != 'true') || (steps.parts.outputs.markdown == 'true' && steps.langs.outputs.has-node-22 != 'true')) }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
@@ -1316,6 +1325,26 @@ jobs:
           key: ciwf-go-lint-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.go }}-${{ env.GOLANGCI_LINT_VERSION }}-${{ hashFiles(format('{0}**/go.mod', steps.cache.outputs.glob), format('{0}**/go.sum', steps.cache.outputs.glob)) }}
           restore-keys: ciwf-go-lint-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.go }}-${{ env.GOLANGCI_LINT_VERSION }}-
 
+      # lychee's request cache, for an online run only: schedule or workflow_dispatch, and not
+      # `links.online: never`. The links step decides with the same rule. The key holds the day;
+      # restore-keys take the newest earlier day. The save step after the checks runs on trusted runs only.
+      - name: Decide the link check mode
+        id: links-mode
+        if: ${{ steps.cache.outputs.enabled == 'true' && steps.parts.outputs.links == 'true' }}
+        env:
+          CIWF_PARTS_CONFIG: ${{ inputs.parts-config }}
+          CIWF_EVENT: ${{ github.event_name }}
+        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.checks links-online
+
+      - name: Restore lychee cache
+        id: lychee-cache
+        if: ${{ steps.links-mode.outputs.online == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ inputs.root }}/.lycheecache
+          key: ciwf-lychee-${{ runner.os }}-${{ runner.arch }}-${{ env.LYCHEE_VERSION }}-${{ steps.cache.outputs.day }}
+          restore-keys: ciwf-lychee-${{ runner.os }}-${{ runner.arch }}-${{ env.LYCHEE_VERSION }}-
+
       # §20.5, v2 parts only: before any Rust cache restore or compile, every Cargo build root must
       # resolve its target directory inside the workspace. When one does not, the Rust cache steps,
       # clippy and cargo check do not run, and the verdict is error.
@@ -1371,7 +1400,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       # The typecheck leg skips cargo check when the lint leg's clippy covers Rust. This asks the
-      # justfile after the ci-workflows checkout, as the Lint step does in the other leg.
+      # Taskfile after the ci-workflows checkout, as the Lint step does in the other leg.
       - name: Find clippy in the other leg
         id: clippy
         if: ${{ steps.parts.outputs.v2 == 'true' && matrix.group == 'typecheck' && steps.langs.outputs.rust == 'true' && steps.guard.outputs.blocked != 'true' }}
@@ -1379,7 +1408,7 @@ jobs:
           CIWF_ROOT: ${{ inputs.root }}
           CIWF_GROUP: ${{ matrix.group }}
           CIWF_PARTS: ${{ inputs.parts }}
-          CIWF_RECIPE: ${{ inputs.recipe }}
+          CIWF_TASK: ${{ inputs.task }}
           CIWF_CLIPPY_FEATURES: ${{ inputs.clippy-features }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint clippy-elsewhere
 
@@ -1388,7 +1417,7 @@ jobs:
         env:
           CIWF_ROOT: ${{ inputs.root }}
           CIWF_LANGUAGES_RESOLVED: ${{ steps.langs.outputs.languages }}
-          CIWF_RECIPE: ${{ inputs.recipe }}
+          CIWF_TASK: ${{ inputs.task }}
           CIWF_EVENT: ${{ github.event_name }}
           CIWF_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CIWF_ENFORCE: ${{ inputs.enforce }}
@@ -1396,6 +1425,7 @@ jobs:
           CIWF_TYPECHECK_ELSEWHERE: ${{ steps.parts.outputs.typecheck-elsewhere }}
           CIWF_RUST_BLOCKED: ${{ steps.guard.outputs.blocked }}
           CIWF_CLIPPY_FEATURES: ${{ inputs.clippy-features }}
+          CIWF_SKIP_HOOKS: ${{ inputs.skip-hooks }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint
 
       - name: typecheck / ts
@@ -1463,6 +1493,79 @@ jobs:
           cargo-target-dir: ${{ toJSON(fromJSON(inputs.config).cargo-target-dir) != 'false' }}
           enforce: "false"
 
+      - name: shell
+        if: ${{ !cancelled() && steps.guard.outputs.blocked != 'true' && steps.parts.outputs.shell == 'true' }}
+        env:
+          CIWF_ROOT: ${{ inputs.root }}
+          CIWF_PARTS_CONFIG: ${{ inputs.parts-config }}
+        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.checks shell
+
+      - name: spell
+        if: ${{ !cancelled() && steps.guard.outputs.blocked != 'true' && steps.parts.outputs.spell == 'true' }}
+        env:
+          CIWF_ROOT: ${{ inputs.root }}
+          CIWF_PARTS_CONFIG: ${{ inputs.parts-config }}
+        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.checks spell
+
+      - name: docker
+        if: ${{ !cancelled() && steps.guard.outputs.blocked != 'true' && steps.parts.outputs.docker == 'true' }}
+        env:
+          CIWF_ROOT: ${{ inputs.root }}
+          CIWF_PARTS_CONFIG: ${{ inputs.parts-config }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_SARIF_DIR: ${{ runner.temp }}/ciwf-sarif
+        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.checks docker
+
+      - name: patterns
+        if: ${{ !cancelled() && steps.guard.outputs.blocked != 'true' && steps.parts.outputs.patterns == 'true' }}
+        env:
+          CIWF_ROOT: ${{ inputs.root }}
+          CIWF_PARTS_CONFIG: ${{ inputs.parts-config }}
+        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.checks patterns
+
+      - name: imports
+        if: ${{ !cancelled() && steps.guard.outputs.blocked != 'true' && steps.parts.outputs.imports == 'true' }}
+        env:
+          CIWF_ROOT: ${{ inputs.root }}
+          CIWF_PARTS_CONFIG: ${{ inputs.parts-config }}
+        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.checks imports
+
+      - name: markdown
+        if: ${{ !cancelled() && steps.guard.outputs.blocked != 'true' && steps.parts.outputs.markdown == 'true' }}
+        env:
+          CIWF_ROOT: ${{ inputs.root }}
+          CIWF_PARTS_CONFIG: ${{ inputs.parts-config }}
+        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.checks markdown
+
+      - name: links
+        if: ${{ !cancelled() && steps.guard.outputs.blocked != 'true' && steps.parts.outputs.links == 'true' }}
+        env:
+          CIWF_ROOT: ${{ inputs.root }}
+          CIWF_PARTS_CONFIG: ${{ inputs.parts-config }}
+          CIWF_EVENT: ${{ github.event_name }}
+        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.checks links
+
+      - name: checks
+        id: checks
+        if: ${{ !cancelled() && steps.parts.outputs.checks == 'true' }}
+        env:
+          CIWF_PARTS: ${{ steps.parts.outputs.parts }}
+          CIWF_RUST_BLOCKED: ${{ steps.guard.outputs.blocked }}
+          CIWF_SARIF_DIR: ${{ runner.temp }}/ciwf-sarif
+        run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.checks merge
+
+      # Hadolint's findings on a schedule run, for sarif-upload.yml. Paths in it are repository-relative.
+      # The job output `sarif-artifact-id` is the upload's artifact ID, and the `sarif` output is true only when it is set.
+      - name: Save SARIF
+        id: save-sarif
+        if: ${{ !cancelled() && steps.checks.outputs.sarif == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sarif-lint
+          path: ${{ runner.temp }}/ciwf-sarif/
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Verdict
         id: verdict
         if: ${{ !cancelled() && steps.parts.outputs.v2 == 'true' }}
@@ -1473,6 +1576,9 @@ jobs:
           CIWF_CONFIG_RAN: ${{ steps.config.outcome == 'success' || steps.config.outcome == 'failure' }}
           CIWF_CONFIG_VERDICT: ${{ steps.config.outputs.verdict }}
           CIWF_CONFIG_RESULTS: ${{ steps.config.outputs.results }}
+          CIWF_CHECKS: ${{ steps.checks.outputs.checks }}
+          CIWF_PARTS: ${{ steps.parts.outputs.parts }}
+          CIWF_RUST_BLOCKED: ${{ steps.guard.outputs.blocked }}
           CIWF_ENFORCE: ${{ inputs.enforce }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint verdict
 
@@ -1504,6 +1610,13 @@ jobs:
             ~/.cache/golangci-lint
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
+      - name: Save lychee cache
+        if: ${{ !cancelled() && steps.cache.outputs.save == 'true' && steps.lychee-cache.outcome == 'success' && steps.lychee-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ inputs.root }}/.lycheecache
+          key: ${{ steps.lychee-cache.outputs.cache-primary-key }}
+
       - name: Cache report
         id: cache-report
         if: ${{ !cancelled() }}
@@ -1516,6 +1629,7 @@ jobs:
             "prek": {"on": ${{ toJSON(steps.prek-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.prek-cache.outputs.cache-hit) }}, "matched": ${{ toJSON(steps.prek-cache.outputs.cache-matched-key) }}},
             "js": {"on": ${{ toJSON(steps.js-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.js-cache.outputs.cache-hit) }}, "matched": ${{ toJSON(steps.js-cache.outputs.cache-matched-key) }}},
             "go": {"on": ${{ toJSON(steps.go-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.go-cache.outputs.cache-hit) }}, "matched": ${{ toJSON(steps.go-cache.outputs.cache-matched-key) }}},
+            "lychee": {"on": ${{ toJSON(steps.lychee-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.lychee-cache.outputs.cache-hit) }}, "matched": ${{ toJSON(steps.lychee-cache.outputs.cache-matched-key) }}},
             "rust": {"on": ${{ toJSON(steps.rust-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.rust-cache.outputs.cache-hit) }}, "matched": ""}
             }
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.cache

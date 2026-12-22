@@ -5,7 +5,7 @@ platevault pushes to `platevault/platevault.github.io` `gh-pages`.
 prompting-press pushes to `main`. There, that repository's `deploy.yml` deploys Pages and
 survives through `preserve: .github`.
 
-- `build` runs `just <build-recipe>` in `root` (through mise when `mise.toml` exists) and
+- `build` runs `task <build-task>` in `root` (through mise when `mise.toml` exists) and
   uploads `output-dir`. A caller with its own build passes `artifact-name` instead.
 - `publish` runs only in `publish-from`, on `publish-ref`, and only on `push` or
   `workflow_dispatch`. It replaces everything in the target except `.git` and `preserve`, then
@@ -29,8 +29,8 @@ The build job's mise cache is saved on trusted runs only ([caching.md](caching.m
 
 | Input | Type | Default | Description |
 |---|---|---|---|
-| `build-recipe` | string | `""` | just recipe that builds the site. Empty means the caller uploaded `artifact-name` itself. |
-| `root` | string | `.` | Directory the recipe runs in, relative to the repository root. |
+| `build-task` | string | `""` | task that builds the site. Empty means the caller uploaded `artifact-name` itself. |
+| `root` | string | `.` | Directory the task runs in, relative to the repository root. |
 | `output-dir` | string | `dist` | Built site directory, relative to `root`. |
 | `artifact-name` | string | `""` | Artifact holding the built site, when the caller builds it. Empty means the build job's docs-site. |
 | `target-repo` | string | required | owner/repo to push the site to. |
@@ -43,7 +43,7 @@ The build job's mise cache is saved on trusted runs only ([caching.md](caching.m
 | `app-client-id` | string | `""` | Client ID of the App installed on target-repo (auth app). |
 | `commit-user-name` | string | `github-actions[bot]` | Commit author name. |
 | `commit-user-email` | string | `41898282+github-actions[bot]@users.noreply.github.com` | Commit author email. |
-| `runs-on` | string | `ubuntu-latest` | Runner label of the build job. |
+| `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Used by the build job. |
 | `timeout-minutes` | number | `15` | Build job timeout. The publish job has 10 minutes. |
 | `cache` | boolean | `true` | Restore the build job's mise cache. Only trusted runs save it (docs/caching.md). false disables it. |
 

@@ -2,7 +2,9 @@
 
 1. prek runs the repository's hooks: on `pull_request` from the base to `HEAD`, otherwise on
    all files. It is skipped with a notice when `root` has no `.pre-commit-config.yaml`.
-2. When `recipe` is set and `just --summary` lists it, `just <recipe>` replaces the built-in
+   `skip-hooks` names hook ids prek skips (it sets `SKIP`, as pre-commit reads it), for a hook that
+   another job runs or that cannot run on the runner: `skip-hooks: cargo-deny, lychee`.
+2. When `task` is set and `task --list-all --json` lists it, `task <name>` replaces the built-in
    checks.
 3. Otherwise the built-in checks run for each resolved language:
    - rust: `cargo fmt --check` and `clippy -D warnings` per workspace root;
@@ -14,12 +16,12 @@
 
 ## Parts
 
-`parts` selects what runs. It is a JSON array of `prek`, `lang`, `typecheck` and `config`. The
-default is an empty string, which means `["prek","lang"]`. Those are the v1 checks above. `typecheck` and `config`
-are new checks, so they are opt-in until the next major release (see [README.md](README.md)).
-Both run this repository's scripts and composites from a checkout of ci-workflows at
-`job.workflow_sha`, the commit the caller pinned. The checkout sits in `.ci-workflows/` and is
-listed in `.git/info/exclude`.
+`parts` selects what runs. It is a JSON array of `prek`, `lang`, `typecheck`, `config` and the
+tool parts `shell`, `spell`, `docker`, `patterns`, `imports`, `markdown` and `links`. The default is
+an empty string, which means `["prek","lang"]`. Those are the v1 checks above. Every other part is
+a new check, so it is opt-in until the next major release (see [README.md](README.md)). They all run
+this repository's scripts and composites from a checkout of ci-workflows at `job.workflow_sha`, the
+commit the caller pinned. The checkout sits in `.ci-workflows/` and is listed in `.git/info/exclude`.
 
 - `typecheck` runs one step per language, named `typecheck / <language>`, and takes tsc, pyright
   and go vet out of `lang`:
@@ -39,7 +41,7 @@ listed in `.git/info/exclude`.
     `config` in `parts`, a Cargo target guard step runs before the Rust cache restore and before
     clippy. It applies setup-ci's check to every Cargo build root under `root`. A target directory
     outside the workspace makes the verdict `error`. No repository command runs after that: no
-    prek hook, no recipe, no lang or typecheck check, and no Rust cache step. The `results` output
+    prek hook, no task, no lang or typecheck check, and no Rust cache step. The `results` output
     holds one `cargo-target-dir` entry. When the `lang` part ran clippy, the language is `covered` instead, because clippy
     type-checks every target;
   - go: `go build ./...` then `go vet ./...` per module, or `go build work` and `go vet work` in a
@@ -56,13 +58,75 @@ listed in `.git/info/exclude`.
   `'{"extra": [{"glob": "deploy/*.yml", "schema": "schemas/deploy.json"}], "taplo": false}'`.
   `results.config` holds `{"status", "checks"}`.
 
-With either part on, the verdict covers every part, and the job fails at the end when `enforce`
-is true.
+With any part beyond `prek` and `lang` on, the verdict covers every part, and the job fails at the end
+when `enforce` is true.
+
+### Tool parts
+
+Each tool part wraps one standard tool and runs as one step named after it. The tool is installed
+only when its part is selected. Each part records `results.<part>` as `{"status", "reason",
+"checks"}`. The status is `pass`, `fail`, `error` (the tool could not start) or `not-run` (nothing to
+check). `not-run` never counts as a pass. A run of only `not-run`
+parts has the verdict `empty`.
+
+| Part | Tool | Checks | Configuration it reads |
+|---|---|---|---|
+| `shell` | shellcheck, `shfmt -d` | `*.sh`, `*.bash` and files with a `sh`, `bash`, `dash` or `ksh` shebang | `.shellcheckrc`, `.editorconfig` |
+| `spell` | typos | every file under `root`, hidden directories included | the shared base, then the repository's `typos.toml`, `_typos.toml`, `.typos.toml` or `pyproject.toml` |
+| `docker` | hadolint | each `Dockerfile*`, `Containerfile*` and `*.Dockerfile` | `.hadolint.yaml` |
+| `patterns` | ast-grep scan | the repository's rules; `not-run` without `sgconfig.yml` | `sgconfig.yml` |
+| `imports` | import-linter | Python import contracts; `not-run` without `.importlinter` or `[tool.importlinter]` in `pyproject.toml` (a `setup.cfg` section alone does not select it) | that file |
+| `markdown` | markdownlint-cli2 | every tracked `*.md` and `*.markdown` | the repository's markdownlint-cli2 config |
+| `links` | lychee | every tracked Markdown and HTML file | the shared base, then `lychee.toml` |
+
+`parts-config` is a JSON object of options per part. An unknown part, option or value fails each tool-part step:
+
+```yaml
+parts: '["prek","lang","shell","spell","links"]'
+parts-config: '{"shell": {"shfmt-args": "-i 2 -ci"}, "links": {"online": "schedule"}, "docker": {"failure-threshold": "warning"}}'
+```
+
+| Option | Values | Effect |
+|---|---|---|
+| `shell.shfmt-args` | a string | Flags for `shfmt -d`. Without style flags, shfmt reads `.editorconfig`. |
+| `docker.failure-threshold` | `error`, `warning`, `info`, `style`, `ignore`, `none` | Overrides the threshold in `.hadolint.yaml`. |
+| `links.online` | `schedule` (default), `never` | `never` keeps the part offline on every event. |
+
+Notes per part:
+
+- `shell` passes shellcheck and shfmt the same files. It skips symlinks, so a link can't send
+  the job outside the checkout. Workflow `run:` blocks stay with actionlint.
+- `spell` runs `typos --hidden --config <ci-workflows>/presets/typos/typos.toml`. typos merges that
+  file with the repository's own config ([typos.md](presets/typos.md)).
+- `docker` runs hadolint once over every Dockerfile. On a `schedule` run it runs again with
+  `-f sarif`, which never fails, and saves the result as the `sarif-lint` artifact. The workflow
+  output `sarif` is `true` only when that run passed and the artifact upload succeeded. Then
+  `sarif-upload.yml` uploads the file. Paths in it are relative to the repository root, also when
+  `root` is a subdirectory. A workflow run can hold one artifact of that name, so call the docker part once per run.
+- `patterns` runs `ast-grep scan --format github` through `uvx` at a pinned version. Only rules with
+  `severity: error` fail. A rule directory that does not exist is an error in ast-grep itself.
+- `imports` runs `lint-imports` inside the project's environment, because it must import the
+  package: `uv run --locked` with `uv.lock`, plain `uv run` without one. It always adds the pinned
+  import-linter with `--with`, because a lock entry can sit in an optional group that `uv run` does
+  not install.
+- `markdown` runs `npx markdownlint-cli2@<pinned>` on the tracked files, so the repository's
+  `ignores` and rule settings apply. It needs Node 22 and later. On the built-in toolchain, the job
+  installs Node 24 when the runner has no Node 22 or later.
+- `links` runs `lychee --config <ci-workflows>/presets/lychee/lychee.toml`, then `--config
+  lychee.toml` if `root` contains one. It is offline (`--offline`: file links and nothing else) on every
+  event except `schedule` and `workflow_dispatch`. Those run fully online with `--cache`, restore
+  `.lycheecache` and save it on trusted runs only ([caching.md](caching.md)). Links such as
+  `/docs/a.md` resolve against `root`.
+
+No part writes to the repository or needs a secret. hadolint and lychee are release binaries.
+Each is checked against a sha256 and installed under `$RUNNER_TEMP`. `taiki-e/install-action`
+installs shellcheck, shfmt and typos. It checks them too. `uvx`, `uv run` and `npx` run ast-grep,
+import-linter and markdownlint-cli2 at exact versions.
 
 `typecheck-job: true` runs the typecheck part in a second leg of the lint job, in parallel. Use it
 when `tsc -b` takes most of the lint time, as in a large TypeScript monorepo. The legs are named
 `lint (lint)` and `lint (typecheck)`. Rust stays `covered` by the lint leg's clippy, unless a
-`recipe` replaces the built-in checks. Each leg fails on its own result when `enforce` is true. A
+`task` replaces the built-in checks. Each leg fails on its own result when `enforce` is true. A
 `verdict` job merges the two legs into the `verdict` and `results` outputs. Without
 `typecheck-job`, the job keeps its v1 name, `lint`.
 
@@ -71,8 +135,6 @@ the tools come from pinned and checksummed installs.
 
 Biome replaces ESLint and Prettier for JavaScript and TypeScript. It is installed whatever the
 toolchain, from a release binary checked against a sha256.
-
-This is the job to route to the pool with [select-runner.yml](select-runner.md).
 
 uv, prek, the JS package store, Go, Rust (rust-cache and sccache) and mise are cached, and saved on
 trusted runs only ([caching.md](caching.md)). Biome skips git-ignored files, so a `target/` that
@@ -88,18 +150,21 @@ rust-cache restores under `root` is not linted.
 | Input | Type | Default | Description |
 |---|---|---|---|
 | `languages` | string | `auto` | auto, or a JSON array to force ("rust"), exclude ("!go") or detect ("auto"). Names: rust, python, js, go. Others are ignored with a notice. |
-| `recipe` | string | `""` | A just recipe that replaces the built-in checks when the justfile lists it. Empty means built-ins. |
+| `task` | string | `""` | A task that replaces the built-in checks when the Taskfile lists it. Empty means built-ins. |
 | `toolchain` | string | `auto` | auto: mise when mise.toml exists under root, else builtin. mise: jdx/mise-action. builtin: the installs listed above. |
 | `install-args` | string | `""` | Passed to mise-action install_args (for example the lint tool set only). Empty installs everything in mise.toml. |
 | `root` | string | `.` | Directory to lint, relative to the repository root. |
+| `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. |
 | `enforce` | boolean | `true` | false reports the verdict but never fails the job. |
-| `runs-on` | string | `ubuntu-latest` | Runner label, or JSON (a select-runner output). This is the job the pool selector routes. |
+| `skip-hooks` | string | `""` | prek hook ids to skip, separated by commas or spaces (prek reads them as SKIP). For a hook that another job of the caller runs, or that cannot run on the CI runner. |
+| `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). |
 | `timeout-minutes` | number | `20` | Job timeout. |
 | `cache` | boolean | `true` | Restore the dependency and tool caches. Only trusted runs save them (docs/caching.md). false disables every GitHub cache. |
-| `parts` | string | `""` | JSON array of prek, lang, typecheck and config. Empty means v1: ["prek","lang"]. |
+| `parts` | string | `""` | JSON array of prek, lang, typecheck, config, shell, spell, docker, patterns, imports, markdown and links. Empty means v1: ["prek","lang"]. |
+| `parts-config` | string | `{}` | JSON object of options per tool part, for example {"shell":{"shfmt-args":"-i 2 -ci"},"docker":{"failure-threshold":"warning"}}. An unknown part or option fails the step. |
 | `typecheck-required` | boolean | `false` | Fail when a detected language has no configured type checker (not run). false reports it as not run. |
 | `typecheck-job` | boolean | `false` | true runs the typecheck part in a parallel leg, lint (typecheck). The verdict and results outputs cover both legs. |
-| `clippy-features` | string | `""` | Cargo features for the built-in clippy: empty (the default features, as before), 'all' for --all-features, or a comma-separated list for --features. Ignored when a listed recipe replaces the built-ins. |
+| `clippy-features` | string | `""` | Cargo features for the built-in clippy: empty (the default features, as before), 'all' for --all-features, or a comma-separated list for --features. Ignored when a listed task replaces the built-ins. |
 | `config` | string | `{}` | JSON object of actions/validate-config inputs for the config part: extra, exclude, yamllint-config, and the yamllint, schemastore, taplo and cargo-target-dir switches. |
 
 #### Outputs
@@ -108,8 +173,9 @@ rust-cache restores under `root` is not linted.
 |---|---|
 | `verdict` | pass, fail, error or empty, over every part that ran. |
 | `languages` | The resolved languages, as a JSON array. |
-| `results` | JSON: check -> {"status": pass\|fail\|error, "cwd", "rc"}. With the typecheck or config part, also "typecheck" ({"status", "languages"}) and "config" ({"status", "checks"}). |
+| `results` | JSON: check -> {"status": pass\|fail\|error, "cwd", "rc"}. With the typecheck or config part, also "typecheck" ({"status", "languages"}) and "config" ({"status", "checks"}). Each tool part adds <part> ({"status": pass\|fail\|error\|not-run, "reason", "checks"}). |
 | `cache` | JSON: {"enabled", "save", "pool", "caches": {name: hit\|partial\|miss\|off}} (docs/caching.md). |
+| `sarif` | 'true' when the docker part saved hadolint SARIF in the `sarif-lint` artifact (schedule runs). A caller uploads it only then. |
 
 #### Secrets
 

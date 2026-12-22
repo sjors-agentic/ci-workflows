@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Report a vulnerability in these workflows through a
-[private security advisory](https://github.com/srobroek/ci-workflows/security/advisories/new).
+[private security advisory](https://github.com/sjors-agentic/ci-workflows/security/advisories/new).
 Do not open a public issue.
 
 ## Intentionally vulnerable fixtures

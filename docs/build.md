@@ -5,10 +5,10 @@ in every leg, and uploads each leg as an artifact for the signing and release jo
 §6.4, §6.5 and §7). It publishes nothing. Concurrency belongs to the caller.
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 jobs:
   build:
-    uses: srobroek/ci-workflows/.github/workflows/build.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/build.yml@<sha> # vX.Y.Z
     permissions:
       contents: read
     with:
@@ -62,13 +62,13 @@ the `kind`. The input tables are in `actions/build-rust`, `actions/build-python`
 | `kind` | string | required | rust, python or js. tauri is refused: a Tauri app builds in its own caller jobs (design §6.5). |
 | `targets` | string | `""` | JSON list of {"target", "os"}, or the preset rust-5 (five triples, design §6.5). Empty means one leg, target any, for python and js. |
 | `version` | string | `""` | Release version, X.Y.Z or X.Y.Z-rc.N. Empty means no stamp. Set, version-stamp runs in every leg before the build. |
-| `stamp-command` | string | `""` | Passed to version-stamp. A repo recipe that replaces the built-in writers. |
+| `stamp-command` | string | `""` | Passed to version-stamp. A repo task that replaces the built-in writers. |
 | `extra` | string | `""` | Passed to version-stamp as `extra` (release-please extra-files entries, one per line). |
 | `setup` | string | `{}` | JSON object of setup-ci inputs: tools, mise-toml, install, install-args, install-dirs, cargo-tools, rust-cache, cache-key, cache-save, system-packages. |
 | `build` | string | `{}` | JSON object of inputs for the build action of this kind (build-rust, build-python or build-js). The keys are the action's input names. |
 | `component` | string | required | Component name. Names the checksums and final-* artifacts. |
 | `finalize` | boolean | `false` | Also upload each leg as final-<component>-<target>, unchanged, for a component with signing none (design §7). |
-| `runs-on` | string | `"ubuntu-latest"` | JSON runs-on value for legs whose os is ubuntu-latest, and for the checksums job. Other os values use their hosted image. |
+| `runs-on` | string | `"ubuntu-latest"` | JSON runs-on, a JSON string or label list. A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Used for legs whose os is ubuntu-latest, and for the checksums job. Other os values use their hosted image. |
 | `timeout-minutes` | number | `60` | Leg timeout on a hosted runner. |
 | `pool-timeout-minutes` | number | `75` | Leg timeout on the pool, which includes the wait for a slot (design §20.7). |
 | `dry-run` | boolean | `false` | Accepted for the shared interface. build.yml publishes nothing, so it has no effect. |

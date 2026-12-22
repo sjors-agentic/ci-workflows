@@ -1,0 +1,137 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# heavy.yml: one sharded heavy-tier suite and its gate (docs/heavy.md, docs/test-tiers.md#one-heavy-workflow-three-callers).
+#
+# `shard` runs `command` once per shard, with SHARD=k/n in the environment, on the PR head commit (rc-gate
+# compares the head's tree) or the event's commit. `heavy-gate` is a plain job that fails unless every
+# shard succeeded, so a skipped or cancelled shard fails it too. Call it from a caller job with the id
+# `heavy` and no `name:`: GitHub then names the gate `heavy / heavy-gate`, the name rc-gate and the families
+# file read. Call it on pull_request, never pull_request_target.
+name: heavy
+
+on:
+  workflow_call:
+    inputs:
+      command:
+        description: 'The suite, run in working-directory once per shard, with SHARD=k/n set (for example `task test-heavy SHARD="$SHARD"`).'
+        type: string
+        required: true
+      shards:
+        description: Number of shards, 1 to 16. Set it from a measurement.
+        type: number
+        default: 1
+      setup:
+        description: 'JSON object of actions/setup-ci inputs (tools, mise-toml, install, install-args, install-dirs, cargo-tools, system-packages, playwright, cache-save). Empty installs the tools in mise.toml and the project.'
+        type: string
+        default: "{}"
+      working-directory:
+        description: Directory the command runs in, relative to the repository root.
+        type: string
+        default: .
+      runs-on:
+        description: JSON runner for the shard jobs, as test.yml takes it. A private repository passes vars.CI_RUNNER.
+        type: string
+        default: '"ubuntu-latest"'
+      timeout-minutes:
+        description: Timeout of each shard job.
+        type: number
+        default: 60
+
+permissions: {}
+
+jobs:
+  shard:
+    name: heavy ${{ matrix.shard }}/${{ inputs.shards }}
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    strategy:
+      # Every shard reports: a heavy run is read for its failures, not cut at the first one.
+      fail-fast: false
+      matrix:
+        # Index n of this list is 1..n: workflow expressions have no range or arithmetic (as in test.yml).
+        shard: ${{ fromJSON('[[],[1],[1,2],[1,2,3],[1,2,3,4],[1,2,3,4,5],[1,2,3,4,5,6],[1,2,3,4,5,6,7],[1,2,3,4,5,6,7,8],[1,2,3,4,5,6,7,8,9],[1,2,3,4,5,6,7,8,9,10],[1,2,3,4,5,6,7,8,9,10,11],[1,2,3,4,5,6,7,8,9,10,11,12],[1,2,3,4,5,6,7,8,9,10,11,12,13],[1,2,3,4,5,6,7,8,9,10,11,12,13,14],[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]]')[inputs.shards] }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check the inputs
+        env:
+          SHARDS: ${{ inputs.shards }}
+          SETUP: ${{ inputs.setup }}
+          CMD: ${{ inputs.command }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # A blank command (an unset variable) would pass every shard without running a suite.
+          [ -n "${CMD//[[:space:]]/}" ] || { echo "::error::command is empty: heavy.yml runs no suite"; exit 1; }
+          # pull_request_target runs with the base branch's trust; checking out the PR head there runs untrusted code.
+          [ "$EVENT" != pull_request_target ] || { echo "::error::call heavy.yml on pull_request, not pull_request_target"; exit 1; }
+          case "$SHARDS" in
+            [1-9] | 1[0-6]) ;;
+            *) echo "::error::shards must be 1 to 16, not '$SHARDS'"; exit 1 ;;
+          esac
+          jq -e 'type == "object"' <<<"$SETUP" >/dev/null || { echo "::error::setup must be a JSON object, not $SETUP"; exit 1; }
+      # A pull request run tests the head commit: rc-gate compares the tree of the head, not of the merge commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            scripts
+      - name: Hide the ci-workflows checkout
+        run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
+      - name: Plan the setup
+        id: prep
+        env:
+          SETUP: ${{ inputs.setup }}
+        run: |
+          set -euo pipefail
+          dirs=$(jq -c '."install-dirs" // ["."] | if type == "string" then fromjson else . end' <<<"$SETUP")
+          echo "install-dirs=$dirs" >> "$GITHUB_OUTPUT"
+      - name: setup-ci
+        uses: ./.ci-workflows/actions/setup-ci # zizmor: ignore[self-repository] (checked out at job.workflow_sha)
+        with:
+          tools: ${{ fromJSON(inputs.setup).tools || '' }}
+          mise-toml: ${{ fromJSON(inputs.setup)['mise-toml'] || '' }}
+          install: ${{ fromJSON(inputs.setup).install || 'auto' }}
+          install-args: ${{ fromJSON(inputs.setup)['install-args'] || '' }}
+          install-dirs: ${{ steps.prep.outputs.install-dirs }}
+          cargo-tools: ${{ fromJSON(inputs.setup)['cargo-tools'] || '' }}
+          rust-cache: ${{ fromJSON(inputs.setup)['rust-cache'] || 'auto' }}
+          cache-key: ${{ fromJSON(inputs.setup)['cache-key'] || '' }}
+          cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}
+          system-packages: ${{ fromJSON(inputs.setup)['system-packages'] || '' }}
+          playwright: ${{ fromJSON(inputs.setup).playwright || '' }}
+      - name: heavy ${{ matrix.shard }}/${{ strategy.job-total }}
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          CMD: ${{ inputs.command }}
+        run: bash -euo pipefail -c "$CMD"
+
+  # A plain job, not a call to ci-gate.yml: a nested call would name it `heavy / heavy-gate / verdict`, and
+  # rc-gate looks for `heavy / heavy-gate`. It fails unless every shard succeeded.
+  heavy-gate:
+    if: ${{ always() }}
+    needs: [shard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every shard passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -e 'to_entries | length > 0 and all(.value.result == "success")' <<<"$NEEDS"

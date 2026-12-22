@@ -8,11 +8,11 @@ Call it from the `cut` job of the repository's `release-please.yml`. A `label` j
 the `release:rc` label path (§6.1).
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 jobs:
   cut:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.rc }}
-    uses: srobroek/ci-workflows/.github/workflows/release-candidate.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/release-candidate.yml@<sha> # vX.Y.Z
     permissions:
       contents: read
       pull-requests: read
@@ -59,29 +59,31 @@ the candidate's `release.yml` run carries it.
 
 ```yaml
 jobs:
-  plan:
-    uses: srobroek/ci-workflows/.github/workflows/plan.yml@<sha> # vX.Y.Z
-    permissions:
-      contents: read
-    secrets:
-      RUNNER_SELECT_APP_KEY: ${{ secrets.RUNNER_SELECT_APP_KEY }}
   heavy:
-    needs: [provenance, plan]
+    needs: [provenance]
     if: ${{ needs.provenance.outputs.prerelease == 'true' }}
     uses: ./.github/workflows/heavy.yml
     permissions:
       contents: read
-    with:
-      runs-on: ${{ needs.plan.outputs.runs-on-heavy }}
   publish:
     needs: [provenance, gate, heavy]
     if: ${{ needs.provenance.outputs.prerelease == 'true' }}
 ```
 
-plan.yml turns the heavy tier on for a tag that matches `heavy-tags` (`**-rc.*`), so its heavy
-selector counts the heavy lanes. The stable tag runs no heavy tier: the certified candidate
-already passed it. The self-test fixture (`self-test-release-fixture.yml`) has a `heavy` job with
+The `prerelease` output of provenance limits `heavy` to candidate tags. The stable tag runs no
+heavy tier: the certified candidate already passed it. The self-test fixture (`self-test-release-fixture.yml`) has a `heavy` job with
 this name, and its families file declares `heavy`, so every self-test candidate needs it.
+
+## Immutable releases
+
+The families file key `immutable-releases` defaults to `true`. With it, certify refuses a
+candidate release that GitHub reports as mutable (T3 row 3). The `publish` mode of
+`release-publish` fails on such a release too. Its `stage` mode creates the candidate
+unpublished and uploads every asset before `publish`. So the flow works with the setting.
+
+Enable the
+setting with `gh api -X PUT repos/<owner>/<repo>/immutable-releases`. Until then, set
+`immutable-releases: false` ([release-please.md](release-please.md#immutable-releases)).
 
 ## Channels in the families file
 

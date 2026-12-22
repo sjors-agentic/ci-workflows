@@ -1,4 +1,4 @@
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 ---
 # SPDX-License-Identifier: Apache-2.0
 # yamllint disable rule:line-length
@@ -7,8 +7,8 @@
 # design §5.3). `type` picks actions/e2e-web, e2e-cli or e2e-desktop; `config` carries that
 # composite's inputs as JSON. `build-artifact` downloads the build to $RUNNER_TEMP/ciwf-artifact
 # first, so the tests run against the built artifact. e2e-service is specified in the design but
-# not built until a repository needs it. Routing is best-effort: web and desktop need hosted
-# runners (apt, xvfb); cli may take the plan's runs-on.
+# not built until a repository needs it. web and desktop need hosted runners (apt, xvfb); cli
+# takes the caller's runs-on.
 name: e2e
 
 on:
@@ -38,8 +38,12 @@ on:
         description: Number of shards, 1 to 16 (web only; Playwright --shard).
         type: number
         default: 1
+      exact-head:
+        description: "auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it."
+        type: string
+        default: auto
       runs-on:
-        description: JSON runs-on for the ubuntu-latest legs of type cli. web and desktop always run on the hosted image.
+        description: JSON runs-on, a JSON string or label list. A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Used for the ubuntu-latest legs of type cli. web and desktop always run on the hosted image.
         type: string
         default: '"ubuntu-latest"'
       timeout-minutes:
@@ -106,10 +110,46 @@ jobs:
           if [ "$TYPE" != web ] && [ "$SHARDS" != 1 ]; then echo "::error::shards is for type web (Playwright --shard)"; exit 1; fi
           # A matrix job keeps one leg's outputs, so dry-run reports a failure only with one leg.
           if [ "$DRY_RUN" = true ] && { [ "$SHARDS" != 1 ] || [ "$(jq length <<<"$OS")" != 1 ]; }; then echo "::error::dry-run needs one leg: shards 1 and one os"; exit 1; fi
+      # >>> snippet exact-head
+      # Which commit the job checks out (docs/rc-gate.md#exact-head-checkouts). On pull_request, `ref` is the
+      # PR head when exact-head is true, or auto on a release-please branch of this repository (not a fork);
+      # empty keeps the merge commit. Other events ignore the input.
+      - name: Exact head
+        id: exact-head
+        env:
+          CIWF_EXACT_HEAD: ${{ inputs.exact-head }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_HEAD_REF: ${{ github.head_ref }}
+          CIWF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CIWF_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          CIWF_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ref=""
+          if [ "$CIWF_EVENT" = pull_request ]; then
+            case "$CIWF_EXACT_HEAD" in
+              true) ref="$CIWF_HEAD_SHA" ;;
+              auto)
+                # A fork branch named release-please--* keeps the merge commit.
+                if [[ "$CIWF_HEAD_REF" == release-please--* && "$CIWF_HEAD_REPO" == "$CIWF_REPO" ]]; then
+                  ref="$CIWF_HEAD_SHA"
+                fi
+                ;;
+              false) ;;
+              *) echo "::error::exact-head must be auto, true or false, not '$CIWF_EXACT_HEAD'"; exit 1 ;;
+            esac
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if [ -n "$ref" ]; then
+            echo "::notice::exact-head: checking out the PR head $ref, not the merge commit"
+          fi
+      # <<< snippet
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ steps.type.outcome == 'success' }}
         with:
           persist-credentials: false
+          # exact-head: the PR head, so a release PR's evidence names the commit rc-gate certifies.
+          ref: ${{ steps.exact-head.outputs.ref }}
       - name: Check out ci-workflows
         if: ${{ steps.type.outcome == 'success' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

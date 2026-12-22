@@ -1,0 +1,5 @@
+example.com/w/app	/ws/app	code	example.com/w/mid				ok
+example.com/w/core	/ws/core	code		testing			ok
+example.com/w/e2e	/ws/e2e	tests		example.com/w/app testing			ok
+example.com/w/mid	/ws/mid	code	example.com/w/core				ok
+example.com/w/solo	/ws/solo	code					ok

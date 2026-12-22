@@ -1,6 +1,6 @@
 """Self-test assertions: `python3 scripts/selftest_assert.py <group>` with NEEDS=toJSON(needs).
 
-Each expectation names a case job in self-test.yml and the outputs it must produce. A case job
+Each expectation names a case job in one of the self-test workflows (self-test.yml or a self-test-<area>.yml shard) and the outputs it must produce. A case job
 that did not succeed fails its group, except a case listed in `optional` for that event.
 """
 
@@ -33,6 +33,7 @@ def tc(verdict: str, checks: dict[str, str] | None = None, **langs: str) -> dict
     return {"verdict": verdict, "langs": langs, "checks": checks or {}}
 
 
+TOOL_PARTS = ("shell", "spell", "docker", "patterns", "imports", "markdown", "links")
 BAD_YML = "fixtures/config/bad-yml/.github/workflows/x.yml"
 BAD_YAML = "fixtures/config/bad-yaml/.github/workflows/x.yaml"
 CONFIG_OK = {"yamllint": "pass", "schemastore": "pass", "taplo": "pass", "cargo-target-dir": "pass"}
@@ -105,6 +106,11 @@ EXPECT: dict[str, dict[str, dict]] = {
         "lint-go-bad": {"verdict": "fail", "failed": "go-vet"},
         "lint-go-clean": {"verdict": "pass"},
     },
+    # results.<part> for each tool part (shell, spell, ...): the status of every part.
+    "parts": {
+        "parts-ok": {"verdict": "pass", "parts": dict.fromkeys([p for p in TOOL_PARTS if p != "docker"], "pass")},
+        "parts-bad": {"verdict": "fail", "parts": dict.fromkeys(TOOL_PARTS, "fail")},
+    },
     # results.typecheck: languages -> status, and named checks -> status.
     "typecheck": {
         "tc-ts-ok": tc("pass", ts="pass"),
@@ -117,8 +123,8 @@ EXPECT: dict[str, dict[str, dict]] = {
         "tc-rust-bad": tc("fail", rust="fail", checks={"cargo-check": "fail"}),
         "tc-rust-covered": tc("pass", rust="covered"),
         # The guard error replaces clippy and cargo check: no Rust check may appear in the results.
-        # No repository command runs: not the prek hook, not the just recipe, not clippy.
-        "tc-rust-guard": {**tc("error"), "lint": {"cargo-target-dir": "error"}, "absent": ["prek", "just lint", "clippy"]},
+        # No repository command runs: not the prek hook, not the task, not clippy.
+        "tc-rust-guard": {**tc("error"), "lint": {"cargo-target-dir": "error"}, "absent": ["prek", "task lint", "clippy"]},
         "tc-typecheck-job": {
             **tc("fail", ts="fail", rust="covered", checks={"tsc": "fail"}),
             "lint": {"biome": "fail", "clippy": "pass"},
@@ -156,9 +162,6 @@ EXPECT: dict[str, dict[str, dict]] = {
             }
         },
     },
-    # Filled in by runner_expectations(): they depend on the event, the actor, the ref, POOL_FORCE,
-    # the owner type and the run number.
-    "runner": {"runner-light": {}, "runner-heavy-blacksmith": {}, "runner-override": {}, "runner-trust": {}},
     "pr-title": {"pr-title-accepted": {"verdict": "pass"}, "pr-title-rejected": {"verdict": "fail"}},
     "docs": {"docs": {"published": ""}},
     # cache-*-cold and cache-*-warm run the same call twice; warm needs cold. Only merge_group and
@@ -279,6 +282,14 @@ def check_config(verdict: str, results: dict, exp: dict) -> list[str]:
     return errs
 
 
+def check_parts(out: dict, exp: dict) -> list[str]:
+    errs = [] if out.get("verdict") == exp["verdict"] else [f"verdict {out.get('verdict')!r}, expected {exp['verdict']!r}"]
+    results = json.loads(out.get("results") or "{}")
+    got = {name: results.get(name, {}).get("status") for name in exp["parts"]}
+    errs += [f"{name}: status {got[name]!r}, expected {want!r}" for name, want in exp["parts"].items() if got[name] != want]
+    return errs
+
+
 def check_typecheck(out: dict, exp: dict) -> list[str]:
     errs = [] if out.get("verdict") == exp["verdict"] else [f"verdict {out.get('verdict')!r}, expected {exp['verdict']!r}"]
     results = json.loads(out.get("results") or "{}")
@@ -385,6 +396,8 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
         return [] if any(not t for t in tries) else [e for t in tries for e in t]
     if group == "typecheck":
         return check_typecheck(out, exp)
+    if group == "parts":
+        return check_parts(out, exp)
     if group == "config":
         if "direct" in exp:
             errs = []
@@ -404,7 +417,11 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
         return check_supply(out, exp)
     if group == "dep-review":
         r = json.loads(out.get("results") or "{}").get("dependency-review", {})
-        return [] if r.get("status") == "ran" else [f"dependency-review status {r.get('status')!r} ({r.get('reason', '')})"]
+        errs = [] if r.get("status") == "ran" else [f"dependency-review status {r.get('status')!r} ({r.get('reason', '')})"]
+        # The case runs with exact-head: 'true', which must make the audit full and say why.
+        if out.get("mode") != "full" or "exact-head" not in (out.get("mode-reason") or ""):
+            errs.append(f"mode {out.get('mode')!r} ({out.get('mode-reason')!r}), expected full for exact-head")
+        return errs
     if group == "scorecard":
         r = json.loads(out.get("results") or "{}").get("scorecard", {})
         errs = []
@@ -450,67 +467,6 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
     return errs
 
 
-def runner_expectations() -> None:
-    """What each select-runner call returns without an App key, for this run's context.
-
-    blacksmith: 'true' picks Blacksmith only for an organization owner on an odd run number. An
-    untrusted run takes its fallback, and so does every run under POOL_OFF. A trusted run takes the pool labels under POOL_FORCE, else
-    its fallback (no key). In a merge group only runner-trust can read the queue: it may go
-    either way, by the live queue, and runner-modes checks each queue answer. The others fall
-    back. Only runner-trust checks the reason."""
-    org = os.environ.get("OWNER_TYPE") == "Organization"
-    odd = int(os.environ.get("RUN_NUMBER") or "0") % 2 == 1
-    event, repo, ref = os.environ.get("EVENT", ""), os.environ.get("REPO", ""), os.environ.get("REF", "")
-    force = os.environ.get("POOL_FORCE", "").lower() == "true"
-    off = os.environ.get("POOL_OFF", "").lower() == "true"
-    if os.environ.get("ACTOR") == "dependabot[bot]":
-        untrusted = "a Dependabot run"
-    elif event.startswith("pull_request") and os.environ.get("HEAD_REPO") != repo:
-        untrusted = "a pull request from another repository"
-    elif event != "merge_group" and ref.removeprefix("refs/heads/").startswith("gh-readonly-queue/"):
-        untrusted = f"a {event} run on a merge queue branch"
-    elif event == "workflow_dispatch" and ref != f"refs/heads/{os.environ.get('DEFAULT_BRANCH', '')}":
-        untrusted = "a workflow_dispatch run on a branch other than the default branch"
-    else:
-        untrusted = ""
-    no_key = "no app-private-key secret: fallback (blacksmith disabled)"
-    calls = {
-        "runner-light": ("pool-x86", "ubuntu-latest", ""),
-        "runner-heavy-blacksmith": ("pool-x86-large", "blacksmith-4vcpu-ubuntu-2404" if org and odd else "ubuntu-latest", ""),
-        "runner-override": ("pool-x86-large", "ubuntu-24.04", ""),
-        "runner-trust": ("pool-x86-large", "ubuntu-latest", "trust"),
-    }
-    for job, (pool, label, check_reason) in calls.items():
-        hosted = {"runs-on": json.dumps(label), "self-hosted": "false", "fallback": label}
-        forced = {
-            "runs-on": json.dumps(["self-hosted", "linux", "x64", pool], separators=(",", ":")),
-            "self-hosted": "true",
-            "fallback": label,
-        }
-        if check_reason:
-            forced["reason"] = "POOL_FORCE is 'true': the pool labels, with no idle check"
-        if off:
-            # POOL_OFF beats POOL_FORCE and trust: every call falls back, with no queue read.
-            exp = {**hosted, **({"reason": "pool off (POOL_OFF): fallback (blacksmith disabled)"} if check_reason else {})}
-        elif untrusted:
-            exp = {
-                **hosted,
-                **({"reason": f"{untrusted} never uses the pool: fallback (blacksmith disabled)"} if check_reason else {}),
-            }
-        elif event == "merge_group" and not check_reason:
-            # These calls grant permissions: {}, so the queue read fails and the group falls back.
-            exp = hosted
-        elif event == "merge_group":
-            selected = {**hosted, "reason": f"^{no_key}; every PR in the merge group is from this repository: #"}
-            rejected = {**hosted, "reason": "^merge group: "}
-            exp = {"any": [forced if force else selected, rejected]}
-        elif force:
-            exp = forced
-        else:
-            exp = {**hosted, **({"reason": f"{no_key}; trusted run"} if check_reason else {})}
-        EXPECT["runner"][job] = exp
-
-
 def main() -> int:
     group = sys.argv[1]
     if group == "typecheck-direct":
@@ -521,8 +477,6 @@ def main() -> int:
             print(f"::error title=setup-ci {os.environ['CASE']}::{e}")
         return 1 if errs else 0
     needs = json.loads(os.environ["NEEDS"])
-    if group == "runner":
-        runner_expectations()
     failures = 0
     for job, exp in EXPECT[group].items():
         n = needs.get(job)

@@ -1,0 +1,463 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# codspeed.yml: upload the benchmarks of one repository to CodSpeed (docs/codspeed.md). CodSpeed
+# compares the run with the base branch on its side and posts its own check and PR comment, so this
+# workflow is report-only: it writes a job summary and returns nothing. It never belongs in a
+# ruleset or a ci-gate need.
+#
+# Two kinds of job:
+#   simulation  hosted runners (ubuntu-24.04, ubuntu-24.04-arm), free of CodSpeed credits. One job
+#               per `arch`. Triggers: push to main (the baseline), pull_request (the report),
+#               schedule, workflow_dispatch (CodSpeed backtests) and a call from the rc-gate. A pull
+#               request runs `pr-mode` on `pr-arch` (simulation on x64), and with `paths` only when
+#               a benchmarked file changed.
+#   macro       CodSpeed bare-metal runners (Gen 1 arm64, Gen 2 x64), walltime mode. They are
+#               billed from CodSpeed credits, so they run only on the schedule named by
+#               `macro-schedule`, on workflow_dispatch with `macro-test: true`, or when the caller
+#               passes `release: true`. A pull request never runs them.
+#
+# merge_group is not supported by the CodSpeed runner (CodSpeedHQ/action#126): both jobs skip it.
+# Routing is best-effort and does not apply here: simulation runs on fixed GitHub-hosted
+# runners, macro on CodSpeed's own labels, because the upload authenticates with OIDC (a write
+# grant) and wall times only compare on one machine.
+#
+# The caller grants `id-token: write` (OIDC login for public and private repositories). A fork
+# pull request gets no token and CodSpeed falls back to a tokenless upload (untested).
+name: codspeed
+
+on:
+  workflow_call:
+    inputs:
+      command:
+        description: 'Benchmark command, run by the CodSpeed action under the profiler, for example `cargo codspeed run`, `uv run pytest tests/benchmarks --codspeed` or `npx vitest bench --run`. Empty runs the `exec` benchmarks of the codspeed.yml in root (CodSpeed CLI).'
+        type: string
+        default: ""
+      build:
+        description: 'Command run before the benchmarks, in root, for example `cargo codspeed build`. Empty for none.'
+        type: string
+        default: ""
+      root:
+        description: Directory the build and the benchmark command run in, relative to the repository root.
+        type: string
+        default: .
+      setup:
+        description: 'JSON object of actions/setup-ci inputs, for example {"tools": "rust", "install": "none"} or {"install-args": "--all-packages"}. Empty installs the tools in mise.toml and the project dependencies.'
+        type: string
+        default: "{}"
+      cargo-codspeed:
+        description: 'Version of cargo-codspeed to install, as the release binary from CodSpeedHQ/codspeed-rust checked against a pinned sha256 (6.2.0 is known). Keep it equal to the codspeed-*-compat crate in Cargo.lock. Empty for none.'
+        type: string
+        default: ""
+      python-version-file:
+        description: 'A file actions/setup-python reads (for example .python-version). CodSpeed traces the interpreter that setup-python installs, not one uv downloaded, so uv is told to use it. Empty for none.'
+        type: string
+        default: ""
+      mode:
+        description: 'CodSpeed mode of the hosted jobs: simulation, memory or simulation,memory. Memory costs no credits, so both are the default. A Rust build needs the same modes: `cargo codspeed build -m simulation -m memory`.'
+        type: string
+        default: simulation,memory
+      arch:
+        description: 'JSON list of architectures for the simulation jobs: ["x64"] or ["x64","arm64"]. Arm runs on ubuntu-24.04-arm (free on public repositories, billed on private ones).'
+        type: string
+        default: '["x64"]'
+      pr-mode:
+        description: 'The mode on a pull request, in place of mode: simulation (default), memory or simulation,memory. Each mode adds a benchmark run.'
+        type: string
+        default: simulation
+      pr-arch:
+        description: 'JSON list of architectures on a pull request, in place of arch. The default runs x64 only.'
+        type: string
+        default: '["x64"]'
+      paths:
+        description: 'JSON list of globs (dorny/paths-filter). A pull request runs the benchmarks only when a changed file matches one. Empty: every pull request runs them.'
+        type: string
+        default: ""
+      macro:
+        description: 'Walltime jobs on CodSpeed macro runners: none, gen1 (arm64 Graviton, $0.032/min), gen2 (x64 Ryzen 9950X, $0.064/min) or both. Schedule and release candidate run Gen 1 only; a dispatch with macro-test runs what macro names. Never on a pull request.'
+        type: string
+        default: none
+      macro-schedule:
+        description: 'The cron expression (the exact string in the caller''s on.schedule) on which the macro jobs run. Another cron of the caller runs simulation only. Empty: no scheduled walltime.'
+        type: string
+        default: ""
+      macro-command:
+        description: Benchmark command for the macro jobs. Empty uses `command`.
+        type: string
+        default: ""
+      macro-build:
+        description: Build command for the macro jobs. Empty uses `build`.
+        type: string
+        default: ""
+      macro-test:
+        description: 'The caller passes its workflow_dispatch input here: true lets a manual dispatch run the macro jobs. A dispatch without it runs simulation only, because CodSpeed backtests use dispatch.'
+        type: boolean
+        default: false
+      release:
+        description: True when the rc-gate calls this workflow on a release candidate. Allows the macro jobs.
+        type: boolean
+        default: false
+      timeout-minutes:
+        description: Timeout of each job, simulation and macro.
+        type: number
+        default: 30
+
+permissions: {}
+
+env:
+  UV_NO_PROGRESS: "1"
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+
+jobs:
+  # Rejects a value that would pick the wrong or a paid runner, before any runner starts. A typo in
+  # `macro` must not select Gen 2, and walltime is the macro job's mode, not a hosted one.
+  check:
+    name: check the inputs
+    if: ${{ github.event_name != 'merge_group' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      macro: ${{ steps.plan.outputs.macro }}
+      mode: ${{ steps.inputs.outputs.mode }}
+      arch: ${{ steps.inputs.outputs.arch }}
+      run: ${{ steps.inputs.outputs.filtered != 'true' && 'true' || steps.filter.outputs.bench }}
+    steps:
+      - name: Check the inputs
+        id: inputs
+        env:
+          MODE: ${{ inputs.mode }}
+          ARCH: ${{ inputs.arch }}
+          PR_MODE: ${{ inputs.pr-mode }}
+          PR_ARCH: ${{ inputs.pr-arch }}
+          PATHS: ${{ inputs.paths }}
+          MACRO: ${{ inputs.macro }}
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+        run: |
+          set -euo pipefail
+          for pair in "mode:$MODE" "pr-mode:$PR_MODE"; do
+            case "${pair#*:}" in
+              simulation | memory | simulation,memory) ;;
+              *) echo "::error::${pair%%:*} must be simulation, memory or simulation,memory, not '${pair#*:}': walltime runs through macro"; exit 1 ;;
+            esac
+          done
+          for pair in "arch:$ARCH" "pr-arch:$PR_ARCH"; do
+            jq -se 'length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; . == "x64" or . == "arm64"))' <<<"${pair#*:}" >/dev/null \
+              || { echo "::error::${pair%%:*} must be a JSON list of x64 and arm64, not '${pair#*:}'"; exit 1; }
+          done
+          case "$MACRO" in
+            none | gen1 | gen2 | both) ;;
+            *) echo "::error::macro must be none, gen1, gen2 or both, not '$MACRO'"; exit 1 ;;
+          esac
+          if [ -n "$PATHS" ]; then
+            jq -se 'length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; type == "string" and . != ""))' <<<"$PATHS" >/dev/null \
+              || { echo "::error::paths must be a JSON list of globs, not '$PATHS'"; exit 1; }
+          fi
+          if [ "$IS_PR" = true ]; then mode=$PR_MODE arch=$PR_ARCH; else mode=$MODE arch=$ARCH; fi
+          filtered=false
+          if [ "$IS_PR" = true ] && [ -n "$PATHS" ]; then filtered=true; fi
+          {
+            echo "mode=$mode"
+            echo "arch=$(jq -c . <<<"$arch")"
+            echo "filtered=$filtered"
+            echo "filters=$(jq -c '{bench: .}' <<<"${PATHS:-[]}")"
+          } >> "$GITHUB_OUTPUT"
+      # paths: a pull request runs the benchmarks only when a changed file matches. The checkout is the
+      # merge commit at depth 2, and paths-filter diffs it against the base with git, not the REST API.
+      - name: Check out the pull request
+        if: ${{ steps.inputs.outputs.filtered == 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Find the base
+        id: base
+        if: ${{ steps.inputs.outputs.filtered == 'true' }}
+        run: |
+          set -euo pipefail
+          # HEAD is the merge commit; its first parent is the base the PR merges into.
+          [ "$(git rev-list --parents -n 1 HEAD | wc -w)" = 3 ] \
+            || { echo "::error::paths needs the pull request's merge commit checked out"; exit 1; }
+          echo "sha=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
+      - name: Match the changed files
+        id: filter
+        if: ${{ steps.inputs.outputs.filtered == 'true' }}
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: ${{ steps.inputs.outputs.filters }}
+          base: ${{ steps.base.outputs.sha }}
+          token: ""
+      - name: No benchmarked path changed
+        if: ${{ steps.inputs.outputs.filtered == 'true' && steps.filter.outputs.bench != 'true' }}
+        run: echo "::notice::no changed file matches paths; the benchmarks run on the next push to the default branch"
+      # Which walltime legs this event starts (scripts/ciwf/codspeed.py, tested in tests/test_codspeed.py).
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Plan the macro jobs
+        id: plan
+        env:
+          CIWF_MACRO: ${{ inputs.macro }}
+          CIWF_MACRO_SCHEDULE: ${{ inputs.macro-schedule }}
+          CIWF_MACRO_TEST: ${{ inputs.macro-test }}
+          CIWF_RELEASE: ${{ inputs.release }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_SCHEDULE: ${{ github.event.schedule }}
+        run: PYTHONPATH=.ci-workflows/scripts python3 -P -m ciwf.codspeed plan
+
+  simulation:
+    needs: check
+    name: codspeed ${{ needs.check.outputs.mode }} (${{ matrix.arch }})
+    # No merge_group. A label added to a pull request changes no code, so it starts no benchmark run.
+    # On a pull request with `paths`, the check job says whether a benchmarked file changed.
+    if: ${{ github.event_name != 'merge_group' && !(github.event_name == 'pull_request' && github.event.action == 'labeled') && needs.check.outputs.run == 'true' }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(needs.check.outputs.arch) }}
+    env:
+      # Benchmark names may carry the architecture (docs/codspeed.md, "Duplicate benchmarks").
+      CODSPEED_BENCH_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            scripts
+      - name: Hide the ci-workflows checkout
+        run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
+
+      - name: Python for the profiler
+        if: ${{ inputs.python-version-file != '' }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: ${{ inputs.python-version-file }}
+      - name: Keep uv on that Python
+        if: ${{ inputs.python-version-file != '' }}
+        run: |
+          echo "UV_PYTHON_PREFERENCE=only-system" >> "$GITHUB_ENV"
+          echo "UV_PYTHON_DOWNLOADS=never" >> "$GITHUB_ENV"
+
+      - name: Plan the setup
+        id: prep
+        env:
+          SETUP: ${{ inputs.setup }}
+        run: |
+          set -euo pipefail
+          jq -e 'type == "object"' <<<"$SETUP" >/dev/null || { echo "::error::setup must be a JSON object, not $SETUP"; exit 1; }
+          tools=$(jq -r '."cargo-tools" // ""' <<<"$SETUP")
+          dirs=$(jq -c '."install-dirs" // ["."] | if type == "string" then fromjson else . end' <<<"$SETUP")
+          { echo "cargo-tools=$tools"; echo "install-dirs=$dirs"; } >> "$GITHUB_OUTPUT"
+      - name: setup-ci
+        uses: ./.ci-workflows/actions/setup-ci # zizmor: ignore[self-repository] (checked out at job.workflow_sha)
+        with:
+          tools: ${{ fromJSON(inputs.setup).tools || '' }}
+          mise-toml: ${{ fromJSON(inputs.setup)['mise-toml'] || '' }}
+          install: ${{ fromJSON(inputs.setup).install || 'auto' }}
+          install-args: ${{ fromJSON(inputs.setup)['install-args'] || '' }}
+          install-dirs: ${{ steps.prep.outputs.install-dirs }}
+          cargo-tools: ${{ steps.prep.outputs.cargo-tools }}
+          rust-cache: ${{ fromJSON(inputs.setup)['rust-cache'] || 'auto' }}
+          cache-key: ${{ fromJSON(inputs.setup)['cache-key'] || '' }}
+          cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}
+          system-packages: ${{ fromJSON(inputs.setup)['system-packages'] || '' }}
+          playwright: ${{ fromJSON(inputs.setup).playwright || '' }}
+
+      - name: Install cargo-codspeed
+        if: ${{ inputs.cargo-codspeed != '' }}
+        env:
+          VERSION: ${{ inputs.cargo-codspeed }}
+        run: |
+          set -euo pipefail
+          # The release binary, pinned by sha256: install-action has no entry for cargo-codspeed.
+          case "$VERSION-$RUNNER_ARCH" in
+            6.2.0-X64) target=x86_64-unknown-linux-musl; sha=3b1863f95f05e5285c01e23d078fdc22eee3479e0e39a57e129cd22bdbf26c4f ;;
+            6.2.0-ARM64) target=aarch64-unknown-linux-musl; sha=20a68ab951b777c8ad3b26abf0e9e2feb7a93ff96f0a958b99ded56381b68d51 ;;
+            *) echo "::error::no pinned sha256 for cargo-codspeed $VERSION on $RUNNER_ARCH: add it to codspeed.yml"; exit 1 ;;
+          esac
+          bin="$RUNNER_TEMP/cargo-codspeed-bin"
+          mkdir -p "$bin"
+          curl -fsSL --retry 3 -o "$bin/cargo-codspeed" "https://github.com/CodSpeedHQ/codspeed-rust/releases/download/v$VERSION/cargo-codspeed-$target"
+          echo "$sha  $bin/cargo-codspeed" | sha256sum -c -
+          chmod +x "$bin/cargo-codspeed"
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        if: ${{ inputs.build != '' }}
+        working-directory: ${{ inputs.root }}
+        env:
+          CMD: ${{ inputs.build }}
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: CodSpeed
+        id: codspeed
+        uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
+        with:
+          mode: ${{ needs.check.outputs.mode }}
+          # The action's own actions/cache would save on any run, including a pull request.
+          cache-instruments: "false"
+          run: ${{ inputs.command }}
+          working-directory: ${{ inputs.root }}
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        env:
+          OUTCOME: ${{ steps.codspeed.outcome }}
+          RUN_ID: ${{ steps.codspeed.outputs.run-id }}
+          ARCH: ${{ matrix.arch }}
+          MODE: ${{ needs.check.outputs.mode }}
+        run: |
+          set -euo pipefail
+          {
+            printf '### codspeed %s (%s): %s\n\n' "$MODE" "$ARCH" "$OUTCOME"
+            printf 'CodSpeed compares on its side: read its PR comment and the check "CodSpeed Performance Analysis". This job compares nothing.\n'
+            if [ -n "$RUN_ID" ]; then printf '\nRun id: %s\n' "$RUN_ID"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  macro:
+    needs: check
+    name: codspeed walltime (${{ matrix.gen }})
+    # Walltime is billed. needs.check.outputs.macro lists the legs this event starts, from
+    # scripts/ciwf/codspeed.py: Gen 1 on the `macro-schedule` cron and a release candidate; Gen 2
+    # only on a manual dispatch with `macro-test`. A pull request and the merge queue never run them.
+    if: ${{ needs.check.outputs.macro != '[]' }}
+    runs-on: ${{ matrix.gen == 'gen1' && 'codspeed-macro-arm64-graviton-ubuntu-22-04' || 'codspeed-macro-x64-ryzen-9950x-ubuntu-24-04' }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        gen: ${{ fromJSON(needs.check.outputs.macro || '["gen1"]') }}
+    env:
+      CODSPEED_BENCH_ARCH: ${{ matrix.gen == 'gen1' && 'arm64' || 'x64' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            scripts
+      - name: Hide the ci-workflows checkout
+        run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
+
+      # The macro runners are Ubuntu 22.04 with Python 3.10, and setup-ci needs 3.11 or newer.
+      - name: Python for setup-ci
+        if: ${{ inputs.python-version-file == '' }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Python for the profiler
+        if: ${{ inputs.python-version-file != '' }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: ${{ inputs.python-version-file }}
+      - name: Keep uv on that Python
+        if: ${{ inputs.python-version-file != '' }}
+        run: |
+          echo "UV_PYTHON_PREFERENCE=only-system" >> "$GITHUB_ENV"
+          echo "UV_PYTHON_DOWNLOADS=never" >> "$GITHUB_ENV"
+
+      - name: Plan the setup
+        id: prep
+        env:
+          SETUP: ${{ inputs.setup }}
+        run: |
+          set -euo pipefail
+          jq -e 'type == "object"' <<<"$SETUP" >/dev/null || { echo "::error::setup must be a JSON object, not $SETUP"; exit 1; }
+          tools=$(jq -r '."cargo-tools" // ""' <<<"$SETUP")
+          dirs=$(jq -c '."install-dirs" // ["."] | if type == "string" then fromjson else . end' <<<"$SETUP")
+          { echo "cargo-tools=$tools"; echo "install-dirs=$dirs"; } >> "$GITHUB_OUTPUT"
+      - name: setup-ci
+        uses: ./.ci-workflows/actions/setup-ci # zizmor: ignore[self-repository] (checked out at job.workflow_sha)
+        with:
+          tools: ${{ fromJSON(inputs.setup).tools || '' }}
+          mise-toml: ${{ fromJSON(inputs.setup)['mise-toml'] || '' }}
+          install: ${{ fromJSON(inputs.setup).install || 'auto' }}
+          install-args: ${{ fromJSON(inputs.setup)['install-args'] || '' }}
+          install-dirs: ${{ steps.prep.outputs.install-dirs }}
+          cargo-tools: ${{ steps.prep.outputs.cargo-tools }}
+          rust-cache: ${{ fromJSON(inputs.setup)['rust-cache'] || 'auto' }}
+          cache-key: ${{ fromJSON(inputs.setup)['cache-key'] || '' }}
+          cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}
+          system-packages: ${{ fromJSON(inputs.setup)['system-packages'] || '' }}
+          playwright: ${{ fromJSON(inputs.setup).playwright || '' }}
+
+      - name: Install cargo-codspeed
+        if: ${{ inputs.cargo-codspeed != '' }}
+        env:
+          VERSION: ${{ inputs.cargo-codspeed }}
+        run: |
+          set -euo pipefail
+          # The release binary, pinned by sha256: install-action has no entry for cargo-codspeed.
+          case "$VERSION-$RUNNER_ARCH" in
+            6.2.0-X64) target=x86_64-unknown-linux-musl; sha=3b1863f95f05e5285c01e23d078fdc22eee3479e0e39a57e129cd22bdbf26c4f ;;
+            6.2.0-ARM64) target=aarch64-unknown-linux-musl; sha=20a68ab951b777c8ad3b26abf0e9e2feb7a93ff96f0a958b99ded56381b68d51 ;;
+            *) echo "::error::no pinned sha256 for cargo-codspeed $VERSION on $RUNNER_ARCH: add it to codspeed.yml"; exit 1 ;;
+          esac
+          bin="$RUNNER_TEMP/cargo-codspeed-bin"
+          mkdir -p "$bin"
+          curl -fsSL --retry 3 -o "$bin/cargo-codspeed" "https://github.com/CodSpeedHQ/codspeed-rust/releases/download/v$VERSION/cargo-codspeed-$target"
+          echo "$sha  $bin/cargo-codspeed" | sha256sum -c -
+          chmod +x "$bin/cargo-codspeed"
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        if: ${{ (inputs.macro-build || inputs.build) != '' }}
+        working-directory: ${{ inputs.root }}
+        env:
+          CMD: ${{ inputs.macro-build || inputs.build }}
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: CodSpeed
+        id: codspeed
+        uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
+        with:
+          mode: walltime
+          cache-instruments: "false"
+          run: ${{ inputs.macro-command || inputs.command }}
+          working-directory: ${{ inputs.root }}
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        env:
+          OUTCOME: ${{ steps.codspeed.outcome }}
+          RUN_ID: ${{ steps.codspeed.outputs.run-id }}
+          GEN: ${{ matrix.gen }}
+        run: |
+          set -euo pipefail
+          {
+            printf '### codspeed walltime (%s): %s\n\n' "$GEN" "$OUTCOME"
+            printf 'Walltime on a CodSpeed macro runner is billed from the CodSpeed credits of the organization. CodSpeed compares on its side; this job compares nothing.\n'
+            if [ -n "$RUN_ID" ]; then printf '\nRun id: %s\n' "$RUN_ID"; fi
+          } >> "$GITHUB_STEP_SUMMARY"

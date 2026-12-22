@@ -209,7 +209,7 @@ def test_list_input(raw, want):
 
 
 def test_map_input():
-    assert contracts.map_input('{"jsonschema": "just gen"}', "x") == {"jsonschema": "just gen"}
+    assert contracts.map_input('{"jsonschema": "task gen"}', "x") == {"jsonschema": "task gen"}
     with pytest.raises(CiwfError):
         contracts.map_input('{"a": 1}', "x")
 

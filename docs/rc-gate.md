@@ -7,10 +7,10 @@ repository that releases through a families file. The heavy tier blocks every re
 ([test-tiers.md](test-tiers.md)), with `require-rc: true` and with `require-rc: false` alike.
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 name: rc-gate
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
     types: [checks_requested]
@@ -24,7 +24,7 @@ on:
 permissions: {}
 jobs:
   rc-gate:
-    uses: srobroek/ci-workflows/.github/workflows/rc-gate.yml@<sha> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/rc-gate.yml@<sha> # vX.Y.Z
     permissions:
       contents: read
       pull-requests: read
@@ -43,8 +43,22 @@ jobs:
 
 | Job | Writer | Runs on | Writes |
 |---|---|---|---|
-| `pr` | W1 | `pull_request_target` for a PR that is not a release PR | `release/rc-gate` on the PR head: V1, V2 or V3 |
-| `reconcile` | W2 | every other event, and `pull_request_target` for a release PR | certificates, then `release/rc-gate` on every open release-PR head and merge-queue head |
+| `pr` | W1 | `pull_request` for a same-repository PR that is not a release PR | `release/rc-gate` on the PR head: V1, V2 or V3 |
+| `reconcile` | W2 | every other event, and `pull_request` for a release PR | certificates, then `release/rc-gate` on every open release-PR head and merge-queue head |
+
+`pull_request_target` routes the same way, and its `pr` job also covers fork PRs. It is
+deprecated. Since 2 December 2026, GitHub blocks it in public repositories unless an Actions
+event policy allows it, and the run ends in `startup_failure`. Existing callers keep working
+where the policy allows it. Support for `pull_request_target` stays for a deprecation period.
+
+To migrate a caller, make one commit with two changes:
+
+1. Bump the `rc-gate.yml` pin to a release that routes `pull_request`.
+2. Change the trigger to `pull_request`, as the caller template shows.
+
+Never change the trigger before the pin. An older `rc-gate.yml` sends every `pull_request` event
+to `reconcile`. An ordinary PR then gets no `release/rc-gate` status and cannot merge where the
+check is required. A fork PR also reaches `reconcile` there, and the job fails without the App key.
 
 A `workflow_run` event of a `pull_request` run starts `reconcile` only on a branch that starts with
 `release-head-prefix`. The `pull_request` runs of `ci` on other branches skip the job. Every other
@@ -59,6 +73,35 @@ A release PR has three properties:
 `reconcile` runs in the concurrency group `rc-reconcile` with `cancel-in-progress: false` and
 `queue: max` (design §20.7, T5). Neither job checks out the caller's code. Both read the
 families file and the release-please config through the API at the default branch.
+
+## Fork PRs
+
+A `pull_request` run from a fork gets no secrets, so neither job can mint the App token. Both
+jobs skip, and the run succeeds without a `release/rc-gate` status on the head of the fork PR. A
+fork PR is never a release PR, so it needs no certificate. Nothing writes its V2 or V3 verdict.
+
+A ruleset that requires `release/rc-gate` on PR heads therefore blocks every fork PR. Make it a
+required check only in a repository that takes no fork PRs. A fork PR can still land from a
+branch in the repository that carries its commits.
+
+A Dependabot `pull_request` run gets only Dependabot secrets. Store
+`RELEASE_APP_PRIVATE_KEY` as a Dependabot secret too, or the `pr` job fails on its PRs.
+
+## Trust
+
+On `pull_request`, GitHub runs the caller's workflow file from the PR head. The caller pins
+`rc-gate.yml` by SHA. A same-repository author can still edit the caller in the PR:
+
+- change that pin or the inputs;
+- add a job that reads the App key.
+
+Only an author with write access can push a same-repository branch. Write access already grants
+that trust, because such an author can change any workflow on any branch. Fork PRs get no
+secrets ([Fork PRs](#fork-prs)).
+
+The shared workflow checks out only ci-workflows at `job.workflow_sha`, never the code of the
+PR. It reads the families file and the release-please config at the default branch. Without an
+edit to the caller, a PR cannot change the verdict logic or the release-owned fields.
 
 ## The certificate
 
@@ -101,6 +144,31 @@ heavy:
   release PR, which starts a new heavy run.
 - **No `heavy` key:** no heavy tier is required, as before. Declare it in every repository with
   heavy-tier jobs.
+
+## Exact-head checkouts
+
+On `pull_request`, `actions/checkout` checks out the test merge commit. The evidence for a
+release PR must name the head commit that rc-gate certifies. Seven blocks take an `exact-head`
+input: `lint.yml`, `security.yml`, `supply-chain.yml`, `test.yml`, `e2e.yml`, `hygiene.yml` and
+`affected.yml`. Its values:
+
+- `auto` (the default) checks out `github.event.pull_request.head.sha` when the head branch starts
+  with `release-please--` and lives in this repository. A fork branch with that name, and every
+  other PR, keeps the merge commit.
+- `true` always checks out the PR head. A repository whose release PRs use another branch name
+  tests that name and that the branch is not a fork's:
+  `exact-head: ${{ startsWith(github.head_ref, 'release/') && github.event.pull_request.head.repo.full_name == github.repository && 'true' || 'false' }}`.
+  Do not pass plan's `release-pr` output: it is true only for a release PR that changed nothing
+  but release files.
+- `false` keeps the merge commit.
+- Any other value fails the job on `pull_request`.
+
+Events other than `pull_request` ignore the input, a bad value included.
+
+On an exact-head checkout, the supply-chain audit covers every file. The head has no merge commit
+whose first parent is the base. The changed-only checks in the lint, test, hygiene and affected
+blocks still compare against the PR base (`base...HEAD`); hygiene then fetches the full history
+instead of two commits.
 
 ## Verdicts
 
@@ -151,10 +219,11 @@ G):
 | `app-client-id` | string | required | The release App's client ID (vars.RELEASE_APP_CLIENT_ID). |
 | `bot-login` | string | required | The release App's bot login (vars.RELEASE_APP_BOT_LOGIN). |
 | `families-file` | string | `.github/release-families.yml` | The tag-family table, read at the default branch. |
-| `release-head-prefix` | string | `release-please--` | Head-ref prefix of release PRs, to route their pull_request_target events to reconcile. The families file's release-pr.head-ref decides identity. |
+| `release-head-prefix` | string | `release-please--` | Head-ref prefix of release PRs, to route their pull_request and pull_request_target events to reconcile. The families file's release-pr.head-ref decides identity. |
 | `run-id` | string | `""` | workflow_dispatch: a release run to certify (owner recovery, T8 B6). |
 | `config-ref` | string | `""` | Ref for the families file and release-please config. Empty is the default branch; only self-tests set it. |
 | `base-branch` | string | `""` | Branch whose release PRs and queue are judged. Empty takes the families file's base-branch. |
+| `force-reconcile` | boolean | `false` | Run reconcile on any event, a PR event included. Only self-tests set it. |
 
 #### Outputs
 

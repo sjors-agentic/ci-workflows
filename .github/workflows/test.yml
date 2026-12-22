@@ -1,4 +1,4 @@
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 ---
 # SPDX-License-Identifier: Apache-2.0
 # yamllint disable rule:line-length
@@ -9,8 +9,8 @@
 # .ci-workflows/ (hidden through .git/info/exclude), runs setup-ci with the `setup` JSON, optionally
 # downloads a build artifact (a nextest archive: build once, run many), and runs one shard.
 # setup-ci owns every cache: rust-cache on hosted runners, the host's sccache on the pool, saves only
-# under table T4. Routing is best-effort: `runs-on` is the plan's JSON for the Linux legs; other OS
-# legs run on that OS's hosted image. Codecov needs id-token: write, so it is the separate
+# under table T4. `runs-on` is the caller's JSON runner for the Linux legs (ubuntu-latest, or a
+# private repository's vars.CI_RUNNER); other OS legs run on that OS's hosted image. Codecov needs id-token: write, so it is the separate
 # codecov.yml, fed by the coverage artifacts the legs upload.
 name: test
 
@@ -81,12 +81,56 @@ on:
         description: Directory to test in, relative to the repository root.
         type: string
         default: .
+      durations:
+        description: List the N slowest tests in the step summary. On trusted default-branch runs, a positive N also uploads JUnit for test-report. 0 turns both off.
+        type: number
+        default: 20
+      flaky:
+        description: "off, report or fail. Per-test retries, on merge_group only. The summary lists every retried test. A retry is a stopgap; each test needs a bead."
+        type: string
+        default: "off"
+      retries:
+        description: Retries per failing test when flaky is not off, 1 to 10.
+        type: number
+        default: 2
+      quarantine:
+        description: "include (run everything), exclude or only. nextest needs quarantine-file; pytest, vitest and playwright use the quarantine marker or the @quarantine tag."
+        type: string
+        default: include
+      quarantine-file:
+        description: nextest only - a file holding the filterset of the quarantined tests, relative to working-directory.
+        type: string
+        default: ""
+      affected:
+        description: "off, or auto. On a pull request, vitest, bun and playwright run only what changed since the base sha; vitest and bun run everything when a changed file is not a script (.ts, .js and the like), playwright has no such check. merge_group, push, schedule and the heavy tier run everything."
+        type: string
+        default: "off"
+      exact-head:
+        description: "auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it."
+        type: string
+        default: auto
+      heavy-tier:
+        description: Pass needs.plan.outputs.heavy on a heavy-tier lane; affected is then off.
+        type: boolean
+        default: false
+      xdist:
+        description: pytest only - off, or auto for pytest -n auto --dist <xdist-dist> (needs pytest-xdist).
+        type: string
+        default: "off"
+      xdist-dist:
+        description: pytest only - load, loadgroup, loadscope or worksteal.
+        type: string
+        default: load
+      uv-compile-bytecode:
+        description: true exports UV_COMPILE_BYTECODE=1 in setup-ci and the test step, unless the runner already sets it.
+        type: boolean
+        default: true
       name:
         description: Artifact name prefix (actions/test name). Set it when a caller calls test.yml twice with one runner.
         type: string
         default: ""
       runs-on:
-        description: JSON runs-on for the Linux legs, normally plan.yml's runs-on-heavy or runs-on-light.
+        description: JSON runs-on, a JSON string or label list. A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Used for the Linux legs.
         type: string
         default: '"ubuntu-latest"'
       timeout-minutes:
@@ -128,9 +172,47 @@ jobs:
       run:
         shell: bash
     steps:
+      # >>> snippet exact-head
+      # Which commit the job checks out (docs/rc-gate.md#exact-head-checkouts). On pull_request, `ref` is the
+      # PR head when exact-head is true, or auto on a release-please branch of this repository (not a fork);
+      # empty keeps the merge commit. Other events ignore the input.
+      - name: Exact head
+        id: exact-head
+        env:
+          CIWF_EXACT_HEAD: ${{ inputs.exact-head }}
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_HEAD_REF: ${{ github.head_ref }}
+          CIWF_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CIWF_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          CIWF_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ref=""
+          if [ "$CIWF_EVENT" = pull_request ]; then
+            case "$CIWF_EXACT_HEAD" in
+              true) ref="$CIWF_HEAD_SHA" ;;
+              auto)
+                # A fork branch named release-please--* keeps the merge commit.
+                if [[ "$CIWF_HEAD_REF" == release-please--* && "$CIWF_HEAD_REPO" == "$CIWF_REPO" ]]; then
+                  ref="$CIWF_HEAD_SHA"
+                fi
+                ;;
+              false) ;;
+              *) echo "::error::exact-head must be auto, true or false, not '$CIWF_EXACT_HEAD'"; exit 1 ;;
+            esac
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if [ -n "$ref" ]; then
+            echo "::notice::exact-head: checking out the PR head $ref, not the merge commit"
+          fi
+      # <<< snippet
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # affected diffs against the pull request base sha, which a shallow checkout lacks.
+          fetch-depth: ${{ inputs.affected != 'auto' && 1 || 0 }}
+          # exact-head: the PR head, so a release PR's evidence names the commit rc-gate certifies.
+          ref: ${{ steps.exact-head.outputs.ref }}
       - name: Check out ci-workflows
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -182,6 +264,7 @@ jobs:
           cache-save: ${{ fromJSON(inputs.setup)['cache-save'] || 'auto' }}
           system-packages: ${{ fromJSON(inputs.setup)['system-packages'] || '' }}
           playwright: ${{ fromJSON(inputs.setup).playwright || '' }}
+          uv-compile-bytecode: ${{ inputs.uv-compile-bytecode }}
 
       - name: Download the build artifact
         if: ${{ inputs.artifact != '' }}
@@ -208,6 +291,16 @@ jobs:
           features: ${{ inputs.features }}
           archive: ${{ (inputs.artifact != '' && inputs.runner == 'nextest') && format('{0}/ciwf-artifact/{1}', runner.temp, inputs.archive) || '' }}
           name: ${{ inputs.name }}
+          durations: ${{ inputs.durations }}
+          flaky: ${{ inputs.flaky }}
+          retries: ${{ inputs.retries }}
+          quarantine: ${{ inputs.quarantine }}
+          quarantine-file: ${{ inputs.quarantine-file }}
+          affected: ${{ inputs.affected }}
+          heavy-tier: ${{ inputs.heavy-tier }}
+          xdist: ${{ inputs.xdist }}
+          xdist-dist: ${{ inputs.xdist-dist }}
+          uv-compile-bytecode: ${{ inputs.uv-compile-bytecode }}
 
       # dry-run: a literal continue-on-error, because the runner evaluates an expression there in
       # the composite's context, where inputs.dry-run is empty.
@@ -230,6 +323,16 @@ jobs:
           features: ${{ inputs.features }}
           archive: ${{ (inputs.artifact != '' && inputs.runner == 'nextest') && format('{0}/ciwf-artifact/{1}', runner.temp, inputs.archive) || '' }}
           name: ${{ inputs.name }}
+          durations: ${{ inputs.durations }}
+          flaky: ${{ inputs.flaky }}
+          retries: ${{ inputs.retries }}
+          quarantine: ${{ inputs.quarantine }}
+          quarantine-file: ${{ inputs.quarantine-file }}
+          affected: ${{ inputs.affected }}
+          heavy-tier: ${{ inputs.heavy-tier }}
+          xdist: ${{ inputs.xdist }}
+          xdist-dist: ${{ inputs.xdist-dist }}
+          uv-compile-bytecode: ${{ inputs.uv-compile-bytecode }}
 
       # setup-ci restores the Go build cache; a composite has no post step, so the caller saves it
       # after the build, on the same T4 gate (actions/setup-ci/README.md, "Go build cache").

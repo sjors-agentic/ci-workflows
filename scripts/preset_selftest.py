@@ -47,6 +47,8 @@ TYPESCRIPT_VERSION = "7.1.2"
 PYRIGHT_VERSION = "1.1.414"
 # renovate: datasource=pypi depName=mypy
 MYPY_VERSION = "2.5.0"
+# renovate: datasource=npm depName=jscpd
+JSCPD_VERSION = "5.4.4"
 
 
 @dataclass
@@ -78,6 +80,13 @@ def _token() -> str:
     return "ghp_" + "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(36))
 
 
+def _check_jscpd(repo: Path, variant: str) -> str:
+    """The preset sets minTokens itself: jscpd's default is 50 too, so the control cannot catch its removal."""
+    del variant
+    cfg = json.loads((repo / ".jscpd.json").read_text(encoding="utf-8"))
+    return "" if cfg.get("minTokens") == 50 else f"the jscpd preset must set minTokens to 50, not {cfg.get('minTokens')!r}"
+
+
 def _plant_token(repo: Path, variant: str) -> None:
     # clean: under target/, which the base's allowlist skips and gitleaks' defaults do not
     # (they already skip node_modules/); bad: in the source tree.
@@ -107,6 +116,20 @@ def _append_lints(repo: Path, variant: str) -> None:
     body = "\n".join(line.replace("[", "[lints.", 1) if line.startswith("[") else line for line in baseline.splitlines())
     with (repo / "Cargo.toml").open("a", encoding="utf-8") as fh:
         fh.write("\n" + body + "\n")
+
+
+def _copy_ast_grep_rules(repo: Path, variant: str) -> None:
+    """The template copies the shared rules and their tests to .config/ciwf/ast-grep/."""
+    del variant
+    for sub in ("rules", "tests"):
+        shutil.copytree(PRESETS / "ast-grep" / sub, repo / ".config" / "ciwf" / "ast-grep" / sub)
+
+
+def _check_ast_grep_tests(repo: Path, variant: str) -> str:
+    """The shared rules' own tests: every rule fires on its invalid snippets and not on its valid ones."""
+    del variant
+    proc = subprocess.run(["ast-grep", "test", "--skip-snapshot-tests"], cwd=repo, capture_output=True, text=True, check=False)
+    return "" if proc.returncode == 0 else f"ast-grep test failed:\n{proc.stdout}{proc.stderr}"
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -171,6 +194,18 @@ def _prepare_drift(repo: Path, variant: str) -> None:
     _hooks_config(repo, ["ciwf-presets-drift"])
 
 
+def _own_zizmor_config(repo: Path) -> None:
+    """Make the manifest list .github/zizmor.yml as the repository's own, unchecked file."""
+    (repo / "local-config").touch()
+
+
+def _prepare_zizmor(repo: Path, variant: str) -> None:
+    del variant
+    mode = "--local" if (repo / "local-config").exists() else "--verified"
+    _manifest(repo, mode, ".github/zizmor.yml" if mode == "--local" else ".github/zizmor.yml=zizmor/zizmor.yml")
+    _hooks_config(repo, ["ciwf-presets-drift"])
+
+
 def _prepare_commit_msg(repo: Path, variant: str) -> None:
     del variant
     _hooks_config(repo, ["close-keywords", "no-ai-attribution"])
@@ -188,6 +223,7 @@ BIOME_FORMAT = '{{ "formatter": {{ "indentStyle": "space", "indentWidth": 2, "li
 
 PREK = ["prek", "run", "--all-files", "--no-progress", "--color", "never"]
 # `git commit` runs the commit-msg hooks prek installed; prek install happens in run_variant.
+ZIZMOR = ["sh", "-c", f"{' '.join(PREK)} && zizmor --offline --min-severity low .github/workflows"]
 COMMIT = ["git", "commit", "-q", "--allow-empty", "-F", "message.txt"]
 
 CASES = [
@@ -210,6 +246,39 @@ CASES = [
         ("S101",),
         sync={"ruff/ruff.toml": ".config/ciwf/ruff.toml"},
         controls=(Control("bad", True, drop=("ruff/ruff.toml",), base=""),),  # S is not a default rule set
+    ),
+    Case(
+        "ruff-hygiene",
+        ["ruff", "check", "--no-cache", "."],
+        ("PERF401", "RET505"),
+        sync={"ruff/ruff.toml": ".config/ciwf/ruff.toml", "ruff/ruff-hygiene.toml": ".config/ciwf/ruff-hygiene.toml"},
+        # PERF and RET are not in the base, so the bad fixture passes without the hygiene file.
+        controls=(Control("bad", True, drop=("ruff/ruff-hygiene.toml",), base='extend = "ruff.toml"\n'),),
+    ),
+    Case(
+        "ruff-hygiene-report",
+        ["ruff", "check", "--no-cache", "--config", ".config/ciwf/ruff-hygiene-report.toml", "."],
+        ("ERA001", "ARG001"),
+        sync={
+            "ruff/ruff.toml": ".config/ciwf/ruff.toml",
+            "ruff/ruff-hygiene.toml": ".config/ciwf/ruff-hygiene.toml",
+            "ruff/ruff-hygiene-report.toml": ".config/ciwf/ruff-hygiene-report.toml",
+        },
+        # ERA and ARG are in neither the base nor the hygiene file.
+        controls=(Control("bad", True, drop=("ruff/ruff-hygiene-report.toml",), base='extend = "ruff-hygiene.toml"\n'),),
+    ),
+    Case(
+        "jscpd",
+        ["npx", "--yes", f"jscpd@{JSCPD_VERSION}", "--config", ".jscpd.json", "--exit-code", "1", "."],
+        ("Clone found",),
+        sync={"jscpd/.jscpd.json": ".jscpd.json"},
+        check=_check_jscpd,
+        # bad: a 69-token clone passes once minTokens is 500. clean: clones under dist/ and in *_pb2.py
+        # files are generated code, which only the preset's ignore list skips.
+        controls=(
+            Control("bad", True, drop=("jscpd/.jscpd.json",), base='{"minTokens": 500}\n'),
+            Control("clean", False, drop=("jscpd/.jscpd.json",), base='{"minTokens": 50}\n', expect=("Clone found",)),
+        ),
     ),
     Case(
         "gitleaks",
@@ -298,6 +367,66 @@ CASES = [
         ("no-untyped-def",),
         sync={"mypy/mypy.ini": "mypy.ini"},
         controls=(Control("bad", True, drop=("mypy/mypy.ini",)),),  # mypy is not strict by default
+    ),
+    Case(
+        "shellcheck",
+        ["shellcheck", "run.sh"],
+        ("SC2312",),
+        sync={"shellcheck/shellcheckrc": ".shellcheckrc"},
+        # bad: check-extra-masked-returns is an optional check; clean: the sourced file is followed
+        # only with external-sources.
+        controls=(
+            Control("bad", True, drop=("shellcheck/shellcheckrc",)),
+            Control("clean", False, drop=("shellcheck/shellcheckrc",), expect=("SC1091",)),
+        ),
+    ),
+    Case(
+        "typos",
+        ["typos", "--hidden", "--format", "brief", "--config", ".config/ciwf/typos.toml"],
+        ("`teh` should be `the`",),
+        sync={"typos/typos.toml": ".config/ciwf/typos.toml"},
+        # The base only relaxes: without it, the changelog's typo is an error. The clean fixture also
+        # passes only because typos merges --config with the repository's _typos.toml (recieve).
+        controls=(Control("clean", False, drop=("typos/typos.toml",), base="", expect=("CHANGELOG.md",)),),
+    ),
+    Case(
+        "hadolint",
+        ["hadolint", "--no-color", "Dockerfile"],
+        ("DL3026",),
+        sync={"hadolint/hadolint.yaml": ".hadolint.yaml"},
+        # bad: DL3026 needs trustedRegistries; clean: the info-level DL3059 passes only under the
+        # warning threshold (hadolint's default is info).
+        controls=(
+            Control("bad", True, drop=("hadolint/hadolint.yaml",)),
+            Control("clean", False, drop=("hadolint/hadolint.yaml",), expect=("DL3059",)),
+        ),
+    ),
+    Case(
+        "lychee",
+        ["lychee", "--offline", "--no-progress", "--config", ".config/ciwf/lychee.toml", "--config", "lychee.toml", "."],
+        ("missing.md",),
+        sync={"lychee/lychee.toml": ".config/ciwf/lychee.toml"},
+        # The base only relaxes: without it, the broken link under vendor/ is an error. The clean
+        # fixture's lychee.toml adds docs-old/ to the base's excludes (arrays are appended).
+        controls=(Control("clean", False, drop=("lychee/lychee.toml",), base="", expect=("vendor/theirs.md",)),),
+    ),
+    Case(
+        "ast-grep",
+        ["ast-grep", "scan", "--format", "github"],
+        ("python-pragma-no-cover-reason", "rust-coverage-off-reason"),
+        sync={"ast-grep/sgconfig.yml": "sgconfig.yml"},
+        prepare=_copy_ast_grep_rules,
+        check=_check_ast_grep_tests,
+        # Without the shared rules, the same sources pass.
+        controls=(Control("bad", True, drop=("ast-grep/sgconfig.yml",), base="ruleDirs:\n  - rules\n", skip_prepare=True),),
+    ),
+    Case(
+        "zizmor",
+        ZIZMOR,
+        ("lacks rules.unpinned-uses.config.policies.*",),
+        prepare=_prepare_zizmor,
+        # zizmor accepts the bad fixture's weaker policy; listed as local, nothing checks the file.
+        controls=(Control("bad", True, tweak=_own_zizmor_config),),
     ),
     Case("hooks/header", PREK, ("claims to be managed", "line 2 must be"), prepare=_prepare_header),
     Case(

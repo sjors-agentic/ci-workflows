@@ -56,8 +56,17 @@ lane file or with the outputs.
 - **With the outputs:** gate a job on `needs.plan.outputs.heavy == 'true'`, or on
   `contains(fromJSON(needs.plan.outputs.tiers), 'queue')`.
 
-`force` in the lane file overrides path filters, never tiers. A forced schedule therefore skips a
-heavy lane when the nightly found no new commits. The skip also applies to a `heavy: true` lane.
+`force` in the lane file overrides path filters, tiers and `events` for the lanes it names
+([plan.md](plan.md#which-lanes-run)). One rule still applies: a schedule skips a heavy lane when
+the nightly found no new commits. The skip also applies to a `heavy: true` lane.
+
+The merge queue runs the full suite of its tiers:
+
+- plan selects every lane that the queue's tiers and the lane's `events` allow, whatever the diff
+  touched;
+- `actions/affected` with `mode: auto` selects every package there ([affected.md](affected.md#modes)).
+
+The nightly run and a release candidate run the full suite too.
 
 ## Stages
 
@@ -100,38 +109,33 @@ lanes:
 ```
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 jobs:
   plan:
-    uses: srobroek/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
     with:
       bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}
-    secrets:
-      RUNNER_SELECT_APP_KEY: ${{ secrets.RUNNER_SELECT_APP_KEY }}
 
   lint:
     needs: plan
     if: ${{ !cancelled() && fromJSON(needs.plan.outputs.lanes).lint }}
-    uses: srobroek/ci-workflows/.github/workflows/lint.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/lint.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
-    with:
-      runs-on: ${{ needs.plan.outputs.runs-on-light }}
 
-  unit: # routing is best-effort: the pool when idle, else the fallback
+  unit:
     needs: plan
     if: ${{ !cancelled() && fromJSON(needs.plan.outputs.lanes).unit }}
-    uses: srobroek/ci-workflows/.github/workflows/test.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/test.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
     with:
       runner: nextest
       args: --lib
-      runs-on: ${{ needs.plan.outputs.runs-on-light }}
 
   fast-gate:
     if: ${{ always() }}
     needs: [plan, lint, unit]
-    uses: srobroek/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
     permissions: {}
     with:
       needs: ${{ toJSON(needs) }}
@@ -140,29 +144,26 @@ jobs:
       stage: fast
       stages: ${{ needs.plan.outputs.stages }}
 
-  integration: # slow; routing is best-effort, the pool when idle, else the fallback
+  integration: # slow
     needs: [plan, fast-gate]
     if: ${{ !cancelled() && needs.fast-gate.outputs.verdict == 'pass' && fromJSON(needs.plan.outputs.lanes).integration }}
-    uses: srobroek/ci-workflows/.github/workflows/test.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/test.yml@<40-hex> # vX.Y.Z
     permissions: {contents: read}
     with:
       runner: nextest
       shards: 3
       fail-fast-events: '["merge_group"]'
-      runs-on: ${{ needs.plan.outputs.runs-on-heavy }}
 
   heavy: # slow; the repository's heavy.yml (below)
     needs: [plan, fast-gate]
     if: ${{ !cancelled() && needs.fast-gate.outputs.verdict == 'pass' && fromJSON(needs.plan.outputs.lanes).heavy }}
     uses: ./.github/workflows/heavy.yml
     permissions: {contents: read}
-    with:
-      runs-on: ${{ needs.plan.outputs.runs-on-heavy }}
 
   ci-gate:
     if: ${{ always() }}
     needs: [plan, fast-gate, lint, unit, integration, heavy]
-    uses: srobroek/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/ci-gate.yml@<40-hex> # vX.Y.Z
     permissions: {}
     with:
       needs: ${{ toJSON(needs) }}
@@ -178,24 +179,90 @@ jobs:
 - A slow job tests `needs.fast-gate.outputs.verdict == 'pass'` behind `!cancelled() &&`, next to
   its lane.
 - The required gate needs every job, names the fast gate in `stage-gate` and passes `stages`. It
-  never needs a selector. After a failed fast stage it lists each skipped slow job as
+  needs no other control job. After a failed fast stage it lists each skipped slow job as
   `skipped because the fast stage failed`, and fails.
-- **Pool routing.** plan.yml's selectors run when the plan does, so a slow job uses an idle check
-  that is one fast stage old. A routed job that finds no free slot waits for one. A repository
-  that calls select-runner.yml once per slow job gives that selector `needs: fast-gate` and the
-  same verdict condition. The selector then checks the pool just before the job, and is skipped
-  when the fast stage fails.
 - A caller without `stage` in its lane file, `stage-gate` and a fast gate keeps the behavior from
   before stages.
+
+## Triggers and concurrency
+
+A caller's triggers decide which events start code CI and which runs cancel each other. The shared
+workflows take `workflow_call` only, so the caller sets both. Code CI and the title check are two
+caller workflows:
+
+```yaml
+# .github/workflows/ci.yml: code CI
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-{0}-{1}-{2}', github.event_name, github.sha, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+```
+
+```yaml
+# .github/workflows/pr-title.yml: the title check
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('title-pr-{0}', github.event.pull_request.number) || format('title-{0}-{1}', github.sha, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  pr-title:
+    if: ${{ github.event.pull_request.draft != true }}
+    uses: sjors-agentic/ci-workflows/.github/workflows/pr-title.yml@<40-hex> # vX.Y.Z
+    permissions: {}
+```
+
+- **Code CI** starts on a new head (`opened`, `synchronize`, `reopened`) and when a draft is
+  marked ready (`ready_for_review`). A title or body edit (`edited`), a label (`labeled`) and a
+  closed PR start no code run. Each such event would also cancel the code run in flight, because
+  it shares the PR's concurrency group.
+- **The title check:** the workflow starts on every edit and on every new head. Its job skips a
+  draft, and `ready_for_review` checks the title once the draft is ready, without another push. It
+  needs no checkout and ends in seconds. On `merge_group` it passes at once ([pr-title.md](pr-title.md)).
+- **Concurrency:** a PR run cancels the older run of the same PR in the same workflow only
+  (`ci-pr-<number>`, `title-pr-<number>`). A merge-group, push, schedule or dispatch run gets a
+  group of its own, with the commit and the run ID, so no run cancels it. Concurrency groups are
+  repository-wide: give each workflow its own prefix. A copied `ci-pr-` stanza in a second workflow
+  would cancel the PR runs of `ci.yml`.
+- **The required checks:** the ruleset requires the code gate and `pr-title / check`.
+  - A caller job that calls ci-gate.yml reports as `<caller job> / verdict`, for example
+    `ci-gate / verdict`. A job that runs actions/ci-gate reports under its own name
+    ([ci-gate.md](ci-gate.md#composite-action)).
+  - The caller job `pr-title` gives `pr-title / check`, the same name a `pr-title` job inside code
+    CI gave.
+- **Moving the title check out of code CI:** add `pr-title / check` to the ruleset first. Then
+  make one change that removes:
+  - the `pr-title` lane from the lane file and from every explicit lane list (`release-pr-lanes`,
+    `force`);
+  - the `pr-title` job from `ci.yml`, and from every `needs` list that names it (the gate, and
+    `fast-gate` in a staged caller).
+- **A base retarget** is an `edited` event, and it changes the merge tree without a new head.
+  Without `edited`, no code run tests the new tree. A merge queue tests it only for the lanes the
+  queue runs, and PR-tier lanes such as lint do not run there. When the repository's PRs get
+  retargeted, for example stacked PRs, keep `edited` in the code CI types. Every title edit then
+  runs code CI again.
+- **The heavy label:** `labeled` in the code CI types makes every label addition restart code CI.
+  For a PR from a branch of the same repository, prefer a dispatch on the PR branch. The dispatch
+  resolves the branch in the repository it runs in, so it cannot test a fork PR. Where people start
+  the heavy tier with the label, or need it on fork PRs, keep `labeled`. Where no caller uses the label, pass `heavy-label: ""` to plan.
 
 ## One heavy workflow, three callers
 
 Each repository owns one reusable workflow, `.github/workflows/heavy.yml`. It holds every T3 job
-and a gate job called `heavy-gate`. Three workflows call it, each from a job with the id `heavy`.
+and a gate job called `heavy-gate`. A repository whose T3 tier is one sharded suite calls the shared
+[heavy.yml](heavy.md) instead. Three workflows call it, each from a job with the id `heavy`.
 GitHub therefore names the gate job `heavy / heavy-gate` in every run.
 
 ```yaml
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 name: heavy
 on:
   workflow_call:
@@ -204,7 +271,7 @@ on:
 permissions: {}
 jobs:
   cad-kernel:
-    # Routing is best-effort: the pool when idle, else the fallback.
+    # A private repository's callers pass runs-on: ${{ vars.CI_RUNNER || '"ubuntu-latest"' }}.
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 60
     permissions: {contents: read}
@@ -214,7 +281,7 @@ jobs:
           # On a PR, test the head commit: rc-gate compares the head's tree, not the merge commit's.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - run: just test-heavy
+      - run: task test-heavy
   heavy-gate:
     if: ${{ always() }}
     needs: [cad-kernel]
@@ -238,26 +305,19 @@ jobs:
 | Caller | When it calls `heavy.yml` |
 |---|---|
 | `ci.yml` | with `if: ${{ !cancelled() && fromJSON(needs.plan.outputs.lanes).heavy }}`, on the `ci:heavy` label, a release-please PR and a dispatch |
-| `nightly.yml` | on the schedule when `nightly-since.yml` found new commits, and on every dispatch ([README](../README.md#nightly)) |
+| `nightly.yml` | on the schedule when `nightly-since.yml` found new commits or the last nightly is a day old (`max-age-hours`), and on every dispatch ([README](../README.md#nightly)) |
 | `release.yml` | on a release-candidate tag. The publish job `needs: heavy`, so a failed heavy job publishes nothing |
 
 In `ci.yml`, the lane file holds a lane `heavy: {tier: heavy, class: heavy, jobs: <n>}`. With it,
-plan counts the heavy pool jobs, and `ci-gate` accepts the skipped `heavy` job on other runs.
+plan selects it on the heavy tier only, and `ci-gate` accepts the skipped `heavy` job on other runs.
 
-`ci.yml` needs `labeled` among its `pull_request` types for the label to start a run:
-
-```yaml
-on:
-  pull_request:
-    types: [opened, synchronize, reopened, labeled]
-  merge_group:
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-```
+`ci.yml` starts a run on the `ci:heavy` label only when its `pull_request` types list `labeled`
+([Triggers and concurrency](#triggers-and-concurrency) has the cost). Without it, start the heavy
+tier with a dispatch on the PR branch: `gh workflow run ci.yml --ref <head branch>`. A dispatch
+cannot run a fork PR's branch.
 
 release-please updates the release PR each time the default branch moves. The heavy tier then
-runs again on the new head, and the concurrency group above cancels the run on the old head.
+runs again on the new head, and the concurrency group cancels the run on the old head.
 
 ## The heavy tier blocks every release
 
@@ -322,8 +382,8 @@ only a weekly `nightly.yml` with the secrets scan.
 | Heavy tier (T3) | schedule, dispatch, the `ci:heavy` label, the release flow | dispatch and the release flow only |
 | plan inputs | defaults | `heavy-events: '["workflow_dispatch"]'`, `heavy-label: ""`, `merge-queue: false` |
 | `nightly.yml` | a nightly cron, with the heavy tier | a weekly cron, with no `since`, `plan` or `heavy` job |
-| CodeQL | nightly, on public repositories | none: private repositories on Free have no code scanning (X3) |
-| Runners | the selector, in org repositories | GitHub-hosted only, in personal repositories |
+| CodeQL | nightly and on published non-prerelease releases, on public repositories | none: private repositories on Free have no code scanning (X3) |
+| Runners | GitHub-hosted | `vars.CI_RUNNER` (self-hosted) in a private org repository, else GitHub-hosted |
 
 - **Test lanes:** with `merge-queue: false`, a pull request runs T1 and T2 (`active_tiers` in
   `scripts/ciwf/plan.py`). A `tier: queue` lane then runs on every matching pull request.

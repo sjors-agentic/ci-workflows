@@ -361,6 +361,7 @@ def build_plan(
             notices.append(f"ignore-file {ignore_file} not found: no global waivers")
 
     go_dirs = go_module_dirs(under_root(("**/go.mod",)))
+    call_analysis = inputs.get("osv-call-analysis", "true") != "false"
     sarif = inputs.get("sarif", "true") == "true" and event not in ("pull_request", "pull_request_target")
     return {
         "root": root,
@@ -378,7 +379,8 @@ def build_plan(
         "excludes": excludes,
         "ignore_file": ignore_file,
         "waivers": waivers,
-        "go_call_analysis": bool(go_dirs),
+        "osv_call_analysis": call_analysis,
+        "go_call_analysis": bool(go_dirs) and call_analysis,
         "auditors": auditors,
         "notices": notices,
     }
@@ -406,6 +408,7 @@ def main() -> int:
     names = [
         "languages", "mode", "full-scan-reason", "dependency-review", "code-security", "report-only", "enforce",
         "severity", "ignore-file", "exclude-paths", "root", "goos", "zizmor-online", "sarif",
+        "osv-call-analysis",
     ]  # fmt: skip
     inputs = {n: os.environ.get("CIWF_" + n.upper().replace("-", "_"), "") for n in names}
     inputs = {k: (v if k == "exclude-paths" else v.strip()) for k, v in inputs.items() if v.strip()}

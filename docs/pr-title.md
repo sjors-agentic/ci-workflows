@@ -3,9 +3,13 @@
 Checks the PR title against Conventional Commits: `type(scope)!: subject`. It needs no checkout
 and no token. The scope may not contain whitespace or nested parentheses.
 
-Trigger it on `pull_request` with `types: [opened, edited, synchronize, reopened]`, so a
-retitled PR is checked again. On `merge_group` it passes at once. A title that was never
-checked on the PR is not validated in the queue.
+Call it from a caller workflow of its own, `pr-title.yml`, not from code CI. Trigger that workflow
+on `pull_request` with `types: [opened, edited, synchronize, reopened, ready_for_review]`, so a
+retitled PR is checked again, and on `merge_group`. The ruleset requires `pr-title / check`.
+[test-tiers.md](test-tiers.md#triggers-and-concurrency) has the caller and its concurrency group.
+
+On `merge_group` it passes at once, unless the caller sets the self-test `title` input. The queue
+relies on the PR check: a PR whose title failed the required check cannot enter the queue.
 
 ## Interface
 
@@ -21,9 +25,9 @@ checked on the PR is not validated in the queue.
 | `require-scope` | boolean | `false` | Require a scope. |
 | `allow-breaking` | boolean | `true` | Allow `!` before the colon. |
 | `max-length` | number | `0` | Longest title allowed, 0 for no limit. |
-| `title` | string | `""` | Self-test only. Overrides the event's title. |
+| `title` | string | `""` | Self-test only. Overrides the event's title, and is checked on merge_group too. |
 | `enforce` | boolean | `true` | false reports the verdict but never fails the job. |
-| `runs-on` | string | `ubuntu-latest` | Runner label. |
+| `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). |
 | `timeout-minutes` | number | `5` | Job timeout. |
 
 #### Outputs

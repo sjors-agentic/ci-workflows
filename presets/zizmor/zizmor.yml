@@ -1,0 +1,9 @@
+# ci-workflows zizmor settings: every `uses:` is pinned to a full commit SHA, for first-party
+# actions too. zizmor cannot extend a config, and a global --config stops it reading the
+# repository's own. So the repository owns .github/zizmor.yml, and ciwf-presets-drift checks that
+# it holds these keys.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "*": hash-pin

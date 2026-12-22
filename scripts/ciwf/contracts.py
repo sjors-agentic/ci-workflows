@@ -26,6 +26,7 @@ import shlex
 import subprocess
 import tarfile
 import tempfile
+import time
 import urllib.request
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -36,7 +37,7 @@ from ciwf import gha
 from ciwf import schema_compat as sc
 from ciwf.gha import CiwfError
 
-CEL_RECIPES = {
+CEL_TASKS = {
     "drift": "rules-drift",
     "check": "rules-check",
     "bundle": "rules-bundle",
@@ -64,7 +65,7 @@ TOOL_SPECS = {
     "oasdiff": ("github:oasdiff/oasdiff", "CIWF_OASDIFF_VERSION", "oasdiff"),
     "buf": ("aqua:bufbuild/buf", "CIWF_BUF_VERSION", "buf"),
     "node": ("node", "CIWF_NODE_VERSION", "node"),
-    "just": ("aqua:casey/just", "CIWF_JUST_VERSION", "just"),
+    "task": ("aqua:go-task/task", "CIWF_TASK_VERSION", "task"),
     "cosign": ("aqua:sigstore/cosign", "CIWF_COSIGN_VERSION", "cosign"),
     "slsa-verifier": ("aqua:slsa-framework/slsa-verifier", "CIWF_SLSA_VERIFIER_VERSION", "slsa-verifier"),
 }
@@ -123,7 +124,7 @@ class Inputs:
     openrpc: list[str] | None
     mcp: list[str] | None
     jsonrpc_test: str
-    cel_recipes: dict[str, str]
+    cel_tasks: dict[str, str]
     cel_engines: list[str] | None
     cel_engine: str
     cel_expr_version: str
@@ -174,7 +175,7 @@ class Inputs:
             openrpc=list_input(e("CIWF_OPENRPC_PATHS"), "openrpc-paths"),
             mcp=list_input(e("CIWF_MCP_SNAPSHOTS"), "mcp-snapshots"),
             jsonrpc_test=e("CIWF_JSONRPC_TEST_COMMAND"),
-            cel_recipes=map_input(e("CIWF_CEL_RECIPES"), "cel-recipes"),
+            cel_tasks=map_input(e("CIWF_CEL_TASKS"), "cel-tasks"),
             cel_engines=list_input(e("CIWF_CEL_ENGINES"), "cel-engines"),
             cel_engine=e("CIWF_CEL_ENGINE"),
             cel_expr_version=e("CIWF_CEL_EXPR_VERSION", CEL_EXPR_VERSION) or CEL_EXPR_VERSION,
@@ -245,6 +246,10 @@ def ensure_commit(sha: str, cwd: str) -> None:
 # --- tools ----------------------------------------------------------------------------------------
 
 
+MISE_ATTEMPTS = 3
+MISE_RETRY_SECONDS = 5
+
+
 class Tools:
     """Pinned binaries through mise, resolved from a scratch directory so the caller's mise config
     does not change their versions."""
@@ -264,18 +269,33 @@ class Tools:
         if not version:
             raise CiwfError(f"no pin for {key} ({TOOL_SPECS[key][1]})")
         full = f"{spec}@{version}"
-        proc = subprocess.run(
-            ["mise", "exec", full, "--", "sh", "-c", f"command -v {binary}"],
-            cwd=self.scratch,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        found = proc.stdout.strip().splitlines()
-        if proc.returncode or not found:
-            raise CiwfError(f"mise could not install {full}: {proc.stderr.strip()[-400:]}")
+        found, err = self._resolve(full, binary)
+        if not found:
+            raise CiwfError(f"mise could not install {full}: {err}")
         self.cache[key] = found[-1]
         return found[-1]
+
+    def _resolve(self, full: str, binary: str) -> tuple[list[str], str]:
+        """The path of `binary` under `full`, and mise's stderr tail when it is missing. A tool
+        download can fail once on a network blip ("HTTP host ... is unavailable after an earlier
+        connection failure"), so retry before the gate reports a setup error."""
+        found: list[str] = []
+        err = ""
+        for attempt in range(MISE_ATTEMPTS):
+            proc = subprocess.run(
+                ["mise", "exec", full, "--", "sh", "-c", f"command -v {binary}"],
+                cwd=self.scratch,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            found = [] if proc.returncode else proc.stdout.strip().splitlines()
+            err = proc.stderr.strip()[-400:]
+            if found:
+                break
+            if attempt + 1 < MISE_ATTEMPTS:
+                time.sleep(MISE_RETRY_SECONDS * (attempt + 1))
+        return found, err
 
     def npx_bin(self) -> str:
         return os.path.join(os.path.dirname(self.path("node")), "npx")
@@ -1069,33 +1089,33 @@ class Run:
             raise CiwfError(f"cel-bundle must be a relative path inside the repository, not {bundle}")
         return bundle
 
-    def recipes(self) -> dict[str, str]:
-        out = dict(CEL_RECIPES)
-        manifest = self.spec("cel", "recipes", {})
+    def tasks(self) -> dict[str, str]:
+        out = dict(CEL_TASKS)
+        manifest = self.spec("cel", "tasks", {})
         if not isinstance(manifest, dict):
-            raise CiwfError("contracts.kinds.cel.recipes must be a mapping")
+            raise CiwfError("contracts.kinds.cel.tasks must be a mapping")
         out.update({k: v for k, v in manifest.items()})
-        out.update(self.inp.cel_recipes)
-        unknown = set(out) - set(CEL_RECIPES)
+        out.update(self.inp.cel_tasks)
+        unknown = set(out) - set(CEL_TASKS)
         if unknown:
-            raise CiwfError(f"cel-recipes: unknown steps {', '.join(sorted(unknown))}; known: {', '.join(CEL_RECIPES)}")
+            raise CiwfError(f"cel-tasks: unknown steps {', '.join(sorted(unknown))}; known: {', '.join(CEL_TASKS)}")
         empty = sorted(k for k, v in out.items() if not isinstance(v, str) or not v.strip())
         if empty:
-            raise CiwfError(f"cel-recipes: every business-rules-ci step is required; {', '.join(empty)} has no recipe")
+            raise CiwfError(f"cel-tasks: every business-rules-ci step is required; {', '.join(empty)} has no task")
         return out
 
-    def just(self) -> str:
-        found = subprocess.run(["sh", "-c", "command -v just"], capture_output=True, text=True, check=False).stdout.strip()
-        return found or self.tools.path("just")
+    def task(self) -> str:
+        found = subprocess.run(["sh", "-c", "command -v task"], capture_output=True, text=True, check=False).stdout.strip()
+        return found or self.tools.path("task")
 
     def run_cel(self, r: KindResult) -> None:
-        recipes, just = self.recipes(), self.just()
+        tasks, task = self.tasks(), self.task()
         globs = self.plan.manifest.get("cel", {}).get("paths", [])
         r.head_paths, r.base_paths = self.files(globs, "head"), self.files(globs, "base")
         if self.inp.cel_engine:
-            rc, _ = self.sh([just, recipes["suite"], self.inp.cel_engine])
+            rc, _ = self.sh([task, tasks["suite"], "--", self.inp.cel_engine])
             gate = f"suite:{self.inp.cel_engine}"
-            r.check(rc, gate, "", "engine-suite", f"{recipes['suite']} {self.inp.cel_engine} exited {rc}")
+            r.check(rc, gate, "", "engine-suite", f"{tasks['suite']} {self.inp.cel_engine} exited {rc}")
             return
         if not self.cel_engines():
             r.fail(
@@ -1105,8 +1125,8 @@ class Run:
                 "cel: list the engines (cel-engines or contracts.kinds.cel.engines); a missing engine fails",
             )
         for step in ("drift", "check", "bundle", "conformance"):
-            rc, _ = self.sh([just, recipes[step]])
-            r.check(rc, step, "", f"cel-{step}", f"just {recipes[step]} exited {rc}")
+            rc, _ = self.sh([task, tasks[step]])
+            r.check(rc, step, "", f"cel-{step}", f"task {tasks[step]} exited {rc}")
         bundle = self.cel_bundle()
         if self.cel_engines() and not bundle:
             r.fail(
@@ -1116,7 +1136,7 @@ class Run:
                 "cel: name the bundle directory (cel-bundle or contracts.kinds.cel.bundle), so each engine cell runs the bundle this check verified",
             )
         elif bundle and not os.path.exists(os.path.join(self.cwd, bundle)):
-            r.fail("bundle", bundle, "no-bundle", f"cel-bundle {bundle} does not exist after {recipes['bundle']}")
+            r.fail("bundle", bundle, "no-bundle", f"cel-bundle {bundle} does not exist after {tasks['bundle']}")
         env = dict(os.environ)
         try:
             bindir = install_cel_expr(self.inp.cel_expr_version, self.tools, self.scratch)
@@ -1124,8 +1144,8 @@ class Run:
             r.fail("cli-tests", "", "cel-expr-verify", str(exc))
             return
         env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
-        rc, _ = self.sh([just, recipes["cli-tests"]], env=env)
-        r.check(rc, "cli-tests", "", "cel-cli-tests", f"just {recipes['cli-tests']} exited {rc}")
+        rc, _ = self.sh([task, tasks["cli-tests"]], env=env)
+        r.check(rc, "cli-tests", "", "cel-cli-tests", f"task {tasks['cli-tests']} exited {rc}")
         self.generic_drift(r, "cel")
 
 

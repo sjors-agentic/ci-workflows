@@ -31,7 +31,7 @@ trusted-write rule. Each cache enforces the decision in its own way:
 - `Swatinem/rust-cache` gets `save-if: <save>`.
 - jdx/mise-action gets `cache_save: <save>`.
 - codeql-action gets `dependency-caching: full` on the default branch's schedule, `restore` on a
-  dispatch and `none` with `cache: false`. Its TRAP cache has no restore-only mode, so
+  dispatch or release and `none` with `cache: false`. Its TRAP cache has no restore-only mode, so
   `trap-caching` is on only for the default branch's schedule.
 - sccache gets `SCCACHE_GHA_RW_MODE=READ_ONLY` (GitHub backend) or `SCCACHE_LOCAL_RW_MODE=READ_ONLY`
   (the pool's host directory) unless the run saves.
@@ -61,6 +61,7 @@ do not change it.
 | lint | prek hook environments | `~/.cache/prek` | prek version, `.pre-commit-config.yaml` |
 | lint | JS package store | `~/.npm`, `~/.cache/yarn`, `~/.local/share/pnpm/store`, `~/.bun/install/cache` | node version, the package manager and its version in each lockfile's directory, `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock` |
 | lint | Go modules, build cache, golangci-lint cache | `~/go/pkg/mod`, `~/.cache/go-build`, `~/.cache/golangci-lint` | Go and golangci-lint versions, `go.mod`, `go.sum` |
+| lint (`links` part) | lychee request cache | `<root>/.lycheecache`, `schedule` and `workflow_dispatch` runs without `links.online: never` | lychee version and the UTC day; an earlier day is the fallback |
 | lint | Rust `target/` and registry | `Swatinem/rust-cache` for every Cargo workspace under `root` | rust-cache's key (rustc, each `Cargo.lock`, Cargo env) |
 | lint | Rust compiler outputs | sccache, GitHub cache backend | sccache's content hashes |
 | lint, docs-publish | mise tools | jdx/mise-action's cache | mise-action's key over its config and lock files |
@@ -125,9 +126,11 @@ pnpm and Go at persistent per-org, per-class host caches. On the pool:
 `cache: false` disables the GitHub caches. It cannot disable the image's host caches.
 
 The restore-only rule reaches the host caches only through sccache's read-only mode. The uv,
-pnpm and Go caches have no read-only mode, so a pull request job on the pool writes to them. Only
-same-repository pull requests reach the pool. select-runner leaves `untrusted` at its default,
-which sends fork pull requests and Dependabot runs to the fallback runner.
+pnpm and Go caches have no read-only mode, so a pull request job on the pool writes to them. Public
+repositories run on hosted runners. In a private repository with pool runners, a fork pull request
+can reach the pool, and its caches, unless the repository keeps fork workflows off and its runner
+group admits only the intended repositories; a check in the caller workflow cannot stop it, because
+the pull request can edit that workflow ([plan.md](plan.md#runners)).
 
 ## The `cache` output
 
@@ -163,12 +166,18 @@ nothing outside their group reads them.
 ## Self-test
 
 `tests/test_cache.py` runs the `Cache plan` script for each event, ref and runner type, and
-checks that every save in every workflow is gated on `save`. In `self-test.yml`:
+checks that every save in every workflow is gated on `save`. In `self-test-cache.yml`:
 
 - `cache-off` calls lint on `fixtures/cache` with `cache: false`, and every cache must be `off`;
 - `cache-lint-cold`, then `cache-lint-warm`, call lint on `fixtures/cache`. It holds a
   nested Rust workspace with serde, TypeScript, Go, and Python with pyright.
 - `cache-supply-cold`, then `cache-supply-warm`, call supply-chain on the same fixture;
-- `assert-cache` checks each `cache` output. On `merge_group` and `schedule`, the warm call must
-  hit every cache (a daily database may be `partial`). On `pull_request`, no call may save, and
-  the job lists the caches on `refs/pull/<n>/merge` and fails on any created during the run.
+- the gate job `self-test-cache` checks each `cache` output in its `Assert cache` step. On
+  `merge_group` and `schedule`, the warm call must hit every cache (a daily database may be
+  `partial`). On `pull_request`, no call may save: the gate lists the caches on
+  `refs/pull/<n>/merge` and fails on any created during the run. Every self-test shard's gate runs
+  the same audit (`scripts/selftest_pr_caches.sh`) after all its jobs, so a cache written by any
+  shard fails that shard.
+
+The cache cases run in a pull request or a merge group only when their lane's files change
+([README.md](README.md#self-test-selection)); the nightly run always has them.

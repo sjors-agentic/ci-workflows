@@ -29,10 +29,13 @@ inputs:
     description: Directory of the cargo workspace, relative to the repository root.
     default: .
   environment:
-    description: "Auto checks the job's OIDC token for environment crates. None is for a repository without environments (design §17.4)."
+    description: "Auto checks the job's OIDC token for environment crates. None expects no environment (design §17.4). A name expects that environment."
     default: auto
   dry-run:
     description: "Exactly true or false. true runs cargo publish --dry-run and skips the token and the environment claim check."
+    default: "false"
+  no-verify:
+    description: "true or false. true passes --no-verify. Use it for a crate whose default build needs a toolchain that hosted runners lack (esp-idf)."
     default: "false"
 
 outputs:
@@ -90,6 +93,7 @@ runs:
       env:
         CIWF_PLAN: ${{ steps.plan.outputs.plan }}
         CIWF_DRY_RUN: ${{ steps.channel.outputs.dry-run }}
+        CIWF_NO_VERIFY: ${{ inputs.no-verify }}
         CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
       run: bash "$CIWF_RUN" registry crates-publish

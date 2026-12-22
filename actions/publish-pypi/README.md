@@ -18,7 +18,7 @@ publish-pypi:
       with: {persist-credentials: false, sparse-checkout: .github}
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with: {name: final-mypkg-any, path: dist}  # only the Python distributions; mypkg is the Python component
-    - uses: srobroek/ci-workflows/actions/publish-pypi@<sha> # vX.Y.Z
+    - uses: sjors-agentic/ci-workflows/actions/publish-pypi@<sha> # vX.Y.Z
       with:
         tag: ${{ github.ref_name }}
 ```
@@ -39,7 +39,9 @@ wheels and sdists. The `.gitignore` that `uv build` writes does not count. Keep 
    - On a real run the step needs the job's OIDC request credentials (`id-token: write`) and
      fetches a token. With `environment: auto` the token's `environment` claim must equal the
      environment the tag needs, so a candidate never runs in `pypi`. With `environment: none` the
-     token must carry no `environment` claim, so a job placed in an environment fails.
+     token must carry no `environment` claim, so a job placed in an environment fails. Any other
+     value names the environment the claim must equal, for a trust entry that names another
+     environment. The step refuses a candidate that names `pypi`.
 3. `verify-metadata` reads `.github/release-assets/<component>.txt`. The placeholders are
    `{version}`, `{pep440}` and `{tag}`. It picks the Python distributions out of the list:
    - Every `.whl`.
@@ -84,7 +86,7 @@ Register the trusted publisher for `release.yml` and the environment as design �
 | `families-file` | string | `.github/release-families.yml` | The tag-family table. |
 | `assets-file` | string | `""` | Asset list with {version}, {pep440} and {tag} placeholders. Empty uses the component's `assets`, default .github/release-assets/<component>.txt. |
 | `python-packages` | string | `""` | One name per line, for a package whose sdist <name>-{pep440}.tar.gz is in the asset list without a wheel. |
-| `environment` | string | `auto` | Auto checks the job's OIDC token for pypi, or pypi-rc for a candidate. None is for a repository without environments (design §17.4). |
+| `environment` | string | `auto` | Auto checks the job's OIDC token for pypi, or pypi-rc for a candidate. None expects no environment (design §17.4). A name expects that environment. |
 | `dry-run` | string | `false` | Exactly true or false. true runs every check and skips the upload and the environment claim check. |
 
 #### Outputs

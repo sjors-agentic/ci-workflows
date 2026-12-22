@@ -6,14 +6,14 @@ Call it first in `nightly.yml`, and pass its `changed` output to plan.yml as `ni
 ```yaml
 jobs:
   since:
-    uses: srobroek/ci-workflows/.github/workflows/nightly-since.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/nightly-since.yml@<40-hex> # vX.Y.Z
     permissions:
       contents: read
       actions: read
   plan:
     needs: since
     if: ${{ !cancelled() }}
-    uses: srobroek/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
+    uses: sjors-agentic/ci-workflows/.github/workflows/plan.yml@<40-hex> # vX.Y.Z
     permissions:
       contents: read
     with:
@@ -28,12 +28,22 @@ the default branch: `GET /repos/{owner}/{repo}/actions/workflows/<file>/runs` wi
 
 | Case | `changed` | `reason` |
 |---|---|---|
-| that run's head commit equals this run's head | `false` | no commit since the run |
+| that run's head commit equals this run's head, and the last run that tested it started less than `max-age-hours` ago | `false` | no commit since the run, and that run's age |
+| the heads are equal, but the last run that tested it started `max-age-hours` ago or more | `true` | that run's age |
 | the heads differ | `true` | the number of commits since the run |
 | no successful scheduled run exists yet | `true` | no successful scheduled run yet |
 | a read fails | `true` | the failed read |
 | the event is not `schedule` | `true` | the event, with no read |
 
+- `max-age-hours` (default 20) keeps the full suite running at least once a day. A daily
+  schedule finds the last nightly about 24 hours old, so it runs even on an unchanged branch. A
+  schedule more frequent than daily skips an unchanged head until the window ends. `0` skips every
+  unchanged head. The reason, in the outputs and the step summary, records why a run skipped.
+- A skipped heavy tier still leaves the nightly successful, and the newest success may be a
+  skip. The job replays the rule over the successful runs at the head, oldest first.
+  The first one tested it, because its head was new. A later one tested it when it started
+  `max-age-hours` or more after the previous one that did. The job reads up to 10 pages of
+  100 runs. When all of them sit at the head, the first is out of reach, and the heavy tier runs.
 - The job fails closed to run: every unknown is `true`. When the job itself fails or is
   skipped, `changed` is empty, and plan.yml reads empty as "run".
 - A manual run never counts, because it can skip the heavy tier.
@@ -65,13 +75,14 @@ must not stand in for a nightly.
 |---|---|---|---|
 | `workflow` | string | `""` | Workflow file whose scheduled runs count. Empty takes the caller's workflow from github.workflow_ref. |
 | `branch` | string | `""` | Branch whose runs count. Empty is the default branch. |
+| `max-age-hours` | number | `20` | Hours until an unchanged head runs again; 20 runs a daily nightly every day. 0 never reruns it. |
 | `always-check` | boolean | `false` | Read the runs on every event, not only on schedule. Self-tests set it. |
 
 #### Outputs
 
 | Output | Description |
 |---|---|
-| `changed` | false when the head equals the last successful scheduled run's head; true otherwise, and on any read failure. |
+| `changed` | false when the head is unchanged and the last nightly that tested it is under max-age-hours old. True otherwise, and on any read failure. |
 | `since-sha` | Head commit of the last successful scheduled run; empty when there is none. |
 | `head-sha` | This run's head commit. |
 | `range` | <since-sha>..<head-sha>, or empty. |

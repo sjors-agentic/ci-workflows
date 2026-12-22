@@ -7,12 +7,12 @@ an embedded WebDriver. On Linux the tests run under xvfb.
 steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with: {persist-credentials: false}
-  - uses: srobroek/ci-workflows/actions/setup-ci@<40-hex> # vX.Y.Z
+  - uses: sjors-agentic/ci-workflows/actions/setup-ci@<40-hex> # vX.Y.Z
     with:
       system-packages: libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev xvfb openbox
   - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
     with: {name: e2e-archive}
-  - uses: srobroek/ci-workflows/actions/e2e-desktop@<40-hex> # vX.Y.Z
+  - uses: sjors-agentic/ci-workflows/actions/e2e-desktop@<40-hex> # vX.Y.Z
     with:
       driver-version: 0.1.1
       archive: e2e-archive.tar.zst
