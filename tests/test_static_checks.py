@@ -249,23 +249,26 @@ def _condition(expr: str | None, state: dict) -> bool:
     py = _CTX.sub(ctx, body).replace("&&", " and ").replace("||", " or ")
     py = re.sub(r"!(?!=)", " not ", py)
     funcs = {
-        "success": lambda: not state["failed"],
+        "success": lambda: not state["failed"] and not state["cancelled"],
         "always": lambda: True,
-        "cancelled": lambda: False,
+        "cancelled": lambda: state["cancelled"],
         "failure": lambda: state["failed"],
     }
     # Only the job's own `if` text reaches eval, with no builtins.
     return bool(eval(py, {"__builtins__": {}}, funcs))
 
 
-def _job(fail: set[str], **inputs: bool) -> tuple[dict[str, str], int, str]:
+def _job(fail: set[str], stop: str | None = None, **inputs: bool) -> tuple[dict[str, str], int, str]:
     """Run static-checks.yml's step sequence: each step whose `if` holds succeeds unless named in `fail`
-    (by id or name); the Verdict step runs the real verdict script on the parts' outcomes."""
+    (by id or name); the Verdict step runs the real verdict script on the parts' outcomes. `stop` names
+    the step the job is stopped in, as its timeout would: that step ends `cancelled`, and every later
+    step runs only if its `if` still holds (`always()`), as on the runner."""
     doc = yaml.safe_load((REPO / ".github" / "workflows" / "static-checks.yml").read_text(encoding="utf-8"))
     state = {
         "inputs": {"supply-chain": True, "security": True, "secrets-scan": True, **inputs},
         "steps": {},
         "failed": False,
+        "cancelled": False,
     }
     ran: dict[str, str] = {}
     verdict = (-1, "")
@@ -283,6 +286,9 @@ def _job(fail: set[str], **inputs: bool) -> tuple[dict[str, str], int, str]:
         outcome = "skipped"
         if _condition(s.get("if"), state):
             outcome = "failure" if key in fail else "success"
+            if key == stop:
+                outcome = "cancelled"
+                state["cancelled"] = True
             state["failed"] |= outcome == "failure"
         outputs = {"dir": "/tmp/wt"} if key == "secrets-head" and outcome == "success" else {}
         state["steps"][key] = {"outcome": outcome, "outputs": outputs}
@@ -314,6 +320,19 @@ def test_a_scan_failure_still_runs_the_other_parts(part):
     assert ran[part] == "failure"
     assert all(ran[p] == "success" for p in PARTS if p != part)
     assert rc == 1 and f"static-checks failed: {part}\n" in out
+
+
+@pytest.mark.parametrize("stopped_in", ["supply-chain", "security"])
+def test_a_job_stopped_in_an_earlier_part_has_already_scanned_for_secrets(stopped_in):
+    """The parts share one job timeout. When supply-chain or security uses it up, the job is killed
+    and no later `!cancelled()` step runs: the secrets history scan must already have a result, and
+    the verdict must name only the parts that never finished."""
+    ran, rc, out = _job(set(), stop=stopped_in)
+    assert ran[stopped_in] == "cancelled"
+    assert ran["secrets-scan"] == "success"
+    assert ran["secrets-scan / remove the PR head worktree"] == "success", "an always() step still runs"
+    unfinished = [p for p in PARTS if p != "secrets-scan" and ran[p] != "success"]
+    assert rc == 1 and f"static-checks failed: {' '.join(unfinished)}\n" in out
 
 
 def test_the_worktree_is_removed_after_a_failed_secrets_scan():

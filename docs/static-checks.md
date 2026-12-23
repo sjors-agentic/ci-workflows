@@ -11,6 +11,9 @@ and the SARIF artifacts (`sarif-supply-chain`, `sarif-security`, `sarif-secrets-
   is off shows `off` in the summary, never pass.
 - One job means one checkout: `exact-head`, `runs-on` and `timeout-minutes` (default 45, the sum of the
   three defaults) are shared.
+- The secrets part runs first, then supply-chain, then security. The parts share one job timeout, so a
+  supply-chain or security run that uses it up cannot take the history scan with it, and the scan reads
+  the checkout before any other tool has read config that the checkout controls.
 - Every enabled part runs, even after an earlier part failed. The last step writes one row per part to
   the job summary and fails the job when any enabled part did not succeed.
 - With the secrets part on, the checkout holds the full history. On a pull request that part scans a
@@ -25,9 +28,9 @@ The job checks out the caller into `caller/` and this repository, at `job.workfl
 `.ci-workflows/` beside it. Every part runs in `caller/`, so osv-scanner, trivy and checkov read only
 the caller's tree, and a caller path can never overlay the actions. A part runs only when that checkout
 succeeded (the checkout runs only when every step before it did). After that, a later part runs even
-when an earlier part failed. On a pull request the secrets part scans a worktree of the PR head. The
-worktree is a new directory under `RUNNER_TEMP` for each job, outside both checkouts, and a step that
-always runs removes it, so a persistent runner's next job starts clean. `supply-chain.yml`,
+when an earlier part failed. The order is secrets, supply-chain, security. On a pull request the secrets
+part scans a worktree of the PR head. The worktree is a new directory under `RUNNER_TEMP` for each job,
+outside both checkouts, and a step that always runs removes it, whatever the later parts do, so a persistent runner's next job starts clean. `supply-chain.yml`,
 `security.yml` and `secrets-scan.yml` use the same layout.
 
 ## Adopting it
