@@ -1767,11 +1767,26 @@ def whitelist_pr(git_repo, monkeypatch, tmp_path_factory, request):
     base = git_repo.git("rev-parse", "HEAD").strip()
     git_repo.write(at(".ciwf/vulture-whitelist.py"), "_.unrelated  # whitelist\n")
     git_repo.commit()
-    monkeypatch.setattr(hygiene, "run", semantic_vulture)
+
+    def vulture_that_reads_its_whitelist(cmd, *, cwd: str = ".", stdout: str = "", **kw):
+        """As vulture does: a path argument is opened from the process's cwd, which the kernel reports physically, so a
+        `..` chain climbs the physical tree even when `cwd` was given through a symlink."""
+        arg = cmd[-1]
+        if arg.endswith("whitelist.py") and not os.path.isfile(os.path.normpath(os.path.join(os.path.realpath(cwd), arg))):
+            Path(stdout).write_text("", encoding="utf-8")
+            return 1
+        return semantic_vulture(cmd, cwd=cwd, stdout=stdout, **kw)
+
+    monkeypatch.setattr(hygiene, "run", vulture_that_reads_its_whitelist)
     monkeypatch.setattr(hygiene.shutil, "which", lambda name: f"/bin/{name}")
 
-    def run(whitelist: str = ".ciwf/vulture-whitelist.py"):
-        cfg = {**vulture_cfg(tmp_path_factory.mktemp("work")), "root": root, "vulture_whitelist": whitelist}
+    def run(whitelist: str = ".ciwf/vulture-whitelist.py", linked: bool = False):
+        work = tmp_path_factory.mktemp("work")
+        if linked:  # the work directory is reached through a symlink to a deeper directory, as /tmp is on macOS
+            (work / "a" / "b" / "real").mkdir(parents=True)
+            (work / "link").symlink_to(work / "a" / "b" / "real")
+            work = work / "link"
+        cfg = {**vulture_cfg(work), "root": root, "vulture_whitelist": whitelist}
         plan_ = {"changed": [at(".ciwf/vulture-whitelist.py")], "base": base}
         hy = hygiene.Hygiene(cfg, plan_, hygiene.languages.list_files(root, []))
         try:
@@ -1788,6 +1803,15 @@ def test_a_whitelist_the_pull_request_adds_does_not_fail_the_base_run(whitelist_
     r, hy = whitelist_pr()
     assert (r["status"], r["count"]) == ("ran", 0)
     assert [f["message"] for f in hy.legacy["vulture"]] == ["unused function 'old' (60% confidence)"]
+
+
+@pytest.mark.parametrize("whitelist_pr", [".", "sub"], indirect=True)
+def test_the_base_run_finds_the_whitelist_when_the_work_directory_is_behind_a_symlink(whitelist_pr):
+    """A relative path between a symlinked work directory and the repository climbs the wrong tree: the argument is
+    absolute."""
+    r, hy = whitelist_pr(linked=True)
+    assert (r["status"], r["count"]) == ("ran", 0)
+    assert len(hy.legacy["vulture"]) == 1
 
 
 @pytest.mark.parametrize("whitelist_pr", ["."], indirect=True)

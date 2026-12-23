@@ -781,7 +781,9 @@ class Hygiene:
                 cmd += ["--exclude", os.path.join(os.path.abspath(os.path.join(self.at(d), helper)), "*")]
             cmd += targets
             if whitelist:
-                cmd.append(os.path.relpath(listed, self.at(d)))
+                # An absolute path goes as is: a relative one between `at(d)` and it can climb a different tree than
+                # vulture's own cwd does, when the work directory is behind a symlink (/tmp on macOS).
+                cmd.append(listed if os.path.isabs(whitelist) else os.path.relpath(listed, self.at(d)))
             out = os.path.join(self.work, f"vulture-{slug(d)}.txt")
             rc = run(cmd, cwd=self.at(d), stdout=out)
             if rc not in (0, 3):
