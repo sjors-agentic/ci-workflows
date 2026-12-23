@@ -183,7 +183,7 @@ jobs:
         run: |
           set -euo pipefail
           f="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"; cd "$RUNNER_TEMP"
-          curl --proto '=https' --tlsv1.2 -fsSLo "$f" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$f"
+          curl --proto '=https' --tlsv1.2 --retry 4 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -fsSLo "$f" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$f"
           echo "$ACTIONLINT_SHA256_X64  $f" | sha256sum -c -
           tar -xzf "$f" actionlint && echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Install Task

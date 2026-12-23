@@ -260,7 +260,8 @@ def _condition(expr: str | None, state: dict) -> bool:
 
 def _job(fail: set[str], stop: str | None = None, **inputs: bool) -> tuple[dict[str, str], int, str]:
     """Run static-checks.yml's step sequence: each step whose `if` holds succeeds unless named in `fail`
-    (by id or name); the Verdict step runs the real verdict script on the parts' outcomes. `stop` names
+    (by id or name); the Verdict step runs the real verdict script on the parts' outcomes when its own `if`
+    holds, and reads `skipped` (with no verdict, status -1) when it does not. `stop` names
     the step the job is stopped in, as its timeout would: that step ends `cancelled`, and every later
     step runs only if its `if` still holds (`always()`), as on the runner."""
     doc = yaml.safe_load((REPO / ".github" / "workflows" / "static-checks.yml").read_text(encoding="utf-8"))
@@ -280,8 +281,12 @@ def _job(fail: set[str], stop: str | None = None, **inputs: bool) -> tuple[dict[
                 for p in PARTS
             ]
             env = {"PATH": os.environ["PATH"], "CIWF_PARTS": json.dumps(parts), "GITHUB_STEP_SUMMARY": os.devnull}
-            proc = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, check=False)
-            verdict = (proc.returncode, proc.stdout)
+            if _condition(s.get("if"), state):
+                proc = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, check=False)
+                verdict = (proc.returncode, proc.stdout)
+                ran[key] = "success" if proc.returncode == 0 else "failure"
+            else:
+                ran[key] = "skipped"
             continue
         outcome = "skipped"
         if _condition(s.get("if"), state):
@@ -330,7 +335,12 @@ def test_a_job_stopped_in_an_earlier_part_has_already_scanned_for_secrets(stoppe
     ran, rc, out = _job(set(), stop=stopped_in)
     assert ran[stopped_in] == "cancelled"
     assert ran["secrets-scan"] == "success"
-    assert ran["secrets-scan / remove the PR head worktree"] == "success", "an always() step still runs"
+    cleanup = "secrets-scan / remove the PR head worktree"
+    # `ran` keeps step order. A cleanup step below the stopped step would still read success here, because
+    # the simulation runs its always() after the stop; on the runner a killed job never reaches it.
+    finished_before_stop = list(ran)[: list(ran).index(stopped_in)]
+    assert cleanup in finished_before_stop and ran[cleanup] == "success", "the worktree is gone before the stop"
+    assert ran["Verdict"] != "skipped", "the Verdict step's own if holds, so it runs after the stop"
     unfinished = [p for p in PARTS if p != "secrets-scan" and ran[p] != "success"]
     assert rc == 1 and f"static-checks failed: {' '.join(unfinished)}\n" in out
 

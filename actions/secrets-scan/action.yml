@@ -58,7 +58,7 @@ runs:
         esac
         dir="$RUNNER_TEMP/gitleaks"; mkdir -p "$dir"; cd "$dir"
         file="gitleaks_${GITLEAKS_VERSION}_linux_${arch}.tar.gz"
-        curl --proto '=https' --tlsv1.2 -fsSLo "$file" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$file"
+        curl --proto '=https' --tlsv1.2 --retry 4 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -fsSLo "$file" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$file"
         echo "$sum  $file" | sha256sum -c -
         tar -xzf "$file" gitleaks
         echo "$dir" >> "$GITHUB_PATH"
