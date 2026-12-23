@@ -22,12 +22,14 @@ from __future__ import annotations
 
 import csv
 import fnmatch
+import functools
 import json
 import os
 import re
 import shutil
 import subprocess
 import tomllib
+from collections.abc import Callable
 
 from ciwf import gha
 from ciwf.gha import CiwfError
@@ -177,18 +179,26 @@ def biome_extends(data: dict, config_path: str) -> list[str]:
     return [e for e in extends if e.endswith((".json", ".jsonc")) and not os.path.isabs(e)]
 
 
+def typed(data: dict, key: str, kind: type, config_path: str, default=None):
+    """data[key] when it is a `kind` (default: an empty one); CiwfError naming the key otherwise."""
+    value = data.get(key, kind() if default is None else default)
+    if not isinstance(value, kind):
+        raise CiwfError(f"{config_path}: Biome `{key}` is a {kind.__name__}, not {type(value).__name__}")
+    return value
+
+
 def biome_level(config_path: str, depth: int = 0) -> str:
     """The level the config gives noExcessiveCognitiveComplexity: its own setting, else the last local `extends`
     that sets it; '' when none does. Raises CiwfError on a config that does not parse."""
     data = load_biome(config_path)
-    linter = data.get("linter")
-    linter = linter if isinstance(linter, dict) else {}
-    if linter.get("enabled") is False:
+    linter = typed(data, "linter", dict, config_path)
+    if typed(linter, "enabled", bool, config_path, True) is False:
         return "off"
-    rules = linter.get("rules")
-    group = rules.get("complexity") if isinstance(rules, dict) else None
-    rule = group.get(BIOME_RULE) if isinstance(group, dict) else None
-    level = rule if isinstance(rule, str) else rule.get("level", "") if isinstance(rule, dict) else ""
+    group = typed(typed(linter, "rules", dict, config_path), "complexity", dict, config_path)
+    rule = group.get(BIOME_RULE, "")
+    if not isinstance(rule, (str, dict)):
+        raise CiwfError(f"{config_path}: `{BIOME_RULE}` is a level or an object")
+    level = rule if isinstance(rule, str) else typed(rule, "level", str, config_path, "")
     if level:
         return level
     for ext in reversed(biome_extends(data, config_path)):
@@ -276,10 +286,17 @@ def golangci_enables_gocognit(root: str) -> bool:
             data = tomllib.loads(text) if name.endswith(".toml") else json.loads(text)
         except (OSError, ValueError) as exc:
             raise CiwfError(f"{name}: unreadable golangci-lint config: {exc}") from exc
-        linters = data.get("linters") if isinstance(data, dict) else None
-        linters = linters if isinstance(linters, dict) else {}
+        linters = data.get("linters", {}) if isinstance(data, dict) else None
+        if not isinstance(linters, dict):
+            raise CiwfError(f"{name}: `linters` is a table")
+        lists = {key: linters.get(key, []) for key in ("enable", "disable")}
+        for key, value in lists.items():
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                raise CiwfError(f"{name}: `linters.{key}` is a list of strings")
+        if not isinstance(linters.get("default", ""), str) or not isinstance(linters.get("enable-all", False), bool):
+            raise CiwfError(f"{name}: `linters.default` is a string and `linters.enable-all` a boolean")
         every = linters.get("default") == "all" or linters.get("enable-all") is True
-        return "gocognit" not in (linters.get("disable") or []) and ("gocognit" in (linters.get("enable") or []) or every)
+        return "gocognit" not in lists["disable"] and ("gocognit" in lists["enable"] or every)
     return False
 
 
@@ -287,14 +304,14 @@ def select_tools(root: str, resolved: list[str]) -> dict[str, str]:
     """language -> tool. A language the `languages` input leaves out is not measured; `other` always is. Reads the
     Biome and golangci-lint configs, so call it only when the complexity check runs; raises CiwfError when one does
     not parse."""
-    tools = {
-        "python": "complexipy",
-        "js": "biome" if biome_config(root) else "lizard",
-        "go": "gocognit" if golangci_enables_gocognit(root) else "lizard",
-        "rust": "lizard",
-        "other": "lizard",
+    # Languages first: a language left out never has its config read.
+    pick = {
+        "python": lambda: "complexipy",
+        "js": lambda: "biome" if biome_config(root) else "lizard",
+        "go": lambda: "gocognit" if golangci_enables_gocognit(root) else "lizard",
+        "rust": lambda: "lizard",
     }
-    return {lang: tool for lang, tool in tools.items() if lang == "other" or lang in resolved}
+    return {**{lang: choose() for lang, choose in pick.items() if lang in resolved}, "other": "lizard"}
 
 
 def measurable(path: str) -> bool:
@@ -340,6 +357,11 @@ def parse_lizard_csv(path: str) -> list[dict]:
             file = os.path.normpath(row[6]).replace(os.sep, "/")
             out.append(func(file, row[7], int(row[9]), int(row[11]), "lizard", int(row[4]), int(row[3])))
     return out
+
+
+def parse_lizard_aliased(path: str, aliases: dict[str, str]) -> list[dict]:
+    """parse_lizard_csv, with each `.ts` copy's path mapped back to its `.mts`/`.cts` file."""
+    return [{**f, "file": aliases.get(f["file"], f["file"])} for f in parse_lizard_csv(path)]
 
 
 def biome_name(lines: list[str], line: int, column: int, ordinal: int) -> str:
@@ -405,6 +427,7 @@ def measure(tool: str, files: list[str], cwd: str, work: str, limit: int, tool_r
     found: list[dict] = []
     for i, part in enumerate(chunks(files)):
         out, err = os.path.join(work, f"{tool}-{i}.out"), os.path.join(work, f"{tool}-{i}.err")
+        parse: Callable[[str], list[dict]]
         # Each tool exits 0 when it measured every file. complexipy exits 1 on a file it cannot parse, gocognit on a
         # parse error or a failed `go run` build, lizard on a crash: a failure, never zero findings.
         ok_codes: tuple[int, ...] = (0,)
@@ -414,8 +437,9 @@ def measure(tool: str, files: list[str], cwd: str, work: str, limit: int, tool_r
             rc = run(cmd, cwd=cwd, stderr=err)
             parse = parse_complexipy
         elif tool == "lizard":
-            rc = run([*uvx("lizard", "LIZARD_VERSION"), "-Ecognitive", "--csv", *part], cwd=cwd, stdout=out, stderr=err)
-            parse = parse_lizard_csv
+            given, aliases = lizard_inputs(part, cwd, os.path.join(work, f"ts-alias-{i}"))
+            rc = run([*uvx("lizard", "LIZARD_VERSION"), "-Ecognitive", "--csv", *given], cwd=cwd, stdout=out, stderr=err)
+            parse = functools.partial(parse_lizard_aliased, aliases=aliases)
         elif tool == "gocognit":
             # No -over: every function's score, which the diff rule compares; gocognit then exits 0 unless it failed.
             rc = run([*gocognit_cmd(), "-json", *part], cwd=cwd, stdout=out, stderr=err)
@@ -442,6 +466,26 @@ def measure(tool: str, files: list[str], cwd: str, work: str, limit: int, tool_r
             raise CiwfError(f"biome exited 1 with no finding{tail(err)}")
         found += got
     return found
+
+
+# lizard 1.26.2 reads TypeScript by the `.ts` extension only; it skips `.mts` and `.cts` with exit 0 and no row.
+LIZARD_TS_ALIAS = (".mts", ".cts")
+
+
+def lizard_inputs(files: list[str], cwd: str, alias_dir: str) -> tuple[list[str], dict[str, str]]:
+    """The paths to give lizard, with each `.mts`/`.cts` file copied to `<alias_dir>/<n>/<name>.ts`, and the map from
+    a copy's path (as lizard reports it) back to the file's."""
+    given, aliases = [], {}
+    for n, path in enumerate(files):
+        if not path.endswith(LIZARD_TS_ALIAS):
+            given.append(path)
+            continue
+        copy = os.path.join(os.path.abspath(alias_dir), str(n), os.path.basename(path) + ".ts")
+        os.makedirs(os.path.dirname(copy), exist_ok=True)
+        shutil.copyfile(os.path.join(cwd, path), copy)
+        given.append(copy)
+        aliases[os.path.normpath(copy).replace(os.sep, "/")] = os.path.normpath(path).replace(os.sep, "/")
+    return given, aliases
 
 
 def tail(path: str) -> str:

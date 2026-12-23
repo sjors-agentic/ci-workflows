@@ -79,6 +79,10 @@ RUST_FILES = ("Cargo.toml", "Cargo.lock")
 # Generated code and build output: not worth reporting duplicates in, nor measuring. presets/jscpd/.jscpd.json
 # holds the same list.
 JSCPD_IGNORE = cx.GENERATED_GLOBS
+# The ci-workflows checkout these scripts run from (scripts/ciwf/../..). hygiene.yml and lint.yml put it in the
+# caller's workspace as .ci-workflows, because a local `uses: ./.ci-workflows/actions/hygiene` needs a workspace path.
+# It is the helper, not the caller's code: every analyzer leaves it out (helper_dir).
+HELPER_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # legacy lizard: v3.5's excludes.
 LIZARD_EXCLUDE = ("*/node_modules/*", "*/vendor/*", "*/target/*", "*/dist/*", "*/.venv/*", "*_pb2.py", "*.pb.go", "*.min.js")
 # GitHub shows 10 annotations of each level per step; the summary holds the full list.
@@ -103,6 +107,15 @@ def result(status="skipped", count=0, findings=(), reason="", report_only=True) 
 
 def words(text: str) -> list[str]:
     return [w for w in re.split(r"[\s,]+", text or "") if w]
+
+
+def helper_dir(root: str) -> str:
+    """The helper checkout, relative to the working directory, when it lies strictly inside `root`; else ''. A run
+    from ci-workflows' own tree (the helper is the root) or an installed tool (outside it) excludes nothing."""
+    helper, top = os.path.realpath(HELPER_DIR), os.path.realpath(root)
+    if helper == top or os.path.commonpath([helper, top]) != top:
+        return ""
+    return os.path.relpath(helper, os.path.realpath(os.getcwd())).replace(os.sep, "/")
 
 
 def checks_of(policy: str) -> tuple[str, ...]:
@@ -276,6 +289,48 @@ def plan(cfg: dict, resolved: list[str], changed: list[str] | None, has_source: 
     }
 
 
+# Files that pick a complexity tool or set its rules, root-relative. A staged run reads them from the index.
+TOOL_CONFIGS = (*cx.BIOME_CONFIGS, *cx.GOLANGCI_CONFIGS, "package.json", "pyproject.toml", "ruff.toml")
+
+
+def config_error(exc: BaseException) -> str:
+    return str(exc) if isinstance(exc, CiwfError) else f"unreadable tool config: {type(exc).__name__}: {exc}"
+
+
+def index_configs(root: str, dest: str) -> str:
+    """Write the index's version of each TOOL_CONFIGS file, and of the local files a Biome config there extends,
+    under `dest` (HEAD's when the index lacks one); the directory that stands for `root`. An unstaged config edit
+    then cannot change a staged verdict."""
+    shutil.rmtree(dest, ignore_errors=True)
+    cwd = os.path.abspath(join(dest, root))
+    os.makedirs(cwd, exist_ok=True)
+    seen: set[str] = set()
+    biome_side: set[str] = set(cx.BIOME_CONFIGS)  # the Biome configs and what they extend: the files whose `extends` counts
+    todo = list(TOOL_CONFIGS)
+    for _ in range(4):  # the configs, then up to three levels of `extends`, as biome_level follows
+        todo = [t for t in dict.fromkeys(todo) if t not in seen and not t.startswith("../")]
+        if not todo:
+            break
+        seen.update(todo)
+        repo = [gha.from_root(t, root) for t in todo]
+        got = set(cx.materialize("", repo, dest))
+        if missing := [r for r in repo if r not in got] if _commit("HEAD") else []:
+            got |= set(cx.materialize("HEAD", missing, dest))
+        nxt: list[str] = []
+        for t in todo:
+            path = os.path.join(cwd, t)
+            if gha.from_root(t, root) not in got or t not in biome_side:
+                continue
+            try:
+                extends = cx.biome_extends(cx.load_biome(path), path)
+            except CiwfError:
+                continue  # select_tools reports it
+            nxt += [os.path.normpath(os.path.join(os.path.dirname(t), e)).replace(os.sep, "/") for e in extends]
+        biome_side.update(nxt)
+        todo = nxt
+    return cwd
+
+
 def run_plan() -> int:
     cfg = config_from_env()
     p, outputs = make_plan(cfg)
@@ -314,16 +369,21 @@ def make_plan(cfg: dict, files: list[str] | None = None) -> tuple[dict, dict[str
         o: n for old, new in (diff or {}).get("renames", {}).items()
         if (o := gha.to_root(old, root)) is not None and (n := gha.to_root(new, root)) is not None
     } if ratchet else {}  # fmt: skip
-    # Staged: the index holds the commit, so the checks measure its blobs, not the working tree.
+    # Staged: the index holds the commit, so the checks measure its blobs, not the working tree, and read the
+    # tool configs from it too (work/index, where the staged sources are written beside them).
     p["index"] = cfg["event"] == "staged" and p["base"] is not None
-    # A tool's config is read only when its check runs; one that does not parse is that check's error.
+    p["config_root"] = root
+    # A tool's config is read only when its check runs. Any failure to read one is that check's error, never the
+    # plan's: a warn-only caller must not fail on it.
     measured: dict[str, list[str]] = {}
     if ratchet and p["checks"]["complexity"]["run"]:
         try:
-            p["complexity_tools"] = cx.select_tools(root, res.languages)
+            if p["index"]:
+                p["config_root"] = index_configs(root, os.path.join(cfg["work"], "index"))
+            p["complexity_tools"] = cx.select_tools(p["config_root"], res.languages)
             measured = cx.measured(changed if changed is not None else files, p["complexity_tools"])
-        except CiwfError as exc:
-            p["complexity_error"] = str(exc)
+        except Exception as exc:  # noqa: BLE001 - any config problem, typed or not, is the check's error
+            p["complexity_error"] = config_error(exc)
     os.makedirs(cfg["work"], exist_ok=True)
     with open(os.path.join(cfg["work"], "plan.json"), "w", encoding="utf-8") as f:
         json.dump(p, f)
@@ -457,6 +517,8 @@ class Hygiene:
         self.narrow_dead_code = plan_.get("policy", cfg.get("policy", "ratchet")) == "legacy"
         # A staged run measures the index blobs of the changed files (written under work/index), not the working tree.
         self.index: bool = bool(plan_.get("index"))
+        # Where the complexity tools' configs are read: the root, or in a staged run the index's copy (work/index).
+        self.config_root: str = plan_.get("config_root") or self.root
         os.makedirs(self.work, exist_ok=True)
         self.findings: dict[str, list[dict]] = {}
         # Findings that pass with a warning: the base has them too, or (complexity) the base or the baseline allows them.
@@ -535,6 +597,12 @@ class Hygiene:
     def root_rel(self, d: str, path: str) -> str:
         """A path a tool reports when run in project directory `d` -> relative to the root."""
         return join(d, path) if d != "." else join(path)
+
+    def helper_from(self, cwd: str) -> str:
+        """The helper checkout relative to `cwd` when it lies under it, else ''."""
+        helper = self.cfg.get("helper") or ""
+        rel = os.path.relpath(helper, cwd).replace(os.sep, "/") if helper else ""
+        return "" if not rel or rel == ".." or rel.startswith("../") else rel
 
     def at_root(self, path: str) -> str:
         return gha.from_root(path, self.root)
@@ -643,6 +711,8 @@ class Hygiene:
                 continue
             ran += 1
             cmd = [*cx.uvx("vulture", "VULTURE_VERSION"), "--min-confidence", str(self.cfg["vulture_confidence"]), *targets]
+            if helper := self.helper_from(self.at(d)):  # vulture matches --exclude globs against absolute paths
+                cmd += ["--exclude", os.path.join(os.path.abspath(os.path.join(self.at(d), helper)), "*")]
             if whitelist:
                 cmd.append(os.path.relpath(self.at_root(whitelist), self.at(d)))
             out = os.path.join(self.work, f"vulture-{slug(d)}.txt")
@@ -677,6 +747,8 @@ class Hygiene:
             out = os.path.join(self.work, f"deptry-{slug(d)}.json")
             cmd = ["uv", "run", "--no-sync", "--with", f"deptry=={version}", *(["--exclude-newer", newer] if newer else []),
                    "deptry", ".", "--no-ansi", "--json-output", out]  # fmt: skip
+            if helper := self.helper_from(self.at(d)):
+                cmd += ["--extend-exclude", f"(^|/){re.escape(helper)}(/|$)"]
             rc = run(cmd, cwd=self.at(d), env=sync_env)
             if rc not in (0, 1):
                 return result("error", reason=f"deptry exited {rc} in {d}")
@@ -750,11 +822,15 @@ class Hygiene:
         out = os.path.join(self.work, "jscpd")
         config = os.path.join(self.root, ".jscpd.json")
         cmd = ["jscpd", "--reporters", "json", "--output", out, "--silent"]
-        cmd += (
-            ["--config", ".jscpd.json"]
-            if os.path.isfile(config)
-            else ["--min-tokens", str(self.cfg["jscpd_min_tokens"]), "--ignore", ",".join(JSCPD_IGNORE)]
-        )
+        helper = [f"{h}/**"] if (h := self.helper_from(self.root)) else []
+        if os.path.isfile(config):
+            cmd += ["--config", ".jscpd.json"]
+            # --ignore replaces the config's list, so it carries that list too; an unreadable config keeps its own,
+            # and done() drops the helper's findings.
+            own = jscpd_config_ignore(config)
+            cmd += ["--ignore", ",".join([*own, *helper])] if helper and own is not None else []
+        else:
+            cmd += ["--min-tokens", str(self.cfg["jscpd_min_tokens"]), "--ignore", ",".join([*JSCPD_IGNORE, *helper])]
         rc = run([*cmd, "."], cwd=self.root)
         if rc != 0:
             return result("error", reason=f"jscpd exited {rc}")
@@ -782,6 +858,7 @@ class Hygiene:
             str(self.cfg["lizard_cogc"]),
             "--csv",
             *(a for x in LIZARD_EXCLUDE for a in ("-x", x)),
+            *(["-x", os.path.join(self.root, h, "*")] if (h := self.helper_from(self.root)) else []),
             *targets,
         ]
         rc = run(cmd, stdout=out)
@@ -803,9 +880,9 @@ class Hygiene:
         if self.plan.get("complexity_error"):
             return result("error", reason=self.plan["complexity_error"])
         try:
-            tools = self.plan.get("complexity_tools") or cx.select_tools(self.root, self.plan.get("languages") or [])
-        except CiwfError as exc:
-            return result("error", reason=str(exc))
+            tools = self.plan.get("complexity_tools") or cx.select_tools(self.config_root, self.plan.get("languages") or [])
+        except Exception as exc:  # noqa: BLE001 - as in make_plan: a config problem is this check's error
+            return result("error", reason=config_error(exc))
         files = self.changed if self.changed is not None else self.files
         files = [
             p for p in files
@@ -842,8 +919,8 @@ class Hygiene:
         present = set(cx.materialize(rev, [gha.from_root(p, self.root) for ps in by_tool.values() for p in ps], dest))
         cwd = os.path.abspath(join(dest, self.root))
         os.makedirs(cwd, exist_ok=True)
-        if "biome" in by_tool:
-            cx.copy_biome_config(self.root, cwd)
+        if "biome" in by_tool and os.path.realpath(cwd) != os.path.realpath(self.config_root):
+            cx.copy_biome_config(self.config_root, cwd)
         return cwd, {t: [p for p in ps if gha.from_root(p, self.root) in present] for t, ps in by_tool.items()}
 
     def head_and_base(self, by_tool: dict[str, list[str]], work: str, limit: int) -> tuple[list[dict], list[dict]]:
@@ -854,8 +931,8 @@ class Hygiene:
         inverse = {new: old for old, new in self.renames.items()}
         wanted = {tool: [inverse.get(p, p) for p in paths] for tool, paths in by_tool.items()}
         base_cwd, on_base = self.materialized(str(self.base), wanted, os.path.join(work, "base"))
-        if self.index:
-            head_cwd, on_head = self.materialized("", by_tool, os.path.join(work, "index"))
+        if self.index:  # beside the index's configs, which the plan wrote to work/index
+            head_cwd, on_head = self.materialized("", by_tool, os.path.join(self.work, "index"))
         else:
             head_cwd, on_head = os.path.abspath(self.root), by_tool
         sides = (("base", base_cwd + os.sep), ("head", head_cwd + os.sep))  # the base and index dirs are never the root
@@ -871,7 +948,7 @@ class Hygiene:
             t: [os.path.join(head_cwd, p) for p in on_head[t]] + [os.path.join(base_cwd, p) for p in on_base[t]]
             for t in by_tool if t in cx.ECHOES_PATHS
         }  # fmt: skip
-        both = split(cx.measure_all(together, self.root, os.path.join(work, "run"), limit))
+        both = split(cx.measure_all(together, head_cwd, os.path.join(work, "run"), limit))
         head, base = both["head"], both["base"]
         for t in (t for t in by_tool if t not in cx.ECHOES_PATHS):
             head += cx.measure_all({t: on_head[t]}, head_cwd, os.path.join(work, "head"), limit, tool_root=self.root)
@@ -989,6 +1066,17 @@ def parse_deadcode(path: str, rel) -> list[dict]:
     return out
 
 
+def jscpd_config_ignore(path: str) -> list[str] | None:
+    """The `ignore` list of a .jscpd.json; None when it does not parse or the list is not strings."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    ignore = data.get("ignore", []) if isinstance(data, dict) else None
+    return ignore if isinstance(ignore, list) and all(isinstance(g, str) for g in ignore) else None
+
+
 def parse_lizard(path: str, limit: int, rel) -> list[dict]:
     """legacy: lizard --csv, functions over `limit`. Columns: nloc, ccn, token, param, length, location, file, name,
     long name, start, end, cognitive."""
@@ -1086,6 +1174,7 @@ def config_from_env() -> dict:
     checks = parse_names(gha.env("CIWF_CHECKS", "all"), "checks", policy)
     enforce = parse_names(gha.env("CIWF_ENFORCE", ""), "enforce", policy)
     root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
+    helper = helper_dir(root)
     try:
         confidence = int(gha.env("CIWF_VULTURE_CONFIDENCE", "100"))
         min_tokens = int(gha.env("CIWF_JSCPD_MIN_TOKENS", "50"))
@@ -1097,7 +1186,8 @@ def config_from_env() -> dict:
     return {
         "root": root,
         "languages": gha.env("CIWF_LANGUAGES", "auto"),
-        "excludes": languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")),
+        "excludes": languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")) + ([f"{helper}/**"] if helper else []),
+        "helper": helper,
         "mode_input": gha.env("CIWF_MODE", "auto"),
         "policy": policy,
         "checks": checks,

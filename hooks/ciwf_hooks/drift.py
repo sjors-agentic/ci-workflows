@@ -327,6 +327,9 @@ TASKFILES = ("Taskfile.yml", "Taskfile.yaml", "taskfile.yml", "taskfile.yaml")
 
 HYGIENE_TASKFILE_URL = re.compile(r"(^|/)taskfiles/hygiene\.yml(\?|$)")
 HYGIENE_HOOK_TASKS = ("hygiene:staged", "hygiene:diff")
+# The tasks the hook tasks run in taskfiles/hygiene.yml (tests/test_prek_presets.py derives the same set from it):
+# excluding one breaks both hooks.
+HYGIENE_HOOK_DEPS = ("hygiene-run", "hygiene-install")
 
 
 def hygiene_include_problem(taskfile: Path) -> str:
@@ -347,7 +350,8 @@ def hygiene_include_problem(taskfile: Path) -> str:
         return f"{taskfile.name} does not include {HYGIENE_TASKFILE}"
     problems = []
     for name, spec in found:
-        excluded = [t for t in HYGIENE_HOOK_TASKS if t in (spec.get("excludes") or [])]
+        excludes = spec.get("excludes") or []
+        excluded = [t for t in (*HYGIENE_HOOK_TASKS, *HYGIENE_HOOK_DEPS) if t in excludes]
         if spec.get("flatten") is not True:
             problems.append(f"its include `{name}` is not `flatten: true`, so the tasks are `{name}:hygiene:staged`")
         elif spec.get("internal") is True:

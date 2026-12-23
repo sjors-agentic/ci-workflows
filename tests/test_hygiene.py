@@ -4,7 +4,10 @@ The tools themselves run in fixtures/hygiene, through self-test-hygiene.yml.
 """
 
 import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -709,9 +712,29 @@ def test_every_input_reaches_the_job(workflow):
 def test_the_local_bootstrap_resolves_as_of_the_ci_cutoff():
     """taskfiles/hygiene.yml's `uv tool install` gets the same --exclude-newer as CI's installs."""
     tasks = yaml.safe_load((REPO / "taskfiles" / "hygiene.yml").read_text(encoding="utf-8"))
-    assert tasks["vars"]["CIWF_EXCLUDE_NEWER"] == complexity.PINS["UV_EXCLUDE_NEWER"]
     (install,) = tasks["tasks"]["hygiene-install"]["cmds"]
-    assert '--exclude-newer "{{.CIWF_EXCLUDE_NEWER}}"' in install
+    cutoff = re.search(r'--exclude-newer "([^"{}]+)"', install)
+    assert cutoff and cutoff[1] == complexity.PINS["UV_EXCLUDE_NEWER"]
+
+
+@pytest.mark.skipif(shutil.which("task") is None, reason="Task is not installed")
+def test_a_cli_variable_cannot_move_the_bootstrap_cutoff(tmp_path):
+    """Task lets `NAME=value` on the command line replace a global var; the cutoff is inline, so none applies."""
+    (tmp_path / "hygiene.yml").write_text((REPO / "taskfiles/hygiene.yml").read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "Taskfile.yml").write_text(
+        "version: '3.55'\nincludes:\n  hygiene:\n    taskfile: ./hygiene.yml\n    flatten: true\n", encoding="utf-8"
+    )
+    env = {**os.environ, "XDG_CACHE_HOME": str(tmp_path / "cache")}
+    env.pop("CIWF_HYGIENE", None)
+    overrides = ["CIWF_EXCLUDE_NEWER=2099-01-01T00:00:00Z", "UV_EXCLUDE_NEWER=2099-01-01"]
+    for via in ([], ["-t", "hygiene.yml"]):  # through the include, and the shared file run directly
+        run = subprocess.run(
+            ["task", "--dry", *via, "hygiene:staged", *overrides],
+            cwd=tmp_path, env=env, capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        assert run.returncode == 0, run.stderr
+        assert f'--exclude-newer "{complexity.PINS["UV_EXCLUDE_NEWER"]}"' in run.stdout + run.stderr, via
+        assert "2099" not in run.stdout + run.stderr, via
 
 
 def test_lint_yml_runs_hygiene_under_ratchet_and_not_past_the_cargo_target_guard():
@@ -1034,6 +1057,7 @@ def test_a_malformed_biome_config_does_not_touch_a_run_without_complexity(git_re
 
 def test_a_malformed_biome_config_is_the_complexity_checks_error_not_the_plans(git_repo, monkeypatch, tmp_path):
     git_repo.write("biome.json", '{"extends": true}')
+    git_repo.write("package.json", "{}\n")  # js is a language of the repository: its config is read
     git_repo.write("src/a.ts", "export const a = 1\n")
     git_repo.commit()
     env = {"CIWF_EVENT": "push", "CIWF_POLICY": "ratchet", "CIWF_CHECKS": "complexity", "RUNNER_TEMP": str(tmp_path)}
@@ -1045,3 +1069,207 @@ def test_a_malformed_biome_config_is_the_complexity_checks_error_not_the_plans(g
     results, _ = hygiene.execute(cfg, p)
     assert results["complexity"]["status"] == "error"
     assert "Biome `extends`" in results["complexity"]["reason"]
+
+
+# --- staged: the tool configs come from the index ------------------------------------------------------------------
+
+
+def fake_biome(calls: list[str]):
+    """Biome's rule, reading `maxAllowedComplexity` from the biome.json in its working directory and each function's
+    score from a `// cc N` comment, as Biome 2.6.11 reads its config from where it runs."""
+
+    def run(cmd, *, cwd: str = ".", stdout: str = "", stderr: str = "", **_):
+        calls.append(cwd)
+        config = complexity.loads_jsonc(Path(cwd, "biome.json").read_text(encoding="utf-8"))
+        rule = config["linter"]["rules"]["complexity"]["noExcessiveCognitiveComplexity"]
+        limit = rule.get("options", {}).get("maxAllowedComplexity", 15)
+        diagnostics = []
+        for path in [a for a in cmd[1:] if a.endswith(".ts")]:
+            for no, line in enumerate(Path(cwd, path).read_text(encoding="utf-8").splitlines(), 1):
+                if (m := re.match(r"export function (\w+)\(.*// cc (\d+)", line)) and int(m[2]) > limit:
+                    diagnostics.append({
+                        "category": "lint/complexity/noExcessiveCognitiveComplexity",
+                        "message": f"Excessive complexity of {m[2]} detected (max: {limit}).",
+                        "location": {"path": path, "start": {"line": no, "column": 17}},
+                    })  # fmt: skip
+        Path(stdout).write_text(json.dumps({"diagnostics": diagnostics}), encoding="utf-8")
+        if stderr:
+            Path(stderr).write_text("", encoding="utf-8")
+        return 1 if diagnostics else 0
+
+    return run
+
+
+def biome_json(limit: int) -> str:
+    rule = {"level": "error", "options": {"maxAllowedComplexity": limit}}
+    return json.dumps({"linter": {"rules": {"complexity": {"noExcessiveCognitiveComplexity": rule}}}})
+
+
+def staged_ts(git_repo, monkeypatch, tmp_path_factory) -> list[str]:
+    """ciwf230-probe2.sh (2): a committed limit of 15, a staged function of 30."""
+    for name in ("CI", "GITHUB_ACTIONS", "CIWF_BIOME_BIN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path_factory.mktemp("runner")))
+    git_repo.write("package.json", '{"name": "probe", "private": true}\n')
+    git_repo.write("biome.json", biome_json(15))
+    git_repo.write("app.ts", "export function ok(a) {  // cc 1\n}\n")
+    git_repo.commit()
+    git_repo.write("hard.ts", "export function hard(a) {  // cc 30\n}\n")
+    git_repo.git("add", "hard.ts")
+    calls: list[str] = []
+    monkeypatch.setattr(complexity, "run", fake_biome(calls))
+    monkeypatch.setattr(complexity.shutil, "which", lambda name: f"/bin/{name}")
+    return calls
+
+
+def test_an_unstaged_biome_config_edit_does_not_change_the_staged_verdict(git_repo, monkeypatch, tmp_path_factory, capsys):
+    staged_ts(git_repo, monkeypatch, tmp_path_factory)
+    assert hygiene.main(["local", "--mode", "staged", "--checks", "complexity"]) == 1
+    git_repo.write("biome.json", biome_json(200))  # unstaged
+    assert hygiene.main(["local", "--mode", "staged", "--checks", "complexity"]) == 1
+    assert "hard has cognitive complexity 30 (limit 15): new over the limit" in capsys.readouterr().out
+
+
+def test_a_staged_biome_config_edit_changes_the_staged_verdict(git_repo, monkeypatch, tmp_path_factory):
+    calls = staged_ts(git_repo, monkeypatch, tmp_path_factory)
+    git_repo.write("biome.json", biome_json(200))
+    git_repo.git("add", "biome.json")
+    assert hygiene.main(["local", "--mode", "staged", "--checks", "complexity"]) == 0
+    assert calls and all(str(git_repo.path) not in c for c in calls if "index" not in c)
+
+
+def test_a_staged_run_reads_the_extends_target_from_the_index(git_repo, tmp_path):
+    git_repo.write("biome.json", '{"extends": ["./config/base.json"]}')
+    git_repo.write("config/base.json", biome_json(15))
+    git_repo.commit()
+    git_repo.write("config/base.json", '{"linter": {"enabled": false}}')  # unstaged: would select lizard
+    tree = hygiene.index_configs(".", str(tmp_path / "index"))
+    assert complexity.select_tools(tree, ["js"])["js"] == "biome"
+    assert json.loads(Path(tree, "config/base.json").read_text(encoding="utf-8")) == json.loads(biome_json(15))
+
+
+# --- a tool config never fails the plan ----------------------------------------------------------------------------
+
+
+def golangci_plan(git_repo, monkeypatch, tmp_path, languages: str, enforce: str):
+    git_repo.write(".golangci.json", '{"linters":{"enable":true}}')
+    git_repo.write("go.mod", "module x\n\ngo 1.22\n")
+    git_repo.write("main.go", "package main\n\nfunc main() {}\n")
+    git_repo.write("src/a.py", py(f=3))
+    git_repo.commit()
+    env = {"CIWF_EVENT": "push", "CIWF_POLICY": "ratchet", "CIWF_CHECKS": "complexity", "CIWF_ENFORCE": enforce,
+           "CIWF_LANGUAGES": languages, "RUNNER_TEMP": str(tmp_path)}  # fmt: skip
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(complexity, "run", fake_complexipy)
+    monkeypatch.setattr(complexity.shutil, "which", lambda name: f"/bin/{name}")
+    cfg = hygiene.config_from_env()
+    p, _ = hygiene.make_plan(cfg)
+    results, _ = hygiene.execute(cfg, p)
+    return p, results["complexity"], hygiene.verdict(results)
+
+
+def test_a_malformed_golangci_config_is_not_read_when_go_is_not_measured(git_repo, monkeypatch, tmp_path):
+    p, r, outcome = golangci_plan(git_repo, monkeypatch, tmp_path, '["python"]', "complexity")
+    assert "complexity_error" not in p and p["complexity_tools"] == {"python": "complexipy", "other": "lizard"}
+    assert (r["status"], outcome) == ("ran", ("pass", []))
+
+
+def test_a_malformed_golangci_config_warns_when_advisory(git_repo, monkeypatch, tmp_path):
+    _, r, outcome = golangci_plan(git_repo, monkeypatch, tmp_path, '["python","go"]', "")
+    assert r["status"] == "error" and "`linters.enable` is a list of strings" in r["reason"]
+    assert r["report_only"] and outcome == ("empty", [])  # nothing enforced: no failing verdict
+
+
+def test_a_malformed_golangci_config_fails_when_enforced(git_repo, monkeypatch, tmp_path):
+    _, r, outcome = golangci_plan(git_repo, monkeypatch, tmp_path, '["python","go"]', "complexity")
+    assert r["status"] == "error"
+    assert outcome == ("error", ["complexity"])
+
+
+def test_any_exception_reading_a_selected_config_is_the_checks_error(git_repo, monkeypatch, tmp_path):
+    def boom(root, resolved):
+        raise TypeError("argument of type 'bool' is not iterable")
+
+    monkeypatch.setattr(complexity, "select_tools", boom)
+    git_repo.write("src/a.py", py(f=3))
+    git_repo.commit()
+    for k, v in {"CIWF_EVENT": "push", "CIWF_POLICY": "ratchet", "CIWF_CHECKS": "complexity",
+                 "RUNNER_TEMP": str(tmp_path)}.items():  # fmt: skip
+        monkeypatch.setenv(k, v)
+    p, _ = hygiene.make_plan(hygiene.config_from_env())
+    assert p["complexity_error"] == "unreadable tool config: TypeError: argument of type 'bool' is not iterable"
+
+
+# --- the ci-workflows checkout is not the caller's code --------------------------------------------------------------
+
+
+@pytest.fixture
+def helper_in_root(git_repo, monkeypatch):
+    """A caller root with the helper checkout at .ci-workflows, as hygiene.yml and lint.yml lay it out."""
+    helper = git_repo.path / ".ci-workflows"
+    (helper / "scripts" / "ciwf").mkdir(parents=True)
+    monkeypatch.setattr(hygiene, "HELPER_DIR", str(helper))
+    return git_repo
+
+
+def test_the_helper_checkout_is_excluded_when_it_lies_in_the_root(helper_in_root, monkeypatch):
+    assert hygiene.helper_dir(".") == ".ci-workflows"
+    assert hygiene.helper_dir(".ci-workflows") == ""  # ci-workflows' own tree
+    monkeypatch.setenv("CIWF_EVENT", "push")
+    cfg = hygiene.config_from_env()
+    assert (cfg["helper"], cfg["excludes"][-1]) == (".ci-workflows", ".ci-workflows/**")
+    assert hygiene.drop_excluded([hygiene.finding("vulture/x", ".ci-workflows/scripts/ciwf/ghapi.py", 203, "m")],
+                                 cfg["excludes"]) == []  # fmt: skip
+
+
+def test_an_installed_tool_excludes_nothing(git_repo, monkeypatch, tmp_path_factory):
+    monkeypatch.setattr(hygiene, "HELPER_DIR", str(tmp_path_factory.mktemp("uv-tools")))
+    assert hygiene.helper_dir(".") == ""
+
+
+def helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, check: str, **over) -> list[list[str]]:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, *, cwd=None, stdout=None, **_):
+        calls.append(cmd)
+        if stdout:
+            Path(stdout).write_text("", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(hygiene, "run", fake_run)
+    monkeypatch.setattr(hygiene.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(complexity.shutil, "which", lambda name: f"/bin/{name}")
+    work = tmp_path_factory.mktemp("work")
+    cfg = {"root": ".", "excludes": [".ci-workflows/**"], "helper": ".ci-workflows", "work": str(work),
+           "vulture_paths": ".", "vulture_whitelist": "", "vulture_confidence": 100, "jscpd_min_tokens": 50,
+           "lizard_cogc": 15, **over}  # fmt: skip
+    files = ["app.py", "pyproject.toml", "uv.lock"]
+    getattr(hygiene.Hygiene(cfg, {"changed": None, "policy": "legacy"}, files), check)()
+    return calls
+
+
+def test_legacy_lizard_excludes_the_helper_checkout(helper_in_root, monkeypatch, tmp_path_factory):
+    (cmd,) = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "lizard")
+    assert cmd[cmd.index("./.ci-workflows/*") - 1] == "-x"
+
+
+def test_vulture_excludes_the_helper_checkout_by_absolute_path(helper_in_root, monkeypatch, tmp_path_factory):
+    (cmd,) = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "vulture")
+    assert cmd[cmd.index("--exclude") + 1] == os.path.join(os.path.abspath(".ci-workflows"), "*")
+
+
+def test_deptry_excludes_the_helper_checkout(helper_in_root, monkeypatch, tmp_path_factory):
+    helper_in_root.write("pyproject.toml", "[project]\nname='x'\n")
+    helper_in_root.write("uv.lock", "")
+    cmds = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "deptry")
+    deptry = next(c for c in cmds if "deptry" in c)
+    assert deptry[deptry.index("--extend-exclude") + 1] == r"(^|/)\.ci\-workflows(/|$)"
+
+
+def test_jscpd_ignores_the_helper_checkout_with_or_without_its_config(helper_in_root, monkeypatch, tmp_path_factory):
+    (cmd,) = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "jscpd")
+    assert ".ci-workflows/**" in cmd[cmd.index("--ignore") + 1].split(",")
+    helper_in_root.write(".jscpd.json", '{"ignore": ["**/gen/**"]}')
+    (cmd,) = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "jscpd")
+    assert cmd[cmd.index("--ignore") + 1] == "**/gen/**,.ci-workflows/**"

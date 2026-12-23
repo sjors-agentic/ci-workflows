@@ -1218,7 +1218,8 @@ jobs:
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint parts
 
       # The v2 parts and the hygiene steps run this repository's scripts and composites from the commit the caller
-      # pinned. .git/info/exclude hides the checkout from git status, prek and the other parts.
+      # pinned. .git/info/exclude hides the checkout from git status, prek and the other parts; the hygiene step
+      # leaves it out of every analyzer (docs/hygiene.md, the ci-workflows checkout).
       - name: Check out ci-workflows
         if: ${{ steps.parts.outputs.v2 == 'true' || (inputs.hygiene != '' && matrix.group != 'typecheck') }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

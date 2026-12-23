@@ -180,12 +180,28 @@ def test_drift_names_the_taskfile_include_the_hygiene_hooks_need(tmp_path):
         ({"h": HYGIENE_URL}, "its include `h` is not `flatten: true`"),
         ({"h": {"taskfile": HYGIENE_URL, "flatten": True, "internal": True}}, "is `internal: true`"),
         ({"h": {"taskfile": HYGIENE_URL, "flatten": True, "excludes": ["hygiene:diff"]}}, "excludes hygiene:diff"),
+        ({"h": {"taskfile": HYGIENE_URL, "flatten": True, "excludes": ["hygiene-run"]}}, "excludes hygiene-run"),
+        ({"h": {"taskfile": HYGIENE_URL, "flatten": True, "excludes": ["hygiene-install"]}}, "excludes hygiene-install"),
     ],
 )
 def test_drift_rejects_an_include_that_does_not_provide_the_hook_tasks(tmp_path, include, why):
     write_taskfile(tmp_path, include)
     (error,) = drift.check_hygiene_include(tmp_path, "c.yaml", "3.6.0")
     assert why in error
+
+
+def test_drift_requires_every_task_the_hook_tasks_run():
+    """HYGIENE_HOOK_DEPS is what hygiene:staged and hygiene:diff run in taskfiles/hygiene.yml: their `task:` calls and
+    `deps`, followed to the end."""
+    tasks = yaml.safe_load((ROOT / "taskfiles/hygiene.yml").read_text(encoding="utf-8"))["tasks"]
+    seen: set[str] = set()
+    todo = list(drift.HYGIENE_HOOK_TASKS)
+    while todo:
+        spec = tasks[todo.pop()]
+        called = [c["task"] for c in spec.get("cmds", []) if isinstance(c, dict) and "task" in c] + spec.get("deps", [])
+        todo += [t for t in called if t not in seen]
+        seen.update(called)
+    assert seen == set(drift.HYGIENE_HOOK_DEPS)
 
 
 def test_drift_accepts_a_flattened_include_of_the_shared_taskfile(tmp_path):

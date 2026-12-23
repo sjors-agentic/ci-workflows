@@ -5,6 +5,7 @@ are in tests/test_hygiene.py.
 """
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -268,3 +269,74 @@ def test_a_malformed_biome_config_is_an_error(tmp_path):
     (tmp_path / "biome.json").write_text("{not json", encoding="utf-8")
     with pytest.raises(CiwfError, match="Biome config does not parse"):
         cx.select_tools(str(tmp_path), ["js"])
+
+
+# lizard 1.26.2 -Ecognitive --csv on the review's probe function, recorded: it reads `.ts` and writes no row, with
+# exit 0, for the same source in `.mts` or `.cts` (lizard-mts-probe.sh).
+LIZARD_TS_ROW = '44,25,287,3,44,"hard@1-44@{path}","{path}","hard","hard ( a , b , c )",1,44,56\n'
+
+
+def recorded_lizard(calls: list[list[str]]):
+    def run(cmd, *, cwd=None, stdout: str = "", stderr: str = "", **_):
+        calls.append(cmd)
+        rows = [LIZARD_TS_ROW.format(path=a) for a in cmd if a.endswith(".ts")]
+        Path(stdout).write_text("".join(rows), encoding="utf-8")
+        if stderr:
+            Path(stderr).write_text("", encoding="utf-8")
+        return 0
+
+    return run
+
+
+def test_lizard_measures_mts_and_cts_through_a_ts_copy_and_reports_the_original_path(tmp_path, monkeypatch):
+    for name in ("web/a.ts", "web/b.mts", "web/c.cts"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("export function hard() {}\n", encoding="utf-8")
+    calls: list[list[str]] = []
+    monkeypatch.setattr(cx, "run", recorded_lizard(calls))
+    monkeypatch.setattr(cx.shutil, "which", lambda name: f"/bin/{name}")
+    found = cx.measure("lizard", ["web/a.ts", "web/b.mts", "web/c.cts"], str(tmp_path), str(tmp_path / "w"), 15)
+    assert sorted((f["file"], f["name"], f["score"]) for f in found) == [
+        ("web/a.ts", "hard", 56), ("web/b.mts", "hard", 56), ("web/c.cts", "hard", 56),
+    ]  # fmt: skip
+    assert not any(a.endswith((".mts", ".cts")) for a in calls[0])
+
+
+@pytest.mark.skipif(shutil.which("lizard") is None, reason="lizard is not on PATH")
+def test_real_lizard_scores_an_mts_file(tmp_path):
+    body = ["export function hard(a: number, b: number, c: number): number {", "  let r = 0"]
+    for i in range(8):
+        body += [
+            f"  if (a > {i}) {{",
+            f"    if (b > {i}) {{",
+            f"      if (c > {i}) {{ r += {i} }} else {{ r -= 1 }}",
+            "    }",
+            "  }",
+        ]
+    (tmp_path / "b.mts").write_text("\n".join([*body, "  return r", "}"]) + "\n", encoding="utf-8")
+    (f,) = cx.measure("lizard", ["b.mts"], str(tmp_path), str(tmp_path / "w"), 15)
+    assert (f["file"], f["score"]) == ("b.mts", 56)
+
+
+def test_a_golangci_config_of_the_wrong_type_is_an_error_only_when_go_is_measured(tmp_path):
+    """The review's probe: `{"linters":{"enable":true}}` raised TypeError even for Python-only complexity."""
+    (tmp_path / ".golangci.json").write_text('{"linters":{"enable":true}}', encoding="utf-8")
+    assert cx.select_tools(str(tmp_path), ["python"]) == {"python": "complexipy", "other": "lizard"}
+    with pytest.raises(CiwfError, match="`linters.enable` is a list of strings"):
+        cx.select_tools(str(tmp_path), ["python", "go"])
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        '{"linter": []}',
+        '{"linter": {"rules": {"complexity": []}}}',
+        '{"linter": {"rules": {"complexity": {"noExcessiveCognitiveComplexity": 3}}}}',
+        '{"linter": {"rules": {"complexity": {"noExcessiveCognitiveComplexity": {"level": 2}}}}}',
+    ],
+)
+def test_a_biome_config_value_of_the_wrong_type_is_an_error(tmp_path, config):
+    (tmp_path / "biome.json").write_text(config, encoding="utf-8")
+    with pytest.raises(CiwfError, match="biome.json: "):
+        cx.select_tools(str(tmp_path), ["js"])
+    assert cx.select_tools(str(tmp_path), ["python"])["python"] == "complexipy"

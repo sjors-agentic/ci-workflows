@@ -269,6 +269,8 @@ jobs:
       # holds vulture, lizard and deptry with their dependencies.
       # The steps live in actions/hygiene (docs/hygiene.md), at the commit of this workflow; lint.yml runs the same
       # steps in its lint job. Only the action, the Python it runs and the pinned-download helper are checked out.
+      # It stays in the workspace, where the local `uses:` below needs it; the hygiene script leaves it out of every
+      # analyzer, so a `root: .` scan never reports ci-workflows' own code (docs/hygiene.md, the ci-workflows checkout).
       - name: Check out ci-workflows
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

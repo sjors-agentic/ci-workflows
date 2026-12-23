@@ -16,6 +16,9 @@
 #   ratchet-enforced  hygiene-enforced with `policy: ratchet`: the complexity check replaces lizard and fails
 #                     on the function the fixture has no baseline entry for
 #   ratchet-control   hygiene-control with `policy: ratchet`: .ciwf/complexity-baseline.json allows that function
+#   hygiene-root      a caller whose root is the workspace root, with ci-workflows checked out at
+#                     .ci-workflows as hygiene.yml and lint.yml do; vulture over `.`, enforced: the
+#                     helper's own code is not the caller's, so nothing is found and the verdict is pass
 #
 # The hygiene-* cases leave `policy` at its default, legacy, and assert v3.5.2's results unchanged.
 #
@@ -113,8 +116,59 @@ jobs:
       vulture-whitelist: python/whitelist.py
       jscpd-min-tokens: 500
 
+  # The other cases call hygiene.yml, whose root is this repository. This one lays fixtures/hygiene/root out as
+  # a caller's workspace root and runs the action with the helper checkout beside it, step for step as
+  # hygiene.yml: checkout at .ci-workflows, hidden from git, then `uses: ./.ci-workflows/actions/hygiene`.
+  hygiene-root:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      # renovate: datasource=pypi depName=uv
+      UV_VERSION: 0.13.16
+    outputs:
+      verdict: ${{ steps.run.outputs.verdict }}
+      failed: ${{ steps.run.outputs.failed }}
+      results: ${{ steps.run.outputs.results }}
+    steps:
+      - name: Check out ci-workflows as the helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /actions/hygiene/
+            /scripts/ciwf/
+            /scripts/fetch-pinned.sh
+            /fixtures/hygiene/root/
+      - name: Lay the fixture out as the caller's workspace root
+        run: |
+          set -euo pipefail
+          cp -R .ci-workflows/fixtures/hygiene/root/. .
+          git init -q .
+          echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
+          git add -A
+          git -c user.name=self-test -c user.email=self-test@example.invalid commit -q -m fixture
+          test "$(git ls-files)" = app.py
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: hygiene
+        id: run
+        uses: ./.ci-workflows/actions/hygiene # zizmor: ignore[self-repository] (this commit's action, as in hygiene.yml)
+        with:
+          root: .
+          mode: full
+          enforce: vulture
+          vulture-paths: .
+          dry-run: true
+
   assert-hygiene:
-    needs: [hygiene-bad, hygiene-enforced, hygiene-clean, hygiene-control, ratchet-enforced, ratchet-control]
+    needs: [hygiene-bad, hygiene-enforced, hygiene-clean, hygiene-control, ratchet-enforced, ratchet-control, hygiene-root]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

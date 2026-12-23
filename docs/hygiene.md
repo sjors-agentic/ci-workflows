@@ -166,13 +166,23 @@ annotations: GitHub shows no more per step.
   that equal to the limit. CI runs only the Biome the action downloaded and checked against its sha256,
   never a repository's `node_modules/.bin/biome`; a local task falls back to it.
 
+  lizard reads TypeScript by the `.ts` extension only, so a `.mts` or `.cts` file it measures is copied
+  as `<name>.ts` and its functions are reported at the original path.
+
   A tool that could not analyse a file is the check's `error`, never zero findings: a non-zero exit
   (complexipy on a file it cannot parse, a failed `go run` build of gocognit), output that does not
   parse, or a Biome diagnostic other than the rule's (`parse` and the like). A Biome or golangci-lint
-  config that does not parse is also the check's `error`; the configs are read only when `complexity`
-  runs, so `checks: vulture` never reads them.
+  config that does not parse, or holds a value of the wrong type, is also the check's `error`. The
+  configs are read only when `complexity` runs, and only for a language it measures: `checks: vulture`
+  never reads them, nor does a Python-only run read `.golangci.*`.
 - <a id="lizard"></a>**lizard (legacy).** `lizard -Ecognitive --CogC <lizard-cogc>` over the changed
   source files, or `root` in full mode. Report-only: `enforce` never makes it fail, as in v3.5.
+- **The ci-workflows checkout.** hygiene.yml and lint.yml check ci-workflows out at `.ci-workflows` in
+  the workspace: a local `uses: ./.ci-workflows/actions/hygiene` needs a path there, so it cannot move to
+  `$RUNNER_TEMP`. It is the helper, not the caller's code, so with `root: .` every analyzer leaves it out:
+  lizard `-x`, vulture `--exclude`, deptry `--extend-exclude`, jscpd `--ignore` (added to a `.jscpd.json`'s
+  own list), and the file lists that complexity, knip, cargo-shear and deadcode read; a finding under it
+  is dropped as well. `self-test-hygiene.yml`'s `hygiene-root` case runs that layout.
 - **Install failures.** A tool that does not install fails only its own check, with status `error`.
   A failed `setup-uv` still stops the job, and so does a failed checkout.
 - **Failing fast.** A tool that cannot start or exits with an unexpected code ends its check at once
@@ -226,7 +236,7 @@ artifact (`sarif-hygiene` by default; two calls in one run need two names) for [
 |---|---|
 | `task hygiene` | `full`: every check, every finding, complexity against the baseline |
 | `task hygiene:diff` | `pr`, against `origin/<default branch>` (`BASE=<ref>` to change it); untracked files count as changed |
-| `task hygiene:staged` | the pre-commit rule: complexity only, on the staged content (the index, not the working tree), new or worse than at `HEAD` |
+| `task hygiene:staged` | the pre-commit rule: complexity only, on the staged content (the index, not the working tree), new or worse than at `HEAD`. The tool configs (`biome.json(c)` and the files it extends, `.golangci.*`, `package.json`, `pyproject.toml`, `ruff.toml`) come from the index too |
 | `task hygiene:baseline` | writes or ratchets `.ciwf/complexity-baseline.json`; `-- --grow "<reason>"` adds entries |
 
 `HYGIENE_CHECKS`, `HYGIENE_ENFORCE` (default `all`: locally every finding fails) and `HYGIENE_LIMIT` are

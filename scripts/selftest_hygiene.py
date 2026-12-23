@@ -32,6 +32,9 @@ EXPECT = {
     },
     # ratchet on the control fixture: .ciwf/complexity-baseline.json allows the function, so complexity finds nothing
     "ratchet-control": {"checks": RATCHET_CHECKS, "verdict": "pass", "failed": "", "found": ()},
+    # a workspace-root caller beside the .ci-workflows helper checkout, vulture over `.` enforced: v3.5.2 passed,
+    # and the helper's code (130 lizard and 2 vulture findings when scanned) is not the caller's
+    "hygiene-root": {"ran": ("vulture", "jscpd", "lizard"), "verdict": "pass", "failed": "", "found": ()},
 }
 
 
@@ -41,7 +44,7 @@ def check(job: str, out: dict, want: dict) -> list[str]:
     checks = want.get("checks", CHECKS)
     if set(results) != set(checks):
         problems.append(f"results name {sorted(results)}, expected {sorted(checks)}")
-    for name in checks:
+    for name in want.get("ran", checks):
         r = results.get(name, {})
         if r.get("status") != "ran":
             problems.append(f"{name}: status {r.get('status')!r} ({r.get('reason')}), expected ran")
