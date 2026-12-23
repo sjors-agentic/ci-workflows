@@ -191,6 +191,9 @@ def fake_tool(monkeypatch, rc: int, stdout: str = "", stderr: str = "", on_path=
         return rc
 
     stdout_text, stderr_text = stdout, stderr
+    # A local run: in CI (the suite's own job) biome_cmd takes only CIWF_BIOME_BIN.
+    for name in ("CI", "GITHUB_ACTIONS", "CIWF_BIOME_BIN"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(cx, "run", run)
     monkeypatch.setattr(cx.shutil, "which", lambda name: f"/bin/{name}" if name in on_path else None)
     return calls
