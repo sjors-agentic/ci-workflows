@@ -97,6 +97,7 @@ jobs:
     outputs:
       test: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.test }}
       e2e: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.e2e }}
+      e2e-macos: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.e2e-macos }}
       plan: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.plan }}
       since: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.since }}
       test-report: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.test-report }}
@@ -175,6 +176,37 @@ jobs:
               - scripts/ciwf/gha.py
               - scripts/ciwf/setup_ci.py
               - "fixtures/e2e/**"
+              - ".config/mise.toml"
+              - ".config/mise/config.toml"
+              - ".mise.toml"
+              - Cargo.lock
+              - Cargo.toml
+              - bun.lock
+              - bun.lockb
+              - go.mod
+              - go.sum
+              - mise.lock
+              - mise.toml
+              - mise/config.toml
+              - package-lock.json
+              - pnpm-lock.yaml
+              - pyproject.toml
+              - uv.lock
+            # The macOS refusal of e2e-desktop (actions/e2e-desktop, `runner.os == 'macOS'`), run on a hosted
+            # macOS runner. Not *shared: a release PR changes no file this case runs, and a hosted macOS
+            # runner that never starts fails the shard (docs/README.md#self-test-selection).
+            e2e-macos:
+              - ".github/workflows/self-test-blocks-e.yml"
+              - scripts/selftest_blocks_e.py
+              - ".github/workflows/e2e.yml"
+              - "actions/e2e-cli/**"
+              - "actions/e2e-desktop/**"
+              - "actions/e2e-web/**"
+              - "actions/setup-ci/**"
+              - scripts/ciwf/__init__.py
+              - scripts/ciwf/e2e.py
+              - scripts/ciwf/gha.py
+              - scripts/ciwf/setup_ci.py
               - ".config/mise.toml"
               - ".config/mise/config.toml"
               - ".mise.toml"
@@ -822,7 +854,7 @@ jobs:
 
   e-desktop-macos:
     needs: changes
-    if: ${{ needs.changes.outputs.e2e == 'true' }}
+    if: ${{ needs.changes.outputs.e2e-macos == 'true' }}
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -1107,5 +1139,5 @@ jobs:
           HEAVY_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:heavy') }}
           ARTIFACTS: ${{ runner.temp }}/st
           LANE_OF: >-
-            {"t-rust": "test", "t-rust-fail": "test", "g-rust-fail": "test", "g-fail-fast": "test", "assert-fail-fast": "test", "t-python": "test", "t-python-fail": "test", "t-python-empty": "test", "t-vitest": "test", "t-vitest-fail": "test", "t-bun": "test", "t-bun-fail": "test", "t-go": "test", "t-go-fail": "test", "g-timeout": "test", "t-skipped": "test", "gate-planner": "test", "gate-rust": "test", "gate-rust-fail": "test", "gate-timeout": "test", "gate-skipped": "test", "gate-title-pass": "test", "gate-title-fail": "test", "gate-heavy-pass": "test", "gate-heavy-missing": "test", "gate-heavy-release": "test", "st-fast": "test", "stage-gate-green": "test", "st-slow": "test", "stage-required-green": "test", "st-fast-red": "test", "stage-gate-red": "test", "st-slow-red": "test", "stage-required-red": "test", "g-stage-fast": "test", "g-stage-gate": "test", "g-stage-slow": "test", "g-stage-required": "test", "gate-action-pass": "test", "gate-action-fail": "test", "build-e2e-cli": "e2e", "e-cli-wheel": "e2e", "e-cli-wheel-bad": "e2e", "e-cli-archive": "e2e", "e-web": "e2e", "e-web-firefox": "e2e", "e-web-bad": "e2e", "e-web-pool-os": "e2e", "e-web-unlisted-os": "e2e", "e-desktop-macos": "e2e", "e-service": "e2e", "plan-live": "plan", "plan-consumer": "plan", "plan-action": "plan", "plan-events": "plan", "since-live": "since", "since-missing": "since", "since-event": "since", "tr-fixture": "test-report", "tr-report": "test-report"}
+            {"t-rust": "test", "t-rust-fail": "test", "g-rust-fail": "test", "g-fail-fast": "test", "assert-fail-fast": "test", "t-python": "test", "t-python-fail": "test", "t-python-empty": "test", "t-vitest": "test", "t-vitest-fail": "test", "t-bun": "test", "t-bun-fail": "test", "t-go": "test", "t-go-fail": "test", "g-timeout": "test", "t-skipped": "test", "gate-planner": "test", "gate-rust": "test", "gate-rust-fail": "test", "gate-timeout": "test", "gate-skipped": "test", "gate-title-pass": "test", "gate-title-fail": "test", "gate-heavy-pass": "test", "gate-heavy-missing": "test", "gate-heavy-release": "test", "st-fast": "test", "stage-gate-green": "test", "st-slow": "test", "stage-required-green": "test", "st-fast-red": "test", "stage-gate-red": "test", "st-slow-red": "test", "stage-required-red": "test", "g-stage-fast": "test", "g-stage-gate": "test", "g-stage-slow": "test", "g-stage-required": "test", "gate-action-pass": "test", "gate-action-fail": "test", "build-e2e-cli": "e2e", "e-cli-wheel": "e2e", "e-cli-wheel-bad": "e2e", "e-cli-archive": "e2e", "e-web": "e2e", "e-web-firefox": "e2e", "e-web-bad": "e2e", "e-web-pool-os": "e2e", "e-web-unlisted-os": "e2e", "e-desktop-macos": "e2e-macos", "e-service": "e2e", "plan-live": "plan", "plan-consumer": "plan", "plan-action": "plan", "plan-events": "plan", "since-live": "since", "since-missing": "since", "since-event": "since", "tr-fixture": "test-report", "tr-report": "test-report"}
         run: python3 scripts/selftest_blocks_e.py

@@ -629,11 +629,79 @@ def test_lane_filter_lists_its_runtime_inputs(gate: str, lane: str) -> None:
     assert not missing, f"{gate}.yml filter {lane} misses files its cases read at run time: {missing}"
 
 
+# Lanes that run a hosted macOS job. A release PR changes no file such a case runs, and a hosted macOS
+# runner that never starts fails the gate, so these lanes leave out the release files.
+OS_LANES = {("self-test-blocks-e", "e2e-macos")}
+
+
 @pytest.mark.parametrize("gate", SELECTING)
 def test_shared_inputs_select_every_lane(gate: str) -> None:
     runner = "scripts/selftest_blocks_e.py" if gate == "self-test-blocks-e" else "scripts/selftest_gate.py"
     for changed in (f".github/workflows/{gate}.yml", runner, *RELEASE_FILES):
-        assert all(_starts_lane(gate, lane, changed) for lane in _lanes(gate)), changed
+        for lane in _lanes(gate):
+            if (gate, lane) in OS_LANES and changed in RELEASE_FILES:
+                continue
+            assert _starts_lane(gate, lane, changed), f"{gate} {lane}: {changed}"
+
+
+@pytest.mark.parametrize(("gate", "lane"), sorted(OS_LANES))
+def test_a_release_pr_runs_no_macos_lane(gate: str, lane: str) -> None:
+    assert lane in _lanes(gate)
+    for changed in RELEASE_FILES:
+        assert not _starts_lane(gate, lane, changed), changed
+
+
+# The block self-tests with a hosted macOS job. Each has a `changes` job with one `macos` lane; the macOS
+# jobs run on it, the gate expects them skipped otherwise, and a release PR does not select it.
+BLOCK_MACOS_JOBS = {
+    "sign": ["minisign-macos", "macos", "macos-download"],
+    "homebrew": ["tap-test"],
+}
+
+
+def _block_macos_filter(block: str) -> list[str]:
+    (step,) = [s for s in _jobs(f"self-test-{block}")["changes"]["steps"] if s.get("id") == "filter"]
+    return yaml.safe_load(step["with"]["filters"])["macos"]
+
+
+@pytest.mark.parametrize("block", BLOCK_MACOS_JOBS)
+def test_block_macos_jobs_run_on_the_macos_lane_only(block: str) -> None:
+    gate = f"self-test-{block}"
+    jobs = _jobs(gate)
+    assert jobs["changes"]["outputs"] == {"macos": _OUTPUT.format(lane="macos")}
+    for name in BLOCK_MACOS_JOBS[block]:
+        needs = jobs[name]["needs"]
+        assert "changes" in ([needs] if isinstance(needs, str) else needs), name
+        assert jobs[name]["if"] == "${{ needs.changes.outputs.macos == 'true' }}", name
+    assert sorted(jobs[gate]["needs"]) == sorted(set(jobs) - {gate}), "the gate judges every job directly"
+
+
+@pytest.mark.parametrize("block", BLOCK_MACOS_JOBS)
+def test_block_macos_filter_covers_what_its_jobs_use(block: str) -> None:
+    jobs = _jobs(f"self-test-{block}")
+    start: set[str] = set()
+    for name in BLOCK_MACOS_JOBS[block]:
+        start |= _node_edges(jobs[name])
+    files = set(_walk(start)) | {f".github/workflows/self-test-{block}.yml"}
+    patterns = _block_macos_filter(block)
+    missing = sorted(f for f in files if not any(glob_match(p, f) for p in patterns))
+    assert not missing, f"self-test-{block}.yml filter macos misses files its macOS jobs use: {missing}"
+
+
+@pytest.mark.parametrize("block", BLOCK_MACOS_JOBS)
+def test_block_macos_filter_has_no_stale_pattern(block: str) -> None:
+    patterns = _block_macos_filter(block)
+    stale = [p for p in patterns if not any(glob_match(p, f) for f in _repo_files())]
+    assert not stale, stale
+    assert "**" not in patterns
+
+
+@pytest.mark.parametrize("block", BLOCK_MACOS_JOBS)
+def test_a_release_pr_runs_no_block_macos_job(block: str) -> None:
+    patterns = _block_macos_filter(block)
+    assert any(glob_match(p, f".github/workflows/self-test-{block}.yml") for p in patterns)
+    for changed in RELEASE_FILES:
+        assert not any(glob_match(p, changed) for p in patterns), changed
 
 
 @pytest.mark.parametrize(
