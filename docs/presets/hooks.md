@@ -54,7 +54,8 @@ markdownlint base: the same rules, inline.
   `prek install --hook-type pre-push`.
 
 The pre-commit budget is 10–15 s for every hook together. Set `HYGIENE_ENFORCE` in the Taskfile's
-`vars:` to make the hooks warn on some checks only.
+`vars:` to make the hooks warn on some checks only. Set `HYGIENE_ENFORCE: none` to make the hooks warn only,
+matching an empty `hygiene-enforce` in CI. An empty value would mean `all`.
 
 A hook is a static check of the changed files that takes about 5 s or less. These checks stay in CI only, because they need a full build, the network or a secret:
 

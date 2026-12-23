@@ -176,7 +176,9 @@ with:
   fork's pull request, as in hygiene.yml.
 - **Tuning:** `hygiene-mode` (`auto`, `pr` or `full`), `hygiene-vulture-paths`, `hygiene-vulture-whitelist`, `hygiene-jscpd-min-tokens`,
   `hygiene-complexity-limit` (default 15), `hygiene-node-version` and `hygiene-go-version` pass
-  through to the action. Node and Go default to the ones the lint job already set up.
+  through to the action. `hygiene-exclude-paths` (empty by default) passes through as `exclude-paths`: frozen,
+  generated, vendored and reference trees are excluded by path, not baselined
+  ([Excluding paths](hygiene.md#excluding-paths)). Node and Go default to the ones the lint job already set up.
 
 ## Interface
 
@@ -206,8 +208,9 @@ with:
 | `clippy-features` | string | `""` | Cargo features for the built-in clippy: empty (the default features, as before), 'all' for --all-features, or a comma-separated list for --features. Ignored when a listed task replaces the built-ins. |
 | `config` | string | `{}` | JSON object of actions/validate-config inputs for the config part: extra, exclude, yamllint-config, and the yamllint, schemastore, taplo and cargo-target-dir switches. |
 | `hygiene` | string | `""` | Dead-code and complexity checks (actions/hygiene, docs/hygiene.md) to run after the lint task, in this job: space or comma separated shear, vulture, deptry, knip, deadcode, jscpd, complexity, or `all`. Empty (the default) runs none. |
-| `hygiene-enforce` | string | `""` | The hygiene checks whose findings fail the job, or `all`. Empty (the default) only warns: findings are warning annotations and a job-summary table, and the job passes. |
+| `hygiene-enforce` | string | `""` | The hygiene checks whose findings fail the job, or `all`. Empty (the default) or `none` only warns: findings are warning annotations and a job-summary table, and the job passes. |
 | `hygiene-mode` | string | `auto` | auto: the diff rules on pull_request and merge_group (not a release PR), the full rules on every other event. pr or full forces one (docs/hygiene.md#event-rules). |
+| `hygiene-exclude-paths` | string | `""` | Newline-separated fnmatch globs (repository-relative, `*` crosses `/`) whose findings are dropped. |
 | `hygiene-vulture-paths` | string | `src` | Space separated paths, relative to each pyproject.toml directory, that vulture scans. |
 | `hygiene-vulture-whitelist` | string | `""` | Optional vulture whitelist file, relative to `root`. A name used there counts as used. |
 | `hygiene-jscpd-min-tokens` | number | `50` | Smallest duplicated block jscpd reports. |

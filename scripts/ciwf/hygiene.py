@@ -29,6 +29,7 @@ the committed baseline.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import functools
 import json
 import os
@@ -109,6 +110,11 @@ def words(text: str) -> list[str]:
     return [w for w in re.split(r"[\s,]+", text or "") if w]
 
 
+def minimatch_escape(path: str) -> str:
+    """A file name as a minimatch pattern that matches that file only."""
+    return re.sub(r"([\\*?\[\](){}!])", r"\\\1", path)
+
+
 def helper_dir(root: str) -> str:
     """The helper checkout, relative to the working directory, when it lies strictly inside `root`; else ''. A run
     from ci-workflows' own tree (the helper is the root) or an installed tool (outside it) excludes nothing."""
@@ -129,11 +135,17 @@ def parse_policy(text: str) -> str:
 
 
 def parse_names(text: str, what: str, policy: str = "ratchet") -> set[str]:
-    """`all` or a space or comma separated list of check names. Under ratchet, `lizard` names the complexity check."""
+    """`all` or a space or comma separated list of check names. Under ratchet, `lizard` names the complexity check.
+    `enforce` also takes `none`, the empty set: a spelling for warn-only where an empty value means a default (the
+    Taskfile's HYGIENE_ENFORCE). It cannot be mixed with names."""
     known = checks_of(policy)
     names = [ALIASES.get(n, n) if policy == "ratchet" else n for n in words(text)]
     if names == ["all"]:
         return set(known)
+    if what == "enforce" and "none" in names:
+        if names != ["none"]:
+            raise CiwfError("enforce: `none` means no check fails, so it cannot be combined with other names")
+        return set()
     unknown = sorted(set(names) - set(known))
     if unknown:
         raise CiwfError(f"{what}: unknown check '{unknown[0]}'. Known: all, {', '.join(known)}")
@@ -351,6 +363,17 @@ def make_plan(cfg: dict, files: list[str] | None = None) -> tuple[dict, dict[str
     for n in res.notices:
         gha.annotate("notice", n)
     empty = sorted(name for name in res.forced if not found.get(name))
+    # A language forced in, whose every file the exclude-paths leave out, is excluded from hygiene, not absent.
+    excluded_langs: list[str] = []
+    if empty and cfg["excludes"]:
+        unfiltered = languages.detect(languages.list_files(root, []))
+        excluded_langs = [name for name in empty if unfiltered.get(name)]
+        for name in excluded_langs:
+            gha.annotate(
+                "notice", f"languages: forced {name} has no file left after exclude-paths; its hygiene checks are skipped"
+            )
+        res = dataclasses.replace(res, languages=[n for n in res.languages if n not in excluded_langs])
+        empty = [name for name in empty if name not in excluded_langs]
     if empty:
         raise CiwfError(f"languages: forced {', '.join(empty)} but no matching files under '{root}'")
     policy = cfg["policy"]
@@ -359,9 +382,15 @@ def make_plan(cfg: dict, files: list[str] | None = None) -> tuple[dict, dict[str
     diff = diff_of(cfg["event"], cfg["merge_group_base"], cfg["pr_base"], cfg["local_base"]) if mode == "pr" else None
     changed = None
     if diff is not None:  # root-relative, and only what lies under the root
-        changed = [c for p in diff["changed"] if (c := gha.to_root(p, root)) is not None]
+        changed = [
+            c for p in diff["changed"]
+            if (c := gha.to_root(p, root)) is not None and not languages.is_excluded(p, cfg["excludes"])
+        ]  # fmt: skip
     has_source = any(f.endswith(SOURCE_EXT) or (ratchet and cx.measurable(f)) for f in files)
     p = plan({**cfg, "mode": mode}, res.languages, changed, has_source)
+    for name, entry in p["checks"].items():
+        if CHECK_LANGUAGE.get(name) in excluded_langs and not entry["run"] and entry["reason"].endswith("not selected"):
+            entry["reason"] = f"{CHECK_LANGUAGE[name]}: every file is excluded by exclude-paths"
     p["policy"] = policy
     # legacy keeps v3.5's rules: no base to compare with, findings narrowed to the changed files.
     p["base"] = diff["base"] if ratchet and diff is not None and p["mode"] == "pr" else None
@@ -487,8 +516,13 @@ def keep_changed(findings: list[dict], changed: list[str] | None) -> list[dict]:
 
 
 def drop_excluded(findings: list[dict], excludes: list[str], root: str = ".") -> list[dict]:
-    """exclude-paths are repository-relative globs; findings are relative to the root."""
-    return [f for f in findings if not languages.is_excluded(gha.from_root(f["file"], root), excludes)]
+    """exclude-paths are repository-relative globs; findings are relative to the root. A finding that names a second
+    file (a jscpd clone's other side, `also`) is dropped when either file is excluded."""
+
+    def excluded(path: str) -> bool:
+        return languages.is_excluded(gha.from_root(path, root), excludes)
+
+    return [f for f in findings if not excluded(f["file"]) and not (f.get("also") and excluded(f["also"]))]
 
 
 # The files vulture and cargo-shear read: on the base they get these alone, not a worktree. The other base-diffed
@@ -551,19 +585,29 @@ class Hygiene:
         shutil.rmtree(tree, ignore_errors=True)
         listed = gha.git("ls-tree", "-r", "-z", "--full-tree", "--name-only", str(self.base)).split("\0")
         present = cx.materialize(str(self.base), [p for p in listed if p and BASE_READS[name](p)], tree)
-        files = [r for p in present if (r := gha.to_root(p, self.root)) is not None and not ecosystems.is_vendored(r)]
+        files = [
+            r for p in present
+            if (r := gha.to_root(p, self.root)) is not None
+            and not ecosystems.is_vendored(r)
+            and not languages.is_excluded(p, self.cfg["excludes"])
+        ]  # fmt: skip
         return tree, files
 
     def on_base(self, name: str) -> tuple[dict, list[dict]]:
-        """Run check `name` on the base commit: its result and its findings, paths root-relative at the base."""
+        """Run check `name` on the base commit: its result and its findings, paths root-relative at the base. The base
+        lists the same projects as the head: the caller's exclude-paths leave out the same manifests. The checks still
+        read every file, so a reference in an excluded file counts on both sides."""
         if name in BASE_READS:
             tree, files = self.base_copy(name)
         else:
             tree = self.base_tree()
-            files = languages.list_files(self.root, [], cwd=tree)
+            files = languages.list_files(self.root, self.cfg["excludes"], cwd=tree)
         inverse = {new: old for old, new in self.renames.items()}
         changed = None if self.changed is None else [inverse.get(p, p) for p in self.changed]
         cfg = {**self.cfg, "root": join(tree, self.root), "work": os.path.join(self.work, "base"), "excludes": []}
+        if self.cfg.get("vulture_whitelist"):
+            # The head's whitelist file filters both sides: a pull request that adds it has none at the base.
+            cfg["vulture_whitelist"] = os.path.abspath(self.at_root(self.cfg["vulture_whitelist"]))
         hy = Hygiene(cfg, {"changed": changed}, files)
         r = getattr(hy, name)()
         return r, hy.findings.get(name, [])
@@ -606,6 +650,23 @@ class Hygiene:
 
     def at_root(self, path: str) -> str:
         return gha.from_root(path, self.root)
+
+    def user_excludes(self) -> list[str]:
+        """The caller's exclude-paths (repository-relative globs): cfg["excludes"] without the helper checkout, which
+        has its own flags (helper_from)."""
+        helper = self.cfg.get("helper")
+        return [g for g in self.cfg["excludes"] if not (helper and g == f"{helper}/**")]
+
+    def excluded_files(self) -> list[str]:
+        """The root-relative files the caller's exclude-paths select, by the one matcher (is_excluded), untracked ones
+        included. A tool that takes its own ignore list gets these paths, so it cannot read a glob in another dialect."""
+        user = self.user_excludes()
+        if not user:
+            return []
+        # What jscpd visits: tracked files, and untracked ones that git does not ignore.
+        listed = gha.git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", self.root)
+        files = sorted({p for p in listed.split("\0") if p})
+        return [r for p in files if languages.is_excluded(p, user) and (r := gha.to_root(p, self.root)) is not None]
 
     def cargo_member(self, outer: str, inner: str) -> bool:
         """True when the workspace at `outer` lists the crate at `inner` in `members` and not in `exclude`."""
@@ -701,7 +762,8 @@ class Hygiene:
         if "." not in dirs and any(os.path.exists(os.path.join(self.root, p)) for p in paths):
             dirs = [".", *dirs]
         whitelist = self.cfg["vulture_whitelist"]
-        if whitelist and not os.path.isfile(self.at_root(whitelist)):
+        listed = whitelist if os.path.isabs(whitelist) else self.at_root(whitelist)  # the base run is given an absolute path
+        if whitelist and not os.path.isfile(listed):
             return result("error", reason=f"vulture-whitelist '{whitelist}' is not a file under root")
         found: list[dict] = []
         ran = 0
@@ -710,11 +772,18 @@ class Hygiene:
             if not targets:
                 continue
             ran += 1
-            cmd = [*cx.uvx("vulture", "VULTURE_VERSION"), "--min-confidence", str(self.cfg["vulture_confidence"]), *targets]
-            if helper := self.helper_from(self.at(d)):  # vulture matches --exclude globs against absolute paths
+            cmd = [*cx.uvx("vulture", "VULTURE_VERSION"), "--min-confidence", str(self.cfg["vulture_confidence"])]
+            # The caller's exclude-paths do not narrow vulture: an excluded file may be the only caller of a kept
+            # one, so they only drop findings (done). Only the helper checkout is left out, as in v3.6.0: vulture
+            # matches --exclude globs against absolute paths, and the flag replaces the project's
+            # `[tool.vulture] exclude` (docs/hygiene.md). Every option comes before the paths and the whitelist.
+            if helper := self.helper_from(self.at(d)):
                 cmd += ["--exclude", os.path.join(os.path.abspath(os.path.join(self.at(d), helper)), "*")]
+            cmd += targets
             if whitelist:
-                cmd.append(os.path.relpath(self.at_root(whitelist), self.at(d)))
+                # An absolute path goes as is: a relative one between `at(d)` and it can climb a different tree than
+                # vulture's own cwd does, when the work directory is behind a symlink (/tmp on macOS).
+                cmd.append(listed if os.path.isabs(whitelist) else os.path.relpath(listed, self.at(d)))
             out = os.path.join(self.work, f"vulture-{slug(d)}.txt")
             rc = run(cmd, cwd=self.at(d), stdout=out)
             if rc not in (0, 3):
@@ -823,14 +892,26 @@ class Hygiene:
         config = os.path.join(self.root, ".jscpd.json")
         cmd = ["jscpd", "--reporters", "json", "--output", out, "--silent"]
         helper = [f"{h}/**"] if (h := self.helper_from(self.root)) else []
+        # The caller's exclude-paths go to jscpd as the files the one matcher selects, not as globs: jscpd's globs are
+        # minimatch, where `*` stops at a `/`. A path list can be long, so it goes in a config file, not the command.
+        # `./` anchors the pattern to the scan root: a bare `x.py` is a basename pattern that also matches `sub/x.py`.
+        excluded = [f"./{minimatch_escape(f)}" for f in self.excluded_files()]
+        extra = [*helper, *excluded]
         if os.path.isfile(config):
-            cmd += ["--config", ".jscpd.json"]
             # --ignore replaces the config's list, so it carries that list too; an unreadable config keeps its own,
-            # and done() drops the helper's findings.
+            # and done() drops the excluded findings.
             own = jscpd_config_ignore(config)
-            cmd += ["--ignore", ",".join([*own, *helper])] if helper and own is not None else []
+            if own is not None and excluded:
+                cmd += ["--config", self.jscpd_config([*own, *extra], config)]
+            else:
+                cmd += ["--config", ".jscpd.json"]
+                cmd += ["--ignore", ",".join([*own, *extra])] if extra and own is not None else []
         else:
-            cmd += ["--min-tokens", str(self.cfg["jscpd_min_tokens"]), "--ignore", ",".join([*JSCPD_IGNORE, *helper])]
+            cmd += ["--min-tokens", str(self.cfg["jscpd_min_tokens"])]
+            if excluded:
+                cmd += ["--config", self.jscpd_config([*JSCPD_IGNORE, *extra])]
+            else:
+                cmd += ["--ignore", ",".join([*JSCPD_IGNORE, *extra])]
         rc = run([*cmd, "."], cwd=self.root)
         if rc != 0:
             return result("error", reason=f"jscpd exited {rc}")
@@ -839,6 +920,17 @@ class Hygiene:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             return result("error", reason=f"unreadable jscpd output: {exc}")
         return self.done("jscpd", found, narrow=True)
+
+    def jscpd_config(self, ignore: list[str], base: str = "") -> str:
+        """A jscpd config file under the work directory: `base`'s settings (if any) with this `ignore` list."""
+        data = {}
+        if base:
+            with open(base, encoding="utf-8") as f:
+                data = json.load(f)
+        path = os.path.abspath(os.path.join(self.work, "jscpd-config.json"))
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({**data, "ignore": ignore}, f)
+        return path
 
     # lizard: the legacy policy's complexity check, v3.5's, report-only
 
@@ -859,6 +951,8 @@ class Hygiene:
             "--csv",
             *(a for x in LIZARD_EXCLUDE for a in ("-x", x)),
             *(["-x", os.path.join(self.root, h, "*")] if (h := self.helper_from(self.root)) else []),
+            # lizard prints a path as given: `./a/b` under the root `.`, else `root/a/b` (or `a/b` for a changed file)
+            *(a for g in self.user_excludes() for f in languages.exclude_forms(g) for a in ("-x", f, "-x", f"./{f}")),
             *targets,
         ]
         rc = run(cmd, stdout=out)
@@ -1175,6 +1269,8 @@ def config_from_env() -> dict:
     enforce = parse_names(gha.env("CIWF_ENFORCE", ""), "enforce", policy)
     root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
     helper = helper_dir(root)
+    excludes = languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", ""))
+    languages.check_excludes(excludes)
     try:
         confidence = int(gha.env("CIWF_VULTURE_CONFIDENCE", "100"))
         min_tokens = int(gha.env("CIWF_JSCPD_MIN_TOKENS", "50"))
@@ -1186,7 +1282,7 @@ def config_from_env() -> dict:
     return {
         "root": root,
         "languages": gha.env("CIWF_LANGUAGES", "auto"),
-        "excludes": languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")) + ([f"{helper}/**"] if helper else []),
+        "excludes": [*excludes, *([f"{helper}/**"] if helper else [])],
         "helper": helper,
         "mode_input": gha.env("CIWF_MODE", "auto"),
         "policy": policy,
@@ -1356,6 +1452,7 @@ def local_env(args: argparse.Namespace, work: str) -> dict[str, str]:
         "CIWF_CHECKS": "complexity" if args.mode == "staged" else args.checks,
         "CIWF_ENFORCE": args.enforce,
         "CIWF_ROOT": args.root,
+        "CIWF_EXCLUDE_PATHS": "\n".join(args.exclude),
         "CIWF_LIZARD_COGC": str(args.limit),
         "CIWF_VULTURE_PATHS": args.vulture_paths,
         "CIWF_VULTURE_WHITELIST": args.vulture_whitelist,
@@ -1375,14 +1472,20 @@ def write_report(path: str, p: dict, results: dict[str, dict], hy: Hygiene) -> N
         json.dump(doc, f, indent=1)
 
 
+def add_exclude(ap: argparse.ArgumentParser) -> None:
+    ap.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                    help="repeatable; a value may hold several newline-separated globs. A repository-relative fnmatch glob (`*` crosses `/`) whose files are not analysed and whose findings are dropped: lint.yml's hygiene-exclude-paths")  # fmt: skip
+
+
 def local_main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="ciwf-hygiene local", description="The hygiene checks outside Actions.")
     ap.add_argument("--mode", choices=("full", "diff", "staged"), required=True,
                     help="full: CI's full rules. diff: CI's pull request rules against --base. staged: complexity of the staged files against HEAD.")  # fmt: skip
     ap.add_argument("--base", default="", help="diff mode: the ref to compare with (default origin/<default branch>)")
     ap.add_argument("--checks", default="all")
-    ap.add_argument("--enforce", default="all", help="checks whose findings fail the run; empty only reports")
+    ap.add_argument("--enforce", default="all", help="checks whose findings fail the run; empty or `none` only reports")
     ap.add_argument("--root", default=".")
+    add_exclude(ap)
     ap.add_argument("--limit", type=int, default=15, help="cognitive complexity limit")
     ap.add_argument("--vulture-paths", default="src")
     ap.add_argument("--vulture-whitelist", default="")
@@ -1412,6 +1515,7 @@ def baseline_main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="ciwf-hygiene baseline", description=baseline_main.__doc__)
     ap.add_argument("--grow", default="", metavar="REASON", help="also add new functions and raise scores, recording REASON")
     ap.add_argument("--root", default=".")
+    add_exclude(ap)
     ap.add_argument("--limit", type=int, default=15)
     args = ap.parse_args(argv)
     if "--grow" in argv and not args.grow.strip():
@@ -1420,7 +1524,8 @@ def baseline_main(argv: list[str]) -> int:
     saved = dict(os.environ)
     try:
         os.environ.update({"CIWF_EVENT": "local", "CIWF_MODE": "full", "CIWF_POLICY": "ratchet", "CIWF_CHECKS": "complexity", "CIWF_ENFORCE": "",
-                           "CIWF_ROOT": args.root, "CIWF_LIZARD_COGC": str(args.limit), "RUNNER_TEMP": work})  # fmt: skip
+                           "CIWF_ROOT": args.root, "CIWF_EXCLUDE_PATHS": "\n".join(args.exclude), "CIWF_LIZARD_COGC": str(args.limit),
+                           "RUNNER_TEMP": work})  # fmt: skip
         cfg = config_from_env()
         files = languages.list_files(cfg["root"], cfg["excludes"])
         p, _ = make_plan(cfg, files)

@@ -61,7 +61,7 @@ on:
         type: string
         default: all
       enforce:
-        description: "Space or comma separated checks whose findings (and tool errors) fail the verdict, or `all`. Empty: every check only reports. jscpd never fails, nor does lizard under legacy."
+        description: "Space or comma separated checks whose findings (and tool errors) fail the verdict, or `all`. Empty or `none`: every check only reports. jscpd never fails, nor does lizard under legacy."
         type: string
         default: ""
       dry-run:

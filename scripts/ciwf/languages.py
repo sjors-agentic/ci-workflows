@@ -121,9 +121,24 @@ def parse_excludes(text: str) -> list[str]:
     return [line.strip() for line in (text or "").splitlines() if line.strip() and not line.strip().startswith("#")]
 
 
+def exclude_forms(glob: str) -> list[str]:
+    """The patterns one exclude glob stands for: itself, and everything under it when it names a directory."""
+    return [glob, glob.rstrip("/") + "/*"]
+
+
+def check_excludes(excludes: list[str]) -> None:
+    """Reject a glob the matcher cannot compile, naming it: at plan time, not inside an analyzer."""
+    for glob in excludes:
+        for form in exclude_forms(glob):
+            try:
+                re.compile(fnmatch.translate(form))
+            except re.error as exc:
+                raise CiwfError(f"exclude-paths: invalid glob '{glob}': {exc}") from exc
+
+
 def is_excluded(path: str, excludes: list[str]) -> bool:
     """fnmatch globs against the repository-relative path; `*` crosses `/`, `dir/**` covers a tree."""
-    return any(fnmatch.fnmatchcase(path, g) or fnmatch.fnmatchcase(path, g.rstrip("/") + "/*") for g in excludes)
+    return any(fnmatch.fnmatchcase(path, form) for g in excludes for form in exclude_forms(g))
 
 
 def main() -> int:

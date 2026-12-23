@@ -3,11 +3,13 @@
 The tools themselves run in fixtures/hygiene, through self-test-hygiene.yml.
 """
 
+import fnmatch
 import json
 import os
 import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -1273,3 +1275,546 @@ def test_jscpd_ignores_the_helper_checkout_with_or_without_its_config(helper_in_
     helper_in_root.write(".jscpd.json", '{"ignore": ["**/gen/**"]}')
     (cmd,) = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "jscpd")
     assert cmd[cmd.index("--ignore") + 1] == "**/gen/**,.ci-workflows/**"
+
+
+# --- exclude-paths: lint.yml's hygiene-exclude-paths, `--exclude` and HYGIENE_EXCLUDE --------------------------------
+
+
+def test_lint_yml_passes_hygiene_exclude_paths_to_the_hygiene_step(workflow):
+    lint = yaml.safe_load((REPO / ".github" / "workflows" / "lint.yml").read_text(encoding="utf-8"))
+    given = lint[True]["workflow_call"]["inputs"]["hygiene-exclude-paths"]
+    want = workflow[True]["workflow_call"]["inputs"]["exclude-paths"]
+    assert (given["type"], given["default"], given["description"]) == (want["type"], "", want["description"])
+    (step,) = [s for s in lint["jobs"]["lint"]["steps"] if str(s.get("uses", "")).endswith("actions/hygiene")]
+    assert step["with"]["exclude-paths"] == "${{ inputs.hygiene-exclude-paths }}"
+
+
+@pytest.fixture
+def archive_repo(git_repo, monkeypatch):
+    """A kept src/a.py, and an archive/ and a gen/ tree that each hold a function over the complexity limit."""
+    monkeypatch.setattr(complexity, "run", fake_complexipy)
+    monkeypatch.setattr(complexity.shutil, "which", lambda name: f"/bin/{name}")
+    git_repo.write("src/a.py", py(fine=3))
+    return git_repo
+
+
+EXCLUDE_FORMS = [["--exclude", "archive/**", "--exclude", "gen/**"], ["--exclude", "archive/**\ngen/**"]]
+
+
+@pytest.mark.parametrize("exclude", EXCLUDE_FORMS, ids=["repeated", "newline-separated"])
+def test_a_full_run_leaves_the_excluded_trees_out(archive_repo, capsys, exclude):
+    archive_repo.write("archive/old.py", py(huge=40))
+    archive_repo.write("gen/g.py", py(big=30))
+    archive_repo.commit()
+    args = ["local", "--mode", "full", "--checks", "complexity"]
+    assert hygiene.main(args) == 1
+    out = capsys.readouterr().out
+    assert "archive/old.py" in out and "gen/g.py" in out
+    assert hygiene.main([*args, *exclude]) == 0
+    out = capsys.readouterr().out
+    assert "archive/old.py" not in out and "gen/g.py" not in out
+
+
+def test_a_diff_run_leaves_the_excluded_tree_out(archive_repo, capsys):
+    archive_repo.commit()
+    base = archive_repo.git("rev-parse", "HEAD").strip()
+    archive_repo.write("archive/old.py", py(huge=40))
+    archive_repo.commit()
+    args = ["local", "--mode", "diff", "--base", base, "--checks", "complexity"]
+    assert hygiene.main(args) == 1
+    assert "archive/old.py" in capsys.readouterr().out
+    assert hygiene.main([*args, "--exclude", "archive/**"]) == 0
+    assert "archive/old.py" not in capsys.readouterr().out
+
+
+def test_a_staged_run_does_not_measure_an_excluded_staged_file(archive_repo, capsys):
+    archive_repo.commit()
+    archive_repo.write("archive/old.py", py(huge=40))
+    archive_repo.git("add", "-A")
+    assert hygiene.main(["local", "--mode", "staged"]) == 1
+    assert "archive/old.py" in capsys.readouterr().out
+    assert hygiene.main(["local", "--mode", "staged", "--exclude", "archive/**"]) == 0
+    assert "archive/old.py" not in capsys.readouterr().out
+
+
+def baseline_keys(repo) -> list[str]:
+    return sorted(json.loads((repo.path / complexity.BASELINE).read_text(encoding="utf-8"))["functions"])
+
+
+def test_baseline_writes_no_entry_for_an_excluded_file(archive_repo):
+    archive_repo.write("src/b.py", py(hard=20))
+    archive_repo.write("archive/old.py", py(huge=40))
+    archive_repo.commit()
+    assert hygiene.main(["baseline"]) == 0
+    assert baseline_keys(archive_repo) == ["archive/old.py::huge", "src/b.py::hard"]
+    (archive_repo.path / complexity.BASELINE).unlink()
+    assert hygiene.main(["baseline", "--exclude", "archive/**"]) == 0
+    assert baseline_keys(archive_repo) == ["src/b.py::hard"]
+
+
+def test_baseline_drops_an_existing_entry_under_an_excluded_path(archive_repo, capsys):
+    archive_repo.write("src/b.py", py(hard=20))
+    archive_repo.write("archive/old.py", py(huge=40))
+    archive_repo.commit()
+    complexity.write_baseline(str(archive_repo.path / complexity.BASELINE),
+                              {"archive/old.py::huge": 40, "src/b.py::hard": 20}, 15, [])  # fmt: skip
+    assert hygiene.main(["baseline"]) == 0
+    assert baseline_keys(archive_repo) == ["archive/old.py::huge", "src/b.py::hard"]
+    assert hygiene.main(["baseline", "--exclude", "archive/**"]) == 0
+    assert baseline_keys(archive_repo) == ["src/b.py::hard"]
+    assert "1 removed" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(shutil.which("task") is None, reason="Task is not installed")
+@pytest.mark.parametrize("name", ["hygiene", "hygiene:diff", "hygiene:staged", "hygiene:baseline"])
+def test_the_task_variable_feeds_exclude_and_no_variable_adds_none(tmp_path, name):
+    env = {**os.environ, "XDG_CACHE_HOME": str(tmp_path / "cache")}
+    env.pop("CIWF_HYGIENE", None)
+
+    def command(*extra: str) -> str:
+        run = subprocess.run(["task", "--dry", "-t", str(REPO / "taskfiles/hygiene.yml"), name, *extra],
+                             cwd=tmp_path, env=env, capture_output=True, text=True, check=False)  # fmt: skip
+        assert run.returncode == 0, run.stderr
+        return next(line for line in (run.stdout + run.stderr).splitlines() if "bin/ciwf-hygiene" in line)
+
+    assert " --exclude 'archive/**' " in command("HYGIENE_EXCLUDE=archive/**")
+    assert " --exclude " not in command()
+
+
+def test_a_diff_that_only_touches_excluded_files_plans_no_check(archive_repo, monkeypatch, tmp_path):
+    archive_repo.commit()
+    base = archive_repo.git("rev-parse", "HEAD").strip()
+    archive_repo.write("archive/old.py", py(huge=40))
+    archive_repo.commit()
+    for k, v in {"CIWF_EVENT": "local", "CIWF_MODE": "pr", "CIWF_POLICY": "ratchet", "CIWF_LOCAL_BASE": base,
+                 "CIWF_CHECKS": "complexity", "RUNNER_TEMP": str(tmp_path)}.items():  # fmt: skip
+        monkeypatch.setenv(k, v)
+    assert hygiene.make_plan(hygiene.config_from_env())[0]["checks"]["complexity"]["run"] is True
+    monkeypatch.setenv("CIWF_EXCLUDE_PATHS", "archive/**")
+    p, outputs = hygiene.make_plan(hygiene.config_from_env())
+    assert p["checks"]["complexity"]["run"] is False
+    assert outputs["install-complexipy"] == "false"
+
+
+# --- enforce: none --------------------------------------------------------------------------------------------------
+
+
+def test_enforce_none_reports_the_findings_and_exits_zero(archive_repo, capsys):
+    archive_repo.write("archive/old.py", py(huge=40))
+    archive_repo.commit()
+    args = ["local", "--mode", "full", "--checks", "complexity"]
+    assert hygiene.main([*args, "--enforce", "all"]) == 1
+    capsys.readouterr()
+    assert hygiene.main([*args, "--enforce", "none"]) == 0
+    assert "archive/old.py" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("enforce", ["none shear", "shear,none", "none none"])
+def test_enforce_none_mixed_with_names_is_an_error(enforce):
+    with pytest.raises(CiwfError, match="`none`.*cannot be combined"):
+        hygiene.parse_names(enforce, "enforce")
+
+
+def test_none_names_no_check_and_only_enforce_takes_it():
+    assert hygiene.parse_names("none", "enforce") == set()
+    with pytest.raises(CiwfError, match="checks: unknown check 'none'"):
+        hygiene.parse_names("none", "checks")
+
+
+def test_hygiene_enforce_none_behaves_like_an_empty_one_in_ci(archive_repo, monkeypatch, tmp_path, capsys):
+    """lint.yml and the action hand `enforce` to CIWF_ENFORCE, which config_from_env reads through parse_names."""
+    archive_repo.write("archive/old.py", py(huge=40))
+    archive_repo.commit()
+    env = {"CIWF_EVENT": "push", "CIWF_MODE": "full", "CIWF_POLICY": "ratchet", "CIWF_CHECKS": "complexity",
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
+           "GITHUB_OUTPUT": str(tmp_path / "out")}  # fmt: skip
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+
+    def verdict(enforce: str) -> tuple[int, set[str]]:
+        monkeypatch.setenv("CIWF_ENFORCE", enforce)
+        cfg = hygiene.config_from_env()
+        p, _ = hygiene.make_plan(cfg)
+        results, hy = hygiene.execute(cfg, p)
+        assert results["complexity"]["count"] == 1
+        return hygiene.finish(cfg, p, results, hy), cfg["enforce"]
+
+    assert verdict("") == (0, set())
+    assert verdict("none") == (0, set())
+    assert verdict("complexity")[0] == 1
+
+
+@pytest.mark.skipif(shutil.which("task") is None, reason="Task is not installed")
+def test_the_task_variable_passes_enforce_none_and_an_empty_one_means_all(tmp_path):
+    env = {**os.environ, "XDG_CACHE_HOME": str(tmp_path / "cache")}
+    env.pop("CIWF_HYGIENE", None)
+
+    def command(value: str) -> str:
+        run = subprocess.run(["task", "--dry", "-t", str(REPO / "taskfiles/hygiene.yml"), "hygiene:staged", f"HYGIENE_ENFORCE={value}"],
+                             cwd=tmp_path, env=env, capture_output=True, text=True, check=False)  # fmt: skip
+        assert run.returncode == 0, run.stderr
+        return next(line for line in (run.stdout + run.stderr).splitlines() if "bin/ciwf-hygiene" in line)
+
+    assert " --enforce none " in command("none")
+    assert " --enforce all " in command("")
+
+
+# --- review round 1: an exclusion drops findings, and never hides a reference ----------------------------------------
+
+
+def semantic_vulture(cmd, *, cwd: str = ".", stdout: str = "", **_):
+    """vulture over `src`: a function is unused when no scanned file mentions it twice; --exclude drops files like
+    vulture does, by fnmatch on the absolute path."""
+    if "--exclude" in cmd:  # the flag replaces the project's [tool.vulture] exclude
+        skip = cmd[cmd.index("--exclude") + 1].split(",")
+    else:
+        config = tomllib.loads(Path(cwd, "pyproject.toml").read_text(encoding="utf-8"))
+        skip = [os.path.join(os.path.abspath(cwd), g) for g in config.get("tool", {}).get("vulture", {}).get("exclude", [])]
+    texts = {
+        os.path.relpath(p, cwd): p.read_text(encoding="utf-8")
+        for p in sorted(Path(cwd, "src").rglob("*.py"))
+        if not any(fnmatch.fnmatch(os.path.abspath(p), g) for g in skip)
+    }
+    lines = []
+    for rel, text in texts.items():
+        for no, line in enumerate(text.splitlines(), 1):
+            m = re.match(r"def (\w+)\(", line)
+            if m and sum(t.count(m[1]) for t in texts.values()) == 1:
+                lines.append(f"{rel}:{no}: unused function '{m[1]}' (60% confidence)")
+    Path(stdout).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return 3 if lines else 0
+
+
+@pytest.fixture
+def archived_caller(git_repo, monkeypatch):
+    """src/keep.py:unused_func is referenced only from src/archive/use.py. The base commit is returned."""
+    git_repo.write("pyproject.toml", "[project]\nname = 'x'\n")
+    git_repo.write("src/keep.py", "def unused_func():\n    return 1\n")
+    git_repo.write("src/archive/use.py", "from keep import unused_func\n\nprint(unused_func())\n")
+    git_repo.commit()
+    monkeypatch.setattr(hygiene, "run", semantic_vulture)
+    monkeypatch.setattr(hygiene.shutil, "which", lambda name: f"/bin/{name}")
+    return git_repo.git("rev-parse", "HEAD").strip()
+
+
+def vulture_with_excludes(work, excludes: list[str], plan_: dict, **cfg_over):
+    files = hygiene.languages.list_files(".", excludes)
+    hy = hygiene.Hygiene({**vulture_cfg(work), "excludes": excludes, **cfg_over}, plan_, files)
+    try:
+        return hy.vulture(), hy
+    finally:
+        hy.close()
+
+
+def test_an_excluded_tree_still_counts_as_a_caller_in_a_full_run(archived_caller, tmp_path_factory):
+    """v3.6.0's hygiene.yml `exclude-paths` dropped findings only: a caller that passed keeps passing."""
+    r, _ = vulture_with_excludes(tmp_path_factory.mktemp("work"), ["src/archive/**"], {"changed": None, "policy": "legacy"})
+    assert (r["status"], r["count"]) == ("ran", 0)
+
+
+def test_an_excluded_tree_still_counts_as_a_caller_on_both_sides_of_a_diff(git_repo, archived_caller, tmp_path_factory):
+    git_repo.write("src/keep.py", "# a comment-only edit\ndef unused_func():\n    return 1\n")
+    git_repo.commit()
+    plan_ = {"changed": ["src/keep.py"], "base": archived_caller}
+    r, hy = vulture_with_excludes(tmp_path_factory.mktemp("work"), ["src/archive/**"], plan_)
+    assert (r["status"], r["count"]) == ("ran", 0)
+    assert hy.legacy.get("vulture", []) == []
+
+
+def test_a_finding_in_an_excluded_tree_is_dropped(archived_caller, tmp_path_factory):
+    dead = Path("src/archive/dead.py")
+    dead.write_text("def dead():\n    return 0\n", encoding="utf-8")
+    r, hy = vulture_with_excludes(tmp_path_factory.mktemp("work"), ["src/archive/**"], {"changed": None})
+    assert r["count"] == 0 and hy.findings["vulture"] == []
+    r, _ = vulture_with_excludes(tmp_path_factory.mktemp("work"), [], {"changed": None})
+    assert r["count"] == 1
+
+
+def test_the_base_side_of_a_diff_leaves_out_the_manifests_the_head_leaves_out(git_repo, monkeypatch, tmp_path_factory):
+    git_repo.write("go.mod", "module x\n")
+    git_repo.write("archive/go.mod", "module y\n")
+    git_repo.commit()
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.write("main.go", "package main\n")
+    git_repo.commit()
+    ran: list[str] = []
+
+    dead = [
+        {
+            "Name": "main",
+            "Path": "x",
+            "Funcs": [{"Name": "u", "Position": {"File": "main.go", "Line": 1, "Col": 1}, "Generated": False}],
+        }
+    ]
+
+    def fake_run(cmd, *, cwd=".", stdout="", **_):
+        ran.append(os.path.normpath(cwd))
+        Path(stdout).write_text(json.dumps(dead), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(hygiene, "run", fake_run)
+    cfg = {**vulture_cfg(tmp_path_factory.mktemp("work")), "excludes": ["archive/**"]}
+    hy = hygiene.Hygiene(cfg, {"changed": ["main.go"], "base": base}, hygiene.languages.list_files(".", cfg["excludes"]))
+    try:
+        assert hy.deadcode()["status"] == "ran"
+    finally:
+        hy.close()
+    assert ran and not any(c.endswith("archive") for c in ran)
+
+
+def test_a_deptry_run_is_not_narrowed_by_the_callers_excludes(helper_in_root, monkeypatch, tmp_path_factory):
+    helper_in_root.write("pyproject.toml", "[project]\nname='x'\n")
+    helper_in_root.write("uv.lock", "")
+    over = {"excludes": [".ci-workflows/**", "nested/**/*.gen.py", "archive/**"]}
+    deptry = next(c for c in helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "deptry", **over) if "deptry" in c)
+    assert [deptry[i + 1] for i, a in enumerate(deptry) if a == "--extend-exclude"] == [r"(^|/)\.ci\-workflows(/|$)"]
+
+
+def fake_deptry(cmd, *, cwd: str = ".", env=None, **_):
+    """deptry's DEP001 and DEP002 over the .py files under `cwd`, minus the `--extend-exclude` regexes, as deptry
+    reads them. The dependencies are the project's `dependencies`, imported under their own name."""
+    if "--json-output" not in cmd:
+        return 0  # uv sync
+    skip = [cmd[i + 1] for i, a in enumerate(cmd) if a == "--extend-exclude"]
+    imported: dict[str, str] = {}
+    for p in sorted(Path(cwd).rglob("*.py")):
+        rel = os.path.relpath(p, cwd)
+        if any(re.search(rx, rel) for rx in skip):
+            continue
+        for m in re.finditer(r"^import (\w+)", p.read_text(encoding="utf-8"), re.MULTILINE):
+            imported.setdefault(m[1], rel)
+    declared = tomllib.loads(Path(cwd, "pyproject.toml").read_text(encoding="utf-8"))["project"].get("dependencies", [])
+    rows = [{"error": {"code": "DEP002", "message": f"'{d}' defined as a dependency but not used"},
+             "location": {"file": "pyproject.toml", "line": 1}} for d in declared if d not in imported]  # fmt: skip
+    rows += [{"error": {"code": "DEP001", "message": f"'{n}' imported but missing"}, "location": {"file": f, "line": 1}}
+             for n, f in imported.items() if n not in declared]  # fmt: skip
+    Path(cmd[cmd.index("--json-output") + 1]).write_text(json.dumps(rows), encoding="utf-8")
+    return 1 if rows else 0
+
+
+def deptry_run(repo, monkeypatch, tmp_path_factory, excludes: list[str]):
+    monkeypatch.setattr(hygiene, "run", fake_deptry)
+    cfg = {"root": ".", "excludes": excludes, "helper": "", "work": str(tmp_path_factory.mktemp("work"))}
+    hy = hygiene.Hygiene(cfg, {"changed": None, "policy": "legacy"}, hygiene.languages.list_files(".", excludes))
+    return hy.deptry(), hy
+
+
+@pytest.fixture
+def requests_user(git_repo):
+    """`requests` is declared; its only importer is archive/use.py, in the excluded tree."""
+    git_repo.write("pyproject.toml", '[project]\nname = "x"\nversion = "0"\ndependencies = ["requests"]\n')
+    git_repo.write("uv.lock", "")
+    git_repo.write("src/app.py", "print(1)\n")
+    git_repo.write("archive/use.py", "import requests\n")
+    git_repo.write("nested/app/bad.gen.py", "import notarealdep\n")
+    git_repo.commit()
+    return git_repo
+
+
+def test_a_dependency_imported_only_in_an_excluded_tree_is_not_reported_unused(requests_user, monkeypatch, tmp_path_factory):
+    r, hy = deptry_run(requests_user, monkeypatch, tmp_path_factory, ["archive/**", "*.gen.py"])
+    assert (r["status"], r["count"]) == ("ran", 0)
+    assert hy.findings["deptry"] == []  # no DEP002 for requests; the DEP001 in bad.gen.py is dropped
+
+
+def test_without_that_import_the_dependency_is_reported_unused(requests_user, monkeypatch, tmp_path_factory):
+    requests_user.write("archive/use.py", "print(2)\n")
+    requests_user.commit()
+    r, hy = deptry_run(requests_user, monkeypatch, tmp_path_factory, ["archive/**", "*.gen.py"])
+    assert [f["rule"] for f in hy.findings["deptry"]] == ["deptry/DEP002"]
+    assert r["count"] == 1
+
+
+def test_a_clone_is_dropped_when_either_endpoint_is_excluded():
+    kept = hygiene.finding("jscpd/clone", "src/a.py", 1, "m", also="src/b.py")
+    by_also = hygiene.finding("jscpd/clone", "src/a.py", 1, "m", also="archive/x.py")
+    by_file = hygiene.finding("jscpd/clone", "archive/x.py", 1, "m", also="src/a.py")
+    assert hygiene.drop_excluded([kept, by_also, by_file], ["archive/**"]) == [kept]
+    sub = hygiene.finding("jscpd/clone", "a/first.py", 1, "m", also="b/zz_unique_second.py")
+    assert hygiene.drop_excluded([sub], ["**/zz_unique_second.py"], "sub") == []
+
+
+def jscpd_ignore(
+    git_repo, monkeypatch, tmp_path_factory, root: str, excludes: list[str], files: list[str], untracked: tuple[str, ...] = ()
+) -> list[str]:
+    """The `ignore` list jscpd gets, from the --config file or the --ignore flag."""
+    for f in files:
+        git_repo.write(f, "x = 1\n")
+    git_repo.commit()
+    for f in untracked:
+        git_repo.write(f, "x = 1\n")
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, *, cwd=None, stdout=None, **_):
+        calls.append(cmd)
+        return 1
+
+    monkeypatch.setattr(hygiene, "run", fake_run)
+    cfg = {"root": root, "excludes": excludes, "helper": "", "work": str(tmp_path_factory.mktemp("work")), "jscpd_min_tokens": 50}
+    hygiene.Hygiene(cfg, {"changed": None}, hygiene.languages.list_files(root, excludes)).jscpd()
+    (cmd,) = calls
+    if "--ignore" in cmd:
+        return [g for g in cmd[cmd.index("--ignore") + 1].split(",") if g not in hygiene.JSCPD_IGNORE]
+    config = json.loads(Path(cmd[cmd.index("--config") + 1]).read_text(encoding="utf-8"))
+    return [g for g in config["ignore"] if g not in hygiene.JSCPD_IGNORE]
+
+
+def test_a_repository_wide_glob_reaches_jscpd_under_a_nested_root(git_repo, monkeypatch, tmp_path_factory):
+    got = jscpd_ignore(git_repo, monkeypatch, tmp_path_factory, "sub", ["**/zz_unique_second.py"],
+                       ["sub/a/first_copy.py", "sub/b/zz_unique_second.py"])  # fmt: skip
+    assert got == ["./b/zz_unique_second.py"]
+
+
+def test_jscpd_gets_paths_anchored_to_the_scan_root(git_repo, monkeypatch, tmp_path_factory):
+    """A bare `x.py` is a basename pattern to jscpd: it would also leave out `sub/x.py` (real jscpd 5.4.4)."""
+    got = jscpd_ignore(git_repo, monkeypatch, tmp_path_factory, ".", ["x.py"], ["x.py", "sub/x.py", "sub/y.py"])
+    assert got == ["./x.py"]
+
+
+def test_jscpd_is_told_to_skip_an_excluded_file_git_does_not_track(git_repo, monkeypatch, tmp_path_factory):
+    got = jscpd_ignore(git_repo, monkeypatch, tmp_path_factory, ".", ["*.gen.py"], ["one.py"], untracked=("noise.gen.py",))
+    assert got == ["./noise.gen.py"]
+
+
+@pytest.mark.parametrize("glob", ["[^a].py", "[!a].py", "[z-a].py", "[a-b].py", "*.py", "a?.py"])
+def test_every_matcher_derived_from_a_glob_agrees_with_is_excluded(git_repo, monkeypatch, tmp_path_factory, glob):
+    names = ["a.py", "b.py", "^.py", "c.py", "ab.py", "x/a.py", "x/b.py"]
+    got = jscpd_ignore(git_repo, monkeypatch, tmp_path_factory, ".", [glob], names)
+    assert sorted(g.removeprefix("./") for g in got) == sorted(n for n in names if hygiene.languages.is_excluded(n, [glob]))
+
+
+def test_an_invalid_glob_is_a_plan_time_error_that_names_it(monkeypatch):
+    real = hygiene.languages.fnmatch.translate
+
+    def bad(pattern):
+        if "z-a" in pattern:
+            raise re.error("bad character range z-a")
+        return real(pattern)
+
+    monkeypatch.setattr(hygiene.languages.fnmatch, "translate", bad)
+    monkeypatch.setenv("CIWF_EVENT", "push")
+    monkeypatch.setenv("CIWF_EXCLUDE_PATHS", "src/**\n[z-a].py")
+    with pytest.raises(CiwfError, match=r"exclude-paths: invalid glob '\[z-a\]\.py'"):
+        hygiene.config_from_env()
+
+
+@pytest.fixture
+def forced_go(git_repo, monkeypatch, tmp_path):
+    for k, v in {"CIWF_EVENT": "push", "CIWF_POLICY": "ratchet", "CIWF_CHECKS": "deadcode complexity", "CIWF_ENFORCE": "all",
+                 "CIWF_LANGUAGES": '["go"]', "CIWF_EXCLUDE_PATHS": "archive/**", "RUNNER_TEMP": str(tmp_path)}.items():  # fmt: skip
+        monkeypatch.setenv(k, v)
+    git_repo.write("src/a.py", "x = 1\n")
+    return git_repo
+
+
+def test_a_forced_language_whose_only_manifest_is_excluded_is_skipped_with_a_reason(forced_go, capsys):
+    forced_go.write("archive/go.mod", "module y\n")
+    forced_go.commit()
+    p, outputs = hygiene.make_plan(hygiene.config_from_env())
+    assert p["checks"]["deadcode"] == {"run": False, "reason": "go: every file is excluded by exclude-paths"}
+    assert outputs["languages"] == "[]" and outputs["go"] == "false"
+    assert "::notice::" in capsys.readouterr().out
+
+
+def test_a_forced_language_with_no_manifest_at_all_still_raises(forced_go):
+    forced_go.commit()
+    with pytest.raises(CiwfError, match="forced go but no matching files"):
+        hygiene.make_plan(hygiene.config_from_env())
+
+
+def test_the_ci_helper_exclude_replaces_the_project_exclude_as_it_did_in_v3_6_0(helper_in_root, monkeypatch, tmp_path_factory):
+    """Default inputs: the helper checkout under the root makes ciwf pass --exclude, which replaces the project's
+    `[tool.vulture] exclude`. A caller that passed on v3.6.0 must pass: the archive its config lists is read again."""
+    helper_in_root.write("pyproject.toml", '[project]\nname = "x"\n\n[tool.vulture]\nexclude = ["*/archive/*"]\n')
+    helper_in_root.write("src/keep.py", "def unused_func():\n    return 1\n")
+    helper_in_root.write("src/archive/use.py", "from keep import unused_func\n\nprint(unused_func())\n")
+    helper_in_root.commit()
+    monkeypatch.setattr(hygiene, "run", semantic_vulture)
+    monkeypatch.setattr(hygiene.shutil, "which", lambda name: f"/bin/{name}")
+    cfg = {**vulture_cfg(tmp_path_factory.mktemp("work")), "excludes": [".ci-workflows/**"], "helper": ".ci-workflows"}
+    hy = hygiene.Hygiene(cfg, {"changed": None}, hygiene.languages.list_files(".", cfg["excludes"]))
+    assert hy.vulture()["count"] == 0
+
+
+def test_the_whitelist_comes_after_every_option(helper_in_root, monkeypatch, tmp_path_factory):
+    """vulture reads a positional before an option as the end of the options: `--exclude` after the paths and the
+    whitelist failed with `unrecognized arguments`."""
+    helper_in_root.write("pyproject.toml", "[project]\nname='x'\n")
+    helper_in_root.write("whitelist.py", "used  # whitelist\n")
+    (cmd,) = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "vulture", vulture_whitelist="whitelist.py")
+    assert cmd[-2:] == [".", "whitelist.py"]
+    assert max(cmd.index("--min-confidence"), cmd.index("--exclude")) < len(cmd) - 2
+
+
+def test_vulture_is_given_no_exclude_when_nothing_asks_for_one(helper_in_root, monkeypatch, tmp_path_factory):
+    helper_in_root.write("pyproject.toml", '[project]\nname = "x"\n\n[tool.vulture]\nexclude = ["*/hidden.py"]\n')
+    (cmd,) = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "vulture", excludes=["archive/**"], helper="")
+    assert "--exclude" not in cmd
+
+
+# --- the whitelist a pull request adds ---------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def whitelist_pr(git_repo, monkeypatch, tmp_path_factory, request):
+    """The base has a dead function and no whitelist file; the head adds `.ciwf/vulture-whitelist.py`. `request.param` is
+    the root: `.` or a subdirectory."""
+    root = request.param
+    at = (lambda p: p) if root == "." else (lambda p: f"{root}/{p}")
+    git_repo.write(at("pyproject.toml"), "[project]\nname = 'x'\n")
+    git_repo.write(at("src/lib.py"), "def old():\n    return 2\n")
+    git_repo.commit()
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.write(at(".ciwf/vulture-whitelist.py"), "_.unrelated  # whitelist\n")
+    git_repo.commit()
+
+    def vulture_that_reads_its_whitelist(cmd, *, cwd: str = ".", stdout: str = "", **kw):
+        """As vulture does: a path argument is opened from the process's cwd, which the kernel reports physically, so a
+        `..` chain climbs the physical tree even when `cwd` was given through a symlink."""
+        arg = cmd[-1]
+        if arg.endswith("whitelist.py") and not os.path.isfile(os.path.normpath(os.path.join(os.path.realpath(cwd), arg))):
+            Path(stdout).write_text("", encoding="utf-8")
+            return 1
+        return semantic_vulture(cmd, cwd=cwd, stdout=stdout, **kw)
+
+    monkeypatch.setattr(hygiene, "run", vulture_that_reads_its_whitelist)
+    monkeypatch.setattr(hygiene.shutil, "which", lambda name: f"/bin/{name}")
+
+    def run(whitelist: str = ".ciwf/vulture-whitelist.py", linked: bool = False):
+        work = tmp_path_factory.mktemp("work")
+        if linked:  # the work directory is reached through a symlink to a deeper directory, as /tmp is on macOS
+            (work / "a" / "b" / "real").mkdir(parents=True)
+            (work / "link").symlink_to(work / "a" / "b" / "real")
+            work = work / "link"
+        cfg = {**vulture_cfg(work), "root": root, "vulture_whitelist": whitelist}
+        plan_ = {"changed": [at(".ciwf/vulture-whitelist.py")], "base": base}
+        hy = hygiene.Hygiene(cfg, plan_, hygiene.languages.list_files(root, []))
+        try:
+            return hy.vulture(), hy
+        finally:
+            hy.close()
+
+    return run
+
+
+@pytest.mark.parametrize("whitelist_pr", [".", "sub"], indirect=True)
+def test_a_whitelist_the_pull_request_adds_does_not_fail_the_base_run(whitelist_pr):
+    """The adoption PR: the base has no whitelist file. The base run uses the head's, so both sides filter the same."""
+    r, hy = whitelist_pr()
+    assert (r["status"], r["count"]) == ("ran", 0)
+    assert [f["message"] for f in hy.legacy["vulture"]] == ["unused function 'old' (60% confidence)"]
+
+
+@pytest.mark.parametrize("whitelist_pr", [".", "sub"], indirect=True)
+def test_the_base_run_finds_the_whitelist_when_the_work_directory_is_behind_a_symlink(whitelist_pr):
+    """A relative path between a symlinked work directory and the repository climbs the wrong tree: the argument is
+    absolute."""
+    r, hy = whitelist_pr(linked=True)
+    assert (r["status"], r["count"]) == ("ran", 0)
+    assert len(hy.legacy["vulture"]) == 1
+
+
+@pytest.mark.parametrize("whitelist_pr", ["."], indirect=True)
+def test_a_whitelist_missing_at_the_head_is_still_an_error(whitelist_pr):
+    r, _ = whitelist_pr(".ciwf/absent.py")
+    assert r["status"] == "error" and "is not a file under root" in r["reason"]

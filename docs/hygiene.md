@@ -4,7 +4,8 @@ Dead code, unused dependencies, duplication and cognitive complexity. The steps 
 [`actions/hygiene`](../actions/hygiene/action.yml) composite. Run them in one of two places:
 
 - inside the lint job, through [lint.yml](lint.md)'s `hygiene` input (v3.6.0). This needs no new job and
-  no new required check;
+  no new required check. `hygiene-exclude-paths` (v3.7.0) is lint.yml's name for `exclude-paths`: frozen,
+  generated, vendored and reference trees are [excluded by path](#excluding-paths), not baselined;
 - as their own `check` job, by calling hygiene.yml.
 
 Both are off by default. A repository opts in, and **no check fails the job until you name it in
@@ -177,6 +178,39 @@ annotations: GitHub shows no more per step.
   never reads them, nor does a Python-only run read `.golangci.*`.
 - <a id="lizard"></a>**lizard (legacy).** `lizard -Ecognitive --CogC <lizard-cogc>` over the changed
   source files, or `root` in full mode. Report-only: `enforce` never makes it fail, as in v3.5.
+- <a id="excluding-paths"></a>**Excluding paths.** `exclude-paths` (lint.yml: `hygiene-exclude-paths`) holds
+  newline-separated globs, repository-relative. The default is empty, so a caller that does not set it sees no
+  change. An excluded path never produces a finding, in any mode. The one matcher is `fnmatch` on the
+  repository-relative path (`languages.is_excluded`): `*` crosses `/`, `[!a]` and `[^a]` follow Python's
+  `fnmatch`, and a glob that names a directory also covers what is under it (`archive/**`). A glob the matcher
+  cannot compile is an error at plan time that names it. Every tool that takes an ignore list gets paths that
+  matcher selected, never a glob in the tool's own dialect.
+
+  The analyzers split by what an exclusion may hide:
+  - **vulture and deptry read references**, so an exclusion does not narrow what they read: a kept function whose
+    only caller is in an excluded tree is still used, and a dependency imported only there is still used. They
+    run as they did before `exclude-paths` existed, and their findings in excluded files are dropped. A project
+    whose manifest is excluded is not launched as its own project, but it is still read when a parent target
+    covers it: `vulture-paths: .` recurses into an excluded nested tree (a frozen package with a syntax error
+    still stops it), exactly as on v3.6.0. List the live roots in `vulture-paths` (`src`, not `.`) so an excluded
+    tree is never a target.
+  - **complexity, jscpd and lizard** (legacy) measure files, so the excluded files are left out of what they read.
+    jscpd is told each excluded file as a path anchored to the scan root (`./x.py`, so `x.py` does not also leave
+    out `sub/x.py`), untracked files that git does not ignore included. A jscpd clone is dropped when either file
+    is excluded.
+  - **knip, deadcode and cargo-shear** take no path list: they run in the projects the file list leaves, and
+    their findings in excluded files are dropped. A diff run's base side lists the same projects as the head.
+  - A language forced with `languages` whose every file is excluded has its checks skipped with a notice and the
+    reason `<language>: every file is excluded by exclude-paths`. A forced language with no file at all is still
+    an error.
+
+  vulture's `--exclude` is passed only for the helper checkout (CI with `root: .`), and it replaces the project's
+  `[tool.vulture] exclude` there, as on v3.6.0; a local run, with no helper checkout, passes no `--exclude`, so the
+  project's list applies. The two differ, and making them agree is a change for a major version. The whitelist
+  and the paths follow every option on the command line.
+
+  `complexity` against the baseline never judges an excluded function, and a baseline entry under an excluded
+  path is pruned. In `staged` mode an excluded staged file is not measured.
 - **The ci-workflows checkout.** hygiene.yml and lint.yml check ci-workflows out at `.ci-workflows` in
   the workspace: a local `uses: ./.ci-workflows/actions/hygiene` needs a path there, so it cannot move to
   `$RUNNER_TEMP`. It is the helper, not the caller's code, so with `root: .` every analyzer leaves it out:
@@ -239,8 +273,17 @@ artifact (`sarif-hygiene` by default; two calls in one run need two names) for [
 | `task hygiene:staged` | the pre-commit rule: complexity only, on the staged content (the index, not the working tree), new or worse than at `HEAD`. The tool configs (`biome.json(c)` and the files it extends, `.golangci.*`, `package.json`, `pyproject.toml`, `ruff.toml`) come from the index too |
 | `task hygiene:baseline` | writes or ratchets `.ciwf/complexity-baseline.json`; `-- --grow "<reason>"` adds entries |
 
-`HYGIENE_CHECKS`, `HYGIENE_ENFORCE` (default `all`: locally every finding fails) and `HYGIENE_LIMIT` are
-task variables. The first run installs `ciwf-hygiene` at the Taskfile's release with `uv tool install`,
+`HYGIENE_CHECKS`, `HYGIENE_ENFORCE` (default `all`: locally every finding fails), `HYGIENE_LIMIT` and
+`HYGIENE_EXCLUDE` are task variables. `HYGIENE_ENFORCE: none` (or `--enforce none`) makes a local run warn
+only, as an empty `hygiene-enforce` does in CI: findings are reported and the task exits 0. An empty
+`HYGIENE_ENFORCE` does not do that, because Task's `default` treats an empty value as unset and gives `all`.
+`none` cannot be mixed with check names: `none shear` is an error. In CI, `hygiene-enforce: none` behaves
+like an empty value. Like the others, `HYGIENE_EXCLUDE` has no default in the shared file:
+set it in the including Taskfile to the same newline-separated globs as lint.yml's `hygiene-exclude-paths`,
+and CI and a local run give the same findings. It feeds `--exclude`, which `ciwf-hygiene local` and
+`ciwf-hygiene baseline` take: repeat the flag, or give one value of several newline-separated globs. Every
+mode honours it (`full`, `diff`, `staged` and `baseline`); `baseline` writes no entry for an excluded file
+and drops the entries under an excluded path. The first run installs `ciwf-hygiene` at the Taskfile's release with `uv tool install`,
 its dependencies resolved as of CI's `UV_EXCLUDE_NEWER` cutoff.
 Later runs start it with no network. The opt-in [prek hooks](presets/hooks.md#hygiene) call
 `hygiene:staged` before a commit, and `hygiene:diff` with cargo-shear and vulture before a push.
@@ -261,7 +304,7 @@ Later runs start it with no network. The opt-in [prek hooks](presets/hooks.md#hy
 | `policy` | string | `legacy` | legacy (the default): v3.5's checks and rules, so a pin bump changes nothing. lizard is a report-only check; a pull request keeps findings in the files it changed; deadcode runs in full mode only. ratchet: v3.6's rules, lint.yml's `hygiene` input: the complexity check (complexipy, Biome, gocognit or lizard), a pull request and the queue fail only on what their base lacks, every other event judges complexity against .ciwf/complexity-baseline.json (docs/hygiene.md#policies). |
 | `mode` | string | `auto` | auto: pr on pull_request and merge_group, else full (ratchet: a release-please PR is full too). pr: a check runs when the diff touches its files. full: every check. |
 | `checks` | string | `all` | Space or comma separated checks to run, or `all`: shear, vulture, deptry, knip, deadcode, jscpd, lizard (legacy) or complexity (ratchet, where lizard also names it). |
-| `enforce` | string | `""` | Space or comma separated checks whose findings (and tool errors) fail the verdict, or `all`. Empty: every check only reports. jscpd never fails, nor does lizard under legacy. |
+| `enforce` | string | `""` | Space or comma separated checks whose findings (and tool errors) fail the verdict, or `all`. Empty or `none`: every check only reports. jscpd never fails, nor does lizard under legacy. |
 | `dry-run` | boolean | `false` | true computes the verdict but never fails the job (self-test, adoption dry runs). |
 | `vulture-paths` | string | `src` | Space separated paths, relative to each pyproject.toml directory, that vulture scans. Missing ones are skipped. |
 | `vulture-whitelist` | string | `""` | Optional vulture whitelist file, relative to `root`. A name used there counts as used. |
