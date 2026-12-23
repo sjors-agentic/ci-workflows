@@ -95,3 +95,4 @@ path of this action only.
 | `signed-artifact` | Name of the uploaded artifact that holds the signed files. Empty when upload-artifact is empty. |
 
 <!-- interface:end -->
+

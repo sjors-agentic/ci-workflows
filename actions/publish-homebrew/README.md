@@ -106,3 +106,4 @@ The self-test (`self-test-homebrew.yml`) runs `dry-run: true` only. It does not 
 | `version` | The published version. |
 
 <!-- interface:end -->
+
