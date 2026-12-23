@@ -179,16 +179,29 @@ annotations: GitHub shows no more per step.
 - <a id="lizard"></a>**lizard (legacy).** `lizard -Ecognitive --CogC <lizard-cogc>` over the changed
   source files, or `root` in full mode. Report-only: `enforce` never makes it fail, as in v3.5.
 - <a id="excluding-paths"></a>**Excluding paths.** `exclude-paths` (lint.yml: `hygiene-exclude-paths`) holds
-  newline-separated fnmatch globs, repository-relative, where `*` crosses `/`; `archive/**` excludes a tree.
-  The default is empty, so a caller that does not set it sees no change. An excluded path is neither analysed
-  nor reported, in every mode. It is left out of the file lists (so a project whose manifest is excluded does
-  not run), lizard `-x`, vulture `--exclude`, deptry `--extend-exclude` and jscpd `--ignore` (added to a
-  `.jscpd.json`'s own list), and complexity does not measure it. knip and deadcode take no path list: they
-  run in the projects the file list leaves, and a finding in an excluded path is dropped. Every
-  check drops the findings under an excluded path as a backstop. A glob is handed to a tool only when it
-  lies under the directory the tool runs in, and vulture gets no glob that holds a comma. Elsewhere the
-  backstop alone applies. `complexity` against the baseline never judges an excluded function, and a
-  baseline entry under an excluded path is pruned. In `staged` mode an excluded staged file is not measured.
+  newline-separated globs, repository-relative. The default is empty, so a caller that does not set it sees no
+  change. An excluded path never produces a finding, in any mode. The one matcher is `fnmatch` on the
+  repository-relative path (`languages.is_excluded`): `*` crosses `/`, `[!a]` and `[^a]` follow Python's
+  `fnmatch`, and a glob that names a directory also covers what is under it (`archive/**`). A glob the matcher
+  cannot compile is an error at plan time that names it. Every tool that takes an ignore list gets paths that
+  matcher selected, never a glob in the tool's own dialect.
+
+  The analyzers split by what an exclusion may hide:
+  - **vulture and deptry read references**, so an exclusion does not narrow what they read: a kept function whose
+    only caller is in an excluded tree is still used, and a dependency imported only there is still used. They
+    run as they did before `exclude-paths` existed, and their findings in excluded files are dropped. A project
+    whose manifest is excluded does not run. vulture's `--exclude` carries the project's `[tool.vulture] exclude`
+    along with the helper checkout.
+  - **complexity, jscpd and lizard** (legacy) measure files, so the excluded files are left out of what they read.
+    A jscpd clone is dropped when either file is excluded.
+  - **knip, deadcode and cargo-shear** take no path list: they run in the projects the file list leaves, and
+    their findings in excluded files are dropped. A diff run's base side lists the same projects as the head.
+  - A language forced with `languages` whose every file is excluded has its checks skipped with a notice and the
+    reason `<language>: every file is excluded by exclude-paths`. A forced language with no file at all is still
+    an error.
+
+  `complexity` against the baseline never judges an excluded function, and a baseline entry under an excluded
+  path is pruned. In `staged` mode an excluded staged file is not measured.
 - **The ci-workflows checkout.** hygiene.yml and lint.yml check ci-workflows out at `.ci-workflows` in
   the workspace: a local `uses: ./.ci-workflows/actions/hygiene` needs a path there, so it cannot move to
   `$RUNNER_TEMP`. It is the helper, not the caller's code, so with `root: .` every analyzer leaves it out:

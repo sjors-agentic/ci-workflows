@@ -3,6 +3,7 @@
 The tools themselves run in fixtures/hygiene, through self-test-hygiene.yml.
 """
 
+import fnmatch
 import json
 import os
 import re
@@ -1363,35 +1364,6 @@ def test_baseline_drops_an_existing_entry_under_an_excluded_path(archive_repo, c
     assert "1 removed" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("glob", ["archive/**", "archive", "*.gen.py", "gen/?.py", "pkg/[ab]/*", "a[!b]c/x y", "*/vendor/*"])
-@pytest.mark.parametrize(
-    "path",
-    ["archive/x/y.py", "archive", "src/foo.gen.py", "gen/g.py", "gen/gg.py", "pkg/a/z", "pkg/c/z", "aXc/x y", "app/vendor/m.py"],
-)
-def test_the_regex_for_a_tool_selects_what_the_glob_does(glob, path):
-    assert bool(re.search(hygiene.glob_regex(glob), path)) == hygiene.languages.is_excluded(path, [glob])
-
-
-def test_each_tool_gets_the_callers_excludes(helper_in_root, monkeypatch, tmp_path_factory):
-    over = {"excludes": [".ci-workflows/**", "archive/**"]}
-    helper_in_root.write("pyproject.toml", "[project]\nname='x'\n")
-    helper_in_root.write("uv.lock", "")
-    abs_archive = os.path.abspath("archive")
-    (lizard,) = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "lizard", **over)
-    assert {lizard[i + 1] for i, a in enumerate(lizard) if a == "-x"} >= {"archive/**", "./archive/**", "archive/**/*"}
-    (vulture,) = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "vulture", **over)
-    assert vulture[vulture.index("--exclude") + 1].split(",") == [
-        os.path.join(os.path.abspath(".ci-workflows"), "*"),
-        f"{abs_archive}/**",
-        f"{abs_archive}/**/*",
-    ]
-    deptry = next(c for c in helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "deptry", **over) if "deptry" in c)
-    extend = [deptry[i + 1] for i, a in enumerate(deptry) if a == "--extend-exclude"]
-    assert extend == [r"(^|/)\.ci\-workflows(/|$)", hygiene.glob_regex("archive/**")]
-    (jscpd,) = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "jscpd", **over)
-    assert jscpd[jscpd.index("--ignore") + 1].split(",")[-3:] == [".ci-workflows/**", "archive/**", "archive/**/**"]
-
-
 @pytest.mark.skipif(shutil.which("task") is None, reason="Task is not installed")
 @pytest.mark.parametrize("name", ["hygiene", "hygiene:diff", "hygiene:staged", "hygiene:baseline"])
 def test_the_task_variable_feeds_exclude_and_no_variable_adds_none(tmp_path, name):
@@ -1484,3 +1456,235 @@ def test_the_task_variable_passes_enforce_none_and_an_empty_one_means_all(tmp_pa
 
     assert " --enforce none " in command("none")
     assert " --enforce all " in command("")
+
+
+# --- review round 1: an exclusion drops findings, and never hides a reference ----------------------------------------
+
+
+def semantic_vulture(cmd, *, cwd: str = ".", stdout: str = "", **_):
+    """vulture over `src`: a function is unused when no scanned file mentions it twice; --exclude drops files like
+    vulture does, by fnmatch on the absolute path."""
+    skip = cmd[cmd.index("--exclude") + 1].split(",") if "--exclude" in cmd else []
+    texts = {
+        os.path.relpath(p, cwd): p.read_text(encoding="utf-8")
+        for p in sorted(Path(cwd, "src").rglob("*.py"))
+        if not any(fnmatch.fnmatch(os.path.abspath(p), g) for g in skip)
+    }
+    lines = []
+    for rel, text in texts.items():
+        for no, line in enumerate(text.splitlines(), 1):
+            m = re.match(r"def (\w+)\(", line)
+            if m and sum(t.count(m[1]) for t in texts.values()) == 1:
+                lines.append(f"{rel}:{no}: unused function '{m[1]}' (60% confidence)")
+    Path(stdout).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return 3 if lines else 0
+
+
+@pytest.fixture
+def archived_caller(git_repo, monkeypatch):
+    """src/keep.py:unused_func is referenced only from src/archive/use.py. The base commit is returned."""
+    git_repo.write("pyproject.toml", "[project]\nname = 'x'\n")
+    git_repo.write("src/keep.py", "def unused_func():\n    return 1\n")
+    git_repo.write("src/archive/use.py", "from keep import unused_func\n\nprint(unused_func())\n")
+    git_repo.commit()
+    monkeypatch.setattr(hygiene, "run", semantic_vulture)
+    monkeypatch.setattr(hygiene.shutil, "which", lambda name: f"/bin/{name}")
+    return git_repo.git("rev-parse", "HEAD").strip()
+
+
+def vulture_with_excludes(work, excludes: list[str], plan_: dict, **cfg_over):
+    files = hygiene.languages.list_files(".", excludes)
+    hy = hygiene.Hygiene({**vulture_cfg(work), "excludes": excludes, **cfg_over}, plan_, files)
+    try:
+        return hy.vulture(), hy
+    finally:
+        hy.close()
+
+
+def test_an_excluded_tree_still_counts_as_a_caller_in_a_full_run(archived_caller, tmp_path_factory):
+    """v3.6.0's hygiene.yml `exclude-paths` dropped findings only: a caller that passed keeps passing."""
+    r, _ = vulture_with_excludes(tmp_path_factory.mktemp("work"), ["src/archive/**"], {"changed": None, "policy": "legacy"})
+    assert (r["status"], r["count"]) == ("ran", 0)
+
+
+def test_an_excluded_tree_still_counts_as_a_caller_on_both_sides_of_a_diff(git_repo, archived_caller, tmp_path_factory):
+    git_repo.write("src/keep.py", "# a comment-only edit\ndef unused_func():\n    return 1\n")
+    git_repo.commit()
+    plan_ = {"changed": ["src/keep.py"], "base": archived_caller}
+    r, hy = vulture_with_excludes(tmp_path_factory.mktemp("work"), ["src/archive/**"], plan_)
+    assert (r["status"], r["count"]) == ("ran", 0)
+    assert hy.legacy.get("vulture", []) == []
+
+
+def test_a_finding_in_an_excluded_tree_is_dropped(archived_caller, tmp_path_factory):
+    dead = Path("src/archive/dead.py")
+    dead.write_text("def dead():\n    return 0\n", encoding="utf-8")
+    r, hy = vulture_with_excludes(tmp_path_factory.mktemp("work"), ["src/archive/**"], {"changed": None})
+    assert r["count"] == 0 and hy.findings["vulture"] == []
+    r, _ = vulture_with_excludes(tmp_path_factory.mktemp("work"), [], {"changed": None})
+    assert r["count"] == 1
+
+
+def test_the_base_side_of_a_diff_leaves_out_the_manifests_the_head_leaves_out(git_repo, monkeypatch, tmp_path_factory):
+    git_repo.write("go.mod", "module x\n")
+    git_repo.write("archive/go.mod", "module y\n")
+    git_repo.commit()
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.write("main.go", "package main\n")
+    git_repo.commit()
+    ran: list[str] = []
+
+    dead = [
+        {
+            "Name": "main",
+            "Path": "x",
+            "Funcs": [{"Name": "u", "Position": {"File": "main.go", "Line": 1, "Col": 1}, "Generated": False}],
+        }
+    ]
+
+    def fake_run(cmd, *, cwd=".", stdout="", **_):
+        ran.append(os.path.normpath(cwd))
+        Path(stdout).write_text(json.dumps(dead), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(hygiene, "run", fake_run)
+    cfg = {**vulture_cfg(tmp_path_factory.mktemp("work")), "excludes": ["archive/**"]}
+    hy = hygiene.Hygiene(cfg, {"changed": ["main.go"], "base": base}, hygiene.languages.list_files(".", cfg["excludes"]))
+    try:
+        assert hy.deadcode()["status"] == "ran"
+    finally:
+        hy.close()
+    assert ran and not any(c.endswith("archive") for c in ran)
+
+
+def test_a_deptry_run_is_not_narrowed_by_the_callers_excludes(helper_in_root, monkeypatch, tmp_path_factory):
+    helper_in_root.write("pyproject.toml", "[project]\nname='x'\n")
+    helper_in_root.write("uv.lock", "")
+    over = {"excludes": [".ci-workflows/**", "nested/**/*.gen.py", "archive/**"]}
+    deptry = next(c for c in helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "deptry", **over) if "deptry" in c)
+    assert [deptry[i + 1] for i, a in enumerate(deptry) if a == "--extend-exclude"] == [r"(^|/)\.ci\-workflows(/|$)"]
+
+
+def test_a_deptry_finding_in_an_excluded_file_is_dropped_and_a_dependency_it_uses_stays_used(
+    helper_in_root, monkeypatch, tmp_path_factory
+):
+    """Only the importer lives in an excluded tree: deptry still sees the import, so no DEP002; its own DEP001 is
+    dropped."""
+    helper_in_root.write("pyproject.toml", "[project]\nname='x'\n")
+    helper_in_root.write("uv.lock", "")
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, *, cwd=None, stdout=None, env=None, **_):
+        seen.append(cmd)
+        if "--json-output" in cmd:
+            rows = [{"error": {"code": "DEP001", "message": "'nope' imported but missing"},
+                     "location": {"file": "nested/app/bad.gen.py", "line": 1}}]  # fmt: skip
+            Path(cmd[cmd.index("--json-output") + 1]).write_text(json.dumps(rows), encoding="utf-8")
+            return 1
+        return 0
+
+    monkeypatch.setattr(hygiene, "run", fake_run)
+    cfg = {"root": ".", "excludes": ["*.gen.py"], "helper": "", "work": str(tmp_path_factory.mktemp("work"))}
+    hy = hygiene.Hygiene(cfg, {"changed": None, "policy": "legacy"}, ["pyproject.toml", "uv.lock"])
+    r = hy.deptry()
+    assert (r["status"], r["count"]) == ("ran", 0)
+    assert "--extend-exclude" not in next(c for c in seen if "--json-output" in c)
+
+
+def test_a_clone_is_dropped_when_either_endpoint_is_excluded():
+    kept = hygiene.finding("jscpd/clone", "src/a.py", 1, "m", also="src/b.py")
+    by_also = hygiene.finding("jscpd/clone", "src/a.py", 1, "m", also="archive/x.py")
+    by_file = hygiene.finding("jscpd/clone", "archive/x.py", 1, "m", also="src/a.py")
+    assert hygiene.drop_excluded([kept, by_also, by_file], ["archive/**"]) == [kept]
+    sub = hygiene.finding("jscpd/clone", "a/first.py", 1, "m", also="b/zz_unique_second.py")
+    assert hygiene.drop_excluded([sub], ["**/zz_unique_second.py"], "sub") == []
+
+
+def jscpd_ignore(git_repo, monkeypatch, tmp_path_factory, root: str, excludes: list[str], files: list[str]) -> list[str]:
+    """The `ignore` list jscpd gets, from the --config file or the --ignore flag."""
+    for f in files:
+        git_repo.write(f, "x = 1\n")
+    git_repo.commit()
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, *, cwd=None, stdout=None, **_):
+        calls.append(cmd)
+        return 1
+
+    monkeypatch.setattr(hygiene, "run", fake_run)
+    cfg = {"root": root, "excludes": excludes, "helper": "", "work": str(tmp_path_factory.mktemp("work")), "jscpd_min_tokens": 50}
+    hygiene.Hygiene(cfg, {"changed": None}, hygiene.languages.list_files(root, excludes)).jscpd()
+    (cmd,) = calls
+    if "--ignore" in cmd:
+        return [g for g in cmd[cmd.index("--ignore") + 1].split(",") if g not in hygiene.JSCPD_IGNORE]
+    config = json.loads(Path(cmd[cmd.index("--config") + 1]).read_text(encoding="utf-8"))
+    return [g for g in config["ignore"] if g not in hygiene.JSCPD_IGNORE]
+
+
+def test_a_repository_wide_glob_reaches_jscpd_under_a_nested_root(git_repo, monkeypatch, tmp_path_factory):
+    got = jscpd_ignore(git_repo, monkeypatch, tmp_path_factory, "sub", ["**/zz_unique_second.py"],
+                       ["sub/a/first_copy.py", "sub/b/zz_unique_second.py"])  # fmt: skip
+    assert got == ["b/zz_unique_second.py"]
+
+
+@pytest.mark.parametrize("glob", ["[^a].py", "[!a].py", "[z-a].py", "[a-b].py", "*.py", "a?.py"])
+def test_every_matcher_derived_from_a_glob_agrees_with_is_excluded(git_repo, monkeypatch, tmp_path_factory, glob):
+    names = ["a.py", "b.py", "^.py", "c.py", "ab.py", "x/a.py", "x/b.py"]
+    got = jscpd_ignore(git_repo, monkeypatch, tmp_path_factory, ".", [glob], names)
+    assert sorted(got) == sorted(n for n in names if hygiene.languages.is_excluded(n, [glob]))
+
+
+def test_an_invalid_glob_is_a_plan_time_error_that_names_it(monkeypatch):
+    real = hygiene.languages.fnmatch.translate
+
+    def bad(pattern):
+        if "z-a" in pattern:
+            raise re.error("bad character range z-a")
+        return real(pattern)
+
+    monkeypatch.setattr(hygiene.languages.fnmatch, "translate", bad)
+    monkeypatch.setenv("CIWF_EVENT", "push")
+    monkeypatch.setenv("CIWF_EXCLUDE_PATHS", "src/**\n[z-a].py")
+    with pytest.raises(CiwfError, match=r"exclude-paths: invalid glob '\[z-a\]\.py'"):
+        hygiene.config_from_env()
+
+
+@pytest.fixture
+def forced_go(git_repo, monkeypatch, tmp_path):
+    for k, v in {"CIWF_EVENT": "push", "CIWF_POLICY": "ratchet", "CIWF_CHECKS": "deadcode complexity", "CIWF_ENFORCE": "all",
+                 "CIWF_LANGUAGES": '["go"]', "CIWF_EXCLUDE_PATHS": "archive/**", "RUNNER_TEMP": str(tmp_path)}.items():  # fmt: skip
+        monkeypatch.setenv(k, v)
+    git_repo.write("src/a.py", "x = 1\n")
+    return git_repo
+
+
+def test_a_forced_language_whose_only_manifest_is_excluded_is_skipped_with_a_reason(forced_go, capsys):
+    forced_go.write("archive/go.mod", "module y\n")
+    forced_go.commit()
+    p, outputs = hygiene.make_plan(hygiene.config_from_env())
+    assert p["checks"]["deadcode"] == {"run": False, "reason": "go: every file is excluded by exclude-paths"}
+    assert outputs["languages"] == "[]" and outputs["go"] == "false"
+    assert "::notice::" in capsys.readouterr().out
+
+
+def test_a_forced_language_with_no_manifest_at_all_still_raises(forced_go):
+    forced_go.commit()
+    with pytest.raises(CiwfError, match="forced go but no matching files"):
+        hygiene.make_plan(hygiene.config_from_env())
+
+
+def test_vulture_keeps_the_project_exclude_list_when_it_passes_the_helper_exclude(helper_in_root, monkeypatch, tmp_path_factory):
+    helper_in_root.write("pyproject.toml", '[project]\nname = "x"\n\n[tool.vulture]\nexclude = ["*/hidden.py", "gen_*"]\n')
+    helper_in_root.write("uv.lock", "")
+    (cmd,) = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "vulture")
+    assert cmd[cmd.index("--exclude") + 1].split(",") == [
+        "*/hidden.py",
+        "gen_*",
+        os.path.join(os.path.abspath(".ci-workflows"), "*"),
+    ]
+
+
+def test_vulture_is_given_no_exclude_when_nothing_asks_for_one(helper_in_root, monkeypatch, tmp_path_factory):
+    helper_in_root.write("pyproject.toml", '[project]\nname = "x"\n\n[tool.vulture]\nexclude = ["*/hidden.py"]\n')
+    (cmd,) = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "vulture", excludes=["archive/**"], helper="")
+    assert "--exclude" not in cmd

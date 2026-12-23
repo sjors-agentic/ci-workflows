@@ -132,7 +132,8 @@ EXPECT: dict[str, dict[str, dict]] = {
         "lint-hygiene-warn": {"hygiene-verdict": "pass", "hygiene": {"vulture": "found", "complexity": "found"}},
         "lint-hygiene-enforce": {"hygiene-verdict": "fail", "hygiene": {"complexity": "found"}},
         # hygiene-exclude-paths covers the file that holds the planted function: the same check passes.
-        "lint-hygiene-exclude": {"hygiene-verdict": "pass", "hygiene": {}},
+        # The check still ran, on the source that is not excluded, and found nothing.
+        "lint-hygiene-exclude": {"hygiene-verdict": "pass", "hygiene": {}, "hygiene_clean": ["complexity"]},
     },
     "lint": {
         "lint-rust-bad": {"verdict": "fail", "failed": "cargo-fmt"},
@@ -531,8 +532,14 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
                 errs.append(
                     f"hygiene {name}: status {r.get('status')!r} ({r.get('reason')}) count {r.get('count')}, expected findings"
                 )
+        for name in exp.get("hygiene_clean", []):
+            r = results.get(name, {})
+            if r.get("status") != "ran" or r.get("count") != 0:
+                errs.append(
+                    f"hygiene {name}: status {r.get('status')!r} ({r.get('reason')}) count {r.get('count')}, expected ran with 0"
+                )
     for key, want in exp.items():
-        if key in ("fire", "clean", "off", "min_findings", "failed", "checks", "absent", "hygiene"):
+        if key in ("fire", "clean", "off", "min_findings", "failed", "checks", "absent", "hygiene", "hygiene_clean"):
             continue
         if isinstance(want, str) and want.startswith("^"):
             if not out.get(key, "").startswith(want[1:]):
