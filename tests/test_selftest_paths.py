@@ -20,6 +20,7 @@ import pytest
 import yaml
 from ciwf import setup_ci
 from ciwf.globs import glob_match
+from gha_expr import condition, render
 
 REPO = Path(__file__).resolve().parent.parent
 WORKFLOWS = REPO / ".github" / "workflows"
@@ -49,6 +50,7 @@ OPTIONAL_PATHS = SETUP_CI_ROOT | {".github/ci-lanes.yml", "contracts/breaking-al
 SKIP_DIRS = {".git", ".venv", ".pytest_cache", "node_modules", "__pycache__", ".ruff_cache"}
 
 
+@functools.cache
 def _load(name: str) -> dict:
     return yaml.safe_load((WORKFLOWS / f"{name}.yml").read_text(encoding="utf-8"))
 
@@ -63,8 +65,25 @@ def _paths(block: str) -> list[str]:
     return _on(f"self-test-{block}")["pull_request"]["paths"]
 
 
+def _selects(patterns: list[str], changed: str) -> bool:
+    """GitHub's path filter and paths-filter's `some-with-excludes`: a file is selected when a pattern matches it
+    and no negated pattern (`!...`) does; an exclusion is final."""
+    included = any(glob_match(p, changed) for p in patterns if not p.startswith("!"))
+    return included and not any(glob_match(p[1:], changed) for p in patterns if p.startswith("!"))
+
+
+def _positive(patterns: list[str]) -> list[str]:
+    return [p.removeprefix("!") for p in patterns]
+
+
 def _starts(block: str, changed: str) -> bool:
-    return any(glob_match(pattern, changed) for pattern in _paths(block))
+    return _selects(_paths(block), changed)
+
+
+# A fail-safe filter starts on every path except a list of known non-inputs: `**` first, then `!` patterns. blocks-e
+# has no nightly run to catch a file its list missed, so an unknown path must run its hosted macOS job.
+FAIL_SAFE_BLOCKS = {"blocks-e"}
+FAIL_SAFE_LANES = {("self-test-blocks-e", "e2e-macos")}
 
 
 @functools.cache
@@ -86,7 +105,8 @@ _USES = re.compile(r"^\./(?:\.ci-workflows/)?(\.github/workflows/[\w.-]+\.yml|ac
 _RUN = re.compile(r"""(?:ciwf-run|CIWF_RUN)["}]?\s+([a-z_][a-z_0-9]*)""")
 _PYMOD = re.compile(r"-m ciwf\.(\w+)|\bciwf/(\w+)\.py|\bciwf\.(\w+)")
 _FILE = re.compile(r"(?<![\w.-])((?:fixtures|presets|scripts|hooks|tests)/[\w./-]*[\w/-])")
-_SKIP_KEYS = {"description", "name"}
+# `filters` is the path filter under test, as `on` is: its patterns are not files the workflow runs.
+_SKIP_KEYS = {"description", "name", "filters"}
 
 
 def _module(name: str) -> str | None:
@@ -103,7 +123,7 @@ def _names_task(path: str) -> bool:
 
 
 def _strings(node: object, key: str = "") -> list[tuple[str, str]]:
-    """Every (key, string) of a parsed workflow, except descriptions and names."""
+    """Every (key, string) of a parsed workflow, except descriptions, names and path filters."""
     if isinstance(node, dict):
         # `on` holds the very path filters under test.
         return [s for k, v in node.items() if k not in _SKIP_KEYS and k not in ("on", True) for s in _strings(v, str(k))]
@@ -251,9 +271,9 @@ def test_filter_shape(block: str) -> None:
     else:
         assert len(on["schedule"]) == 1
         assert re.fullmatch(r"\d+ \d+ \* \* \*", on["schedule"][0]["cron"]), "the schedule is nightly"
-    assert f".github/workflows/self-test-{block}.yml" in _paths(block)
+    assert _starts(block, f".github/workflows/self-test-{block}.yml")
     for pattern in RELEASE_FILES:
-        assert pattern in _paths(block), "a release PR must run the full matrix"
+        assert _starts(block, pattern), "a release PR must run the full matrix"
 
 
 @pytest.mark.parametrize("block", BLOCKS)
@@ -265,9 +285,12 @@ def test_filter_covers_everything_the_block_uses(block: str) -> None:
 @pytest.mark.parametrize("block", BLOCKS)
 def test_filter_has_no_stale_pattern(block: str) -> None:
     files = _repo_files()
-    stale = [p for p in _paths(block) if p not in OPTIONAL_PATHS and not any(glob_match(p, f) for f in files)]
+    stale = [p for p in _positive(_paths(block)) if p not in OPTIONAL_PATHS and not any(glob_match(p, f) for f in files)]
     assert not stale, f"patterns in self-test-{block}.yml match no file: {stale}"
-    assert "**" not in _paths(block)
+    if block in FAIL_SAFE_BLOCKS:
+        assert _paths(block)[0] == "**"
+    else:
+        assert "**" not in _paths(block)
 
 
 def test_required_check_reports_on_every_pr() -> None:
@@ -296,7 +319,7 @@ def test_setup_ci_users_list_the_root_inputs(block: str) -> None:
     """These blocks run setup-ci on the repository root, which reads uv.lock and a root mise config.
     (contracts calls setup-ci with `setup: none`, so a root lockfile does not reach it.)"""
     assert "actions/setup-ci/action.yml" in block_files(block)
-    assert SETUP_CI_ROOT <= set(_paths(block))
+    assert all(_starts(block, f) for f in SETUP_CI_ROOT)
     assert "uv.lock" not in _paths("contracts")
 
 
@@ -481,7 +504,12 @@ def _lanes(gate: str) -> list[str]:
 
 
 def _starts_lane(gate: str, lane: str, changed: str) -> bool:
-    return any(glob_match(p, changed) for p in _filters(gate)[lane])
+    return _selects(_filters(gate)[lane], changed)
+
+
+# What the walk reaches through a reusable workflow's `uses` but the lane's case never runs: e2e.yml calls the CLI
+# and web actions under `if: inputs.type == ...`, and e-desktop-macos fixes `type: desktop`.
+LANE_NON_INPUTS = {("self-test-blocks-e", "e2e-macos"): ("actions/e2e-cli/", "actions/e2e-web/")}
 
 
 @functools.cache
@@ -500,7 +528,8 @@ def lane_files(gate: str, lane: str) -> frozenset[str]:
             continue
         edges = _node_edges(step)
         files |= (edges & RUNNERS) | _walk(edges - RUNNERS)
-    return frozenset(files)
+    skipped = LANE_NON_INPUTS.get((gate, lane), ())
+    return frozenset(f for f in files if not f.startswith(skipped))
 
 
 SHARD_LANES = [(gate, lane) for gate in SELECTING for lane in _lanes(gate)]
@@ -592,9 +621,9 @@ def test_lane_filter_covers_its_cases(gate: str, lane: str) -> None:
 def test_lane_filters_have_no_stale_pattern(gate: str) -> None:
     files = _repo_files()
     for lane, patterns in _filters(gate).items():
-        stale = [p for p in patterns if p not in OPTIONAL_PATHS and not any(glob_match(p, f) for f in files)]
+        stale = [p for p in _positive(patterns) if p not in OPTIONAL_PATHS and not any(glob_match(p, f) for f in files)]
         assert not stale, f"{gate}.yml filter {lane} matches no file: {stale}"
-        assert "**" not in patterns
+        assert ("**" in patterns) == ((gate, lane) in FAIL_SAFE_LANES), "only a fail-safe lane lists **"
 
 
 # Files a lane's cases read at run time, which the walk cannot see: a path built in code, a root file
@@ -653,11 +682,17 @@ def _block_macos_filter(block: str) -> list[str]:
 def test_block_macos_jobs_run_on_the_macos_lane_only(block: str) -> None:
     gate = f"self-test-{block}"
     jobs = _jobs(gate)
-    assert jobs["changes"]["outputs"] == {"macos": _OUTPUT.format(lane="macos")}
+    lane_value = {"true": True, "false": False, "": False}
     for name in BLOCK_MACOS_JOBS[block]:
         needs = jobs[name]["needs"]
         assert "changes" in ([needs] if isinstance(needs, str) else needs), name
-        assert jobs[name]["if"] == "${{ needs.changes.outputs.macos == 'true' }}", name
+        for value, runs in lane_value.items():
+            assert condition(jobs[name]["if"], {"needs.changes.outputs.macos": value}) is runs, f"{name} with macos={value!r}"
+    # The lane is true on every event without a diff and on a release-please branch, else what the filter found.
+    out = jobs["changes"]["outputs"]["macos"]
+    for full, found, want in [("true", "false", "true"), ("true", "", "true"), ("", "true", "true"), ("", "false", "false")]:
+        got = render(out, {"steps.base.outputs.full": full, "steps.filter.outputs.macos": found})
+        assert got == want, f"full={full!r} filter={found!r}"
     assert sorted(jobs[gate]["needs"]) == sorted(set(jobs) - {gate}), "the gate judges every job directly"
 
 
@@ -694,21 +729,62 @@ def test_a_release_file_selects_the_blocks_e_macos_lane() -> None:
         assert _starts_lane("self-test-blocks-e", "e2e-macos", changed), changed
 
 
+# blocks-e has no nightly run, so nothing but this lane catches a file the macOS job needs.
+@pytest.mark.parametrize("changed", ["scripts/ciwf/new_module.py", "actions/new-block/action.yml", "brand-new-root-file.toml"])
+def test_an_unlisted_path_starts_blocks_e_and_its_macos_job(changed: str) -> None:
+    assert not (REPO / changed).exists()
+    assert _starts("blocks-e", changed)
+    assert _starts_lane("self-test-blocks-e", "e2e-macos", changed)
+    assert not any(
+        _starts_lane("self-test-blocks-e", lane, changed) for lane in _lanes("self-test-blocks-e") if lane != "e2e-macos"
+    )
+
+
+@pytest.mark.parametrize(
+    ("changed", "lane"),
+    [("actions/e2e-cli/action.yml", "e2e"), ("actions/e2e-web/action.yml", "e2e"), ("actions/e2e-cli/README.md", "e2e")],
+)
+def test_a_cli_or_web_only_change_does_not_start_the_macos_job(changed: str, lane: str) -> None:
+    assert _starts("blocks-e", changed)
+    assert _starts_lane("self-test-blocks-e", lane, changed)
+    assert not _starts_lane("self-test-blocks-e", "e2e-macos", changed)
+
+
+@pytest.mark.parametrize(
+    "changed", ["actions/e2e-desktop/action.yml", ".github/workflows/e2e.yml", "scripts/ciwf/e2e.py", "scripts/ciwf/setup_ci.py"]
+)
+def test_a_desktop_input_starts_the_macos_job(changed: str) -> None:
+    assert _starts_lane("self-test-blocks-e", "e2e-macos", changed)
+
+
+def test_the_blocks_e_filter_uses_the_quantifier_that_honours_exclusions() -> None:
+    assert _filter_step("self-test-blocks-e")["with"]["predicate-quantifier"] == "some-with-excludes"
+
+
+@pytest.fixture(scope="module")
+def merge_commit_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """One repository with a merge-like HEAD (two commits), shared by every `changes` base-step run."""
+    repo = tmp_path_factory.mktemp("merge")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo)]
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    for msg in ("base", "merge"):
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", msg], check=True)
+    return repo
+
+
 @pytest.mark.parametrize(
     ("head_ref", "full"),
     [("release-please--branches--main", True), ("release-please--branches--main--components--x", True), ("feat/x", False)],
 )
 @pytest.mark.parametrize("gate", ["self-test-blocks-e", "self-test-sign", "self-test-homebrew"])
-def test_a_release_please_branch_runs_every_lane(tmp_path: Path, gate: str, head_ref: str, full: bool) -> None:
+def test_a_release_please_branch_runs_every_lane(
+    merge_commit_repo: Path, tmp_path: Path, gate: str, head_ref: str, full: bool
+) -> None:
     """A release PR checks its exact head, so its `changes` job reports every lane true, the macOS ones included."""
     (step,) = [s for s in _jobs(gate)["changes"]["steps"] if s.get("id") == "base"]
-    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(tmp_path)]
-    subprocess.run([*git[:-2], "init", "-q", str(tmp_path)], check=True)
-    for msg in ("base", "merge"):
-        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", msg], check=True)
     out = tmp_path / "out"
     env = {**os.environ, "EVENT": "pull_request", "HEAD_REF": head_ref, "GITHUB_OUTPUT": str(out)}
-    subprocess.run(["bash", "-c", step["run"]], cwd=tmp_path, env=env, check=True)
+    subprocess.run(["bash", "-c", step["run"]], cwd=merge_commit_repo, env=env, check=True)
     assert ("full=true" in out.read_text(encoding="utf-8").splitlines()) is full
 
 
@@ -742,7 +818,7 @@ def test_changed_file_selects_lanes(changed: str, expected: dict[str, set[str]])
 def test_blocks_e_lanes_that_run_setup_ci_list_the_root_inputs(gate: str, lane: str) -> None:
     """blocks-e runs setup-ci on the repository root, which reads its manifests and lockfiles."""
     if "actions/setup-ci/action.yml" in lane_files(gate, lane):
-        assert SETUP_CI_ROOT <= set(_filters(gate)[lane])
+        assert all(_starts_lane(gate, lane, f) for f in SETUP_CI_ROOT)
 
 
 def test_blocks_e_lists_every_case_for_its_checks() -> None:

@@ -263,9 +263,16 @@ A release PR runs the macOS jobs: its head branch is `release-please--*`, or it 
 `.release-please-manifest.json`. The `changes` job of each of the three workflows reports every lane `true` for a
 `release-please--*` branch, and each macOS lane lists both release files. The gate of `self-test-sign` and
 `self-test-homebrew` requires the macOS jobs to succeed when the lane is `true` and to be skipped when it is `false`.
-A schedule and a dispatch run them. A change to `actions/sign-windows/**`, `e2e-cli`, `e2e-web` or a module the macOS jobs
-do not import does not start them. The Windows legs (`self-test-build` rust on Windows, the `npm-windows` leg of
-`self-test-cache`) already start on their block's files only, and take under a minute.
+A schedule and a dispatch run them. A change to `actions/sign-windows/**` or `actions/publish-homebrew/**`, or to a module the
+macOS jobs do not import, does not start the sign and Homebrew macOS jobs. The Windows legs (`self-test-build` rust on Windows,
+the `npm-windows` leg of `self-test-cache`) already start on their block's files only, and take under a minute.
+
+blocks-e has no schedule, so nothing else would catch a file its macOS job needs. Its path filter and its `e2e-macos` lane are
+therefore fail-safe: each lists `**` and then the known non-inputs as `!` patterns (docs, other blocks' actions, fixtures and
+modules, tests, presets), so an unknown path runs the workflow and the desktop macOS job. The `changes` step sets
+`predicate-quantifier: some-with-excludes`, so a negated pattern excludes a file for good. `e2e-macos` also excludes
+`actions/e2e-cli/**` and `actions/e2e-web/**`, because `e-desktop-macos` fixes `type: desktop`; those paths still select `e2e`.
+List a new non-input in both; `tests/test_selftest_paths.py` fails when a list hides a file the block uses.
 
 No required check comes from a block self-test, so the merge queue never waits for one. So a block
 self-test has no `merge_group` trigger. Its cases already ran on the pull request. In the queue,
