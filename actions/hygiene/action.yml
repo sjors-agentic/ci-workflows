@@ -35,7 +35,7 @@ inputs:
     description: "Space or comma separated checks, or `all`. legacy: shear, vulture, deptry, knip, deadcode, jscpd, lizard. ratchet: the same with complexity for lizard (lizard still names it)."
     default: all
   enforce:
-    description: Space or comma separated checks whose findings and tool errors fail the step, or `all`. Empty only warns. jscpd never fails, nor does lizard under legacy.
+    description: Space or comma separated checks whose findings and tool errors fail the step, or `all`. Empty or `none` only warns. jscpd never fails, nor does lizard under legacy.
     default: ""
   dry-run:
     description: true computes the verdict but never fails the step.

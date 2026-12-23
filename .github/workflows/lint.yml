@@ -115,7 +115,7 @@ on:
         type: string
         default: ""
       hygiene-enforce:
-        description: "The hygiene checks whose findings fail the job, or `all`. Empty (the default) only warns: findings are warning annotations and a job-summary table, and the job passes."
+        description: "The hygiene checks whose findings fail the job, or `all`. Empty (the default) or `none` only warns: findings are warning annotations and a job-summary table, and the job passes."
         type: string
         default: ""
       hygiene-mode:

@@ -252,7 +252,11 @@ artifact (`sarif-hygiene` by default; two calls in one run need two names) for [
 | `task hygiene:baseline` | writes or ratchets `.ciwf/complexity-baseline.json`; `-- --grow "<reason>"` adds entries |
 
 `HYGIENE_CHECKS`, `HYGIENE_ENFORCE` (default `all`: locally every finding fails), `HYGIENE_LIMIT` and
-`HYGIENE_EXCLUDE` are task variables. Like the others, `HYGIENE_EXCLUDE` has no default in the shared file:
+`HYGIENE_EXCLUDE` are task variables. `HYGIENE_ENFORCE: none` (or `--enforce none`) makes a local run warn
+only, as an empty `hygiene-enforce` does in CI: findings are reported and the task exits 0. An empty
+`HYGIENE_ENFORCE` does not do that, because Task's `default` treats an empty value as unset and gives `all`.
+`none` cannot be mixed with check names: `none shear` is an error. In CI, `hygiene-enforce: none` behaves
+like an empty value. Like the others, `HYGIENE_EXCLUDE` has no default in the shared file:
 set it in the including Taskfile to the same newline-separated globs as lint.yml's `hygiene-exclude-paths`,
 and CI and a local run give the same findings. It feeds `--exclude`, which `ciwf-hygiene local` and
 `ciwf-hygiene baseline` take: repeat the flag, or give one value of several newline-separated globs. Every
@@ -278,7 +282,7 @@ Later runs start it with no network. The opt-in [prek hooks](presets/hooks.md#hy
 | `policy` | string | `legacy` | legacy (the default): v3.5's checks and rules, so a pin bump changes nothing. lizard is a report-only check; a pull request keeps findings in the files it changed; deadcode runs in full mode only. ratchet: v3.6's rules, lint.yml's `hygiene` input: the complexity check (complexipy, Biome, gocognit or lizard), a pull request and the queue fail only on what their base lacks, every other event judges complexity against .ciwf/complexity-baseline.json (docs/hygiene.md#policies). |
 | `mode` | string | `auto` | auto: pr on pull_request and merge_group, else full (ratchet: a release-please PR is full too). pr: a check runs when the diff touches its files. full: every check. |
 | `checks` | string | `all` | Space or comma separated checks to run, or `all`: shear, vulture, deptry, knip, deadcode, jscpd, lizard (legacy) or complexity (ratchet, where lizard also names it). |
-| `enforce` | string | `""` | Space or comma separated checks whose findings (and tool errors) fail the verdict, or `all`. Empty: every check only reports. jscpd never fails, nor does lizard under legacy. |
+| `enforce` | string | `""` | Space or comma separated checks whose findings (and tool errors) fail the verdict, or `all`. Empty or `none`: every check only reports. jscpd never fails, nor does lizard under legacy. |
 | `dry-run` | boolean | `false` | true computes the verdict but never fails the job (self-test, adoption dry runs). |
 | `vulture-paths` | string | `src` | Space separated paths, relative to each pyproject.toml directory, that vulture scans. Missing ones are skipped. |
 | `vulture-whitelist` | string | `""` | Optional vulture whitelist file, relative to `root`. A name used there counts as used. |

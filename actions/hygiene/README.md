@@ -20,7 +20,7 @@ and passes its inputs through.
 | `policy` | string | `legacy` | legacy: v3.5's rules and checks (lizard, report-only; pull request findings in the changed files only). ratchet: v3.6's (the complexity check; a pull request and the queue fail only on what their base lacks; every other event against the baseline). docs/hygiene.md#policies. |
 | `mode` | string | `auto` | auto: pr on pull_request and merge_group, else full (ratchet: a release PR is full too). pr: a check runs when the diff touches its files. full: every check. |
 | `checks` | string | `all` | Space or comma separated checks, or `all`. legacy: shear, vulture, deptry, knip, deadcode, jscpd, lizard. ratchet: the same with complexity for lizard (lizard still names it). |
-| `enforce` | string | `""` | Space or comma separated checks whose findings and tool errors fail the step, or `all`. Empty only warns. jscpd never fails, nor does lizard under legacy. |
+| `enforce` | string | `""` | Space or comma separated checks whose findings and tool errors fail the step, or `all`. Empty or `none` only warns. jscpd never fails, nor does lizard under legacy. |
 | `dry-run` | string | `false` | true computes the verdict but never fails the step. |
 | `vulture-paths` | string | `src` | Space separated paths, relative to each pyproject.toml directory, that vulture scans. |
 | `vulture-whitelist` | string | `""` | Optional vulture whitelist file, relative to `root`. |

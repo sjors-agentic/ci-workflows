@@ -153,11 +153,17 @@ def parse_policy(text: str) -> str:
 
 
 def parse_names(text: str, what: str, policy: str = "ratchet") -> set[str]:
-    """`all` or a space or comma separated list of check names. Under ratchet, `lizard` names the complexity check."""
+    """`all` or a space or comma separated list of check names. Under ratchet, `lizard` names the complexity check.
+    `enforce` also takes `none`, the empty set: a spelling for warn-only where an empty value means a default (the
+    Taskfile's HYGIENE_ENFORCE). It cannot be mixed with names."""
     known = checks_of(policy)
     names = [ALIASES.get(n, n) if policy == "ratchet" else n for n in words(text)]
     if names == ["all"]:
         return set(known)
+    if what == "enforce" and "none" in names:
+        if names != ["none"]:
+            raise CiwfError("enforce: `none` means no check fails, so it cannot be combined with other names")
+        return set()
     unknown = sorted(set(names) - set(known))
     if unknown:
         raise CiwfError(f"{what}: unknown check '{unknown[0]}'. Known: all, {', '.join(known)}")
@@ -1442,7 +1448,7 @@ def local_main(argv: list[str]) -> int:
                     help="full: CI's full rules. diff: CI's pull request rules against --base. staged: complexity of the staged files against HEAD.")  # fmt: skip
     ap.add_argument("--base", default="", help="diff mode: the ref to compare with (default origin/<default branch>)")
     ap.add_argument("--checks", default="all")
-    ap.add_argument("--enforce", default="all", help="checks whose findings fail the run; empty only reports")
+    ap.add_argument("--enforce", default="all", help="checks whose findings fail the run; empty or `none` only reports")
     ap.add_argument("--root", default=".")
     add_exclude(ap)
     ap.add_argument("--limit", type=int, default=15, help="cognitive complexity limit")

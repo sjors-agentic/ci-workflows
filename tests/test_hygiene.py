@@ -1421,3 +1421,66 @@ def test_a_diff_that_only_touches_excluded_files_plans_no_check(archive_repo, mo
     p, outputs = hygiene.make_plan(hygiene.config_from_env())
     assert p["checks"]["complexity"]["run"] is False
     assert outputs["install-complexipy"] == "false"
+
+
+# --- enforce: none --------------------------------------------------------------------------------------------------
+
+
+def test_enforce_none_reports_the_findings_and_exits_zero(archive_repo, capsys):
+    archive_repo.write("archive/old.py", py(huge=40))
+    archive_repo.commit()
+    args = ["local", "--mode", "full", "--checks", "complexity"]
+    assert hygiene.main([*args, "--enforce", "all"]) == 1
+    capsys.readouterr()
+    assert hygiene.main([*args, "--enforce", "none"]) == 0
+    assert "archive/old.py" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("enforce", ["none shear", "shear,none", "none none"])
+def test_enforce_none_mixed_with_names_is_an_error(enforce):
+    with pytest.raises(CiwfError, match="`none`.*cannot be combined"):
+        hygiene.parse_names(enforce, "enforce")
+
+
+def test_none_names_no_check_and_only_enforce_takes_it():
+    assert hygiene.parse_names("none", "enforce") == set()
+    with pytest.raises(CiwfError, match="checks: unknown check 'none'"):
+        hygiene.parse_names("none", "checks")
+
+
+def test_hygiene_enforce_none_behaves_like_an_empty_one_in_ci(archive_repo, monkeypatch, tmp_path, capsys):
+    """lint.yml and the action hand `enforce` to CIWF_ENFORCE, which config_from_env reads through parse_names."""
+    archive_repo.write("archive/old.py", py(huge=40))
+    archive_repo.commit()
+    env = {"CIWF_EVENT": "push", "CIWF_MODE": "full", "CIWF_POLICY": "ratchet", "CIWF_CHECKS": "complexity",
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
+           "GITHUB_OUTPUT": str(tmp_path / "out")}  # fmt: skip
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+
+    def verdict(enforce: str) -> tuple[int, set[str]]:
+        monkeypatch.setenv("CIWF_ENFORCE", enforce)
+        cfg = hygiene.config_from_env()
+        p, _ = hygiene.make_plan(cfg)
+        results, hy = hygiene.execute(cfg, p)
+        assert results["complexity"]["count"] == 1
+        return hygiene.finish(cfg, p, results, hy), cfg["enforce"]
+
+    assert verdict("") == (0, set())
+    assert verdict("none") == (0, set())
+    assert verdict("complexity")[0] == 1
+
+
+@pytest.mark.skipif(shutil.which("task") is None, reason="Task is not installed")
+def test_the_task_variable_passes_enforce_none_and_an_empty_one_means_all(tmp_path):
+    env = {**os.environ, "XDG_CACHE_HOME": str(tmp_path / "cache")}
+    env.pop("CIWF_HYGIENE", None)
+
+    def command(value: str) -> str:
+        run = subprocess.run(["task", "--dry", "-t", str(REPO / "taskfiles/hygiene.yml"), "hygiene:staged", f"HYGIENE_ENFORCE={value}"],
+                             cwd=tmp_path, env=env, capture_output=True, text=True, check=False)  # fmt: skip
+        assert run.returncode == 0, run.stderr
+        return next(line for line in (run.stdout + run.stderr).splitlines() if "bin/ciwf-hygiene" in line)
+
+    assert " --enforce none " in command("none")
+    assert " --enforce all " in command("")
