@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.7.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.6.0...v3.7.0) (2026-12-23)
+
+
+### Features
+
+* **lint:** exclude paths from the hygiene checks ([#233](https://github.com/sjors-agentic/ci-workflows/issues/233)) ([96b4e4c](https://github.com/sjors-agentic/ci-workflows/commit/96b4e4c9b6ae93b486bca42f345c45820c5ecc25))
+
 ## [3.6.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.5.2...v3.6.0) (2026-12-23)
 
 
