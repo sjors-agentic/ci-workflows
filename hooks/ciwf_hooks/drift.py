@@ -312,8 +312,72 @@ def _check_entry(root: Path, presets: Path, entry: mf.Entry, version: str) -> li
         lints, where = cargo_lints(root, path)
         return check_lints(where, lints, baseline)
     if entry.preset.startswith("prek/"):
-        return check_prek(entry.path, load_config(path), baseline, version)
+        errors = check_prek(entry.path, load_config(path), baseline, version)
+        if entry.preset == HYGIENE_FRAGMENT:
+            errors += check_hygiene_include(root, entry.path, version)
+        return errors
     return check_keys(entry.path, load_config(path), baseline)
+
+
+# The hygiene hooks run tasks of this shared Taskfile; the repository's Taskfile must include it.
+HYGIENE_FRAGMENT = "prek/hygiene.yaml"
+HYGIENE_TASKFILE = "taskfiles/hygiene.yml"
+TASKFILES = ("Taskfile.yml", "Taskfile.yaml", "taskfile.yml", "taskfile.yaml")
+
+
+HYGIENE_TASKFILE_URL = re.compile(r"(^|/)taskfiles/hygiene\.yml(\?|$)")
+HYGIENE_HOOK_TASKS = ("hygiene:staged", "hygiene:diff")
+# The tasks the hook tasks run in taskfiles/hygiene.yml (tests/test_prek_presets.py derives the same set from it):
+# excluding one breaks both hooks.
+HYGIENE_HOOK_DEPS = ("hygiene-run", "hygiene-install")
+
+
+def hygiene_include_problem(taskfile: Path) -> str:
+    """'' when the Taskfile's includes make `task hygiene:staged` and `task hygiene:diff` run the shared tasks: an
+    include of taskfiles/hygiene.yml with `flatten: true` (a namespace would rename them), not `internal`, and
+    excluding neither. Else what is wrong."""
+    try:
+        data = yaml.safe_load(taskfile.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        return f"{taskfile.name} does not parse: {exc}"
+    includes = data.get("includes") if isinstance(data, dict) else None
+    found = []
+    for name, inc in (includes or {}).items() if isinstance(includes, dict) else ():
+        spec = {"taskfile": inc} if isinstance(inc, str) else inc if isinstance(inc, dict) else {}
+        if HYGIENE_TASKFILE_URL.search(str(spec.get("taskfile", ""))):
+            found.append((name, spec))
+    if not found:
+        return f"{taskfile.name} does not include {HYGIENE_TASKFILE}"
+    problems = []
+    for name, spec in found:
+        excludes = spec.get("excludes") or []
+        excluded = [t for t in (*HYGIENE_HOOK_TASKS, *HYGIENE_HOOK_DEPS) if t in excludes]
+        if spec.get("flatten") is not True:
+            problems.append(f"its include `{name}` is not `flatten: true`, so the tasks are `{name}:hygiene:staged`")
+        elif spec.get("internal") is True:
+            problems.append(f"its include `{name}` is `internal: true`, so `task` cannot call the tasks")
+        elif excluded:
+            problems.append(f"its include `{name}` excludes {', '.join(excluded)}")
+        else:
+            return ""
+    return f"{taskfile.name} includes {HYGIENE_TASKFILE}, but " + "; ".join(problems)
+
+
+def check_hygiene_include(root: Path, rel: str, version: str) -> list[str]:
+    """For a repository that lists the hygiene fragment: its hooks call `task hygiene:staged` and `task hygiene:diff`,
+    which fail every commit and push unless the Taskfile's include provides them, so drift names the include."""
+    taskfile = next((root / n for n in TASKFILES if (root / n).is_file()), None)
+    problem = hygiene_include_problem(taskfile) if taskfile else "there is no Taskfile.yml"
+    if not problem:
+        return []
+    tag = version if version.startswith("v") else f"v{version}"
+    include = f"hygiene: {{taskfile: {CIWF_REPO}.git//{HYGIENE_TASKFILE}?ref={tag}, flatten: true}}"
+    return [
+        (
+            f"{rel}: the hygiene hooks run `task hygiene:staged` and `task hygiene:diff`, but {problem}; "
+            f"add `{include}` to its includes (docs/taskfiles.md)"
+        )
+    ]
 
 
 def check(root: Path) -> list[str]:

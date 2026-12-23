@@ -1,0 +1,79 @@
+# Hygiene tasks: sjors-agentic/ci-workflows taskfiles/hygiene.yml (docs/hygiene.md#local).
+# Include it flattened; see ci.yml.
+#
+# The tasks run scripts/ciwf/hygiene.py, the script CI runs, as the `ciwf-hygiene` command of this
+# repository at CIWF_REF: the release this file belongs to (release-please moves it with each tag).
+# The first run installs it with `uv tool install` into ~/.cache/ciwf-hygiene/<CIWF_REF> (or under
+# XDG_CACHE_HOME); later runs start it directly, with no network. The tools come from PATH, else
+# uvx at the pins CI installs (complexipy, lizard, vulture), else `go run` (gocognit). cargo-shear
+# and Biome must be on PATH.
+#
+#   hygiene           every check, CI's full rules: every dead-code finding, complexity against
+#                     the baseline
+#   hygiene:diff      CI's pull request rules against origin/<default branch> (BASE=<ref> to change it)
+#   hygiene:staged    the pre-commit rule: complexity of the staged files, new or worsened against HEAD
+#   hygiene:baseline  write .ciwf/complexity-baseline.json, or ratchet it down;
+#                     `-- --grow "<reason>"` adds entries
+#
+# HYGIENE_CHECKS (default all) picks the checks, HYGIENE_ENFORCE (default all) the ones that fail
+# the task, and HYGIENE_LIMIT (default 15) the complexity limit. Set them in the including
+# Taskfile's `vars:` to match the lint.yml inputs. This file declares no defaults of its own: one
+# here would override the including file's value. CIWF_HYGIENE replaces the command, for a checkout
+# of ci-workflows: `python3 -m ciwf.hygiene` with PYTHONPATH=scripts.
+# docs: https://github.com/sjors-agentic/ci-workflows/blob/main/docs/taskfiles.md
+version: '3.55'
+
+tasks:
+  hygiene:
+    desc: Every hygiene check, CI's full rules (dead code, unused dependencies, complexity against the baseline).
+    cmds:
+      - task: hygiene-run
+        vars: {ARGS: 'local --mode full'}
+
+  hygiene:diff:
+    desc: CI's pull request rules - fail only on what origin/<default branch> does not have.
+    cmds:
+      - task: hygiene-run
+        vars: {ARGS: 'local --mode diff{{if .BASE}} --base {{shellQuote .BASE}}{{end}}'}
+
+  hygiene:staged:
+    desc: Pre-commit - complexity of the staged files, new or worsened against HEAD.
+    cmds:
+      - task: hygiene-run
+        vars: {ARGS: 'local --mode staged'}
+
+  hygiene:baseline:
+    desc: Write or ratchet .ciwf/complexity-baseline.json; only -- --grow "<reason>" adds or raises entries.
+    cmds:
+      - task: hygiene-run
+        vars: {ARGS: 'baseline'}
+
+  hygiene-run:
+    internal: true
+    deps: [hygiene-install]
+    vars:
+      CIWF: '{{.CIWF_HYGIENE | default (printf "\"%s/bin/ciwf-hygiene\"" .CIWF_HOME)}}'
+      CHECKS: '--checks {{shellQuote (.HYGIENE_CHECKS | default "all")}}'
+      ENFORCE: '--enforce {{shellQuote (.HYGIENE_ENFORCE | default "all")}}'
+      SELECT: '{{if ne .ARGS "baseline"}}{{.CHECKS}} {{.ENFORCE}}{{end}}'
+    cmds:
+      - '{{.CIWF}} {{.ARGS}} {{.SELECT}} --limit {{shellQuote (.HYGIENE_LIMIT | default "15")}} {{.CLI_ARGS}}'
+
+  hygiene-install:
+    internal: true
+    status:
+      - test -n "$CIWF_HYGIENE" || test -x "{{.CIWF_HOME}}/bin/ciwf-hygiene"
+    env:
+      UV_TOOL_DIR: '{{.CIWF_HOME}}/tools'
+      UV_TOOL_BIN_DIR: '{{.CIWF_HOME}}/bin'
+    cmds:
+      # The dependencies resolve as of CI's UV_EXCLUDE_NEWER (actions/hygiene), as CI's own installs do. Inline, so
+      # no variable or CLI argument changes it (docs/taskfiles.md); tests/test_hygiene.py keeps it equal to CI's.
+      - >-
+        uv tool install --force --python 3.12 --exclude-newer "2026-12-21T00:00:00Z"
+        "git+https://github.com/sjors-agentic/ci-workflows@{{.CIWF_REF}}"
+
+vars:
+  CIWF_REF: v3.5.2 # x-release-please-version
+  CIWF_HOME:
+    sh: echo "${XDG_CACHE_HOME:-$HOME/.cache}/ciwf-hygiene/{{.CIWF_REF}}"

@@ -1,0 +1,34 @@
+# Optional prek fragment: the hygiene checks before a commit and a push
+# (docs/presets/hooks.md#hygiene). Both hooks run tasks of ci-workflows
+# taskfiles/hygiene.yml, so the repository's Taskfile must include it
+# (docs/taskfiles.md); ciwf-presets-drift names the include when it is missing.
+#
+# - hygiene-staged (pre-commit): complexity of the staged files only; a
+#   function new over the limit or worse than at HEAD fails. About a second.
+#   lint.yml runs every pre-commit hook in CI, where its `hygiene` input does
+#   this job, so the hook exits at once under CI.
+# - hygiene-deps (pre-push): cargo-shear and vulture, which take seconds,
+#   against origin/<default branch>: a push fails only on an unused dependency
+#   or dead code the default branch does not have. knip and deptry need the
+#   installed dependencies, so they stay in CI.
+#
+# HYGIENE_ENFORCE, HYGIENE_LIMIT and the other task variables come from the
+# including Taskfile.
+repos:
+  - repo: local
+    hooks:
+      - id: hygiene-staged
+        name: complexity of the staged functions (new or worse than HEAD)
+        entry: bash -c '[ -n "${CI:-}" ] && exit 0; exec task hygiene:staged'
+        language: system
+        pass_filenames: false
+        files: >-
+          \.(py|rs|go|[cm]?[jt]sx?|java|kt|scala|c|h|cc|cpp|hpp|cs|rb|php|swift|lua)$
+        stages: [pre-commit]
+      - id: hygiene-deps
+        name: dead code and unused dependencies new against the default branch
+        entry: task hygiene:diff "HYGIENE_CHECKS=shear vulture"
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]

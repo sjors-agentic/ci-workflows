@@ -1,0 +1,12 @@
+{
+  "limit": 15,
+  "functions": {
+    "python/src/pkg/hard.py::hard": 26
+  },
+  "grown": [
+    {
+      "reason": "first baseline",
+      "count": 1
+    }
+  ]
+}

@@ -11,6 +11,9 @@ import json
 import os
 
 CHECKS = ("shear", "vulture", "deptry", "knip", "deadcode", "jscpd", "lizard")
+RATCHET_CHECKS = ("shear", "vulture", "deptry", "knip", "deadcode", "jscpd", "complexity")
+# The hygiene-* cases call hygiene.yml without `policy`, so they get the default, legacy: these are v3.5.2's
+# expectations, unchanged, and prove a pin bump to v3.6 changes no result. The ratchet-* cases set `policy: ratchet`.
 EXPECT = {
     # every check finds its planted problem; nothing is enforced, so the verdict is pass
     "hygiene-bad": {"verdict": "pass", "failed": "", "found": CHECKS},
@@ -19,13 +22,29 @@ EXPECT = {
     "hygiene-clean": {"verdict": "pass", "failed": "", "found": ()},
     # the bad fixture with each tool's suppression, or a raised limit: the checks ran and found nothing
     "hygiene-control": {"verdict": "pass", "failed": "", "found": ()},
+    # ratchet, everything enforced and dry-run: jscpd still never fails; complexity fails on the function the
+    # fixture has no baseline entry for
+    "ratchet-enforced": {
+        "checks": RATCHET_CHECKS,
+        "verdict": "fail",
+        "failed": "shear,vulture,deptry,knip,deadcode,complexity",
+        "found": RATCHET_CHECKS,
+    },
+    # ratchet on the control fixture: .ciwf/complexity-baseline.json allows the function, so complexity finds nothing
+    "ratchet-control": {"checks": RATCHET_CHECKS, "verdict": "pass", "failed": "", "found": ()},
+    # a workspace-root caller beside the .ci-workflows helper checkout, vulture over `.` enforced: v3.5.2 passed,
+    # and the helper's code (130 lizard and 2 vulture findings when scanned) is not the caller's
+    "hygiene-root": {"ran": ("vulture", "jscpd", "lizard"), "verdict": "pass", "failed": "", "found": ()},
 }
 
 
 def check(job: str, out: dict, want: dict) -> list[str]:
     problems = []
     results = json.loads(out.get("results") or "{}")
-    for name in CHECKS:
+    checks = want.get("checks", CHECKS)
+    if set(results) != set(checks):
+        problems.append(f"results name {sorted(results)}, expected {sorted(checks)}")
+    for name in want.get("ran", checks):
         r = results.get(name, {})
         if r.get("status") != "ran":
             problems.append(f"{name}: status {r.get('status')!r} ({r.get('reason')}), expected ran")

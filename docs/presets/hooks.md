@@ -34,11 +34,27 @@ on the template copies the fragments by hand.
 | `go.yaml` | golangci-lint fmt (gofmt), on the staged files | `GOLANGCI_LINT_VERSION` |
 | `rust.yaml` | cargo fmt --check | the repository's toolchain |
 | `pre-push.yaml` | `generated-drift`, optional | the repository's own `entry` |
+| `hygiene.yaml` | `hygiene-staged` (pre-commit) and `hygiene-deps` (pre-push), optional ([below](#hygiene)) | the `taskfiles/hygiene.yml` include |
 
 `pre-push.yaml` holds one local hook on the `pre-push` stage. It runs the repository's single generated-artifact check, for example `just contracts-drift` or `just check-generated`. A system hook runs one command without a shell, so wrap a chain: `sh -c 'task generate && git diff --exit-code'`. Take it only where that check runs in about 60 s or less. The repository sets `entry`. CI runs the same check as its own step, and prek in CI runs the pre-commit stage only, so the hook never runs there. Install it with `prek install --hook-type pre-push`.
 
 `markdownlint-cli2.jsonc` is the `.markdownlint-cli2.jsonc` for a repository without the shared
 markdownlint base: the same rules, inline.
+
+<a id="hygiene"></a>`hygiene.yaml` is an opt-in fragment with two local hooks. Both run tasks of the shared
+[`taskfiles/hygiene.yml`](../taskfiles.md), so the repository's `Taskfile.yml` must include it.
+`ciwf-presets-drift` reports a missing include and names the line to add.
+
+- `hygiene-staged` (pre-commit) runs `task hygiene:staged`: complexity only, on the staged files, and
+  a function new over the limit or worse than at `HEAD` fails. It takes about 1.5 s on a 6,900-file
+  repository. It exits at once under `CI`, where lint.yml's `hygiene` input does the same job.
+- `hygiene-deps` (pre-push) runs `task hygiene:diff "HYGIENE_CHECKS=shear vulture"`: a push fails
+  only on an unused Rust dependency or Python dead code that `origin/<default branch>` does not have.
+  knip and deptry need the installed dependencies, so they stay in CI. Install it with
+  `prek install --hook-type pre-push`.
+
+The pre-commit budget is 10–15 s for every hook together. Set `HYGIENE_ENFORCE` in the Taskfile's
+`vars:` to make the hooks warn on some checks only.
 
 A hook is a static check of the changed files that takes about 5 s or less. These checks stay in CI only, because they need a full build, the network or a secret:
 

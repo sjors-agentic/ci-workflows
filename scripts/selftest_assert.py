@@ -127,6 +127,11 @@ EXPECT: dict[str, dict[str, dict]] = {
             "secrets-scan-verdict": "",
         },
     },
+    # lint.yml's hygiene steps on fixtures/hygiene/bad's Python project: `found` checks ran with findings.
+    "lint-hygiene": {
+        "lint-hygiene-warn": {"hygiene-verdict": "pass", "hygiene": {"vulture": "found", "complexity": "found"}},
+        "lint-hygiene-enforce": {"hygiene-verdict": "fail", "hygiene": {"complexity": "found"}},
+    },
     "lint": {
         "lint-rust-bad": {"verdict": "fail", "failed": "cargo-fmt"},
         "lint-rust-clean": {"verdict": "pass"},
@@ -164,7 +169,13 @@ EXPECT: dict[str, dict[str, dict]] = {
         "tc-rust-covered": tc("pass", rust="covered"),
         # The guard error replaces clippy and cargo check: no Rust check may appear in the results.
         # No repository command runs: not the prek hook, not the task, not clippy.
-        "tc-rust-guard": {**tc("error"), "lint": {"cargo-target-dir": "error"}, "absent": ["prek", "task lint", "clippy"]},
+        # `hygiene: shear` is set too: the guard keeps the hygiene step from running repository code as well.
+        "tc-rust-guard": {
+            **tc("error"),
+            "lint": {"cargo-target-dir": "error"},
+            "absent": ["prek", "task lint", "clippy"],
+            "hygiene-skipped": True,
+        },
         "tc-typecheck-job": {
             **tc("fail", ts="fail", rust="covered", checks={"tsc": "fail"}),
             "lint": {"biome": "fail", "clippy": "pass"},
@@ -354,6 +365,8 @@ def check_typecheck(out: dict, exp: dict) -> list[str]:
         errs.append(f"typecheck languages {got}, expected {exp['langs']}")
     checks = {k: v.get("status") for lang in langs.values() for k, v in lang.get("checks", {}).items()}
     errs += [f"check {k}: {checks.get(k)!r}, expected {v!r}" for k, v in exp["checks"].items() if checks.get(k) != v]
+    if exp.get("hygiene-skipped") and (out.get("hygiene-verdict") or out.get("hygiene-results")):
+        errs.append(f"hygiene ran (verdict {out.get('hygiene-verdict')!r}), expected the Cargo target guard to skip it")
     return errs
 
 
@@ -508,8 +521,16 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
             if results.get(name, {}).get("status") != status:
                 errs.append(f"{name}: status {results.get(name, {}).get('status')!r}, expected {status}")
         errs += [f"{name} ran, expected it not to" for name in exp.get("absent", []) if name in results]
+    if group == "lint-hygiene":
+        results = json.loads(out.get("hygiene-results") or "{}")
+        for name in exp["hygiene"]:
+            r = results.get(name, {})
+            if r.get("status") != "ran" or not r.get("count"):
+                errs.append(
+                    f"hygiene {name}: status {r.get('status')!r} ({r.get('reason')}) count {r.get('count')}, expected findings"
+                )
     for key, want in exp.items():
-        if key in ("fire", "clean", "off", "min_findings", "failed", "checks", "absent"):
+        if key in ("fire", "clean", "off", "min_findings", "failed", "checks", "absent", "hygiene"):
             continue
         if isinstance(want, str) and want.startswith("^"):
             if not out.get(key, "").startswith(want[1:]):

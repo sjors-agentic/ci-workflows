@@ -76,12 +76,15 @@ jobs:
               - ".github/workflows/lint.yml"
               - Taskfile.yml
               - "actions/validate-config/**"
+              - "actions/hygiene/**"
               - scripts/ciwf/__init__.py
               - scripts/ciwf/cache.py
               - scripts/ciwf/cargo.py
               - scripts/ciwf/checks.py
+              - scripts/ciwf/complexity.py
               - scripts/ciwf/ecosystems.py
               - scripts/ciwf/gha.py
+              - scripts/ciwf/hygiene.py
               - scripts/ciwf/languages.py
               - scripts/ciwf/lint.py
               - scripts/ciwf/typecheck.py
@@ -89,6 +92,7 @@ jobs:
               - "fixtures/lint/**"
               - "fixtures/config/**"
               - "fixtures/typecheck/**"
+              - "fixtures/hygiene/**"
               - scripts/ciwf/setup_ci.py
               - "fixtures/setup/target-outside/**"
               - ".gitignore"
@@ -375,6 +379,7 @@ jobs:
       toolchain: builtin
       task: lint
       parts: '["prek","lang","typecheck"]'
+      hygiene: shear
 
   # typecheck-job: lint and typecheck in two legs; the verdict and results cover both. The lint
   # leg's clippy covers Rust, so the typecheck leg runs no cargo check.
@@ -540,11 +545,40 @@ jobs:
           extra: '[{"glob": "multi/*.yml", "schema": "fixtures/config/doc-schema.json"}]'
           enforce: "false"
 
+  # lint.yml's hygiene steps, after the lint task in the same job, on the Python project of the hygiene fixture,
+  # with the full rules (a pull request's diff rule would skip the unchanged fixture). Warn mode: findings, verdict pass. Enforced complexity (dry-run, as `enforce: false` makes it): verdict fail.
+  lint-hygiene-warn:
+    needs: changes
+    if: ${{ needs.changes.outputs.lint == 'true' }}
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/hygiene/bad
+      languages: '["python"]'
+      enforce: false
+      toolchain: builtin
+      hygiene: vulture complexity
+      hygiene-mode: full
+
+  lint-hygiene-enforce:
+    needs: changes
+    if: ${{ needs.changes.outputs.lint == 'true' }}
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/hygiene/bad
+      languages: '["python"]'
+      enforce: false
+      toolchain: builtin
+      hygiene: complexity
+      hygiene-enforce: complexity
+      hygiene-mode: full
+
   # The required check. It waits for every case, runs the assertions of the lanes that ran, audits the
   # pull request's caches, and judges the selection: a selected case must pass and any other must be
   # skipped (scripts/selftest_gate.py).
   self-test-lint:
-    needs: [changes, lint-rust-bad, lint-rust-clean, lint-python-bad, lint-python-clean, lint-ts-bad, lint-ts-clean, lint-go-bad, lint-go-clean, tc-ts-ok, tc-ts-bad, tc-py-pyright-ok, tc-py-pyright-bad, tc-py-mypy-ok, tc-py-mypy-bad, tc-rust-ok, tc-rust-bad, tc-go-ok, tc-go-bad, tc-rust-guard, tc-typecheck-job, tc-rust-covered, task-required-ok, task-required-fault, task-fallback-default, cfg-lint-ok, cfg-lint-bad-yml, cfg-lint-bad-yaml, parts-ok, parts-bad, typecheck-direct, config-direct]
+    needs: [changes, lint-rust-bad, lint-rust-clean, lint-python-bad, lint-python-clean, lint-ts-bad, lint-ts-clean, lint-go-bad, lint-go-clean, tc-ts-ok, tc-ts-bad, tc-py-pyright-ok, tc-py-pyright-bad, tc-py-mypy-ok, tc-py-mypy-bad, tc-rust-ok, tc-rust-bad, tc-go-ok, tc-go-bad, tc-rust-guard, tc-typecheck-job, tc-rust-covered, task-required-ok, task-required-fault, task-fallback-default, cfg-lint-ok, cfg-lint-bad-yml, cfg-lint-bad-yaml, parts-ok, parts-bad, typecheck-direct, config-direct, lint-hygiene-warn, lint-hygiene-enforce]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -576,6 +610,11 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 scripts/selftest_assert.py config
+      - name: Assert lint-hygiene
+        if: ${{ !cancelled() && needs.changes.outputs.lint == 'true' }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py lint-hygiene
       - name: A pull_request run saves no cache
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
@@ -592,5 +631,5 @@ jobs:
           LANES: ${{ toJSON(needs.changes.outputs) }}
           EVENT: ${{ github.event_name }}
           LANE_OF: >-
-            {"lint-rust-bad": "lint", "lint-rust-clean": "lint", "lint-python-bad": "lint", "lint-python-clean": "lint", "lint-ts-bad": "lint", "lint-ts-clean": "lint", "lint-go-bad": "lint", "lint-go-clean": "lint", "tc-ts-ok": "lint", "tc-ts-bad": "lint", "tc-py-pyright-ok": "lint", "tc-py-pyright-bad": "lint", "tc-py-mypy-ok": "lint", "tc-py-mypy-bad": "lint", "tc-rust-ok": "lint", "tc-rust-bad": "lint", "tc-go-ok": "lint", "tc-go-bad": "lint", "tc-rust-guard": "lint", "tc-typecheck-job": "lint", "tc-rust-covered": "lint", "task-required-ok": "lint", "task-required-fault": "lint", "task-fallback-default": "lint", "cfg-lint-ok": "lint", "cfg-lint-bad-yml": "lint", "cfg-lint-bad-yaml": "lint", "parts-ok": "lint", "parts-bad": "lint", "typecheck-direct": "typecheck-direct", "config-direct": "lint"}
+            {"lint-rust-bad": "lint", "lint-rust-clean": "lint", "lint-python-bad": "lint", "lint-python-clean": "lint", "lint-ts-bad": "lint", "lint-ts-clean": "lint", "lint-go-bad": "lint", "lint-go-clean": "lint", "tc-ts-ok": "lint", "tc-ts-bad": "lint", "tc-py-pyright-ok": "lint", "tc-py-pyright-bad": "lint", "tc-py-mypy-ok": "lint", "tc-py-mypy-bad": "lint", "tc-rust-ok": "lint", "tc-rust-bad": "lint", "tc-go-ok": "lint", "tc-go-bad": "lint", "tc-rust-guard": "lint", "tc-typecheck-job": "lint", "tc-rust-covered": "lint", "task-required-ok": "lint", "task-required-fault": "lint", "task-fallback-default": "lint", "cfg-lint-ok": "lint", "cfg-lint-bad-yml": "lint", "cfg-lint-bad-yaml": "lint", "parts-ok": "lint", "parts-bad": "lint", "typecheck-direct": "typecheck-direct", "config-direct": "lint", "lint-hygiene-warn": "lint", "lint-hygiene-enforce": "lint"}
         run: python3 scripts/selftest_gate.py

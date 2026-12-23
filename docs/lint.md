@@ -148,6 +148,36 @@ uv, prek, the JS package store, Go, Rust (rust-cache and sccache) and mise are c
 trusted runs only ([caching.md](caching.md)). Biome skips git-ignored files, so a `target/` that
 rust-cache restores under `root` is not linted.
 
+## Hygiene
+
+`hygiene` (v3.6.0) runs the [hygiene checks](hygiene.md) after the lint task, in the same job: dead
+code, unused dependencies, duplication and cognitive complexity, through `actions/hygiene`. It adds no
+job and no check name. Empty (the default) runs none:
+
+```yaml
+with:
+  hygiene: all              # or e.g. "vulture complexity"
+  hygiene-enforce: ""       # warn only (the default); name checks, or `all`, to fail the job
+```
+
+- **Warn mode** (`hygiene-enforce` empty): each finding is a warning annotation and a row in the job
+  summary, and the job passes. A tool that cannot run is a warning too. GitHub shows at most 10
+  annotations per level from the step. The summary lists every finding.
+- **Enforce mode:** a finding of a named check, or that check's tool failing, fails the job. `jscpd`
+  never fails. `enforce: false` (the lint verdict's own switch) makes the hygiene steps report only as well.
+- **Rules per event:** always hygiene.yml's `policy: ratchet` ([Policies](hygiene.md#policies)): a pull
+  request and the merge queue fail only on what their base does not have.
+  Push, schedule and release PRs judge everything, with complexity against
+  `.ciwf/complexity-baseline.json` ([Event rules](hygiene.md#event-rules)). A merge group with
+  `hygiene` set checks out full history to reach its base.
+- **Where:** the lint leg only, never the `typecheck-job` leg. Skipped after a Taskfile error, and when
+  the Cargo target guard has blocked the run (deptry's `uv sync` runs repository code). The
+  `hygiene-verdict` and `hygiene-results` outputs carry the result. knip, deptry and deadcode skip a
+  fork's pull request, as in hygiene.yml.
+- **Tuning:** `hygiene-mode` (`auto`, `pr` or `full`), `hygiene-vulture-paths`, `hygiene-vulture-whitelist`, `hygiene-jscpd-min-tokens`,
+  `hygiene-complexity-limit` (default 15), `hygiene-node-version` and `hygiene-go-version` pass
+  through to the action. Node and Go default to the ones the lint job already set up.
+
 ## Interface
 
 <!-- interface:begin -->
@@ -175,6 +205,15 @@ rust-cache restores under `root` is not linted.
 | `typecheck-job` | boolean | `false` | true runs the typecheck part in a parallel leg, lint (typecheck). The verdict and results outputs cover both legs. |
 | `clippy-features` | string | `""` | Cargo features for the built-in clippy: empty (the default features, as before), 'all' for --all-features, or a comma-separated list for --features. Ignored when a listed task replaces the built-ins. |
 | `config` | string | `{}` | JSON object of actions/validate-config inputs for the config part: extra, exclude, yamllint-config, and the yamllint, schemastore, taplo and cargo-target-dir switches. |
+| `hygiene` | string | `""` | Dead-code and complexity checks (actions/hygiene, docs/hygiene.md) to run after the lint task, in this job: space or comma separated shear, vulture, deptry, knip, deadcode, jscpd, complexity, or `all`. Empty (the default) runs none. |
+| `hygiene-enforce` | string | `""` | The hygiene checks whose findings fail the job, or `all`. Empty (the default) only warns: findings are warning annotations and a job-summary table, and the job passes. |
+| `hygiene-mode` | string | `auto` | auto: the diff rules on pull_request and merge_group (not a release PR), the full rules on every other event. pr or full forces one (docs/hygiene.md#event-rules). |
+| `hygiene-vulture-paths` | string | `src` | Space separated paths, relative to each pyproject.toml directory, that vulture scans. |
+| `hygiene-vulture-whitelist` | string | `""` | Optional vulture whitelist file, relative to `root`. A name used there counts as used. |
+| `hygiene-jscpd-min-tokens` | number | `50` | Smallest duplicated block jscpd reports. |
+| `hygiene-complexity-limit` | number | `15` | Cognitive complexity above which a function is over the limit. |
+| `hygiene-node-version` | string | `""` | Node to set up for knip and jscpd. Empty uses the Node this job already has. |
+| `hygiene-go-version` | string | `""` | Go to set up for deadcode and gocognit. Empty uses the Go this job already has. |
 
 #### Outputs
 
@@ -185,6 +224,8 @@ rust-cache restores under `root` is not linted.
 | `results` | JSON: check -> {"status": pass\|fail\|error, "cwd", "rc"}. With the typecheck or config part, also "typecheck" ({"status", "languages"}) and "config" ({"status", "checks"}). Each tool part adds <part> ({"status": pass\|fail\|error\|not-run, "reason", "checks"}). |
 | `cache` | JSON: {"enabled", "save", "pool", "caches": {name: hit\|partial\|miss\|off}} (docs/caching.md). |
 | `sarif` | 'true' when the docker part saved hadolint SARIF in the `sarif-lint` artifact (schedule runs). A caller uploads it only then. |
+| `hygiene-verdict` | The hygiene checks' verdict, pass, fail, error or empty. Empty when `hygiene` is empty. |
+| `hygiene-results` | The hygiene checks, JSON: check -> {"status": ran\|empty\|skipped\|error, "count", "ids", "reason", "report_only"}. |
 
 #### Secrets
 

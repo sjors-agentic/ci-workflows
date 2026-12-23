@@ -1,0 +1,252 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/hygiene: dead code, unused dependencies, duplication and cognitive complexity as steps (docs/hygiene.md).
+# hygiene.yml runs it as its own job; lint.yml runs it after the lint task, in the lint job (its `hygiene` input).
+#
+# The caller has checked out the repository (a pull_request's test merge commit with both parents, or full history
+# for an exact head or a merge group), installed uv, and checked this repository out at job.workflow_sha, so the
+# Python below is scripts/ciwf at the same commit. Node and Go come from the caller, or from node-version and
+# go-version.
+#
+# Each tool install is soft: one that fails leaves its check without a tool, and the check reports `error` (a
+# warning unless enforced). The pins below are Renovate's; scripts/ciwf/complexity.py PINS holds the same values
+# for the local tasks, and tests/test_hygiene.py keeps them equal.
+name: hygiene
+description: Dead code, unused dependencies, duplication and cognitive complexity, warn-only unless enforced.
+
+inputs:
+  languages:
+    description: 'auto, or a JSON array to force ("go"), exclude ("!rust") or detect ("auto"). Names: rust, python, js, go.'
+    default: auto
+  root:
+    description: Directory to check, relative to the repository root.
+    default: .
+  exclude-paths:
+    description: Newline-separated fnmatch globs (repository-relative, `*` crosses `/`) whose findings are dropped.
+    default: ""
+  policy:
+    description: "legacy: v3.5's rules and checks (lizard, report-only; pull request findings in the changed files only). ratchet: v3.6's (the complexity check; a pull request and the queue fail only on what their base lacks; every other event against the baseline). docs/hygiene.md#policies."
+    default: legacy
+  mode:
+    description: "auto: pr on pull_request and merge_group, else full (ratchet: a release PR is full too). pr: a check runs when the diff touches its files. full: every check."
+    default: auto
+  checks:
+    description: "Space or comma separated checks, or `all`. legacy: shear, vulture, deptry, knip, deadcode, jscpd, lizard. ratchet: the same with complexity for lizard (lizard still names it)."
+    default: all
+  enforce:
+    description: Space or comma separated checks whose findings and tool errors fail the step, or `all`. Empty only warns. jscpd never fails, nor does lizard under legacy.
+    default: ""
+  dry-run:
+    description: true computes the verdict but never fails the step.
+    default: "false"
+  vulture-paths:
+    description: Space separated paths, relative to each pyproject.toml directory, that vulture scans.
+    default: src
+  vulture-whitelist:
+    description: Optional vulture whitelist file, relative to `root`.
+    default: ""
+  vulture-min-confidence:
+    description: Lowest vulture confidence reported.
+    default: "100"
+  jscpd-min-tokens:
+    description: Smallest duplicated block jscpd reports.
+    default: "50"
+  complexity-limit:
+    description: Cognitive complexity above which a function is over the limit.
+    default: "15"
+  node-version:
+    description: Node to set up for knip and jscpd. Empty uses the Node on PATH.
+    default: ""
+  go-version:
+    description: Go to set up for deadcode and gocognit. Empty uses the Go on PATH.
+    default: ""
+  sarif:
+    description: Off pull_request, write SARIF per check under runner.temp/ciwf-sarif.
+    default: "false"
+  pr-base:
+    description: The PR base commit when the checkout is the PR head (exact-head), not the test merge commit. Empty otherwise.
+    default: ""
+
+outputs:
+  verdict:
+    description: pass, fail, error or empty (nothing ran).
+    value: ${{ steps.run.outputs.verdict }}
+  findings:
+    description: Findings summed over every check that ran.
+    value: ${{ steps.run.outputs.findings }}
+  failed:
+    description: Comma-separated enforced checks that failed the verdict.
+    value: ${{ steps.run.outputs.failed }}
+  languages:
+    description: The resolved languages, as a JSON array.
+    value: ${{ steps.run.outputs.languages }}
+  mode:
+    description: The plan the run follows, pr or full.
+    value: ${{ steps.run.outputs.mode }}
+  mode-reason:
+    description: The reason for the plan in mode.
+    value: ${{ steps.run.outputs.mode-reason }}
+  results:
+    description: 'JSON: check -> {"status": ran|empty|skipped|error, "count", "ids", "reason", "report_only"}.'
+    value: ${{ steps.run.outputs.results }}
+  sarif:
+    description: "'true' when the run wrote SARIF under runner.temp/ciwf-sarif."
+    value: ${{ steps.run.outputs.sarif }}
+
+runs:
+  using: composite
+  steps:
+    - name: hygiene / plan
+      id: plan
+      shell: bash
+      env:
+        CIWF_SCRIPTS: ${{ github.action_path }}/../../scripts
+        CIWF_LANGUAGES: ${{ inputs.languages }}
+        CIWF_ROOT: ${{ inputs.root }}
+        CIWF_EXCLUDE_PATHS: ${{ inputs.exclude-paths }}
+        CIWF_POLICY: ${{ inputs.policy }}
+        CIWF_MODE: ${{ inputs.mode }}
+        CIWF_CHECKS: ${{ inputs.checks }}
+        CIWF_ENFORCE: ${{ inputs.enforce }}
+        CIWF_EVENT: ${{ github.event_name }}
+        CIWF_FORK: ${{ github.event_name == 'pull_request_target' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
+        CIWF_RELEASE_PR: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--') && github.event.pull_request.head.repo.full_name == github.repository }}
+        CIWF_MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        CIWF_PR_BASE: ${{ inputs.pr-base }}
+      run: PYTHONPATH="$CIWF_SCRIPTS" "${CIWF_PYTHON:-python3}" -P -m ciwf.hygiene plan
+
+    # The toolchains are the only steps that may fail without failing the job: a check without its tool reports error.
+    - name: hygiene / set up Node
+      if: ${{ steps.plan.outputs.node == 'true' && inputs.node-version != '' }}
+      continue-on-error: true
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: ${{ inputs.node-version }}
+        package-manager-cache: false
+
+    - name: hygiene / set up Go
+      if: ${{ steps.plan.outputs.go == 'true' && inputs.go-version != '' }}
+      continue-on-error: true
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache: false
+
+    # Each install is its own `if`, never `set -e` across tools: a failed install warns and leaves that tool absent.
+    - name: hygiene / install tools
+      shell: bash
+      env:
+        CIWF_SCRIPTS: ${{ github.action_path }}/../../scripts
+        RUN_VULTURE: ${{ steps.plan.outputs.run-vulture }}
+        RUN_KNIP: ${{ steps.plan.outputs.run-knip }}
+        RUN_JSCPD: ${{ steps.plan.outputs.run-jscpd }}
+        RUN_SHEAR: ${{ steps.plan.outputs.run-shear }}
+        INSTALL_LIZARD: ${{ steps.plan.outputs.install-lizard }}
+        INSTALL_COMPLEXIPY: ${{ steps.plan.outputs.install-complexipy }}
+        INSTALL_BIOME: ${{ steps.plan.outputs.install-biome }}
+        # renovate: datasource=pypi depName=vulture
+        VULTURE_VERSION: "2.16"
+        # renovate: datasource=pypi depName=lizard
+        LIZARD_VERSION: 1.26.2
+        # renovate: datasource=pypi depName=complexipy
+        COMPLEXIPY_VERSION: 9.0.0
+        # renovate: datasource=npm depName=knip
+        KNIP_VERSION: 6.57.0
+        # renovate: datasource=npm depName=jscpd
+        JSCPD_VERSION: 5.4.4
+        # renovate: datasource=github-releases depName=Boshen/cargo-shear extractVersion=^v(?<version>.+)$
+        CARGO_SHEAR_VERSION: 1.14.1
+        CARGO_SHEAR_SHA256_X64: 282df08ba38e7fb2156d4e40bfd70bb9269c9c0563431d7865594ffcd422bb91
+        CARGO_SHEAR_SHA256_ARM64: 51da26427a4b0a488440a3d3627cad2337c2f1b527971afa5f6d53c76558be27
+        # Biome pairs with BIOME_VERSION in lint.yml; this action downloads its own copy either way. Bump the
+        # version and both sha256 values together.
+        BIOME_VERSION: 2.6.11
+        BIOME_SHA256_X64: c94c3ec02725db5bbeef2904990238f0321e8ba7c6a9f98b94f294719b0d3173
+        BIOME_SHA256_ARM64: d79702c12ec362865d8865a0ab4932797bb337bf3ab71377180bd7a174a0057e
+        # The Python and npm tools' own dependencies resolve as of this date; bump it with any of the versions above.
+        UV_EXCLUDE_NEWER: "2026-12-21T00:00:00Z"
+        NPM_BEFORE: "2026-12-21T00:00:00Z"
+      run: | # zizmor: ignore[github-env,adhoc-packages] fixed paths under $RUNNER_TEMP holding the pinned tools, each at an exact version; no caller input reaches them
+        set -uo pipefail
+        bin="$RUNNER_TEMP/ciwf-bin"; uvbin="$RUNNER_TEMP/ciwf-uv-bin"; mkdir -p "$bin" "$uvbin"
+        echo "$bin" >> "$GITHUB_PATH"; echo "$uvbin" >> "$GITHUB_PATH"
+        soft() { # tool command...: run the install; a failure is a warning, and the tool's check reports error
+          local tool=$1; shift
+          if ! "$@"; then echo "::warning::hygiene: $tool did not install; its check reports error"; fi
+        }
+        uvtool() { UV_TOOL_DIR="$RUNNER_TEMP/ciwf-uv-tools" UV_TOOL_BIN_DIR="$uvbin" uv tool install --python 3.12 "$1"; }
+        npmtool() { # npm resolves the package's dependencies as of NPM_BEFORE; scripts never run
+          npm install --prefix "$RUNNER_TEMP/ciwf-$1" --ignore-scripts --no-audit --no-fund --save-exact --before "$NPM_BEFORE" "$1@$2" && ln -sf "$RUNNER_TEMP/ciwf-$1/node_modules/.bin/$1" "$bin/$1" # adhoc-package: one tool at an exact version; there is no lockfile to install it from
+        }
+        fetch() { "$CIWF_SCRIPTS/fetch-pinned.sh" "$@"; } # url sha256 file: retries, the digest, the pool's tool cache
+        shear() {
+          local t s f
+          case "$(uname -m)" in
+            x86_64) t=x86_64-unknown-linux-gnu; s=$CARGO_SHEAR_SHA256_X64 ;;
+            aarch64 | arm64) t=aarch64-unknown-linux-gnu; s=$CARGO_SHEAR_SHA256_ARM64 ;;
+            *) echo "no pinned cargo-shear for $(uname -m)"; return 1 ;;
+          esac
+          f="$RUNNER_TEMP/cargo-shear-$t.tar.gz"
+          fetch "https://github.com/Boshen/cargo-shear/releases/download/v${CARGO_SHEAR_VERSION}/cargo-shear-$t.tar.gz" "$s" "$f" && tar -xzf "$f" -C "$bin" cargo-shear
+        }
+        biome() {
+          local a s
+          case "$(uname -m)" in
+            x86_64) a=x64; s=$BIOME_SHA256_X64 ;;
+            aarch64 | arm64) a=arm64; s=$BIOME_SHA256_ARM64 ;;
+            *) echo "no pinned biome for $(uname -m)"; return 1 ;;
+          esac
+          fetch "https://github.com/biomejs/biome/releases/download/%40biomejs%2Fbiome%40${BIOME_VERSION}/biome-linux-$a" "$s" "$bin/biome" && chmod 0755 "$bin/biome"
+        }
+        if [ "$RUN_VULTURE" = true ]; then soft vulture uvtool "vulture==$VULTURE_VERSION"; fi
+        if [ "$INSTALL_LIZARD" = true ]; then soft lizard uvtool "lizard==$LIZARD_VERSION"; fi
+        if [ "$INSTALL_COMPLEXIPY" = true ]; then soft complexipy uvtool "complexipy==$COMPLEXIPY_VERSION"; fi
+        if [ "$RUN_KNIP" = true ]; then
+          if command -v corepack >/dev/null; then corepack enable || true; else echo "::notice::no corepack on this Node; npm projects need none"; fi
+          soft knip npmtool knip "$KNIP_VERSION"
+        fi
+        if [ "$RUN_JSCPD" = true ]; then soft jscpd npmtool jscpd "$JSCPD_VERSION"; fi
+        if [ "$RUN_SHEAR" = true ]; then soft cargo-shear shear; fi
+        # Always this checked download, never a Biome on PATH: the check step runs only CIWF_BIOME_BIN.
+        if [ "$INSTALL_BIOME" = true ]; then soft biome biome; fi
+
+    - name: hygiene / check
+      id: run
+      shell: bash
+      env:
+        CIWF_SCRIPTS: ${{ github.action_path }}/../../scripts
+        CIWF_LANGUAGES: ${{ inputs.languages }}
+        CIWF_ROOT: ${{ inputs.root }}
+        CIWF_EXCLUDE_PATHS: ${{ inputs.exclude-paths }}
+        CIWF_POLICY: ${{ inputs.policy }}
+        CIWF_MODE: ${{ inputs.mode }}
+        CIWF_CHECKS: ${{ inputs.checks }}
+        CIWF_ENFORCE: ${{ inputs.enforce }}
+        CIWF_DRY_RUN: ${{ inputs.dry-run }}
+        CIWF_SARIF: ${{ inputs.sarif }}
+        CIWF_VULTURE_PATHS: ${{ inputs.vulture-paths }}
+        CIWF_VULTURE_WHITELIST: ${{ inputs.vulture-whitelist }}
+        CIWF_VULTURE_CONFIDENCE: ${{ inputs.vulture-min-confidence }}
+        CIWF_JSCPD_MIN_TOKENS: ${{ inputs.jscpd-min-tokens }}
+        CIWF_LIZARD_COGC: ${{ inputs.complexity-limit }}
+        CIWF_EVENT: ${{ github.event_name }}
+        CIWF_FORK: ${{ github.event_name == 'pull_request_target' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
+        CIWF_RELEASE_PR: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--') && github.event.pull_request.head.repo.full_name == github.repository }}
+        CIWF_MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        CIWF_PR_BASE: ${{ inputs.pr-base }}
+        # renovate: datasource=pypi depName=deptry
+        DEPTRY_VERSION: 0.25.1
+        # renovate: datasource=go depName=golang.org/x/tools
+        DEADCODE_VERSION: v0.54.0
+        # renovate: datasource=go depName=github.com/uudashr/gocognit
+        GOCOGNIT_VERSION: v1.3.0
+        UV_EXCLUDE_NEWER: "2026-12-21T00:00:00Z"
+        UV_NO_PROGRESS: "1"
+      run: |
+        export CIWF_SARIF_DIR="$RUNNER_TEMP/ciwf-sarif"
+        # The Biome the install step checked; CI never runs a repository's node_modules/.bin/biome.
+        export CIWF_BIOME_BIN="$RUNNER_TEMP/ciwf-bin/biome"
+        # deadcode builds a module whose go.mod may name a newer Go than the one set up.
+        export GOTOOLCHAIN=auto
+        PYTHONPATH="$CIWF_SCRIPTS" "${CIWF_PYTHON:-python3}" -P -m ciwf.hygiene run

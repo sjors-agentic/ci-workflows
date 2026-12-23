@@ -1,8 +1,14 @@
 # hygiene.yml
 
-Dead code, unused dependencies, duplication and cognitive complexity, in one `check` job. It is
-off by default. A repository opts in by calling it, and **no check fails the job until you name it in
-`enforce`**. Never list it as a required check in a ruleset. A new auditor turns on by default only
+Dead code, unused dependencies, duplication and cognitive complexity. The steps are the
+[`actions/hygiene`](../actions/hygiene/action.yml) composite. Run them in one of two places:
+
+- inside the lint job, through [lint.yml](lint.md)'s `hygiene` input (v3.6.0). This needs no new job and
+  no new required check;
+- as their own `check` job, by calling hygiene.yml.
+
+Both are off by default. A repository opts in, and **no check fails the job until you name it in
+`enforce`** (`hygiene-enforce` in lint.yml). Never list it as a required check in a ruleset. A new auditor turns on by default only
 in a major release ([README](README.md) "New strictness").
 
 | Check | Language | What it finds | Runs when | Fails on |
@@ -11,9 +17,26 @@ in a major release ([README](README.md) "New strictness").
 | `vulture` 2.16 | `python` | dead code at 100% confidence, over `src` | a `.py` file changed | a finding, if enforced |
 | `deptry` 0.25.1 | `python` | unused, missing and transitive dependencies | `pyproject.toml`, `uv.lock` or a `.py` file changed; needs a `uv.lock` | a finding, if enforced |
 | `knip` 6.57.0 | `js` | unused files, exports and dependencies | a JS or TS file, a manifest or a lockfile changed | a finding, if enforced |
-| `deadcode` v0.54.0 | `go` | unreachable functions (`-test`) | `mode: full` only | a finding, if enforced |
+| `deadcode` v0.54.0 | `go` | unreachable functions (`-test`) | legacy: `mode: full` only. ratchet: also a `.go`, `go.mod` or `go.sum` change, on a trusted run | a finding, if enforced |
 | `jscpd` 5.4.4 | any | duplicated blocks of 50 tokens or more | a source file changed | never: report-only |
-| `lizard` 1.26.2 | any | functions over cognitive complexity 15 | a source file changed | never: report-only |
+| `lizard` 1.26.2 (legacy) | any lizard reads | functions over cognitive complexity 15 | a source file changed | never: report-only |
+| `complexity` (ratchet) | any, one tool per language ([below](#complexity)) | functions over cognitive complexity 15 | a file its tools measure changed | a new or worse function (`pr`), or one the baseline does not allow (`full`), if enforced |
+
+## Policies
+
+`policy` picks the rule set. lint.yml's `hygiene` input always uses `ratchet`; hygiene.yml defaults to
+`legacy`, so moving a hygiene.yml pin to v3.6 changes no result.
+
+| | `legacy` (hygiene.yml's default) | `ratchet` (lint.yml, or `policy: ratchet`) |
+|---|---|---|
+| Checks | v3.5's: `lizard` is its own check, `results.lizard` | `complexity` replaces `lizard`; `lizard` still names it in `checks` and `enforce` |
+| Complexity | lizard alone, report-only whatever `enforce` says; no complexipy install | one tool per language, enforceable ([below](#complexity)) |
+| `pull_request`, `merge_group` | a check runs when the diff touches its files; vulture, knip and jscpd keep findings in the changed files | dead-code checks compare with the base ([Event rules](#event-rules)) |
+| `deadcode` | full mode only | also base-diffed on trusted pull requests and in the queue; never on a fork's pull request |
+| A release-please PR | the pull request rules: a changelog-only PR skips vulture | full mode: it certifies the release |
+| Other events | every finding | every finding; complexity against the baseline |
+
+The Event rules and the baseline below are the `ratchet` rules.
 
 A check that does not run still appears in `results`, as `skipped` with its reason. The `verdict` is:
 
@@ -59,9 +82,37 @@ jobs:
       sarif: true
 ```
 
-`mode: auto` (the default) is `pr` on `pull_request` and `merge_group`, and `full` on every other event.
-A `pr` run with no diff to take (a push, or a missing merge-group base) is a `full` run, and says so in
-`mode-reason`.
+`mode: auto` (the default) is `pr` on `pull_request` and `merge_group`, and `full` on every other event
+(under `ratchet`, a release-please PR too). A `pr` run with no diff to take (a push, or a missing merge-group base) is a
+`full` run, and says so in `mode-reason`.
+
+## Event rules
+
+Under `policy: ratchet`:
+
+| Event | Complexity | Dead code and unused dependencies |
+|---|---|---|
+| `pull_request`, `merge_group` (`pr`) | The tool runs on the head and the base version of each changed file, and matches functions by file and name through renames. A function over the limit fails if it is new or its score rose. One that is unchanged or lower passes, with a warning that names it. | `shear`, `vulture`, `deptry`, `knip` and `deadcode` run on the whole project at the head and at the base, and fail only on findings absent at the base: deleting the last caller in file A makes a function in file B dead, so a changed-files filter would miss it. A finding is its rule, file (followed through a rename) and message, so a shifted line is the same finding. |
+| push, `schedule`, `workflow_dispatch`, a release PR (`full`) | Every function, against `.ciwf/complexity-baseline.json`. | Every finding. |
+
+The base is the PR's base (`HEAD^1` of the test merge commit, or the merge base with the PR base for an
+exact-head checkout), or `merge_group.base_sha` in the queue. Each queue entry is tested against a base
+that includes the entries ahead of it, so interactions between PRs are caught there. A check that cannot
+run on the base is an `error`, not a pass.
+
+### The complexity baseline
+
+`.ciwf/complexity-baseline.json`, at `root`, maps `<file>::<function>` to the score it may keep
+(`#2` marks a second function of the same name in one file). A `full` run fails on a function over the limit that is missing
+from it or above its entry. An entry whose function is gone, or now at or under the limit, is a
+"prune" warning. `task hygiene:baseline` writes the file. It only lowers scores and drops entries, unless `--grow
+"<reason>"` is passed; the reason is kept in the file's `grown` list. The first baseline takes every
+function over the limit. complexipy's own `--snapshot-create` is not used: one format covers every
+language.
+
+Findings, legacy (passing) functions, prune entries and functions over 80 lines or 5 parameters
+(report-only) are listed in full in the job summary. The first 10 errors and the first 10 warnings are also
+annotations: GitHub shows no more per step.
 
 ## How each check behaves
 
@@ -70,12 +121,12 @@ A `pr` run with no diff to take (a push, or a missing merge-group base) is a `fu
   project, except that a workspace root covers the members its `members` or `workspaces` globs list.
   A `*` stays inside one path segment. Cargo members that only a path dependency implies are not seen.
   Without a `pyproject.toml`, the root is the Python project.
-  `jscpd` and `lizard` run once over `root`, and need only a source file in any language.
-- **`pr` mode.** `shear` and `deptry` run in each project that has a changed file. They report every
-  finding of that project. `vulture`, `jscpd` and `knip` read the whole repository.
-  They then keep the findings in files the PR changed. A `jscpd` clone counts when either side changed.
-  Dead code that a PR creates in an unchanged file is for the nightly `full` run.
-  `lizard` measures only the changed files.
+  `jscpd` and `complexity` run once over `root`, and need only a source file in any language.
+- **`pr` mode.** A check runs when the diff touches its files. `shear` and `deptry` run in each project
+  that has a changed file; `vulture` and `knip` read the whole repository. Under `ratchet` each then keeps
+  only the findings its base does not have ([Event rules](#event-rules)); under `legacy`, `vulture` and
+  `knip` keep the findings in changed files. `jscpd` keeps the clones in files the PR
+  changed: a clone counts when either side changed. `complexity` and `lizard` measure only the changed files.
 - **Trusted runs only.** Three checks run the repository's code:
   - `knip` loads the repository's config and plugins.
   - `deadcode` compiles the module.
@@ -100,7 +151,38 @@ A `pr` run with no diff to take (a push, or a missing merge-group base) is a `fu
 - **jscpd.** Without a `.jscpd.json` at `root`, it runs with `jscpd-min-tokens` and a built-in ignore
   list for generated code (`*.pb.go`, `*_pb2.py`, `*.min.js`, `dist`, `vendor`, lockfiles and the
   like). A `.jscpd.json` at `root` replaces both, and `jscpd-min-tokens` is then unused.
-- **lizard.** `lizard -Ecognitive --CogC 15`, filtered to functions over `lizard-cogc`.
+- <a id="complexity"></a>**complexity.** One tool per language, never two, at the `lizard-cogc` limit (15).
+  The job summary says which tool covered which language:
+  - Python: complexipy.
+  - TypeScript and JavaScript: Biome's `noExcessiveCognitiveComplexity`, when the repository's
+    `biome.json` or `biome.jsonc` sets it to `error` (the [preset](../presets/biome/biome-base.json) does,
+    through a local `extends`); otherwise lizard.
+  - Go: gocognit, when `.golangci.yml` enables it (the [preset](../presets/golangci/golangci.yml) does);
+    otherwise lizard.
+  - Rust and every other language lizard reads: `lizard -Ecognitive`.
+
+  Generated code is skipped, with the same patterns as jscpd. Tests are measured too, so exempting one
+  needs a baseline entry. Biome reports only functions above its own `maxAllowedComplexity`, so keep
+  that equal to the limit. CI runs only the Biome the action downloaded and checked against its sha256,
+  never a repository's `node_modules/.bin/biome`; a local task falls back to it.
+
+  lizard reads TypeScript by the `.ts` extension only, so a `.mts` or `.cts` file it measures is copied
+  as `<name>.ts` and its functions are reported at the original path.
+
+  A tool that could not analyse a file is the check's `error`, never zero findings: a non-zero exit
+  (complexipy on a file it cannot parse, a failed `go run` build of gocognit), output that does not
+  parse, or a Biome diagnostic other than the rule's (`parse` and the like). A Biome or golangci-lint
+  config that does not parse, or holds a value of the wrong type, is also the check's `error`. The
+  configs are read only when `complexity` runs, and only for a language it measures: `checks: vulture`
+  never reads them, nor does a Python-only run read `.golangci.*`.
+- <a id="lizard"></a>**lizard (legacy).** `lizard -Ecognitive --CogC <lizard-cogc>` over the changed
+  source files, or `root` in full mode. Report-only: `enforce` never makes it fail, as in v3.5.
+- **The ci-workflows checkout.** hygiene.yml and lint.yml check ci-workflows out at `.ci-workflows` in
+  the workspace: a local `uses: ./.ci-workflows/actions/hygiene` needs a path there, so it cannot move to
+  `$RUNNER_TEMP`. It is the helper, not the caller's code, so with `root: .` every analyzer leaves it out:
+  lizard `-x`, vulture `--exclude`, deptry `--extend-exclude`, jscpd `--ignore` (added to a `.jscpd.json`'s
+  own list), and the file lists that complexity, knip, cargo-shear and deadcode read; a finding under it
+  is dropped as well. `self-test-hygiene.yml`'s `hygiene-root` case runs that layout.
 - **Install failures.** A tool that does not install fails only its own check, with status `error`.
   A failed `setup-uv` still stops the job, and so does a failed checkout.
 - **Failing fast.** A tool that cannot start or exits with an unexpected code ends its check at once
@@ -113,18 +195,23 @@ getting from CI.
 
 | Language | (a) pre-commit | (b) pull request | (c) nightly | (d) skill and agent only |
 |---|---|---|---|---|
-| Rust | `cargo fmt`, typos. Keep `cargo shear` out of hooks: it calls `cargo metadata`. | clippy (`lint.yml`), **shear**, cargo-deny (`supply-chain.yml`) | `jscpd`, `lizard`; `cargo-udeps` (nightly toolchain) only to settle a shear dispute | cargo-geiger, cargo-vet, Miri; machete as a local quick pass, never a second gate |
-| Python | ruff check and format, typos | ruff with the hygiene rule set, **deptry**, **vulture** at 100, import-linter (`lint.yml` `imports`) | **vulture** at 80 as a lead list, `jscpd`, `lizard` | pylint design codes, radon and xenon (stale), bandit (superseded by ruff `S`) |
-| TypeScript | biome-ci, typos | **knip** on trusted PRs, biome cognitive complexity, `tsc` (`lint.yml` `typecheck`) | `jscpd`, dependency-cruiser cycles when the repository has a config | ESLint with sonarjs (only for a named gap), madge, ts-prune |
-| Go | gofmt, typos | golangci-lint (`lint.yml`), govulncheck (`supply-chain.yml`) | **deadcode** `-test` (executables only), `jscpd`, `lizard` | gocyclo, gocognit and staticcheck standalone (redundant inside golangci-lint), gosec |
-| All | typos | `jscpd` and `lizard`, report-only | both, whole repository | semgrep or opengrep, CodeQL |
+| Rust | `cargo fmt`, typos; the opt-in [hygiene hooks](presets/hooks.md#hygiene) run cargo-shear on a push | clippy (`lint.yml`), **shear**, **complexity**, cargo-deny (`supply-chain.yml`) | `jscpd`; `cargo-udeps` (nightly toolchain) only to settle a shear dispute | cargo-geiger, cargo-vet, Miri; machete as a local quick pass, never a second gate |
+| Python | ruff check and format, typos; complexity of the staged files with the hygiene hooks | ruff with the hygiene rule set, **deptry**, **vulture** at 100, **complexity**, import-linter (`lint.yml` `imports`) | **vulture** at 80 as a lead list, `jscpd` | pylint design codes, radon and xenon (stale), bandit (superseded by ruff `S`) |
+| TypeScript | biome-ci, typos | **knip** on trusted PRs, biome cognitive complexity (**complexity**'s diff rule on top), `tsc` (`lint.yml` `typecheck`) | `jscpd`, dependency-cruiser cycles when the repository has a config | ESLint with sonarjs (only for a named gap), madge, ts-prune |
+| Go | gofmt, typos | golangci-lint (`lint.yml`), **complexity** (gocognit), govulncheck (`supply-chain.yml`) | **deadcode** `-test` (executables only), `jscpd` | gocyclo, gocognit and staticcheck standalone (redundant inside golangci-lint), gosec |
+| All | typos | `jscpd`, report-only; **complexity** | both, whole repository | semgrep or opengrep, CodeQL |
 
 ## Pins
 
-The workflow's `env` pins every tool.
+The `env` of [`actions/hygiene`](../actions/hygiene/action.yml) pins every tool.
+`scripts/ciwf/complexity.py` `PINS` holds the same versions for the local tasks, and
+`tests/test_hygiene.py` keeps the two equal.
 
-- cargo-shear is a release binary. The job checks it against the sha256 from the release's published digest.
-- vulture, deptry and lizard are exact PyPI versions. The job installs them with `uv tool install`, and deptry through `uv run --with`.
+- cargo-shear and Biome are release binaries. `scripts/fetch-pinned.sh` downloads them, so the pool's
+  `CIWF_TOOL_CACHE` applies, and checks them against the sha256 of the release's published digest. Biome
+  pairs with `BIOME_VERSION` in lint.yml, which installs it itself.
+- vulture, deptry, lizard and complexipy are exact PyPI versions. The job installs them with `uv tool install`, and deptry through `uv run --with`.
+- gocognit and deadcode are Go module versions, built with `go run`.
 - knip and jscpd are exact npm versions, installed with `--ignore-scripts`.
 
 Their dependencies resolve as of `UV_EXCLUDE_NEWER` and `NPM_BEFORE`. A release published after that
@@ -139,6 +226,25 @@ artifact (`sarif-hygiene` by default; two calls in one run need two names) for [
 `warning`. The `uv` cache that holds the Python tools is saved on trusted runs only
 ([caching.md](caching.md)).
 
+## Local
+
+[`taskfiles/hygiene.yml`](../taskfiles/hygiene.yml) runs the same script as CI
+(`scripts/ciwf/hygiene.py`) with `policy: ratchet`, so a local run and lint.yml agree. Include it like the other shared Taskfiles
+([taskfiles.md](taskfiles.md)):
+
+| Task | Rules |
+|---|---|
+| `task hygiene` | `full`: every check, every finding, complexity against the baseline |
+| `task hygiene:diff` | `pr`, against `origin/<default branch>` (`BASE=<ref>` to change it); untracked files count as changed |
+| `task hygiene:staged` | the pre-commit rule: complexity only, on the staged content (the index, not the working tree), new or worse than at `HEAD`. The tool configs (`biome.json(c)` and the files it extends, `.golangci.*`, `package.json`, `pyproject.toml`, `ruff.toml`) come from the index too |
+| `task hygiene:baseline` | writes or ratchets `.ciwf/complexity-baseline.json`; `-- --grow "<reason>"` adds entries |
+
+`HYGIENE_CHECKS`, `HYGIENE_ENFORCE` (default `all`: locally every finding fails) and `HYGIENE_LIMIT` are
+task variables. The first run installs `ciwf-hygiene` at the Taskfile's release with `uv tool install`,
+its dependencies resolved as of CI's `UV_EXCLUDE_NEWER` cutoff.
+Later runs start it with no network. The opt-in [prek hooks](presets/hooks.md#hygiene) call
+`hygiene:staged` before a commit, and `hygiene:diff` with cargo-shear and vulture before a push.
+
 ## Interface
 
 <!-- interface:begin -->
@@ -152,22 +258,23 @@ artifact (`sarif-hygiene` by default; two calls in one run need two names) for [
 | `root` | string | `.` | Directory to check, relative to the repository root. |
 | `exclude-paths` | string | `""` | Newline-separated fnmatch globs (repository-relative, `*` crosses `/`) whose findings are dropped. |
 | `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. |
-| `mode` | string | `auto` | auto: pr on pull_request and merge_group, else full. pr: a check runs when the diff touches its files. full: every check. |
-| `checks` | string | `all` | Space or comma separated checks to run, or `all`: shear, vulture, deptry, knip, deadcode, jscpd, lizard. |
-| `enforce` | string | `""` | Space or comma separated checks whose findings (and tool errors) fail the verdict, or `all`. Empty: every check only reports. jscpd and lizard never fail. |
+| `policy` | string | `legacy` | legacy (the default): v3.5's checks and rules, so a pin bump changes nothing. lizard is a report-only check; a pull request keeps findings in the files it changed; deadcode runs in full mode only. ratchet: v3.6's rules, lint.yml's `hygiene` input: the complexity check (complexipy, Biome, gocognit or lizard), a pull request and the queue fail only on what their base lacks, every other event judges complexity against .ciwf/complexity-baseline.json (docs/hygiene.md#policies). |
+| `mode` | string | `auto` | auto: pr on pull_request and merge_group, else full (ratchet: a release-please PR is full too). pr: a check runs when the diff touches its files. full: every check. |
+| `checks` | string | `all` | Space or comma separated checks to run, or `all`: shear, vulture, deptry, knip, deadcode, jscpd, lizard (legacy) or complexity (ratchet, where lizard also names it). |
+| `enforce` | string | `""` | Space or comma separated checks whose findings (and tool errors) fail the verdict, or `all`. Empty: every check only reports. jscpd never fails, nor does lizard under legacy. |
 | `dry-run` | boolean | `false` | true computes the verdict but never fails the job (self-test, adoption dry runs). |
 | `vulture-paths` | string | `src` | Space separated paths, relative to each pyproject.toml directory, that vulture scans. Missing ones are skipped. |
 | `vulture-whitelist` | string | `""` | Optional vulture whitelist file, relative to `root`. A name used there counts as used. |
 | `vulture-min-confidence` | number | `100` | Lowest vulture confidence reported. 100 is the gate; use 80 for a lead list. |
 | `jscpd-min-tokens` | number | `50` | Smallest duplicated block jscpd reports. A .jscpd.json at `root` replaces this and the generated-code ignores. |
-| `lizard-cogc` | number | `15` | Cognitive complexity above which lizard reports a function. |
-| `go-version` | string | `1.27.5` | Go toolchain for deadcode. |
+| `lizard-cogc` | number | `15` | Cognitive complexity above which lizard (legacy) or every complexity tool (ratchet) reports a function. Biome reports only above its own maxAllowedComplexity. |
+| `go-version` | string | `1.27.5` | Go toolchain for deadcode and gocognit. |
 | `node-version` | string | `24` | Node for knip and jscpd. |
 | `sarif` | boolean | `false` | Off pull_request, write SARIF per check into an artifact. Upload it with sarif-upload.yml. |
 | `sarif-artifact` | string | `sarif-hygiene` | Name of the SARIF artifact. Two calls in one workflow run need two names. |
 | `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). |
 | `timeout-minutes` | number | `20` | Job timeout. |
-| `cache` | boolean | `true` | Restore the uv cache that holds vulture, lizard and deptry. Only trusted runs save it (docs/caching.md). false disables it. |
+| `cache` | boolean | `true` | Restore the uv cache that holds vulture, lizard, complexipy and deptry. Only trusted runs save it (docs/caching.md). false disables it. |
 
 #### Outputs
 
