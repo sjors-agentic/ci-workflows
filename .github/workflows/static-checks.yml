@@ -419,13 +419,14 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: .ci-workflows
           persist-credentials: false
-          # No cone: only the actions and the Python they run.
+          # No cone: only the actions, the Python they run and the pinned-download helper.
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /actions/supply-chain/
             /actions/security/
             /actions/secrets-scan/
             /scripts/ciwf/
+            /scripts/fetch-pinned.sh
 
       # A part runs only after the trusted setup succeeded (the helper checkout runs only when every step
       # before it did). After that, a later part runs even when an earlier part failed (`!cancelled()`), and
@@ -466,6 +467,8 @@ jobs:
           enforce: ${{ inputs.secrets-scan-enforce }}
           sarif: ${{ inputs.secrets-scan-sarif }}
           path: ${{ steps.secrets-head.outputs.path }}
+          cache-hosted: ${{ steps.cache-security.outputs.hosted }}
+          may-save: ${{ steps.cache-security.outputs.save }}
       - name: secrets-scan / remove the PR head worktree
         if: ${{ always() && steps.secrets-head.outputs.dir != '' }}
         env:

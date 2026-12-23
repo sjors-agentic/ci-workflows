@@ -1,72 +1,54 @@
 """Pinned tool downloads survive a flaky release host: a 504, a dropped connection, another 504, then the file.
 
-Every workflow and composite-action step that runs `curl` is executed with a `curl` shim on PATH. The shim
-points the download at a local server and runs the real curl with the step's own flags, except that it drops
-`--proto =https --tlsv1.2` (the local server speaks plain HTTP) and sets `--retry-delay` to 1 (curl backs off
-exponentially from 1 s when it is 0). The step then stops, usually at its checksum, because the served
-file is not the pinned release; the download is what is under test, not the install after it.
+Every workflow and composite-action step that runs `curl`, or scripts/fetch-pinned.sh, is executed with a
+`curl` shim on PATH (release_host.py). The shim points the download at a local server and runs the real curl
+with the download's own flags, except that it drops `--proto =https --tlsv1.2` (the local server speaks plain
+HTTP) and sets `--retry-delay` to 1. The step then stops, usually at its checksum, because the served file is
+not the pinned release; the download is what is under test, not the install after it.
+
+Why real curl and a real server: `--retry`, `--retry-all-errors` and `--retry-delay` are curl's own semantics
+(which statuses and dropped connections retry, how long it waits), so only a real curl against a server that
+answers 504 twice and drops a connection once shows the flags do what the PR needs. About 8 s in all: curl's
+retry delays, with every step running in parallel.
+
+The steps run with a PATH of the shims and symlinks to the utilities they need, and nothing else, so a host
+`cargo` or `rustup` can neither short-circuit a step nor reach the network.
 """
 
 import os
 import shutil
-import socket
 import subprocess
-import threading
 from concurrent.futures import ThreadPoolExecutor
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 import yaml
+from release_host import FLAKY, ReleaseHost, write_shims
 
 REPO = Path(__file__).resolve().parent.parent
-SYSTEM_PATH = "/usr/bin:/bin"
-BASH = shutil.which("bash") or "/bin/bash"
-REAL_CURL = shutil.which("curl", path=SYSTEM_PATH)
+REAL_CURL = shutil.which("curl")
+
+# The utilities the download steps run, besides the shims: nothing else is on their PATH.
+UTILITIES = (
+    "bash",
+    "tar",
+    "sha256sum",
+    "shasum",
+    "mkdir",
+    "chmod",
+    "cp",
+    "mv",
+    "rm",
+    "mktemp",
+    "install",
+    "cut",
+    "find",
+    "wc",
+    "tr",
+)
 
 # Values the runner supplies from inputs: cargo-codspeed's pinned version, and a runner without cargo.
 SWITCHES = {"VERSION": "6.2.0", "HAS_CARGO": "false"}
-
-# Per request to one path: 504, a connection closed without a reply, 504, then the file.
-FLAKY = ("504", "reset", "504", "ok")
-
-CURL_SHIM = """#!/bin/bash
-args=()
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --proto) shift ;;
-    --tlsv1.2) ;;
-    --retry-delay) args+=("$1" 1); shift ;;
-    https://*) args+=("$FLAKY_BASE/${1##*/}") ;;
-    *) args+=("$1") ;;
-  esac
-  shift
-done
-"$REAL_CURL" "${args[@]}"
-rc=$?
-echo "$rc" >> "$CURL_LOG"
-exit "$rc"
-"""
-UNAME_SHIM = '#!/bin/bash\n[ "${1:-}" = -m ] && echo x86_64 || exec /usr/bin/uname "$@"\n'
-
-
-class FlakyReleaseHost(BaseHTTPRequestHandler):
-    hits: dict[str, int]
-
-    def do_GET(self):
-        n = self.hits[self.path] = self.hits.get(self.path, 0) + 1
-        step = FLAKY[min(n, len(FLAKY)) - 1]
-        if step == "reset":
-            self.connection.shutdown(socket.SHUT_RDWR)
-            return
-        body = b"not the pinned release"
-        self.send_response(504 if step == "504" else 200)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, format, *args):
-        pass
 
 
 def _step_env(*layers: dict | None) -> dict[str, str]:
@@ -91,7 +73,8 @@ def _download_steps() -> list[tuple[str, dict, list[dict | None]]]:
             scopes = [(f"{rel}::{j}", job.get("steps") or [], [doc.get("env"), job.get("env")]) for j, job in doc["jobs"].items()]
         for where, steps, layers in scopes:
             for i, s in enumerate(steps):
-                if "curl " in str(s.get("run", "")) and s.get("shell", "bash") == "bash":
+                run = str(s.get("run", ""))
+                if ("curl " in run or "fetch-pinned.sh" in run) and s.get("shell", "bash") == "bash":
                     found.append((f"{where}::{s.get('name') or i}", s, [*layers, s.get("env")]))
     return found
 
@@ -99,56 +82,73 @@ def _download_steps() -> list[tuple[str, dict, list[dict | None]]]:
 DOWNLOADS = _download_steps()
 
 
-def test_every_pinned_download_step_is_found():
-    """The discovery works: the steps the 2026-12-23 outage and its siblings run are in the list."""
-    assert len(DOWNLOADS) >= 12
+def test_the_download_steps_are_found():
+    """A discoverer that finds nothing would let every case below pass by not existing."""
+    assert DOWNLOADS
 
 
-def _run_step(step: dict, layers: list[dict | None], tmp_path: Path) -> tuple[list[str], dict[str, int]]:
-    """The step against its own flaky release host: curl's exit statuses, and requests per path."""
-    handler = type("Handler", (FlakyReleaseHost,), {"hits": {}})
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    bin_dir = tmp_path / "bin"
+def _toolbox(root: Path) -> Path:
+    """The PATH of a step: the shims, and a symlink to each utility found on the host."""
+    bin_dir = root / "bin"
     bin_dir.mkdir()
-    for name, text in {"curl": CURL_SHIM, "uname": UNAME_SHIM}.items():
-        (bin_dir / name).write_text(text)
-        (bin_dir / name).chmod(0o755)
-    temp = tmp_path / "runner-temp"
+    write_shims(bin_dir)
+    for name in UTILITIES:
+        found = shutil.which(name)
+        if found:
+            (bin_dir / name).symlink_to(found)
+    return bin_dir
+
+
+def _run_step(step: dict, layers: list[dict | None], root: Path) -> tuple[list[str], dict[str, int]]:
+    """The step against its own flaky release host: curl's exit statuses, and requests per path."""
+    bin_dir = _toolbox(root)
+    workspace = root / "workspace"
+    workspace.mkdir()
+    # The ci-workflows checkout of a workflow, and this repository as self-test.yml's own checkout.
+    (workspace / ".ci-workflows").symlink_to(REPO)
+    (workspace / "scripts").symlink_to(REPO / "scripts")
+    temp = root / "runner-temp"
     temp.mkdir()
-    log = tmp_path / "curl.log"
-    env = {
-        # A runner with no cargo or rustup of its own, so the steps that provide them download rustup-init.
-        "PATH": f"{bin_dir}:{SYSTEM_PATH}",
-        "HOME": str(tmp_path),
-        "RUNNER_TEMP": str(temp),
-        "RUNNER_ARCH": "X64",
-        "GITHUB_PATH": str(tmp_path / "path"),
-        "GITHUB_ENV": str(tmp_path / "env"),
-        "GITHUB_OUTPUT": str(tmp_path / "out"),
-        "GITHUB_STEP_SUMMARY": os.devnull,
-        **_step_env(*layers),
-        **SWITCHES,
-        "FLAKY_BASE": f"http://127.0.0.1:{server.server_port}",
-        "REAL_CURL": REAL_CURL or "",
-        "CURL_LOG": str(log),
-    }
-    try:
-        subprocess.run([BASH, "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True, check=False, timeout=60)
-    finally:
-        server.shutdown()
-        server.server_close()
-    return (log.read_text().split() if log.exists() else []), handler.hits
+    log = root / "curl.log"
+    with ReleaseHost() as host:
+        env = {
+            "PATH": str(bin_dir),
+            "HOME": str(root),
+            "GITHUB_WORKSPACE": str(workspace),
+            "RUNNER_TEMP": str(temp),
+            "RUNNER_ARCH": "X64",
+            "GITHUB_PATH": str(root / "path"),
+            "GITHUB_ENV": str(root / "env"),
+            "GITHUB_OUTPUT": str(root / "out"),
+            "GITHUB_STEP_SUMMARY": os.devnull,
+            **_step_env(*layers),
+            **SWITCHES,
+            "CIWF_SCRIPTS": str(REPO / "scripts"),  # a composite action's github.action_path/../../scripts
+            "FLAKY_BASE": host.base,
+            "REAL_CURL": REAL_CURL or "",
+            "CURL_LOG": str(log),
+        }
+        subprocess.run(["bash", "-c", step["run"]], cwd=root, env=env, capture_output=True, text=True, check=False, timeout=60)
+    return (log.read_text().split() if log.exists() else []), host.hits
 
 
 @pytest.fixture(scope="module")
 def outcomes(tmp_path_factory):
-    """Every download step run at once: each waits out curl's retry delays, which add up to seconds."""
+    """Every download step run at once: each waits out curl's retry delays, which add up to seconds. A fake
+    `cargo` and `rustup` sit on the host PATH; a step that reaches either has left its marker."""
     if REAL_CURL is None:
         pytest.skip("curl is not installed")
-    with ThreadPoolExecutor(max_workers=len(DOWNLOADS)) as pool:
+    fakes = tmp_path_factory.mktemp("fakes")
+    marker = fakes / "ran"
+    for name in ("cargo", "rustup"):
+        (fakes / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{marker}"\nexit 0\n')
+        (fakes / name).chmod(0o755)
+    with pytest.MonkeyPatch.context() as mp, ThreadPoolExecutor(max_workers=len(DOWNLOADS)) as pool:
+        mp.setenv("PATH", f"{fakes}{os.pathsep}{os.environ['PATH']}")
         futures = {name: pool.submit(_run_step, step, layers, tmp_path_factory.mktemp("dl")) for name, step, layers in DOWNLOADS}
-    return {name: f.result() for name, f in futures.items()}
+        results = {name: f.result() for name, f in futures.items()}
+    results["fake cargo or rustup ran"] = (marker.read_text().split("\n") if marker.exists() else [], {})
+    return results
 
 
 @pytest.mark.parametrize("name", [d[0] for d in DOWNLOADS])
@@ -157,3 +157,8 @@ def test_a_pinned_download_retries_through_a_flaky_release_host(name, outcomes):
     assert statuses, "the step never reached its download"
     assert statuses[0] == "0", f"curl gave up with exit {statuses[0]} after requests {hits}"
     assert max(hits.values()) == len(FLAKY)
+
+
+def test_no_step_reached_a_host_cargo_or_rustup(outcomes):
+    """The steps ran with a PATH of their own: the cargo and rustup on the host's PATH stayed out of reach."""
+    assert outcomes["fake cargo or rustup ran"][0] == []

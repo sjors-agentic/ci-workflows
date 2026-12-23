@@ -106,6 +106,7 @@ runs:
   using: composite
   steps:
     - name: supply-chain / tool versions
+      id: versions
       shell: bash
       working-directory: ${{ inputs.path }}
       env:
@@ -153,6 +154,8 @@ runs:
           echo "CARGO_TERM_COLOR=$CARGO_TERM_COLOR"
           echo "CARGO_NET_RETRY=$CARGO_NET_RETRY"
         } >> "$GITHUB_ENV"
+        # The tool cache key: the pinned digests, so a bump starts a new entry.
+        echo "tools-key=$(printf '%s\n' "$RUSTUP_INIT_SHA256_X64" "$RUSTUP_INIT_SHA256_ARM64" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
     # setup-uv checks the uv archive against its bundled sha256 and caches uv's directory:
     # pip-audit, its dependencies and what `uv export` resolves from the audited lockfiles.
@@ -286,6 +289,27 @@ runs:
         key: ciwf-go-supply-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-version.outputs.go }}-${{ env.GOVULNCHECK_VERSION }}-${{ hashFiles(format('{0}/{1}**/go.mod', inputs.path, fromJSON(inputs.cache-plan).glob), format('{0}/{1}**/go.sum', inputs.path, fromJSON(inputs.cache-plan).glob)) }}
         restore-keys: ciwf-go-supply-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-version.outputs.go }}-${{ env.GOVULNCHECK_VERSION }}-
 
+    # Pinned tool downloads, by sha256 (scripts/fetch-pinned.sh, docs/caching.md "Tool downloads"). The pool sets
+    # CIWF_TOOL_CACHE to its host cache and has `cache-hosted` false, so this step and the restore skip there; a
+    # runner whose environment already sets CIWF_TOOL_CACHE keeps it.
+    - name: supply-chain / Tool cache directory
+      id: tool-cache
+      if: ${{ inputs.cache-hosted == 'true' && steps.plan.outputs.run-cargo-deny == 'true' }}
+      shell: bash
+      run: | # zizmor: ignore[github-env] fixed path $RUNNER_TEMP/ciwf-tools, a cache of checksummed downloads; no caller input reaches it
+        set -euo pipefail
+        if [ -n "${CIWF_TOOL_CACHE:-}" ]; then echo "use=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+        echo "CIWF_TOOL_CACHE=$RUNNER_TEMP/ciwf-tools" >> "$GITHUB_ENV"
+        echo "use=true" >> "$GITHUB_OUTPUT"
+
+    - name: supply-chain / Restore tool downloads
+      id: tools-cache
+      if: ${{ steps.tool-cache.outputs.use == 'true' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/ciwf-tools
+        key: ciwf-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.tools-key }}
+
     # cargo-deny runs `cargo metadata`. Hosted Ubuntu has rustup; the pool does not.
     - name: supply-chain / Provide cargo
       if: ${{ steps.plan.outputs.run-cargo-deny == 'true' }}
@@ -301,8 +325,7 @@ runs:
         esac
         dir="$RUNNER_TEMP/rustup-init"; mkdir -p "$dir"; cd "$dir"
         # A versioned installer checked against a digest pinned in this file, not the moving dist/ copy.
-        curl --proto '=https' --tlsv1.2 --retry 4 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -fsSLo rustup-init "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$triple/rustup-init"
-        echo "$sum  rustup-init" | sha256sum -c -
+        "$CIWF_SCRIPTS/fetch-pinned.sh" "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$triple/rustup-init" "$sum" rustup-init
         chmod +x rustup-init
         ./rustup-init -y --no-modify-path --profile minimal --default-toolchain stable
         echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
@@ -455,6 +478,20 @@ runs:
         path: ~/.local/share/ruby-advisory-db
         key: ${{ steps.ruby-db-cache.outputs.cache-primary-key }}
 
+    # An entry is its own checksum, so a partly filled directory is safe; it saves once per key, on trusted runs.
+    - name: supply-chain / Tool downloads to save
+      id: tools-state
+      if: ${{ inputs.may-save == 'true' && !cancelled() && steps.tools-cache.outcome == 'success' && steps.tools-cache.outputs.cache-hit != 'true' }}
+      shell: bash
+      run: echo "files=$(find "$RUNNER_TEMP/ciwf-tools/sha256" -type f ! -name '.tmp.*' 2>/dev/null | wc -l | tr -d ' ')" >> "$GITHUB_OUTPUT"
+
+    - name: supply-chain / Save tool downloads
+      if: ${{ inputs.may-save == 'true' && steps.tools-state.outputs.files != '' && steps.tools-state.outputs.files != '0' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/ciwf-tools
+        key: ${{ steps.tools-cache.outputs.cache-primary-key }}
+
     - name: supply-chain / Cache report
       id: cache-report
       if: ${{ !cancelled() }}
@@ -466,7 +503,8 @@ runs:
           "go": {"on": ${{ toJSON(steps.go-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.go-cache.outputs.cache-hit) }}, "matched": ${{ toJSON(steps.go-cache.outputs.cache-matched-key) }}},
           "cargo": {"on": ${{ toJSON(steps.cargo-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.cargo-cache.outputs.cache-hit) }}, "matched": ${{ toJSON(steps.cargo-cache.outputs.cache-matched-key) }}},
           "cargo-deny-db": {"on": ${{ toJSON(steps.deny-db-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.deny-db-cache.outputs.cache-hit) }}, "matched": ${{ toJSON(steps.deny-db-cache.outputs.cache-matched-key) }}},
-          "ruby-advisory-db": {"on": ${{ toJSON(steps.ruby-db-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.ruby-db-cache.outputs.cache-hit) }}, "matched": ${{ toJSON(steps.ruby-db-cache.outputs.cache-matched-key) }}}
+          "ruby-advisory-db": {"on": ${{ toJSON(steps.ruby-db-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.ruby-db-cache.outputs.cache-hit) }}, "matched": ${{ toJSON(steps.ruby-db-cache.outputs.cache-matched-key) }}},
+          "tools": {"on": ${{ toJSON(steps.tools-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.tools-cache.outputs.cache-hit) }}, "matched": ""}
           }
       shell: bash
       working-directory: ${{ inputs.path }}
