@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.5.2](https://github.com/sjors-agentic/ci-workflows/compare/v3.5.1...v3.5.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **build:** drop the Intel macOS target ([#223](https://github.com/sjors-agentic/ci-workflows/issues/223)) ([5b04411](https://github.com/sjors-agentic/ci-workflows/commit/5b044114b9c16945590976decbdbd1acad9c68d3))
+
 ## [3.5.1](https://github.com/sjors-agentic/ci-workflows/compare/v3.5.0...v3.5.1) (2026-12-23)
 
 
