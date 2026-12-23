@@ -190,15 +190,24 @@ annotations: GitHub shows no more per step.
   - **vulture and deptry read references**, so an exclusion does not narrow what they read: a kept function whose
     only caller is in an excluded tree is still used, and a dependency imported only there is still used. They
     run as they did before `exclude-paths` existed, and their findings in excluded files are dropped. A project
-    whose manifest is excluded does not run. vulture's `--exclude` carries the project's `[tool.vulture] exclude`
-    along with the helper checkout.
+    whose manifest is excluded is not launched as its own project, but it is still read when a parent target
+    covers it: `vulture-paths: .` recurses into an excluded nested tree (a frozen package with a syntax error
+    still stops it), exactly as on v3.6.0. List the live roots in `vulture-paths` (`src`, not `.`) so an excluded
+    tree is never a target.
   - **complexity, jscpd and lizard** (legacy) measure files, so the excluded files are left out of what they read.
-    A jscpd clone is dropped when either file is excluded.
+    jscpd is told each excluded file as a path anchored to the scan root (`./x.py`, so `x.py` does not also leave
+    out `sub/x.py`), untracked files that git does not ignore included. A jscpd clone is dropped when either file
+    is excluded.
   - **knip, deadcode and cargo-shear** take no path list: they run in the projects the file list leaves, and
     their findings in excluded files are dropped. A diff run's base side lists the same projects as the head.
   - A language forced with `languages` whose every file is excluded has its checks skipped with a notice and the
     reason `<language>: every file is excluded by exclude-paths`. A forced language with no file at all is still
     an error.
+
+  vulture's `--exclude` is passed only for the helper checkout (CI with `root: .`), and it replaces the project's
+  `[tool.vulture] exclude` there, as on v3.6.0; a local run, with no helper checkout, passes no `--exclude`, so the
+  project's list applies. The two differ, and making them agree is a change for a major version. The whitelist
+  and the paths follow every option on the command line.
 
   `complexity` against the baseline never judges an excluded function, and a baseline entry under an excluded
   path is pruned. In `staged` mode an excluded staged file is not measured.

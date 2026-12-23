@@ -655,21 +655,15 @@ class Hygiene:
         return [g for g in self.cfg["excludes"] if not (helper and g == f"{helper}/**")]
 
     def excluded_files(self) -> list[str]:
-        """The root-relative tracked files the caller's exclude-paths select, by the one matcher (is_excluded). A tool
-        that takes its own ignore list gets these paths, so it cannot read a glob in another dialect."""
+        """The root-relative files the caller's exclude-paths select, by the one matcher (is_excluded), untracked ones
+        included. A tool that takes its own ignore list gets these paths, so it cannot read a glob in another dialect."""
         user = self.user_excludes()
-        files = gha.tracked_files(self.root) if user else []
-        return [r for p in files if languages.is_excluded(p, user) and (r := gha.to_root(p, self.root)) is not None]
-
-    def vulture_config_excludes(self, d: str) -> list[str]:
-        """`[tool.vulture] exclude` of project `d`: vulture's --exclude flag replaces it, so a run that passes the flag
-        carries the list along."""
-        try:
-            tool = tomllib.loads(self.read(d, "pyproject.toml")).get("tool", {}).get("vulture", {})
-        except tomllib.TOMLDecodeError:
+        if not user:
             return []
-        listed = tool.get("exclude") if isinstance(tool, dict) else None
-        return [g for g in listed if isinstance(g, str)] if isinstance(listed, list) else []
+        # What jscpd visits: tracked files, and untracked ones that git does not ignore.
+        listed = gha.git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", self.root)
+        files = sorted({p for p in listed.split("\0") if p})
+        return [r for p in files if languages.is_excluded(p, user) and (r := gha.to_root(p, self.root)) is not None]
 
     def cargo_member(self, outer: str, inner: str) -> bool:
         """True when the workspace at `outer` lists the crate at `inner` in `members` and not in `exclude`."""
@@ -774,13 +768,14 @@ class Hygiene:
             if not targets:
                 continue
             ran += 1
-            cmd = [*cx.uvx("vulture", "VULTURE_VERSION"), "--min-confidence", str(self.cfg["vulture_confidence"]), *targets]
+            cmd = [*cx.uvx("vulture", "VULTURE_VERSION"), "--min-confidence", str(self.cfg["vulture_confidence"])]
             # The caller's exclude-paths do not narrow vulture: an excluded file may be the only caller of a kept
-            # one, so they only drop findings (done). vulture matches --exclude globs against absolute paths and
-            # takes one comma-separated list, which replaces the project's `[tool.vulture] exclude`: carry it along.
+            # one, so they only drop findings (done). Only the helper checkout is left out, as in v3.6.0: vulture
+            # matches --exclude globs against absolute paths, and the flag replaces the project's
+            # `[tool.vulture] exclude` (docs/hygiene.md). Every option comes before the paths and the whitelist.
             if helper := self.helper_from(self.at(d)):
-                skip = [os.path.join(os.path.abspath(os.path.join(self.at(d), helper)), "*")]
-                cmd += ["--exclude", ",".join([*self.vulture_config_excludes(d), *skip])]
+                cmd += ["--exclude", os.path.join(os.path.abspath(os.path.join(self.at(d), helper)), "*")]
+            cmd += targets
             if whitelist:
                 cmd.append(os.path.relpath(self.at_root(whitelist), self.at(d)))
             out = os.path.join(self.work, f"vulture-{slug(d)}.txt")
@@ -893,7 +888,8 @@ class Hygiene:
         helper = [f"{h}/**"] if (h := self.helper_from(self.root)) else []
         # The caller's exclude-paths go to jscpd as the files the one matcher selects, not as globs: jscpd's globs are
         # minimatch, where `*` stops at a `/`. A path list can be long, so it goes in a config file, not the command.
-        excluded = [minimatch_escape(f) for f in self.excluded_files()]
+        # `./` anchors the pattern to the scan root: a bare `x.py` is a basename pattern that also matches `sub/x.py`.
+        excluded = [f"./{minimatch_escape(f)}" for f in self.excluded_files()]
         extra = [*helper, *excluded]
         if os.path.isfile(config):
             # --ignore replaces the config's list, so it carries that list too; an unreadable config keeps its own,

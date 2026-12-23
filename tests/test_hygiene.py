@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -1464,7 +1465,11 @@ def test_the_task_variable_passes_enforce_none_and_an_empty_one_means_all(tmp_pa
 def semantic_vulture(cmd, *, cwd: str = ".", stdout: str = "", **_):
     """vulture over `src`: a function is unused when no scanned file mentions it twice; --exclude drops files like
     vulture does, by fnmatch on the absolute path."""
-    skip = cmd[cmd.index("--exclude") + 1].split(",") if "--exclude" in cmd else []
+    if "--exclude" in cmd:  # the flag replaces the project's [tool.vulture] exclude
+        skip = cmd[cmd.index("--exclude") + 1].split(",")
+    else:
+        config = tomllib.loads(Path(cwd, "pyproject.toml").read_text(encoding="utf-8"))
+        skip = [os.path.join(os.path.abspath(cwd), g) for g in config.get("tool", {}).get("vulture", {}).get("exclude", [])]
     texts = {
         os.path.relpath(p, cwd): p.read_text(encoding="utf-8")
         for p in sorted(Path(cwd, "src").rglob("*.py"))
@@ -1565,30 +1570,59 @@ def test_a_deptry_run_is_not_narrowed_by_the_callers_excludes(helper_in_root, mo
     assert [deptry[i + 1] for i, a in enumerate(deptry) if a == "--extend-exclude"] == [r"(^|/)\.ci\-workflows(/|$)"]
 
 
-def test_a_deptry_finding_in_an_excluded_file_is_dropped_and_a_dependency_it_uses_stays_used(
-    helper_in_root, monkeypatch, tmp_path_factory
-):
-    """Only the importer lives in an excluded tree: deptry still sees the import, so no DEP002; its own DEP001 is
-    dropped."""
-    helper_in_root.write("pyproject.toml", "[project]\nname='x'\n")
-    helper_in_root.write("uv.lock", "")
-    seen: list[list[str]] = []
+def fake_deptry(cmd, *, cwd: str = ".", env=None, **_):
+    """deptry's DEP001 and DEP002 over the .py files under `cwd`, minus the `--extend-exclude` regexes, as deptry
+    reads them. The dependencies are the project's `dependencies`, imported under their own name."""
+    if "--json-output" not in cmd:
+        return 0  # uv sync
+    skip = [cmd[i + 1] for i, a in enumerate(cmd) if a == "--extend-exclude"]
+    imported: dict[str, str] = {}
+    for p in sorted(Path(cwd).rglob("*.py")):
+        rel = os.path.relpath(p, cwd)
+        if any(re.search(rx, rel) for rx in skip):
+            continue
+        for m in re.finditer(r"^import (\w+)", p.read_text(encoding="utf-8"), re.MULTILINE):
+            imported.setdefault(m[1], rel)
+    declared = tomllib.loads(Path(cwd, "pyproject.toml").read_text(encoding="utf-8"))["project"].get("dependencies", [])
+    rows = [{"error": {"code": "DEP002", "message": f"'{d}' defined as a dependency but not used"},
+             "location": {"file": "pyproject.toml", "line": 1}} for d in declared if d not in imported]  # fmt: skip
+    rows += [{"error": {"code": "DEP001", "message": f"'{n}' imported but missing"}, "location": {"file": f, "line": 1}}
+             for n, f in imported.items() if n not in declared]  # fmt: skip
+    Path(cmd[cmd.index("--json-output") + 1]).write_text(json.dumps(rows), encoding="utf-8")
+    return 1 if rows else 0
 
-    def fake_run(cmd, *, cwd=None, stdout=None, env=None, **_):
-        seen.append(cmd)
-        if "--json-output" in cmd:
-            rows = [{"error": {"code": "DEP001", "message": "'nope' imported but missing"},
-                     "location": {"file": "nested/app/bad.gen.py", "line": 1}}]  # fmt: skip
-            Path(cmd[cmd.index("--json-output") + 1]).write_text(json.dumps(rows), encoding="utf-8")
-            return 1
-        return 0
 
-    monkeypatch.setattr(hygiene, "run", fake_run)
-    cfg = {"root": ".", "excludes": ["*.gen.py"], "helper": "", "work": str(tmp_path_factory.mktemp("work"))}
-    hy = hygiene.Hygiene(cfg, {"changed": None, "policy": "legacy"}, ["pyproject.toml", "uv.lock"])
-    r = hy.deptry()
+def deptry_run(repo, monkeypatch, tmp_path_factory, excludes: list[str]):
+    monkeypatch.setattr(hygiene, "run", fake_deptry)
+    cfg = {"root": ".", "excludes": excludes, "helper": "", "work": str(tmp_path_factory.mktemp("work"))}
+    hy = hygiene.Hygiene(cfg, {"changed": None, "policy": "legacy"}, hygiene.languages.list_files(".", excludes))
+    return hy.deptry(), hy
+
+
+@pytest.fixture
+def requests_user(git_repo):
+    """`requests` is declared; its only importer is archive/use.py, in the excluded tree."""
+    git_repo.write("pyproject.toml", '[project]\nname = "x"\nversion = "0"\ndependencies = ["requests"]\n')
+    git_repo.write("uv.lock", "")
+    git_repo.write("src/app.py", "print(1)\n")
+    git_repo.write("archive/use.py", "import requests\n")
+    git_repo.write("nested/app/bad.gen.py", "import notarealdep\n")
+    git_repo.commit()
+    return git_repo
+
+
+def test_a_dependency_imported_only_in_an_excluded_tree_is_not_reported_unused(requests_user, monkeypatch, tmp_path_factory):
+    r, hy = deptry_run(requests_user, monkeypatch, tmp_path_factory, ["archive/**", "*.gen.py"])
     assert (r["status"], r["count"]) == ("ran", 0)
-    assert "--extend-exclude" not in next(c for c in seen if "--json-output" in c)
+    assert hy.findings["deptry"] == []  # no DEP002 for requests; the DEP001 in bad.gen.py is dropped
+
+
+def test_without_that_import_the_dependency_is_reported_unused(requests_user, monkeypatch, tmp_path_factory):
+    requests_user.write("archive/use.py", "print(2)\n")
+    requests_user.commit()
+    r, hy = deptry_run(requests_user, monkeypatch, tmp_path_factory, ["archive/**", "*.gen.py"])
+    assert [f["rule"] for f in hy.findings["deptry"]] == ["deptry/DEP002"]
+    assert r["count"] == 1
 
 
 def test_a_clone_is_dropped_when_either_endpoint_is_excluded():
@@ -1600,11 +1634,15 @@ def test_a_clone_is_dropped_when_either_endpoint_is_excluded():
     assert hygiene.drop_excluded([sub], ["**/zz_unique_second.py"], "sub") == []
 
 
-def jscpd_ignore(git_repo, monkeypatch, tmp_path_factory, root: str, excludes: list[str], files: list[str]) -> list[str]:
+def jscpd_ignore(
+    git_repo, monkeypatch, tmp_path_factory, root: str, excludes: list[str], files: list[str], untracked: tuple[str, ...] = ()
+) -> list[str]:
     """The `ignore` list jscpd gets, from the --config file or the --ignore flag."""
     for f in files:
         git_repo.write(f, "x = 1\n")
     git_repo.commit()
+    for f in untracked:
+        git_repo.write(f, "x = 1\n")
     calls: list[list[str]] = []
 
     def fake_run(cmd, *, cwd=None, stdout=None, **_):
@@ -1624,14 +1662,25 @@ def jscpd_ignore(git_repo, monkeypatch, tmp_path_factory, root: str, excludes: l
 def test_a_repository_wide_glob_reaches_jscpd_under_a_nested_root(git_repo, monkeypatch, tmp_path_factory):
     got = jscpd_ignore(git_repo, monkeypatch, tmp_path_factory, "sub", ["**/zz_unique_second.py"],
                        ["sub/a/first_copy.py", "sub/b/zz_unique_second.py"])  # fmt: skip
-    assert got == ["b/zz_unique_second.py"]
+    assert got == ["./b/zz_unique_second.py"]
+
+
+def test_jscpd_gets_paths_anchored_to_the_scan_root(git_repo, monkeypatch, tmp_path_factory):
+    """A bare `x.py` is a basename pattern to jscpd: it would also leave out `sub/x.py` (real jscpd 5.4.4)."""
+    got = jscpd_ignore(git_repo, monkeypatch, tmp_path_factory, ".", ["x.py"], ["x.py", "sub/x.py", "sub/y.py"])
+    assert got == ["./x.py"]
+
+
+def test_jscpd_is_told_to_skip_an_excluded_file_git_does_not_track(git_repo, monkeypatch, tmp_path_factory):
+    got = jscpd_ignore(git_repo, monkeypatch, tmp_path_factory, ".", ["*.gen.py"], ["one.py"], untracked=("noise.gen.py",))
+    assert got == ["./noise.gen.py"]
 
 
 @pytest.mark.parametrize("glob", ["[^a].py", "[!a].py", "[z-a].py", "[a-b].py", "*.py", "a?.py"])
 def test_every_matcher_derived_from_a_glob_agrees_with_is_excluded(git_repo, monkeypatch, tmp_path_factory, glob):
     names = ["a.py", "b.py", "^.py", "c.py", "ab.py", "x/a.py", "x/b.py"]
     got = jscpd_ignore(git_repo, monkeypatch, tmp_path_factory, ".", [glob], names)
-    assert sorted(got) == sorted(n for n in names if hygiene.languages.is_excluded(n, [glob]))
+    assert sorted(g.removeprefix("./") for g in got) == sorted(n for n in names if hygiene.languages.is_excluded(n, [glob]))
 
 
 def test_an_invalid_glob_is_a_plan_time_error_that_names_it(monkeypatch):
@@ -1673,15 +1722,28 @@ def test_a_forced_language_with_no_manifest_at_all_still_raises(forced_go):
         hygiene.make_plan(hygiene.config_from_env())
 
 
-def test_vulture_keeps_the_project_exclude_list_when_it_passes_the_helper_exclude(helper_in_root, monkeypatch, tmp_path_factory):
-    helper_in_root.write("pyproject.toml", '[project]\nname = "x"\n\n[tool.vulture]\nexclude = ["*/hidden.py", "gen_*"]\n')
-    helper_in_root.write("uv.lock", "")
-    (cmd,) = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "vulture")
-    assert cmd[cmd.index("--exclude") + 1].split(",") == [
-        "*/hidden.py",
-        "gen_*",
-        os.path.join(os.path.abspath(".ci-workflows"), "*"),
-    ]
+def test_the_ci_helper_exclude_replaces_the_project_exclude_as_it_did_in_v3_6_0(helper_in_root, monkeypatch, tmp_path_factory):
+    """Default inputs: the helper checkout under the root makes ciwf pass --exclude, which replaces the project's
+    `[tool.vulture] exclude`. A caller that passed on v3.6.0 must pass: the archive its config lists is read again."""
+    helper_in_root.write("pyproject.toml", '[project]\nname = "x"\n\n[tool.vulture]\nexclude = ["*/archive/*"]\n')
+    helper_in_root.write("src/keep.py", "def unused_func():\n    return 1\n")
+    helper_in_root.write("src/archive/use.py", "from keep import unused_func\n\nprint(unused_func())\n")
+    helper_in_root.commit()
+    monkeypatch.setattr(hygiene, "run", semantic_vulture)
+    monkeypatch.setattr(hygiene.shutil, "which", lambda name: f"/bin/{name}")
+    cfg = {**vulture_cfg(tmp_path_factory.mktemp("work")), "excludes": [".ci-workflows/**"], "helper": ".ci-workflows"}
+    hy = hygiene.Hygiene(cfg, {"changed": None}, hygiene.languages.list_files(".", cfg["excludes"]))
+    assert hy.vulture()["count"] == 0
+
+
+def test_the_whitelist_comes_after_every_option(helper_in_root, monkeypatch, tmp_path_factory):
+    """vulture reads a positional before an option as the end of the options: `--exclude` after the paths and the
+    whitelist failed with `unrecognized arguments`."""
+    helper_in_root.write("pyproject.toml", "[project]\nname='x'\n")
+    helper_in_root.write("whitelist.py", "used  # whitelist\n")
+    (cmd,) = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "vulture", vulture_whitelist="whitelist.py")
+    assert cmd[-2:] == [".", "whitelist.py"]
+    assert max(cmd.index("--min-confidence"), cmd.index("--exclude")) < len(cmd) - 2
 
 
 def test_vulture_is_given_no_exclude_when_nothing_asks_for_one(helper_in_root, monkeypatch, tmp_path_factory):
