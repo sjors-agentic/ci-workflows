@@ -23,8 +23,10 @@ jobs:
 
 ## Jobs
 
-1. `matrix` expands `targets` on a hosted runner. The preset `rust-5` is the five triples of
-   design §6.5. A list is `[{"target": "...", "os": "..."}]`. Python and JS build once, with target `any`.
+1. `matrix` expands `targets` on a hosted runner. The preset `rust-5` is the four triples of
+   design §6.5: arm64 macOS, and x86_64 gnu, arm64 gnu and x86_64 musl on Linux. Intel macOS
+   (`x86_64-apple-darwin`, `macos-15-intel`) is no longer built, tested or released; the preset
+   keeps its name so callers do not change. A list is `[{"target": "...", "os": "..."}]`. Python and JS build once, with target `any`.
    Kind `tauri` fails with a pointer to design §6.5: a Tauri app builds in its own caller jobs.
 2. `build` runs one leg per target. Each leg checks out the caller, then this repository at
    `job.workflow_sha`. It runs `setup-ci`, then `version-stamp` when `version` is set, then
@@ -60,7 +62,7 @@ the `kind`. The input tables are in `actions/build-rust`, `actions/build-python`
 | Input | Type | Default | Description |
 |---|---|---|---|
 | `kind` | string | required | rust, python or js. tauri is refused: a Tauri app builds in its own caller jobs (design §6.5). |
-| `targets` | string | `""` | JSON list of {"target", "os"}, or the preset rust-5 (five triples, design §6.5). Empty means one leg, target any, for python and js. |
+| `targets` | string | `""` | JSON list of {"target", "os"}, or the preset rust-5 (four triples, design §6.5; no Intel macOS). Empty means one leg, target any, for python and js. |
 | `version` | string | `""` | Release version, X.Y.Z or X.Y.Z-rc.N. Empty means no stamp. Set, version-stamp runs in every leg before the build. |
 | `stamp-command` | string | `""` | Passed to version-stamp. A repo task that replaces the built-in writers. |
 | `extra` | string | `""` | Passed to version-stamp as `extra` (release-please extra-files entries, one per line). |
