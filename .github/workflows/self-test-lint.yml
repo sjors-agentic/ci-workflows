@@ -379,6 +379,7 @@ jobs:
       toolchain: builtin
       task: lint
       parts: '["prek","lang","typecheck"]'
+      hygiene: shear
 
   # typecheck-job: lint and typecheck in two legs; the verdict and results cover both. The lint
   # leg's clippy covers Rust, so the typecheck leg runs no cargo check.

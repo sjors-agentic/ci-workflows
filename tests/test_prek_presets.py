@@ -1,7 +1,9 @@
 """The prek baseline fragments in presets/prek and the drift check of them (docs/presets/hooks.md#baseline)."""
 
 import json
+import os
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -69,32 +71,138 @@ def test_the_pre_push_fragment_is_one_local_hook_that_never_runs_in_the_pre_comm
     assert hook["always_run"] is True
 
 
-def test_the_hygiene_fragment_checks_complexity_on_a_commit_and_dead_code_on_a_push():
-    """Opt-in, never in base.yaml: both hooks need the taskfiles/hygiene.yml include."""
+RECORDER = """#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["RECORD"], "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+"""
+
+
+def hygiene_hooks() -> dict[str, dict]:
     (repo,) = load("hygiene")["repos"]
-    staged, deps = repo["hooks"]
-    assert (staged["id"], staged["stages"], staged["entry"]) == (
-        "hygiene-staged",
-        ["pre-commit"],
-        """bash -c '[ -n "${CI:-}" ] && exit 0; exec task hygiene:staged'""",
+    return {h["id"]: h for h in repo["hooks"]}
+
+
+def run_entry(hook: dict, tmp_path: Path, bin_dir: Path, **env: str) -> list[list[str]]:
+    """Run a `language: system` hook as prek does (the entry, split like a shell word list, no file names), with
+    `bin_dir` first on PATH; the argument lists the recorder saw."""
+    record = tmp_path / "record.jsonl"
+    record.unlink(missing_ok=True)
+    base = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS")}
+    run = subprocess.run(
+        shlex.split(hook["entry"]),
+        cwd=tmp_path,
+        env={**base, "PATH": f"{bin_dir}{os.pathsep}{base['PATH']}", "RECORD": str(record), **env},
+        capture_output=True,
+        text=True,
+        check=False,
     )
-    assert re.search(staged["files"], "src/a.py") and not re.search(staged["files"], "README.md")
-    assert (deps["id"], deps["stages"], deps["always_run"]) == ("hygiene-deps", ["pre-push"], True)
-    assert deps["entry"] == 'task hygiene:diff "HYGIENE_CHECKS=shear vulture"'
+    assert run.returncode == 0, run.stdout + run.stderr
+    return [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()] if record.exists() else []
+
+
+@pytest.fixture
+def task_stub(tmp_path) -> Path:
+    """A `task` on PATH that only records its arguments."""
+    bin_dir = tmp_path / "stub-bin"
+    bin_dir.mkdir()
+    (bin_dir / "task").write_text(RECORDER, encoding="utf-8")
+    (bin_dir / "task").chmod(0o755)
+    return bin_dir
+
+
+def test_the_hygiene_fragment_has_a_pre_commit_and_a_pre_push_hook():
+    """Opt-in, never in base.yaml: both hooks need the taskfiles/hygiene.yml include."""
+    hooks = hygiene_hooks()
+    assert {i: h["stages"] for i, h in hooks.items()} == {"hygiene-staged": ["pre-commit"], "hygiene-deps": ["pre-push"]}
+    staged = hooks["hygiene-staged"]
+    assert re.search(staged["files"], "src/a.py") and re.search(staged["files"], "web/a.mts")
+    assert not re.search(staged["files"], "README.md")
+    assert hooks["hygiene-deps"]["always_run"] is True
+
+
+def test_the_staged_hook_calls_task_hygiene_staged_and_nothing_under_ci(tmp_path, task_stub):
+    hook = hygiene_hooks()["hygiene-staged"]
+    assert run_entry(hook, tmp_path, task_stub) == [["hygiene:staged"]]
+    assert run_entry(hook, tmp_path, task_stub, CI="true") == []
+
+
+def test_the_pre_push_hook_selects_only_shear_and_vulture(tmp_path, task_stub):
+    (argv,) = run_entry(hygiene_hooks()["hygiene-deps"], tmp_path, task_stub)
+    assert argv[0] == "hygiene:diff"
+    variables = dict(a.split("=", 1) for a in argv[1:])
+    assert set(variables) == {"HYGIENE_CHECKS"} and set(variables["HYGIENE_CHECKS"].split()) == {"shear", "vulture"}
+
+
+@pytest.mark.skipif(shutil.which("task") is None, reason="Task is not installed")
+def test_the_hooks_reach_ciwf_hygiene_through_the_shared_taskfile(tmp_path):
+    """The real `task` and taskfiles/hygiene.yml, with CIWF_HYGIENE replaced by the recorder: the pre-push hook runs
+    `ciwf-hygiene local --mode diff --checks 'shear vulture'`, the pre-commit hook `--mode staged`."""
+    (tmp_path / "hygiene.yml").write_text((ROOT / "taskfiles/hygiene.yml").read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "Taskfile.yml").write_text(
+        "version: '3.55'\nincludes:\n  hygiene:\n    taskfile: ./hygiene.yml\n    flatten: true\n", encoding="utf-8"
+    )
+    (tmp_path / "recorder").write_text(RECORDER, encoding="utf-8")
+    (tmp_path / "recorder").chmod(0o755)
+    real = Path(shutil.which("task") or "").parent
+    env = {"CIWF_HYGIENE": str(tmp_path / "recorder")}
+    hooks = hygiene_hooks()
+    (push,) = run_entry(hooks["hygiene-deps"], tmp_path, real, **env)
+    (commit,) = run_entry(hooks["hygiene-staged"], tmp_path, real, **env)
+    assert push[:5] == ["local", "--mode", "diff", "--checks", "shear vulture"]
+    assert commit[:3] == ["local", "--mode", "staged"]
+
+
+def write_taskfile(root: Path, include: dict) -> None:
+    (root / "Taskfile.yml").write_text(yaml.safe_dump({"version": "3.55", "includes": include}), encoding="utf-8")
+
+
+HYGIENE_URL = "https://github.com/sjors-agentic/ci-workflows.git//taskfiles/hygiene.yml?ref=v3.6.0"
 
 
 def test_drift_names_the_taskfile_include_the_hygiene_hooks_need(tmp_path):
-    want = (
-        "c.yaml: the hygiene hooks run tasks of taskfiles/hygiene.yml, which Taskfile.yml does not include; add "
-        "`hygiene: {taskfile: https://github.com/sjors-agentic/ci-workflows.git//taskfiles/hygiene.yml?ref=v3.6.0, "
+    add = (
+        "add `hygiene: {taskfile: https://github.com/sjors-agentic/ci-workflows.git//taskfiles/hygiene.yml?ref=v3.6.0, "
         "flatten: true}` to its includes (docs/taskfiles.md)"
     )
-    assert drift.check_hygiene_include(tmp_path, "c.yaml", "3.6.0") == [want]
-    (tmp_path / "Taskfile.yml").write_text(
-        "includes:\n  h:\n    taskfile: https://github.com/sjors-agentic/ci-workflows.git//taskfiles/hygiene.yml?ref=v3.6.0\n",
-        encoding="utf-8",
-    )
+    lead = "c.yaml: the hygiene hooks run `task hygiene:staged` and `task hygiene:diff`, but "
+    assert drift.check_hygiene_include(tmp_path, "c.yaml", "3.6.0") == [f"{lead}there is no Taskfile.yml; {add}"]
+    write_taskfile(tmp_path, {"ci": {"taskfile": "ci.yml", "flatten": True}})
+    assert drift.check_hygiene_include(tmp_path, "c.yaml", "3.6.0") == [
+        f"{lead}Taskfile.yml does not include taskfiles/hygiene.yml; {add}"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("include", "why"),
+    [
+        ({"h": {"taskfile": HYGIENE_URL}}, "its include `h` is not `flatten: true`, so the tasks are `h:hygiene:staged`"),
+        ({"h": HYGIENE_URL}, "its include `h` is not `flatten: true`"),
+        ({"h": {"taskfile": HYGIENE_URL, "flatten": True, "internal": True}}, "is `internal: true`"),
+        ({"h": {"taskfile": HYGIENE_URL, "flatten": True, "excludes": ["hygiene:diff"]}}, "excludes hygiene:diff"),
+    ],
+)
+def test_drift_rejects_an_include_that_does_not_provide_the_hook_tasks(tmp_path, include, why):
+    write_taskfile(tmp_path, include)
+    (error,) = drift.check_hygiene_include(tmp_path, "c.yaml", "3.6.0")
+    assert why in error
+
+
+def test_drift_accepts_a_flattened_include_of_the_shared_taskfile(tmp_path):
+    write_taskfile(tmp_path, {"hygiene": {"taskfile": HYGIENE_URL, "flatten": True, "excludes": ["hygiene:baseline"]}})
     assert drift.check_hygiene_include(tmp_path, "c.yaml", "3.6.0") == []
+
+
+def test_drift_checks_the_include_only_for_a_repository_that_lists_the_hygiene_fragment(tmp_path):
+    """A repository on the other fragments alone needs no Taskfile include."""
+    (tmp_path / ".pre-commit-config.yaml").write_text((PREK / "hygiene.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+
+    def include_errors(preset: str) -> list[str]:
+        entry = drift.mf.Entry(path=".pre-commit-config.yaml", mode="verified", preset=preset)
+        return [e for e in drift._check_entry(tmp_path, drift.presets_dir(), entry, "v3.6.0") if "task hygiene:" in e]
+
+    assert include_errors("prek/pre-push.yaml") == []
+    assert len(include_errors("prek/hygiene.yaml")) == 1
 
 
 def test_the_go_formatter_runs_on_the_staged_files_only():

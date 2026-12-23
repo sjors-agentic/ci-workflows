@@ -25,14 +25,17 @@ inputs:
   exclude-paths:
     description: Newline-separated fnmatch globs (repository-relative, `*` crosses `/`) whose findings are dropped.
     default: ""
+  policy:
+    description: "legacy: v3.5's rules and checks (lizard, report-only; pull request findings in the changed files only). ratchet: v3.6's (the complexity check; a pull request and the queue fail only on what their base lacks; every other event against the baseline). docs/hygiene.md#policies."
+    default: legacy
   mode:
-    description: "auto: pr on pull_request and merge_group (not a release PR), else full. pr: diff rules against the base. full: every finding, complexity against the baseline."
+    description: "auto: pr on pull_request and merge_group, else full (ratchet: a release PR is full too). pr: a check runs when the diff touches its files. full: every check."
     default: auto
   checks:
-    description: "Space or comma separated checks, or `all`: shear, vulture, deptry, knip, deadcode, jscpd, complexity (lizard is the old name of complexity)."
+    description: "Space or comma separated checks, or `all`. legacy: shear, vulture, deptry, knip, deadcode, jscpd, lizard. ratchet: the same with complexity for lizard (lizard still names it)."
     default: all
   enforce:
-    description: Space or comma separated checks whose findings and tool errors fail the step, or `all`. Empty only warns. jscpd never fails.
+    description: Space or comma separated checks whose findings and tool errors fail the step, or `all`. Empty only warns. jscpd never fails, nor does lizard under legacy.
     default: ""
   dry-run:
     description: true computes the verdict but never fails the step.
@@ -102,6 +105,7 @@ runs:
         CIWF_LANGUAGES: ${{ inputs.languages }}
         CIWF_ROOT: ${{ inputs.root }}
         CIWF_EXCLUDE_PATHS: ${{ inputs.exclude-paths }}
+        CIWF_POLICY: ${{ inputs.policy }}
         CIWF_MODE: ${{ inputs.mode }}
         CIWF_CHECKS: ${{ inputs.checks }}
         CIWF_ENFORCE: ${{ inputs.enforce }}
@@ -155,7 +159,7 @@ runs:
         CARGO_SHEAR_VERSION: 1.14.1
         CARGO_SHEAR_SHA256_X64: 282df08ba38e7fb2156d4e40bfd70bb9269c9c0563431d7865594ffcd422bb91
         CARGO_SHEAR_SHA256_ARM64: 51da26427a4b0a488440a3d3627cad2337c2f1b527971afa5f6d53c76558be27
-        # Biome pairs with BIOME_VERSION in lint.yml, which installs it there; hygiene.yml downloads it. Bump the
+        # Biome pairs with BIOME_VERSION in lint.yml; this action downloads its own copy either way. Bump the
         # version and both sha256 values together.
         BIOME_VERSION: 2.6.11
         BIOME_SHA256_X64: c94c3ec02725db5bbeef2904990238f0321e8ba7c6a9f98b94f294719b0d3173
@@ -204,7 +208,8 @@ runs:
         fi
         if [ "$RUN_JSCPD" = true ]; then soft jscpd npmtool jscpd "$JSCPD_VERSION"; fi
         if [ "$RUN_SHEAR" = true ]; then soft cargo-shear shear; fi
-        if [ "$INSTALL_BIOME" = true ] && ! command -v biome >/dev/null; then soft biome biome; fi
+        # Always this checked download, never a Biome on PATH: the check step runs only CIWF_BIOME_BIN.
+        if [ "$INSTALL_BIOME" = true ]; then soft biome biome; fi
 
     - name: hygiene / check
       id: run
@@ -214,6 +219,7 @@ runs:
         CIWF_LANGUAGES: ${{ inputs.languages }}
         CIWF_ROOT: ${{ inputs.root }}
         CIWF_EXCLUDE_PATHS: ${{ inputs.exclude-paths }}
+        CIWF_POLICY: ${{ inputs.policy }}
         CIWF_MODE: ${{ inputs.mode }}
         CIWF_CHECKS: ${{ inputs.checks }}
         CIWF_ENFORCE: ${{ inputs.enforce }}
@@ -239,6 +245,8 @@ runs:
         UV_NO_PROGRESS: "1"
       run: |
         export CIWF_SARIF_DIR="$RUNNER_TEMP/ciwf-sarif"
+        # The Biome the install step checked; CI never runs a repository's node_modules/.bin/biome.
+        export CIWF_BIOME_BIN="$RUNNER_TEMP/ciwf-bin/biome"
         # deadcode builds a module whose go.mod may name a newer Go than the one set up.
         export GOTOOLCHAIN=auto
         PYTHONPATH="$CIWF_SCRIPTS" "${CIWF_PYTHON:-python3}" -P -m ciwf.hygiene run

@@ -67,9 +67,14 @@ tasks:
       UV_TOOL_DIR: '{{.CIWF_HOME}}/tools'
       UV_TOOL_BIN_DIR: '{{.CIWF_HOME}}/bin'
     cmds:
-      - uv tool install --force --python 3.12 "git+https://github.com/sjors-agentic/ci-workflows@{{.CIWF_REF}}"
+      # The dependencies resolve as of CI's UV_EXCLUDE_NEWER (actions/hygiene), as CI's own installs do.
+      - >-
+        uv tool install --force --python 3.12 --exclude-newer "{{.CIWF_EXCLUDE_NEWER}}"
+        "git+https://github.com/sjors-agentic/ci-workflows@{{.CIWF_REF}}"
 
 vars:
   CIWF_REF: v3.5.2 # x-release-please-version
+  # Equal to UV_EXCLUDE_NEWER in actions/hygiene/action.yml (tests/test_hygiene.py).
+  CIWF_EXCLUDE_NEWER: "2026-12-21T00:00:00Z"
   CIWF_HOME:
     sh: echo "${XDG_CACHE_HOME:-$HOME/.cache}/ciwf-hygiene/{{.CIWF_REF}}"

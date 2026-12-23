@@ -165,11 +165,13 @@ with:
   annotations per level from the step. The summary lists every finding.
 - **Enforce mode:** a finding of a named check, or that check's tool failing, fails the job. `jscpd`
   never fails. `enforce: false` (the lint verdict's own switch) makes the hygiene steps report only as well.
-- **Rules per event:** a pull request and the merge queue fail only on what their base does not have.
+- **Rules per event:** always hygiene.yml's `policy: ratchet` ([Policies](hygiene.md#policies)): a pull
+  request and the merge queue fail only on what their base does not have.
   Push, schedule and release PRs judge everything, with complexity against
   `.ciwf/complexity-baseline.json` ([Event rules](hygiene.md#event-rules)). A merge group with
   `hygiene` set checks out full history to reach its base.
-- **Where:** the lint leg only, never the `typecheck-job` leg. Skipped after a Taskfile error. The
+- **Where:** the lint leg only, never the `typecheck-job` leg. Skipped after a Taskfile error, and when
+  the Cargo target guard has blocked the run (deptry's `uv sync` runs repository code). The
   `hygiene-verdict` and `hygiene-results` outputs carry the result. knip, deptry and deadcode skip a
   fork's pull request, as in hygiene.yml.
 - **Tuning:** `hygiene-mode` (`auto`, `pr` or `full`), `hygiene-vulture-paths`, `hygiene-vulture-whitelist`, `hygiene-jscpd-min-tokens`,

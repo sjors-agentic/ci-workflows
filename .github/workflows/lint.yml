@@ -1659,14 +1659,17 @@ jobs:
         run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.checks merge
 
       # Dead code, unused dependencies and complexity, after the lint task in the same job (docs/hygiene.md). Warn-only
-      # until hygiene-enforce names a check; `enforce: false` never fails the job here either.
+      # until hygiene-enforce names a check; `enforce: false` never fails the job here either. Like the other tool
+      # steps it does not run once the Cargo target guard has blocked the run: deptry's `uv sync` runs repository code.
       - name: hygiene
         id: hygiene
-        if: ${{ !cancelled() && inputs.hygiene != '' && matrix.group != 'typecheck' && steps.lint.outputs.task-error != 'true' }}
+        if: ${{ !cancelled() && inputs.hygiene != '' && matrix.group != 'typecheck' && steps.lint.outputs.task-error != 'true' && steps.guard.outputs.blocked != 'true' }}
         uses: ./.ci-workflows/actions/hygiene # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
         with:
           languages: ${{ inputs.languages }}
           root: ${{ inputs.root }}
+          # New opt-in surface: always v3.6's rules (docs/hygiene.md#policies).
+          policy: ratchet
           mode: ${{ inputs.hygiene-mode }}
           checks: ${{ inputs.hygiene }}
           enforce: ${{ inputs.hygiene-enforce }}

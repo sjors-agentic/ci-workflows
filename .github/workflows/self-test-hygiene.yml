@@ -8,13 +8,16 @@
 # with scripts/selftest_hygiene.py (docs/README.md#self-test). `self-test-hygiene` is the gate job.
 #
 #   hygiene-bad       every check finds its planted problem; with nothing enforced the verdict is pass
-#   hygiene-enforced  the same fixture with every check enforced: jscpd still never fails; complexity fails
-#                     on the function the fixture's (absent) baseline does not allow
+#   hygiene-enforced  the same fixture with every check enforced: jscpd and lizard still never fail
 #   hygiene-clean     the same projects without the problems: every check ran and found nothing
 #   hygiene-control   the bad fixture with each suppression its tool reads (cargo-shear `ignored`, a vulture
-#                     whitelist, deptry per_rule_ignores, knip ignore, a Go test that calls the function,
-#                     .ciwf/complexity-baseline.json) or a limit raised (jscpd): the findings go, so the
-#                     checks read their config
+#                     whitelist, deptry per_rule_ignores, knip ignore, a Go test that calls the function)
+#                     or a limit raised (jscpd, lizard): the findings go, so the checks read their config
+#   ratchet-enforced  hygiene-enforced with `policy: ratchet`: the complexity check replaces lizard and fails
+#                     on the function the fixture has no baseline entry for
+#   ratchet-control   hygiene-control with `policy: ratchet`: .ciwf/complexity-baseline.json allows that function
+#
+# The hygiene-* cases leave `policy` at its default, legacy, and assert v3.5.2's results unchanged.
 #
 # hygiene.yml is off by default and never required, so this block has a path filter like the other
 # optional blocks, and it is not a required check. The pr-mode plan, the diff rules against a base
@@ -88,9 +91,30 @@ jobs:
       mode: full
       vulture-whitelist: python/whitelist.py
       jscpd-min-tokens: 500
+      lizard-cogc: 40
+
+  ratchet-enforced:
+    uses: ./.github/workflows/hygiene.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/hygiene/bad
+      policy: ratchet
+      mode: full
+      enforce: all
+      dry-run: true
+
+  ratchet-control:
+    uses: ./.github/workflows/hygiene.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      root: fixtures/hygiene/control
+      policy: ratchet
+      mode: full
+      vulture-whitelist: python/whitelist.py
+      jscpd-min-tokens: 500
 
   assert-hygiene:
-    needs: [hygiene-bad, hygiene-enforced, hygiene-clean, hygiene-control]
+    needs: [hygiene-bad, hygiene-enforced, hygiene-clean, hygiene-control, ratchet-enforced, ratchet-control]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

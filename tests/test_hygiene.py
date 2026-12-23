@@ -69,7 +69,86 @@ def test_a_pull_request_runs_a_check_when_the_diff_touches_its_files():
     assert p["mode"] == "pr"
     assert {n for n, c in p["checks"].items() if c["run"]} == {"vulture", "deptry", "jscpd", "complexity"}
     assert reasons(p)["shear"] == "no file it reads changed"
+    assert reasons(p)["deadcode"] == "no file it reads changed"
+
+
+# --- the two policies ----------------------------------------------------------------------------------------------
+
+
+def legacy(**over) -> dict:
+    return cfg(policy="legacy", checks=set(hygiene.LEGACY_CHECKS), **over)
+
+
+def test_legacy_plans_v3_5s_checks_with_lizard_and_deadcode_in_full_mode_only():
+    p = hygiene.plan(legacy(), ALL, ["src/app.py", "main.go"])
+    assert list(p["checks"]) == list(hygiene.LEGACY_CHECKS)
+    assert {n for n, c in p["checks"].items() if c["run"]} == {"vulture", "deptry", "jscpd", "lizard"}
     assert reasons(p)["deadcode"] == "full mode only"
+
+
+def test_ratchet_runs_deadcode_on_a_pull_request_that_touches_go_but_never_on_a_fork():
+    assert hygiene.plan(cfg(), ALL, ["cmd/a.go"])["checks"]["deadcode"]["run"]
+    assert hygiene.plan(cfg(), ALL, ["go.sum"])["checks"]["deadcode"]["run"]
+    forked = hygiene.plan(cfg(fork=True), ALL, ["cmd/a.go"])
+    assert reasons(forked)["deadcode"] == "a fork's pull request: this check runs the repository's code"
+
+
+def test_legacy_names_lizard_as_its_own_check_and_knows_no_complexity():
+    assert hygiene.parse_names("all", "checks", "legacy") == set(hygiene.LEGACY_CHECKS)
+    assert hygiene.parse_names("lizard", "enforce", "legacy") == {"lizard"}
+    with pytest.raises(CiwfError, match="unknown check 'complexity'"):
+        hygiene.parse_names("complexity", "checks", "legacy")
+
+
+def test_legacy_lizard_and_jscpd_never_fail_but_ratchet_complexity_can():
+    assert hygiene.NEVER_FAIL == {"legacy": ("jscpd", "lizard"), "ratchet": ("jscpd",)}
+
+
+def test_legacy_gives_a_release_pr_the_pull_request_rules():
+    """v3.5: a changelog-only release PR skips vulture, whatever `enforce` says."""
+    assert hygiene.resolve_mode("auto", "pull_request", release_pr=True, policy="legacy") == "pr"
+    p = hygiene.plan(legacy(), ALL, ["CHANGELOG.md", ".release-please-manifest.json"])
+    assert reasons(p)["vulture"] == "no file it reads changed"
+
+
+def test_an_unknown_policy_is_an_error():
+    with pytest.raises(CiwfError, match="policy must be one of legacy, ratchet, not 'strict'"):
+        hygiene.parse_policy("strict")
+
+
+def test_the_policy_defaults_to_legacy_in_ci(monkeypatch):
+    for name in ("CIWF_POLICY", "CIWF_CHECKS", "CIWF_ENFORCE"):
+        monkeypatch.delenv(name, raising=False)
+    got = hygiene.config_from_env()
+    assert (got["policy"], got["checks"]) == ("legacy", set(hygiene.LEGACY_CHECKS))
+
+
+def test_legacy_keeps_a_pull_requests_vulture_and_knip_findings_in_the_changed_files(hy):
+    hy.tools["vulture"] = (
+        3,
+        "src/a.py:2: unused variable 'x' (100% confidence)\nsrc/b.py:2: unused variable 'y' (100% confidence)\n",
+    )
+    assert hy(changed=["py/src/b.py"], policy="legacy").vulture()["count"] == 1
+
+
+def test_legacy_lizard_reports_functions_over_the_cognitive_limit(hy):
+    csv = (
+        '2,1,9,1,2,"ok@1-2@lz/ok.py","lz/ok.py","ok","ok( a )",1,2,0\n'
+        '18,10,72,2,18,"hard@1-18@lz/hard.py","lz/hard.py","hard","hard( xs , ys )",1,18,26\n'
+        '5,1,9,1,5,"edge@1-5@lz/e.py","lz/e.py","edge","edge()",1,5,15\n'
+    )
+    hy.tools["lizard"] = (0, csv)
+    h = hy(policy="legacy", lizard_cogc=15)
+    r = h.lizard()
+    assert (r["status"], r["count"], r["ids"]) == ("ran", 1, ["lizard/cognitive-complexity"])
+    (f,) = h.findings["lizard"]
+    assert (f["file"], f["line"], f["message"]) == ("lz/hard.py", 1, "hard has cognitive complexity 26 (limit 15)")
+
+
+def test_a_pr_complexity_change_in_mts_or_cts_calls_for_the_check():
+    """The plan asks the backend which files it measures: no second list of extensions."""
+    for path in ("web/a.mts", "web/b.cts"):
+        assert hygiene.plan(cfg(), ALL, [path])["checks"]["complexity"]["run"], path
 
 
 @pytest.mark.parametrize(
@@ -83,7 +162,7 @@ def test_a_pull_request_runs_a_check_when_the_diff_touches_its_files():
         (["web/package.json"], {"knip"}),
         (["web/pnpm-lock.yaml"], {"knip"}),
         (["web/src/app.tsx"], {"knip", "jscpd", "complexity"}),
-        (["main.go"], {"jscpd", "complexity"}),
+        (["main.go"], {"deadcode", "jscpd", "complexity"}),
         (["docs/guide.md"], set()),
     ],
 )
@@ -627,6 +706,25 @@ def test_every_input_reaches_the_job(workflow):
     assert inputs == used
 
 
+def test_the_local_bootstrap_resolves_as_of_the_ci_cutoff():
+    """taskfiles/hygiene.yml's `uv tool install` gets the same --exclude-newer as CI's installs."""
+    tasks = yaml.safe_load((REPO / "taskfiles" / "hygiene.yml").read_text(encoding="utf-8"))
+    assert tasks["vars"]["CIWF_EXCLUDE_NEWER"] == complexity.PINS["UV_EXCLUDE_NEWER"]
+    (install,) = tasks["tasks"]["hygiene-install"]["cmds"]
+    assert '--exclude-newer "{{.CIWF_EXCLUDE_NEWER}}"' in install
+
+
+def test_lint_yml_runs_hygiene_under_ratchet_and_not_past_the_cargo_target_guard():
+    lint = yaml.safe_load((REPO / ".github" / "workflows" / "lint.yml").read_text(encoding="utf-8"))
+    (step,) = [s for s in lint["jobs"]["lint"]["steps"] if str(s.get("uses", "")).endswith("actions/hygiene")]
+    assert step["with"]["policy"] == "ratchet"
+    assert "steps.guard.outputs.blocked != 'true'" in step["if"]
+
+
+def test_hygiene_yml_defaults_to_the_legacy_policy(workflow):
+    assert workflow[True]["workflow_call"]["inputs"]["policy"]["default"] == "legacy"
+
+
 def test_the_action_pins_are_the_local_pins(action):
     """Renovate bumps the action's env; the local tasks read complexity.PINS."""
     env = {**action_step(action, "install tools")["env"], **action_step(action, "check")["env"]}
@@ -895,3 +993,55 @@ def test_the_staged_rule_fails_a_staged_function_that_rose(git_repo, monkeypatch
     git_repo.write("src/a.py", py(f=16))
     git_repo.git("add", "-A")
     assert hygiene.main(["local", "--mode", "staged"]) == 0
+
+
+def staged_run(git_repo, monkeypatch, committed: int, staged: int, unstaged: int) -> int:
+    """Commit f at `committed`, stage it at `staged`, then leave it at `unstaged` in the working tree only."""
+    git_repo.write("src/a.py", py(f=committed))
+    git_repo.commit()
+    git_repo.write("src/a.py", py(f=staged))
+    git_repo.git("add", "-A")
+    git_repo.write("src/a.py", py(f=unstaged))
+    monkeypatch.setattr(complexity, "run", fake_complexipy)
+    monkeypatch.setattr(complexity.shutil, "which", lambda name: f"/bin/{name}")
+    return hygiene.main(["local", "--mode", "staged", "--checks", "complexity"])
+
+
+def test_an_unstaged_simplification_does_not_hide_a_staged_regression(git_repo, monkeypatch, capsys):
+    assert staged_run(git_repo, monkeypatch, committed=16, staged=18, unstaged=3) == 1
+    assert "f has cognitive complexity 18 (limit 15): rose from 16" in capsys.readouterr().out
+
+
+def test_an_unstaged_complication_does_not_block_a_clean_staged_change(git_repo, monkeypatch):
+    assert staged_run(git_repo, monkeypatch, committed=16, staged=16, unstaged=30) == 0
+
+
+def test_a_malformed_biome_config_does_not_touch_a_run_without_complexity(git_repo, monkeypatch, tmp_path):
+    """The plan reads a tool's config only when its check runs."""
+    git_repo.write("biome.json", '{"extends": true}')
+    git_repo.write("src/a.ts", "export const a = 1\n")
+    git_repo.write("pyproject.toml", "[project]\nname = 'x'\n")
+    git_repo.write("src/a.py", "x = 1\n")
+    git_repo.commit()
+    env = {"CIWF_EVENT": "push", "CIWF_POLICY": "ratchet", "CIWF_CHECKS": "vulture", "CIWF_ENFORCE": "all",
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(tmp_path / "out")}  # fmt: skip
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    p, outputs = hygiene.make_plan(hygiene.config_from_env())
+    assert "complexity_tools" not in p and "complexity_error" not in p
+    assert outputs["run-vulture"] == "true"
+
+
+def test_a_malformed_biome_config_is_the_complexity_checks_error_not_the_plans(git_repo, monkeypatch, tmp_path):
+    git_repo.write("biome.json", '{"extends": true}')
+    git_repo.write("src/a.ts", "export const a = 1\n")
+    git_repo.commit()
+    env = {"CIWF_EVENT": "push", "CIWF_POLICY": "ratchet", "CIWF_CHECKS": "complexity", "RUNNER_TEMP": str(tmp_path)}
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    cfg = hygiene.config_from_env()
+    p, _ = hygiene.make_plan(cfg)
+    assert "Biome `extends` is a string or a list of strings" in p["complexity_error"]
+    results, _ = hygiene.execute(cfg, p)
+    assert results["complexity"]["status"] == "error"
+    assert "Biome `extends`" in results["complexity"]["reason"]

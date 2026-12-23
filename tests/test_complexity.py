@@ -5,6 +5,7 @@ are in tests/test_hygiene.py.
 """
 
 import json
+from pathlib import Path
 
 import pytest
 from ciwf import complexity as cx
@@ -170,15 +171,97 @@ def test_biome_diagnostics_name_the_function_or_the_variable_an_arrow_is_bound_t
          "location": {"path": "src/a.ts", "start": {"line": 1, "column": 38}}},
         {"category": diag, "message": "Excessive complexity of 17 detected (max: 15).",
          "location": {"path": "src/a.ts", "start": {"line": 3, "column": 11}}},
-        {"category": "lint/suspicious/noDebugger", "message": "x", "location": {"path": "src/a.ts"}},
     ]}  # fmt: skip
     (tmp_path / "b.json").write_text(json.dumps(report), encoding="utf-8")
     found = cx.parse_biome(str(tmp_path / "b.json"), str(tmp_path))
     assert [(f["name"], f["score"], f["line"]) for f in found] == [("arrow", 31, 1), ("hard", 17, 3)]
 
 
-def test_a_tool_that_exits_badly_is_an_error(tmp_path, monkeypatch):
-    monkeypatch.setattr(cx, "run", lambda cmd, **_: 2)
-    monkeypatch.setattr(cx.shutil, "which", lambda name: f"/bin/{name}")
-    with pytest.raises(CiwfError, match="lizard exited 2"):
+def fake_tool(monkeypatch, rc: int, stdout: str = "", stderr: str = "", on_path=("complexipy", "lizard", "gocognit", "biome")):
+    """Every tool run exits `rc` and writes `stdout` and `stderr`; `on_path` are the commands `which` finds."""
+    calls: list[list[str]] = []
+
+    def run(cmd, *, cwd=None, stdout=None, stderr=None, **_):
+        calls.append(cmd)
+        out = cmd[cmd.index("--output") + 1] if "--output" in cmd else stdout
+        if out:
+            Path(out).write_text(stdout_text, encoding="utf-8")
+        if stderr:
+            Path(stderr).write_text(stderr_text, encoding="utf-8")
+        return rc
+
+    stdout_text, stderr_text = stdout, stderr
+    monkeypatch.setattr(cx, "run", run)
+    monkeypatch.setattr(cx.shutil, "which", lambda name: f"/bin/{name}" if name in on_path else None)
+    return calls
+
+
+def test_complexipy_exiting_1_on_a_file_it_cannot_parse_is_an_error_not_its_partial_output(tmp_path, monkeypatch):
+    partial = json.dumps([{"path": "a.py", "function_name": "f", "line_start": 1, "complexity": 3}])
+    fake_tool(monkeypatch, 1, partial, "error: failed to parse b.py")
+    with pytest.raises(CiwfError, match="complexipy exited 1: error: failed to parse b.py"):
+        cx.measure("complexipy", ["a.py", "b.py"], str(tmp_path), str(tmp_path / "w"), 15)
+
+
+def test_lizard_exiting_non_zero_is_an_error(tmp_path, monkeypatch):
+    fake_tool(monkeypatch, 1, "", "Traceback (most recent call last):")
+    with pytest.raises(CiwfError, match="lizard exited 1: Traceback"):
         cx.measure("lizard", ["a.rs"], str(tmp_path), str(tmp_path / "w"), 15)
+
+
+def test_a_failed_go_run_build_of_gocognit_is_an_error_not_zero_findings(tmp_path, monkeypatch):
+    calls = fake_tool(monkeypatch, 1, "", "go: github.com/uudashr/gocognit@v1.3.0: dial tcp: lookup proxy.golang.org", on_path=())
+    with pytest.raises(CiwfError, match="gocognit exited 1: go: github.com/uudashr/gocognit@v1.3.0: dial tcp"):
+        cx.measure("gocognit", ["a.go"], str(tmp_path), str(tmp_path / "w"), 15)
+    assert calls[0][:2] == ["go", "run"] and "-over" not in calls[0]
+
+
+def test_gocognit_reports_every_scored_function_so_the_diff_rule_sees_a_rise(tmp_path, monkeypatch):
+    report = [{"PkgName": "m", "FuncName": "low", "Complexity": 4, "Pos": {"Filename": "a.go", "Line": 3}}]
+    fake_tool(monkeypatch, 0, json.dumps(report))
+    assert [f["score"] for f in cx.measure("gocognit", ["a.go"], str(tmp_path), str(tmp_path / "w"), 15)] == [4]
+
+
+def biome_report(*diagnostics: dict) -> str:
+    return json.dumps({"diagnostics": list(diagnostics)})
+
+
+def test_a_biome_parse_diagnostic_is_an_error_not_a_clean_file(tmp_path, monkeypatch):
+    """Biome 2.6.11 exits 1 with a `parse` diagnostic, and no rule one, for a TS file it cannot parse."""
+    fake_tool(monkeypatch, 1, biome_report({"category": "parse", "message": "expected `)`", "location": {"path": "bad.ts"}}))
+    with pytest.raises(CiwfError, match="biome could not analyse 1 file\\(s\\): parse in bad.ts"):
+        cx.measure("biome", ["bad.ts"], str(tmp_path), str(tmp_path / "w"), 15)
+
+
+def test_biome_exiting_1_without_a_finding_is_an_error(tmp_path, monkeypatch):
+    fake_tool(monkeypatch, 1, biome_report(), "Error: configuration resulted in errors")
+    with pytest.raises(CiwfError, match="biome exited 1 with no finding: Error: configuration resulted in errors"):
+        cx.measure("biome", ["a.ts"], str(tmp_path), str(tmp_path / "w"), 15)
+
+
+def test_ci_never_runs_a_repository_biome(tmp_path, monkeypatch):
+    """A fork's pull request controls node_modules/.bin; CI runs only the Biome actions/hygiene checked."""
+    local = tmp_path / "node_modules" / ".bin" / "biome"
+    local.parent.mkdir(parents=True)
+    local.write_text("#!/bin/sh\n", encoding="utf-8")
+    local.chmod(0o755)
+    monkeypatch.setattr(cx.shutil, "which", lambda name: None)
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    assert cx.biome_cmd(str(tmp_path)) == [str(local)]
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.delenv("CIWF_BIOME_BIN", raising=False)
+    assert cx.biome_cmd(str(tmp_path)) is None
+    with pytest.raises(CiwfError, match="no Biome in CIWF_BIOME_BIN, the install actions/hygiene checked"):
+        cx.measure("biome", ["a.ts"], str(tmp_path), str(tmp_path / "w"), 15)
+    monkeypatch.setenv("CIWF_BIOME_BIN", str(local))
+    assert cx.biome_cmd(str(tmp_path)) == [str(local)]
+
+
+def test_a_malformed_biome_config_is_an_error(tmp_path):
+    (tmp_path / "biome.json").write_text('{"extends": true}', encoding="utf-8")
+    with pytest.raises(CiwfError, match="Biome `extends` is a string or a list of strings"):
+        cx.select_tools(str(tmp_path), ["js"])
+    (tmp_path / "biome.json").write_text("{not json", encoding="utf-8")
+    with pytest.raises(CiwfError, match="Biome config does not parse"):
+        cx.select_tools(str(tmp_path), ["js"])

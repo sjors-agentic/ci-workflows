@@ -87,6 +87,10 @@ def uvx(package: str, version_var: str, command: str = "") -> list[str]:
     return ["uvx", *newer, *(["--from", spec, name] if command else [spec])]
 
 
+def in_ci() -> bool:
+    return any(os.environ.get(name, "").lower() in ("true", "1") for name in ("CI", "GITHUB_ACTIONS"))
+
+
 def gocognit_cmd() -> list[str]:
     if shutil.which("gocognit"):
         return ["gocognit"]
@@ -94,6 +98,12 @@ def gocognit_cmd() -> list[str]:
 
 
 def biome_cmd(root: str) -> list[str] | None:
+    """CI runs only the Biome that actions/hygiene downloaded and checked against its sha256 (CIWF_BIOME_BIN): a
+    repository's node_modules/.bin/biome is the repository's code, which a fork's pull request controls. A local
+    task takes Biome from PATH, else from node_modules/.bin."""
+    if in_ci():
+        verified = gha.env("CIWF_BIOME_BIN")
+        return [verified] if verified and os.path.isfile(verified) and os.access(verified, os.X_OK) else None
     local = os.path.join(root, "node_modules", ".bin", "biome")
     if shutil.which("biome"):
         return ["biome"]
@@ -144,16 +154,33 @@ def loads_jsonc(text: str):
     return json.loads(re.sub(r",(\s*[}\]])", r"\1", "".join(out)))
 
 
-def biome_level(config_path: str, depth: int = 0) -> str:
-    """The level the config gives noExcessiveCognitiveComplexity: its own setting, else the last local `extends`
-    that sets it. '' when none does or the file does not parse. A package name in `extends` is not followed."""
+def load_biome(config_path: str) -> dict:
+    """A Biome config file. Raises CiwfError when it cannot be read, does not parse, or is not an object."""
     try:
         with open(config_path, encoding="utf-8") as f:
             data = loads_jsonc(f.read())
-    except (OSError, ValueError):
-        return ""
+    except OSError as exc:
+        raise CiwfError(f"{config_path}: unreadable Biome config: {exc}") from exc
+    except ValueError as exc:
+        raise CiwfError(f"{config_path}: Biome config does not parse: {exc}") from exc
     if not isinstance(data, dict):
-        return ""
+        raise CiwfError(f"{config_path}: a Biome config is a JSON object")
+    return data
+
+
+def biome_extends(data: dict, config_path: str) -> list[str]:
+    """The local files `extends` names, relative to the config. A package name is not followed."""
+    extends = data.get("extends", [])
+    extends = [extends] if isinstance(extends, str) else extends
+    if not isinstance(extends, list) or not all(isinstance(e, str) for e in extends):
+        raise CiwfError(f"{config_path}: Biome `extends` is a string or a list of strings")
+    return [e for e in extends if e.endswith((".json", ".jsonc")) and not os.path.isabs(e)]
+
+
+def biome_level(config_path: str, depth: int = 0) -> str:
+    """The level the config gives noExcessiveCognitiveComplexity: its own setting, else the last local `extends`
+    that sets it; '' when none does. Raises CiwfError on a config that does not parse."""
+    data = load_biome(config_path)
     linter = data.get("linter")
     linter = linter if isinstance(linter, dict) else {}
     if linter.get("enabled") is False:
@@ -164,10 +191,8 @@ def biome_level(config_path: str, depth: int = 0) -> str:
     level = rule if isinstance(rule, str) else rule.get("level", "") if isinstance(rule, dict) else ""
     if level:
         return level
-    extends = data.get("extends") or []
-    for ext in reversed([extends] if isinstance(extends, str) else extends):
-        local = isinstance(ext, str) and ext.endswith((".json", ".jsonc")) and not os.path.isabs(ext)
-        if depth < 3 and local and (got := biome_level(os.path.join(os.path.dirname(config_path), ext), depth + 1)):
+    for ext in reversed(biome_extends(data, config_path)):
+        if depth < 3 and (got := biome_level(os.path.join(os.path.dirname(config_path), ext), depth + 1)):
             return got
     return ""
 
@@ -184,15 +209,8 @@ def biome_config(root: str) -> str:
 def biome_config_files(path: str, depth: int = 0) -> list[str]:
     """The config file and the local files its `extends` chain names."""
     out = [path]
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = loads_jsonc(f.read())
-    except (OSError, ValueError):
-        return out
-    extends = data.get("extends") if isinstance(data, dict) else None
-    for ext in [extends] if isinstance(extends, str) else extends or []:
-        if depth < 3 and isinstance(ext, str) and ext.endswith((".json", ".jsonc")) and not os.path.isabs(ext):
-            out += biome_config_files(os.path.normpath(os.path.join(os.path.dirname(path), ext)), depth + 1)
+    for ext in biome_extends(load_biome(path), path) if depth < 3 else []:
+        out += biome_config_files(os.path.normpath(os.path.join(os.path.dirname(path), ext)), depth + 1)
     return out
 
 
@@ -256,8 +274,8 @@ def golangci_enables_gocognit(root: str) -> bool:
             if name.endswith((".yml", ".yaml")):
                 return golangci_yaml_enables(text)
             data = tomllib.loads(text) if name.endswith(".toml") else json.loads(text)
-        except (OSError, ValueError):
-            return False
+        except (OSError, ValueError) as exc:
+            raise CiwfError(f"{name}: unreadable golangci-lint config: {exc}") from exc
         linters = data.get("linters") if isinstance(data, dict) else None
         linters = linters if isinstance(linters, dict) else {}
         every = linters.get("default") == "all" or linters.get("enable-all") is True
@@ -266,7 +284,9 @@ def golangci_enables_gocognit(root: str) -> bool:
 
 
 def select_tools(root: str, resolved: list[str]) -> dict[str, str]:
-    """language -> tool. A language the `languages` input leaves out is not measured; `other` always is."""
+    """language -> tool. A language the `languages` input leaves out is not measured; `other` always is. Reads the
+    Biome and golangci-lint configs, so call it only when the complexity check runs; raises CiwfError when one does
+    not parse."""
     tools = {
         "python": "complexipy",
         "js": "biome" if biome_config(root) else "lizard",
@@ -275,6 +295,11 @@ def select_tools(root: str, resolved: list[str]) -> dict[str, str]:
         "other": "lizard",
     }
     return {lang: tool for lang, tool in tools.items() if lang == "other" or lang in resolved}
+
+
+def measurable(path: str) -> bool:
+    """A file some complexity tool measures: the plan's test of whether a change calls for the check."""
+    return bool(language_of(path)) and not is_generated(path)
 
 
 def measured(files: list[str], tools: dict[str, str]) -> dict[str, list[str]]:
@@ -329,12 +354,17 @@ def biome_name(lines: list[str], line: int, column: int, ordinal: int) -> str:
 
 
 def parse_biome(path: str, cwd: str) -> list[dict]:
+    """The rule's diagnostics. Any other diagnostic (`parse`, an internal or file error) means Biome could not
+    measure a file it was given: CiwfError, not a clean result."""
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
     out, sources = [], {}
-    for n, d in enumerate(data.get("diagnostics") or []):
-        if not str(d.get("category", "")).endswith(BIOME_RULE):
-            continue
+    diagnostics = data.get("diagnostics") or []
+    other = [d for d in diagnostics if not str(d.get("category", "")).endswith(BIOME_RULE)]
+    if other:
+        where = (other[0].get("location") or {}).get("path") or "?"
+        raise CiwfError(f"biome could not analyse {len(other)} file(s): {other[0].get('category')} in {where}")
+    for n, d in enumerate(diagnostics):
         m = BIOME_MESSAGE.search(d.get("message", ""))
         loc = d.get("location") or {}
         file = os.path.normpath(loc.get("path", "")).replace(os.sep, "/")
@@ -374,36 +404,54 @@ def measure(tool: str, files: list[str], cwd: str, work: str, limit: int, tool_r
     os.makedirs(work, exist_ok=True)
     found: list[dict] = []
     for i, part in enumerate(chunks(files)):
-        out = os.path.join(work, f"{tool}-{i}.out")
+        out, err = os.path.join(work, f"{tool}-{i}.out"), os.path.join(work, f"{tool}-{i}.err")
+        # Each tool exits 0 when it measured every file. complexipy exits 1 on a file it cannot parse, gocognit on a
+        # parse error or a failed `go run` build, lizard on a crash: a failure, never zero findings.
+        ok_codes: tuple[int, ...] = (0,)
         if tool == "complexipy":
             cmd = [*uvx("complexipy", "COMPLEXIPY_VERSION"), *part, "--output-format", "json", "--output", out,
                    "--ignore-complexity", "--quiet", "--cache-dir", os.path.join(work, "complexipy-cache")]  # fmt: skip
-            rc = run(cmd, cwd=cwd)
-            ok = rc in (0, 1) and os.path.isfile(out)
+            rc = run(cmd, cwd=cwd, stderr=err)
             parse = parse_complexipy
         elif tool == "lizard":
-            rc = run([*uvx("lizard", "LIZARD_VERSION"), "-Ecognitive", "--csv", *part], cwd=cwd, stdout=out)
-            ok, parse = rc in (0, 1), parse_lizard_csv
+            rc = run([*uvx("lizard", "LIZARD_VERSION"), "-Ecognitive", "--csv", *part], cwd=cwd, stdout=out, stderr=err)
+            parse = parse_lizard_csv
         elif tool == "gocognit":
-            rc = run([*gocognit_cmd(), "-json", "-over", str(limit), *part], cwd=cwd, stdout=out)
-            ok, parse = rc in (0, 1), parse_gocognit
+            # No -over: every function's score, which the diff rule compares; gocognit then exits 0 unless it failed.
+            rc = run([*gocognit_cmd(), "-json", *part], cwd=cwd, stdout=out, stderr=err)
+            parse = parse_gocognit
         elif tool == "biome":
             base = biome_cmd(tool_root or cwd)
             if base is None:
-                raise CiwfError("biome is not on PATH or in node_modules/.bin")
+                where = "CIWF_BIOME_BIN, the install actions/hygiene checked" if in_ci() else "PATH or node_modules/.bin"
+                raise CiwfError(f"biome: no Biome in {where}")
             cmd = [*base, "lint", f"--only=complexity/{BIOME_RULE}", "--reporter=json", "--max-diagnostics=none",
                    "--no-errors-on-unmatched", "--colors=off", *part]  # fmt: skip
-            rc = run(cmd, cwd=cwd, stdout=out, stderr=os.path.join(work, f"{tool}-{i}.err"))
-            ok, parse = rc in (0, 1), lambda p: parse_biome(p, cwd)
+            rc = run(cmd, cwd=cwd, stdout=out, stderr=err)
+            # 1: diagnostics. parse_biome tells the rule's findings from files Biome could not analyse.
+            ok_codes, parse = (0, 1), lambda p: parse_biome(p, cwd)
         else:
             raise CiwfError(f"unknown complexity tool {tool}")
-        if not ok:
-            raise CiwfError(f"{tool} exited {rc}")
+        if rc not in ok_codes or not os.path.isfile(out):
+            raise CiwfError(f"{tool} exited {rc}{tail(err)}")
         try:
-            found += parse(out)
+            got = parse(out)
         except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
             raise CiwfError(f"unreadable {tool} output: {exc}") from exc
+        if tool == "biome" and rc == 1 and not got:
+            raise CiwfError(f"biome exited 1 with no finding{tail(err)}")
+        found += got
     return found
+
+
+def tail(path: str) -> str:
+    """': <the last line of a tool's stderr>', or ''."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = [ln.strip() for ln in f.read().splitlines() if ln.strip()]
+    except OSError:
+        return ""
+    return f": {lines[-1][:300]}" if lines else ""
 
 
 def measure_all(by_tool: dict[str, list[str]], cwd: str, work: str, limit: int, tool_root: str = "") -> list[dict]:
@@ -533,7 +581,8 @@ def report_only(funcs: list[dict]) -> list[dict]:
 
 
 def materialize(rev: str, paths: list[str], dest: str, cwd: str | None = None) -> list[str]:
-    """Write `rev`'s version of each repository-relative path that exists there under `dest`; return those paths.
+    """Write `rev`'s version of each repository-relative path that exists there under `dest` (`rev` "": the index's,
+    `git show :<path>`); return those paths.
     One `git cat-file --batch` reads them all: the pre-commit rule has a 2 s budget."""
     os.makedirs(dest, exist_ok=True)
     wanted = [p for p in paths if "\n" not in p]

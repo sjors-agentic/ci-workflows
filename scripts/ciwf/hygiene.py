@@ -45,19 +45,26 @@ from ciwf import complexity as cx
 from ciwf import ecosystems, gha, languages
 from ciwf.gha import CiwfError, run, slug
 
+# Two rule sets (docs/hygiene.md#policies). legacy is v3.5's, hygiene.yml's default, so a pin bump changes nothing:
+# lizard reports and never fails, a pull request keeps findings in the files it changed, deadcode runs in full mode
+# only. ratchet is v3.6's, lint.yml's `hygiene` input and `policy: ratchet`: a pull request and the queue fail on what
+# their base lacks, every other event judges complexity against the baseline.
+POLICIES = ("legacy", "ratchet")
 CHECKS = ("shear", "vulture", "deptry", "knip", "deadcode", "jscpd", "complexity")
-# v3.5 called the complexity check lizard, its only tool then.
+LEGACY_CHECKS = ("shear", "vulture", "deptry", "knip", "deadcode", "jscpd", "lizard")
+# ratchet: v3.5's lizard check is the complexity check, which lizard is one tool of.
 ALIASES = {"lizard": "complexity"}
 CHECK_LANGUAGE = {"shear": "rust", "vulture": "python", "deptry": "python", "knip": "js", "deadcode": "go"}
 USED_LANGUAGES = ("rust", "python", "js", "go")
-# jscpd measures the code itself and is noisy by nature: it reports and never fails.
-NEVER_FAIL = ("jscpd",)
+# jscpd measures the code itself and is noisy by nature: it reports and never fails. So did v3.5's lizard.
+NEVER_FAIL = {"legacy": ("jscpd", "lizard"), "ratchet": ("jscpd",)}
 # These run the repository's own code: knip loads its config and plugins, deadcode compiles the module,
 # deptry needs the synced environment (a build backend runs). A fork's pull request does not get them.
 TRUSTED_ONLY = ("deptry", "knip", "deadcode")
+# legacy: deadcode reads the whole module, so it waits for a full run.
 FULL_ONLY = ("deadcode",)
-# A pr run fails these only on findings its base does not have: they read the whole project, because deleting the
-# last caller in one file makes a function in another file dead.
+# ratchet: a pr run fails these only on findings its base does not have. They read the whole project, because
+# deleting the last caller in one file makes a function in another file dead.
 BASE_DIFFED = ("shear", "vulture", "deptry", "knip", "deadcode")
 MODES = ("auto", "pr", "full")
 SOURCE_EXT = (
@@ -72,6 +79,8 @@ RUST_FILES = ("Cargo.toml", "Cargo.lock")
 # Generated code and build output: not worth reporting duplicates in, nor measuring. presets/jscpd/.jscpd.json
 # holds the same list.
 JSCPD_IGNORE = cx.GENERATED_GLOBS
+# legacy lizard: v3.5's excludes.
+LIZARD_EXCLUDE = ("*/node_modules/*", "*/vendor/*", "*/target/*", "*/dist/*", "*/.venv/*", "*_pb2.py", "*.pb.go", "*.min.js")
 # GitHub shows 10 annotations of each level per step; the summary holds the full list.
 MAX_ANNOTATIONS = 10
 MAX_SUMMARY_ROWS = 2000
@@ -96,24 +105,36 @@ def words(text: str) -> list[str]:
     return [w for w in re.split(r"[\s,]+", text or "") if w]
 
 
-def parse_names(text: str, what: str) -> set[str]:
-    """`all` or a space or comma separated list of check names. `lizard` still names the complexity check."""
-    names = [ALIASES.get(n, n) for n in words(text)]
+def checks_of(policy: str) -> tuple[str, ...]:
+    return LEGACY_CHECKS if policy == "legacy" else CHECKS
+
+
+def parse_policy(text: str) -> str:
+    if text not in POLICIES:
+        raise CiwfError(f"policy must be one of {', '.join(POLICIES)}, not '{text}'")
+    return text
+
+
+def parse_names(text: str, what: str, policy: str = "ratchet") -> set[str]:
+    """`all` or a space or comma separated list of check names. Under ratchet, `lizard` names the complexity check."""
+    known = checks_of(policy)
+    names = [ALIASES.get(n, n) if policy == "ratchet" else n for n in words(text)]
     if names == ["all"]:
-        return set(CHECKS)
-    unknown = sorted(set(names) - set(CHECKS))
+        return set(known)
+    unknown = sorted(set(names) - set(known))
     if unknown:
-        raise CiwfError(f"{what}: unknown check '{unknown[0]}'. Known: all, {', '.join(CHECKS)}")
+        raise CiwfError(f"{what}: unknown check '{unknown[0]}'. Known: all, {', '.join(known)}")
     return set(names)
 
 
-def resolve_mode(mode: str, event: str, release_pr: bool = False) -> str:
-    """auto: pr on pull_request and merge_group, full on everything else and on a release PR (it certifies the
-    release, so it gets the whole check)."""
+def resolve_mode(mode: str, event: str, release_pr: bool = False, policy: str = "ratchet") -> str:
+    """auto: pr on pull_request and merge_group, full on everything else. ratchet also gives a release PR the full
+    rules: it certifies the release, so it gets the whole check."""
     if mode not in MODES:
         raise CiwfError(f"mode must be one of {', '.join(MODES)}, not '{mode}'")
     if mode == "auto":
-        return "pr" if event in ("pull_request", "merge_group", "local", "staged") and not release_pr else "full"
+        whole = release_pr and policy == "ratchet"
+        return "pr" if event in ("pull_request", "merge_group", "local", "staged") and not whole else "full"
     return mode
 
 
@@ -212,21 +233,25 @@ def applicable(check: str, changed: list[str]) -> str:
         "vulture": touches(changed, (), (".py",)),
         "deptry": touches(changed, PY_FILES + ("requirements.txt",), (".py",)),
         "knip": touches(changed, JS_FILES, JS_EXT),
+        "deadcode": touches(changed, ("go.mod", "go.sum"), (".go",)),
         "jscpd": touches(changed, (), SOURCE_EXT),
-        "complexity": touches(changed, (), SOURCE_EXT),
+        "lizard": touches(changed, (), SOURCE_EXT),
+        "complexity": any(cx.measurable(p) for p in changed),
     }.get(check, True)
     return "" if hit else "no file it reads changed"
 
 
 def plan(cfg: dict, resolved: list[str], changed: list[str] | None, has_source: bool = False) -> dict:
-    """Which checks run, and why the others do not. jscpd and complexity read any source file, so they need no language."""
+    """Which checks run, and why the others do not. jscpd and complexity (lizard) read any source file, so they need no
+    language."""
+    policy = cfg.get("policy", "ratchet")
     full = cfg["mode"] == "full" or changed is None
     if changed is not None:
         why = f"diff of {len(changed)} file(s)"
     else:
         why = "full scan" if cfg["mode"] == "full" else "full scan: no pull request or merge group diff"
     checks = {}
-    for name in CHECKS:
+    for name in checks_of(policy):
         run_it, reason = True, ""
         lang = CHECK_LANGUAGE.get(name)
         if name not in cfg["checks"]:
@@ -237,7 +262,7 @@ def plan(cfg: dict, resolved: list[str], changed: list[str] | None, has_source: 
             run_it, reason = False, "no source file"
         elif name in TRUSTED_ONLY and cfg["fork"]:
             run_it, reason = False, "a fork's pull request: this check runs the repository's code"
-        elif name in FULL_ONLY and not full:
+        elif name in FULL_ONLY and not full and policy == "legacy":
             run_it, reason = False, "full mode only"
         elif not full and (why_not := applicable(name, changed or [])):
             run_it, reason = False, why_not
@@ -273,25 +298,38 @@ def make_plan(cfg: dict, files: list[str] | None = None) -> tuple[dict, dict[str
     empty = sorted(name for name in res.forced if not found.get(name))
     if empty:
         raise CiwfError(f"languages: forced {', '.join(empty)} but no matching files under '{root}'")
-    mode = resolve_mode(cfg["mode_input"], cfg["event"], cfg["release_pr"])
+    policy = cfg["policy"]
+    ratchet = policy == "ratchet"
+    mode = resolve_mode(cfg["mode_input"], cfg["event"], cfg["release_pr"], policy)
     diff = diff_of(cfg["event"], cfg["merge_group_base"], cfg["pr_base"], cfg["local_base"]) if mode == "pr" else None
     changed = None
     if diff is not None:  # root-relative, and only what lies under the root
         changed = [c for p in diff["changed"] if (c := gha.to_root(p, root)) is not None]
-    has_source = any(f.endswith(SOURCE_EXT) for f in files)
+    has_source = any(f.endswith(SOURCE_EXT) or (ratchet and cx.measurable(f)) for f in files)
     p = plan({**cfg, "mode": mode}, res.languages, changed, has_source)
-    p["base"] = diff["base"] if diff is not None and p["mode"] == "pr" else None
+    p["policy"] = policy
+    # legacy keeps v3.5's rules: no base to compare with, findings narrowed to the changed files.
+    p["base"] = diff["base"] if ratchet and diff is not None and p["mode"] == "pr" else None
     p["renames"] = {
         o: n for old, new in (diff or {}).get("renames", {}).items()
         if (o := gha.to_root(old, root)) is not None and (n := gha.to_root(new, root)) is not None
-    }  # fmt: skip
-    tools = cx.select_tools(root, res.languages)
-    p["complexity_tools"] = tools
-    measured = cx.measured(changed if changed is not None else files, tools) if p["checks"]["complexity"]["run"] else {}
+    } if ratchet else {}  # fmt: skip
+    # Staged: the index holds the commit, so the checks measure its blobs, not the working tree.
+    p["index"] = cfg["event"] == "staged" and p["base"] is not None
+    # A tool's config is read only when its check runs; one that does not parse is that check's error.
+    measured: dict[str, list[str]] = {}
+    if ratchet and p["checks"]["complexity"]["run"]:
+        try:
+            p["complexity_tools"] = cx.select_tools(root, res.languages)
+            measured = cx.measured(changed if changed is not None else files, p["complexity_tools"])
+        except CiwfError as exc:
+            p["complexity_error"] = str(exc)
     os.makedirs(cfg["work"], exist_ok=True)
     with open(os.path.join(cfg["work"], "plan.json"), "w", encoding="utf-8") as f:
         json.dump(p, f)
-    on = {name: p["checks"][name]["run"] for name in CHECKS}
+    on = {name: p["checks"][name]["run"] for name in checks_of(policy)}
+    if not ratchet:
+        measured = {"lizard": []} if on["lizard"] else {}
     outputs = {
         "languages": res.to_json(),
         "mode": p["mode"],
@@ -415,6 +453,10 @@ class Hygiene:
         # A pr run's base commit, and the renames since it (root-relative base path -> head path).
         self.base: str | None = plan_.get("base")
         self.renames: dict[str, str] = plan_.get("renames") or {}
+        # legacy: v3.5's scope, vulture and knip findings narrowed to the changed files (docs/hygiene.md#policies).
+        self.narrow_dead_code = plan_.get("policy", cfg.get("policy", "ratchet")) == "legacy"
+        # A staged run measures the index blobs of the changed files (written under work/index), not the working tree.
+        self.index: bool = bool(plan_.get("index"))
         os.makedirs(self.work, exist_ok=True)
         self.findings: dict[str, list[dict]] = {}
         # Findings that pass with a warning: the base has them too, or (complexity) the base or the baseline allows them.
@@ -613,7 +655,7 @@ class Hygiene:
             found += parsed
         if not ran:
             return result("empty", reason=f"none of {', '.join(paths)} exists under a Python project")
-        return self.done("vulture", found)
+        return self.done("vulture", found, narrow=self.narrow_dead_code)
 
     # deptry
 
@@ -668,7 +710,8 @@ class Hygiene:
             if rc not in (0, 1):
                 return result("error", reason=f"knip exited {rc} in {d}")
             try:
-                found += parse_knip(out, lambda p, d=d: self.root_rel(d, p))
+                parsed = parse_knip(out, lambda p, d=d: self.root_rel(d, p))
+                found += keep_changed(parsed, self.changed) if self.narrow_dead_code else parsed
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 return result("error", reason=f"unreadable knip output in {d}: {exc}")
         if not ran:
@@ -721,16 +764,53 @@ class Hygiene:
             return result("error", reason=f"unreadable jscpd output: {exc}")
         return self.done("jscpd", found, narrow=True)
 
+    # lizard: the legacy policy's complexity check, v3.5's, report-only
+
+    def lizard(self) -> dict:
+        out = os.path.join(self.work, "lizard.csv")
+        targets = (
+            [self.at_root(p) for p in self.changed if p.endswith(SOURCE_EXT) and os.path.isfile(self.at_root(p))]
+            if self.changed is not None
+            else [self.root]
+        )
+        if not targets:
+            return result("empty", reason="no changed source file")
+        cmd = [
+            "lizard",
+            "-Ecognitive",
+            "--CogC",
+            str(self.cfg["lizard_cogc"]),
+            "--csv",
+            *(a for x in LIZARD_EXCLUDE for a in ("-x", x)),
+            *targets,
+        ]
+        rc = run(cmd, stdout=out)
+        if rc not in (0, 1):
+            return result("error", reason=f"lizard exited {rc}")
+        try:
+            found = parse_lizard(
+                out, self.cfg["lizard_cogc"], lambda p: gha.to_root(os.path.normpath(p).replace(os.sep, "/"), self.root) or p
+            )
+        except (OSError, ValueError, IndexError) as exc:
+            return result("error", reason=f"unreadable lizard output: {exc}")
+        return self.done("lizard", found)
+
     # complexity
 
     def complexity(self) -> dict:
         """Cognitive complexity, one tool per language. pr: new or worsened against the base's versions of the
         changed files. full: every file, against the baseline."""
-        tools = self.plan.get("complexity_tools") or cx.select_tools(self.root, self.plan.get("languages") or [])
+        if self.plan.get("complexity_error"):
+            return result("error", reason=self.plan["complexity_error"])
+        try:
+            tools = self.plan.get("complexity_tools") or cx.select_tools(self.root, self.plan.get("languages") or [])
+        except CiwfError as exc:
+            return result("error", reason=str(exc))
         files = self.changed if self.changed is not None else self.files
         files = [
             p for p in files
-            if os.path.isfile(self.at_root(p)) and not languages.is_excluded(gha.from_root(p, self.root), self.cfg["excludes"])
+            if (self.index or os.path.isfile(self.at_root(p)))
+            and not languages.is_excluded(gha.from_root(p, self.root), self.cfg["excludes"])
         ]  # fmt: skip
         by_tool = cx.measured(files, tools)
         if not by_tool:
@@ -756,29 +836,46 @@ class Hygiene:
         self.prune = verdict["prune"]
         return self.done("complexity", [complexity_finding(e, limit) for e in verdict["failing"]])
 
+    def materialized(self, rev: str, by_tool: dict[str, list[str]], dest: str) -> tuple[str, dict[str, list[str]]]:
+        """Write `rev`'s blobs of the files (`""`: the index's) under `dest`; the directory that stands for the root,
+        and the files of each tool that `rev` has. Biome gets the head's config beside them."""
+        present = set(cx.materialize(rev, [gha.from_root(p, self.root) for ps in by_tool.values() for p in ps], dest))
+        cwd = os.path.abspath(join(dest, self.root))
+        os.makedirs(cwd, exist_ok=True)
+        if "biome" in by_tool:
+            cx.copy_biome_config(self.root, cwd)
+        return cwd, {t: [p for p in ps if gha.from_root(p, self.root) in present] for t, ps in by_tool.items()}
+
     def head_and_base(self, by_tool: dict[str, list[str]], work: str, limit: int) -> tuple[list[dict], list[dict]]:
         """The functions of the measured files at the head and at the base (followed through renames), by the same
-        tools. complexipy and lizard report each path as given, so one run reads both sides: a pre-commit run pays
-        one tool start, not two. Biome reads the head's config, copied beside the base files."""
+        tools. The head is the checkout, or in a staged run the index: its blobs are measured, so an unstaged edit
+        neither hides a staged regression nor blocks a clean commit. complexipy and lizard report each path as
+        given, so one run reads both sides: a pre-commit run pays one tool start, not two."""
         inverse = {new: old for old, new in self.renames.items()}
-        tree = os.path.join(work, "base")
         wanted = {tool: [inverse.get(p, p) for p in paths] for tool, paths in by_tool.items()}
-        present = set(cx.materialize(str(self.base), [gha.from_root(p, self.root) for ps in wanted.values() for p in ps], tree))
-        base_cwd = os.path.abspath(join(tree, self.root))
-        os.makedirs(base_cwd, exist_ok=True)
-        if "biome" in wanted:
-            cx.copy_biome_config(self.root, base_cwd)
-        on_base = {t: [p for p in ps if gha.from_root(p, self.root) in present] for t, ps in wanted.items()}
-        together = {t: ps + [os.path.join(base_cwd, p) for p in on_base[t]] for t, ps in by_tool.items() if t in cx.ECHOES_PATHS}
-        apart = [t for t in by_tool if t not in cx.ECHOES_PATHS]
-        both = cx.measure_all(together, self.root, os.path.join(work, "run"), limit)
-        prefix = base_cwd + os.sep
-        head = [f for f in both if not f["file"].startswith(prefix)]
-        base = [{**f, "file": f["file"][len(prefix) :]} for f in both if f["file"].startswith(prefix)]
-        head += cx.measure_all({t: by_tool[t] for t in apart}, self.root, os.path.join(work, "head"), limit)
-        base += cx.measure_all(
-            {t: on_base[t] for t in apart}, base_cwd, os.path.join(work, "base-run"), limit, tool_root=self.root
-        )
+        base_cwd, on_base = self.materialized(str(self.base), wanted, os.path.join(work, "base"))
+        if self.index:
+            head_cwd, on_head = self.materialized("", by_tool, os.path.join(work, "index"))
+        else:
+            head_cwd, on_head = os.path.abspath(self.root), by_tool
+        sides = (("base", base_cwd + os.sep), ("head", head_cwd + os.sep))  # the base and index dirs are never the root
+
+        def split(found: list[dict]) -> dict[str, list[dict]]:
+            out: dict[str, list[dict]] = {"head": [], "base": []}
+            for f in found:
+                side, prefix = next(((n, pre) for n, pre in sides if f["file"].startswith(pre)), ("head", ""))
+                out[side].append({**f, "file": f["file"][len(prefix) :]})
+            return out
+
+        together = {
+            t: [os.path.join(head_cwd, p) for p in on_head[t]] + [os.path.join(base_cwd, p) for p in on_base[t]]
+            for t in by_tool if t in cx.ECHOES_PATHS
+        }  # fmt: skip
+        both = split(cx.measure_all(together, self.root, os.path.join(work, "run"), limit))
+        head, base = both["head"], both["base"]
+        for t in (t for t in by_tool if t not in cx.ECHOES_PATHS):
+            head += cx.measure_all({t: on_head[t]}, head_cwd, os.path.join(work, "head"), limit, tool_root=self.root)
+            base += cx.measure_all({t: on_base[t]}, base_cwd, os.path.join(work, "base-run"), limit, tool_root=self.root)
         return head, base
 
 
@@ -892,6 +989,17 @@ def parse_deadcode(path: str, rel) -> list[dict]:
     return out
 
 
+def parse_lizard(path: str, limit: int, rel) -> list[dict]:
+    """legacy: lizard --csv, functions over `limit`. Columns: nloc, ccn, token, param, length, location, file, name,
+    long name, start, end, cognitive."""
+    out = []
+    for f in cx.parse_lizard_csv(path):
+        if f["score"] > limit:
+            out.append(finding("lizard/cognitive-complexity", rel(f["file"]), f["line"],
+                               f"{f['name']} has cognitive complexity {f['score']} (limit {limit})"))  # fmt: skip
+    return out
+
+
 def parse_jscpd(path: str, rel) -> list[dict]:
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
@@ -973,8 +1081,10 @@ def verdict(results: dict[str, dict]) -> tuple[str, list[str]]:
 
 def config_from_env() -> dict:
     event = gha.env("CIWF_EVENT")
-    checks = parse_names(gha.env("CIWF_CHECKS", "all"), "checks")
-    enforce = parse_names(gha.env("CIWF_ENFORCE", ""), "enforce")
+    # hygiene.yml's default; lint.yml and the local tasks set ratchet.
+    policy = parse_policy(gha.env("CIWF_POLICY") or "legacy")
+    checks = parse_names(gha.env("CIWF_CHECKS", "all"), "checks", policy)
+    enforce = parse_names(gha.env("CIWF_ENFORCE", ""), "enforce", policy)
     root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
     try:
         confidence = int(gha.env("CIWF_VULTURE_CONFIDENCE", "100"))
@@ -989,6 +1099,7 @@ def config_from_env() -> dict:
         "languages": gha.env("CIWF_LANGUAGES", "auto"),
         "excludes": languages.parse_excludes(os.environ.get("CIWF_EXCLUDE_PATHS", "")),
         "mode_input": gha.env("CIWF_MODE", "auto"),
+        "policy": policy,
         "checks": checks,
         "enforce": enforce,
         "dry_run": gha.env_bool("CIWF_DRY_RUN", False),
@@ -1014,12 +1125,13 @@ def execute(cfg: dict, p: dict, files: list[str] | None = None) -> tuple[dict[st
     files = languages.list_files(cfg["root"], cfg["excludes"]) if files is None else files
     hy = Hygiene(cfg, p, files)
     results: dict[str, dict] = {}
+    never = NEVER_FAIL[cfg["policy"]]
     try:
-        for name in CHECKS:
+        for name in checks_of(cfg["policy"]):
             entry = p["checks"][name]
             results[name] = getattr(hy, name)() if entry["run"] else result(reason=entry["reason"])
-            results[name]["report_only"] = not (name in cfg["enforce"] and name not in NEVER_FAIL)
-            if name in NEVER_FAIL and name in cfg["enforce"]:
+            results[name]["report_only"] = not (name in cfg["enforce"] and name not in never)
+            if name in never and name in cfg["enforce"]:
                 gha.annotate("notice", f"enforce: {name} always reports and never fails; ignored")
     finally:
         hy.close()
@@ -1148,6 +1260,7 @@ def local_env(args: argparse.Namespace, work: str) -> dict[str, str]:
     return {
         "CIWF_EVENT": event,
         "CIWF_MODE": mode,
+        "CIWF_POLICY": "ratchet",
         "CIWF_LOCAL_BASE": (args.base or default_base()) if args.mode == "diff" else "",
         # The pre-commit rule is complexity only: the dead-code checks read the whole project.
         "CIWF_CHECKS": "complexity" if args.mode == "staged" else args.checks,
@@ -1216,7 +1329,7 @@ def baseline_main(argv: list[str]) -> int:
     work = tempfile.mkdtemp(prefix="ciwf-hygiene-")
     saved = dict(os.environ)
     try:
-        os.environ.update({"CIWF_EVENT": "local", "CIWF_MODE": "full", "CIWF_CHECKS": "complexity", "CIWF_ENFORCE": "",
+        os.environ.update({"CIWF_EVENT": "local", "CIWF_MODE": "full", "CIWF_POLICY": "ratchet", "CIWF_CHECKS": "complexity", "CIWF_ENFORCE": "",
                            "CIWF_ROOT": args.root, "CIWF_LIZARD_COGC": str(args.limit), "RUNNER_TEMP": work})  # fmt: skip
         cfg = config_from_env()
         files = languages.list_files(cfg["root"], cfg["excludes"])

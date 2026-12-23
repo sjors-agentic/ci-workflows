@@ -13,12 +13,15 @@
 #   knip          JS and TS unused files, exports and dependencies, whole repository
 #   deadcode      Go unreachable functions (`go tool deadcode -test ./...`); full mode only
 #   jscpd         duplication; every language, report-only whatever `enforce` says
-#   complexity    cognitive complexity, one tool per language: complexipy, Biome or gocognit when the repository's
-#                 linter config turns that rule on, lizard otherwise (`lizard` is its old name)
+#   lizard        (legacy) cognitive complexity of every language, report-only whatever `enforce` says
+#   complexity    (ratchet) cognitive complexity, one tool per language: complexipy, Biome or gocognit when the
+#                 repository's linter config turns that rule on, lizard otherwise
 #
-# pull_request and merge_group (not a release PR) follow the diff rules: a dead-code check fails only on findings
-# its base does not have, and complexity only on a function that is new over the limit or rose. Every other event
-# counts every dead-code finding and judges complexity against .ciwf/complexity-baseline.json.
+# `policy: legacy` (the default) keeps v3.5's checks and rules: lizard report-only, a pull request's findings in the
+# files it changed, deadcode in full mode only. `policy: ratchet` takes v3.6's: pull_request and merge_group (not a
+# release PR) fail a dead-code check only on findings its base does not have, and complexity only on a function
+# that is new over the limit or rose; every other event counts every dead-code finding and judges complexity
+# against .ciwf/complexity-baseline.json.
 #
 # knip, deadcode and deptry run the repository's own code (knip's config, the Go build, a uv sync that builds
 # the project), so a pull request from a fork skips them. Each tool is a pinned release (actions/hygiene/action.yml).
@@ -45,16 +48,20 @@ on:
         description: "auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it."
         type: string
         default: auto
+      policy:
+        description: "legacy (the default): v3.5's checks and rules, so a pin bump changes nothing. lizard is a report-only check; a pull request keeps findings in the files it changed; deadcode runs in full mode only. ratchet: v3.6's rules, lint.yml's `hygiene` input: the complexity check (complexipy, Biome, gocognit or lizard), a pull request and the queue fail only on what their base lacks, every other event judges complexity against .ciwf/complexity-baseline.json (docs/hygiene.md#policies)."
+        type: string
+        default: legacy
       mode:
-        description: "auto: pr on pull_request and merge_group, else full (a release-please PR is full). pr: a check runs when the diff touches its files, and fails only on what the base does not have. full: every check, every finding, complexity against the baseline."
+        description: "auto: pr on pull_request and merge_group, else full (ratchet: a release-please PR is full too). pr: a check runs when the diff touches its files. full: every check."
         type: string
         default: auto
       checks:
-        description: "Space or comma separated checks to run, or `all`: shear, vulture, deptry, knip, deadcode, jscpd, complexity. lizard is the old name of complexity."
+        description: "Space or comma separated checks to run, or `all`: shear, vulture, deptry, knip, deadcode, jscpd, lizard (legacy) or complexity (ratchet, where lizard also names it)."
         type: string
         default: all
       enforce:
-        description: "Space or comma separated checks whose findings (and tool errors) fail the verdict, or `all`. Empty: every check only reports. jscpd never fails."
+        description: "Space or comma separated checks whose findings (and tool errors) fail the verdict, or `all`. Empty: every check only reports. jscpd never fails, nor does lizard under legacy."
         type: string
         default: ""
       dry-run:
@@ -78,7 +85,7 @@ on:
         type: number
         default: 50
       lizard-cogc:
-        description: Cognitive complexity above which a function is over the limit, for every complexity tool. Biome reports only above its own maxAllowedComplexity.
+        description: Cognitive complexity above which lizard (legacy) or every complexity tool (ratchet) reports a function. Biome reports only above its own maxAllowedComplexity.
         type: number
         default: 15
       go-version:
@@ -430,6 +437,7 @@ jobs:
           languages: ${{ inputs.languages }}
           root: ${{ inputs.root }}
           exclude-paths: ${{ inputs.exclude-paths }}
+          policy: ${{ inputs.policy }}
           mode: ${{ inputs.mode }}
           checks: ${{ inputs.checks }}
           enforce: ${{ inputs.enforce }}
