@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.5.1](https://github.com/sjors-agentic/ci-workflows/compare/v3.5.0...v3.5.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **static-checks:** run the secrets scan first ([#220](https://github.com/sjors-agentic/ci-workflows/issues/220)) ([b842938](https://github.com/sjors-agentic/ci-workflows/commit/b8429386e93e35b6623d908feba86f3bd8a73c27))
+
 ## [3.5.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.4.0...v3.5.0) (2026-12-22)
 
 
