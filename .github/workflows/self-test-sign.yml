@@ -60,6 +60,58 @@ env:
   CIWF_FAMILIES: fixtures/sign/release-families.yml
 
 jobs:
+  # Case selection (docs/README.md#self-test-selection): the macOS jobs run when a file they use changes,
+  # or on a schedule or a dispatch. The Linux jobs run whenever the workflow does.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      macos: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.macos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      # A pull request diffs its merge commit against the first parent, the base branch as it merged. A
+      # release-please branch and any other event run every job: a release PR checks its exact head.
+      - id: base
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            pull_request)
+              echo "base=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
+              case "$HEAD_REF" in release-please--*) echo "full=true" >> "$GITHUB_OUTPUT" ;; esac ;;
+            *) echo "full=true" >> "$GITHUB_OUTPUT" ;;
+          esac
+      - id: filter
+        if: ${{ steps.base.outputs.full != 'true' }}
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          # No token: paths-filter diffs with git and calls no API.
+          token: ""
+          base: ${{ steps.base.outputs.base }}
+          filters: |
+            macos:
+              - ".github/workflows/self-test-sign.yml"
+              - "actions/sign-macos/**"
+              - "actions/sign-minisign/**"
+              - scripts/ciwf-run
+              - scripts/ciwf/__init__.py
+              - scripts/ciwf/families.py
+              - scripts/ciwf/gha.py
+              - scripts/ciwf/globs.py
+              - scripts/ciwf/sign.py
+              - scripts/ciwf/sign_macos.py
+              - scripts/selftest_sign.py
+              - "fixtures/sign/**"
+              - CHANGELOG.md
+              - ".release-please-manifest.json"
+
   minisign:
     name: minisign (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
@@ -73,8 +125,7 @@ jobs:
           - {name: linux-ed25519, os: ubuntu-latest, flags: "-E -W", password: ""}
           - {name: linux-ed25519-password, os: ubuntu-latest, flags: "-E", password: "selftest-password"}
           - {name: linux-slh-dsa, os: ubuntu-latest, flags: "-W", password: ""}
-          - {name: macos-ed25519, os: macos-latest, flags: "-E -W", password: ""}
-    steps:
+    steps: &minisign-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -172,6 +223,22 @@ jobs:
           [ "$WRONG_KEY" = failure ] || { echo "::error::a public key that is not the pair must fail the action, got $WRONG_KEY"; exit 1; }
           [ "$EMPTY_KEY" = failure ] || { echo "::error::an empty secret key must fail the action, got $EMPTY_KEY"; exit 1; }
           [ ! -e "$RUNNER_TEMP/ciwf-sign-minisign" ] || { echo "::error::the temporary key directory was not deleted"; exit 1; }
+
+  # The macOS leg of minisign, with the same steps: the Darwin archive of the minisign installer.
+  minisign-macos:
+    needs: changes
+    if: ${{ needs.changes.outputs.macos == 'true' }}
+    name: minisign (${{ matrix.name }})
+    runs-on: macos-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: macos-ed25519, flags: "-E -W", password: ""}
+    steps: *minisign-steps
 
   # A build leg as build.yml uploads it, with its BUILD-SHA256SUMS.
   fixture:
@@ -303,6 +370,8 @@ jobs:
           done
 
   macos:
+    needs: changes
+    if: ${{ needs.changes.outputs.macos == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 15
     permissions:
@@ -457,7 +526,8 @@ jobs:
 
   # What upload-artifact stores must still verify: download the tarball, extract it and check the binary.
   macos-download:
-    needs: [macos]
+    needs: [changes, macos]
+    if: ${{ needs.changes.outputs.macos == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 5
     permissions:
@@ -478,18 +548,22 @@ jobs:
           codesign --verify --strict --verbose=2 uploaded/hello
           python3 scripts/selftest_sign.py macos uploaded/hello "ciwf self-test signer"
 
-  # The required check. It fails unless every job above succeeded.
+  # It fails unless every job above succeeded; the macOS jobs must be skipped when `changes` found no macOS file.
   self-test-sign:
-    needs: [minisign, fixture, policy, macos, macos-download]
+    needs: [changes, minisign, minisign-macos, fixture, policy, macos, macos-download]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Every job succeeded
+      - name: Every selected job succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}
+          MACOS: ${{ needs.changes.outputs.macos }}
         run: |
           set -euo pipefail
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' >/dev/null || { echo "::error::a self-test-sign job did not succeed; see the jobs above"; exit 1; }
+          case "$MACOS" in true|false) ;; *) echo "::error::changes reported macos '$MACOS', expected true or false"; exit 1 ;; esac
+          echo "$NEEDS" | jq -e --arg macos "$MACOS" '
+            to_entries | all(.[]; .value.result == (if (.key | IN("minisign-macos", "macos", "macos-download")) and $macos != "true" then "skipped" else "success" end))
+          ' >/dev/null || { echo "::error::a self-test-sign job did not succeed, or a macOS job ran without a macOS file changed; see the jobs above"; exit 1; }
