@@ -26,6 +26,10 @@
 #              All of them come from a checkout of this repository at job.workflow_sha
 #              (.ci-workflows/).
 #
+#   hygiene    (v3.6, opt-in) dead code, unused dependencies and complexity after the lint task, in this
+#              job, through actions/hygiene (docs/hygiene.md). Empty runs none; warn-only until
+#              hygiene-enforce names a check.
+#
 # Tools: mise when `toolchain` is mise, or auto with a mise.toml; otherwise checksummed
 # installs (taiki-e, setup-node and setup-go only for resolved languages, rustup-init checked
 # against its sha256, golangci-lint against its release checksums).
@@ -106,6 +110,38 @@ on:
         description: 'JSON object of actions/validate-config inputs for the config part: extra, exclude, yamllint-config, and the yamllint, schemastore, taplo and cargo-target-dir switches.'
         type: string
         default: "{}"
+      hygiene:
+        description: "Dead-code and complexity checks (actions/hygiene, docs/hygiene.md) to run after the lint task, in this job: space or comma separated shear, vulture, deptry, knip, deadcode, jscpd, complexity, or `all`. Empty (the default) runs none."
+        type: string
+        default: ""
+      hygiene-enforce:
+        description: "The hygiene checks whose findings fail the job, or `all`. Empty (the default) only warns: findings are warning annotations and a job-summary table, and the job passes."
+        type: string
+        default: ""
+      hygiene-vulture-paths:
+        description: Space separated paths, relative to each pyproject.toml directory, that vulture scans.
+        type: string
+        default: src
+      hygiene-vulture-whitelist:
+        description: Optional vulture whitelist file, relative to `root`. A name used there counts as used.
+        type: string
+        default: ""
+      hygiene-jscpd-min-tokens:
+        description: Smallest duplicated block jscpd reports.
+        type: number
+        default: 50
+      hygiene-complexity-limit:
+        description: Cognitive complexity above which a function is over the limit.
+        type: number
+        default: 15
+      hygiene-node-version:
+        description: Node to set up for knip and jscpd. Empty uses the Node this job already has.
+        type: string
+        default: ""
+      hygiene-go-version:
+        description: Go to set up for deadcode and gocognit. Empty uses the Go this job already has.
+        type: string
+        default: ""
     outputs:
       verdict:
         description: pass, fail, error or empty, over every part that ran.
@@ -122,6 +158,12 @@ on:
       sarif:
         description: "'true' when the docker part saved hadolint SARIF in the `sarif-lint` artifact (schedule runs). A caller uploads it only then."
         value: ${{ jobs.lint.outputs.sarif-artifact-id != '' }}
+      hygiene-verdict:
+        description: The hygiene checks' verdict, pass, fail, error or empty. Empty when `hygiene` is empty.
+        value: ${{ jobs.lint.outputs.hygiene-verdict }}
+      hygiene-results:
+        description: 'The hygiene checks, JSON: check -> {"status": ran|empty|skipped|error, "count", "ids", "reason", "report_only"}.'
+        value: ${{ jobs.lint.outputs.hygiene-results }}
 
 permissions: {}
 
@@ -198,6 +240,9 @@ jobs:
       # Set only by the leg that uploaded the artifact; the other leg leaves it empty, and an empty output
       # does not replace a set one. The `sarif` output is derived from it after the matrix finishes.
       sarif-artifact-id: ${{ steps.save-sarif.outputs.artifact-id }}
+      # The hygiene steps run in the lint (or all) leg only.
+      hygiene-verdict: ${{ steps.hygiene.outputs.verdict }}
+      hygiene-results: ${{ steps.hygiene.outputs.results }}
       # Per-leg outputs for the verdict job. A leg leaves the other leg's names empty, and an empty
       # output does not replace a set one.
       verdict-lint: ${{ matrix.group == 'lint' && (steps.verdict.outputs.verdict || steps.lint.outputs.verdict) || '' }}
@@ -242,7 +287,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          # A merge group's hygiene diff rules need its base commit, so they take full history too.
+          fetch-depth: ${{ (github.event_name == 'pull_request' || (github.event_name == 'merge_group' && inputs.hygiene != '')) && '0' || '1' }}
           # exact-head: the PR head, so a release PR's evidence names the commit rc-gate certifies. prek still
           # compares against the PR base (--from-ref base --to-ref HEAD).
           ref: ${{ steps.exact-head.outputs.ref }}
@@ -1167,10 +1213,10 @@ jobs:
           CIWF_SKIP_HOOKS: ${{ inputs.skip-hooks }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.lint parts
 
-      # The v2 parts run this repository's scripts and composites from the commit the caller
+      # The v2 parts and the hygiene steps run this repository's scripts and composites from the commit the caller
       # pinned. .git/info/exclude hides the checkout from git status, prek and the other parts.
       - name: Check out ci-workflows
-        if: ${{ steps.parts.outputs.v2 == 'true' }}
+        if: ${{ steps.parts.outputs.v2 == 'true' || (inputs.hygiene != '' && matrix.group != 'typecheck') }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
@@ -1182,7 +1228,7 @@ jobs:
             presets
             scripts
       - name: Hide the ci-workflows checkout
-        if: ${{ steps.parts.outputs.v2 == 'true' }}
+        if: ${{ steps.parts.outputs.v2 == 'true' || (inputs.hygiene != '' && matrix.group != 'typecheck') }}
         run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"
 
       - name: Install tools with mise
@@ -1607,6 +1653,26 @@ jobs:
           CIWF_RUST_BLOCKED: ${{ steps.guard.outputs.blocked }}
           CIWF_SARIF_DIR: ${{ runner.temp }}/ciwf-sarif
         run: PYTHONPATH=.ci-workflows/scripts "$CIWF_PYTHON" -P -m ciwf.checks merge
+
+      # Dead code, unused dependencies and complexity, after the lint task in the same job (docs/hygiene.md). Warn-only
+      # until hygiene-enforce names a check; `enforce: false` never fails the job here either.
+      - name: hygiene
+        id: hygiene
+        if: ${{ !cancelled() && inputs.hygiene != '' && matrix.group != 'typecheck' && steps.lint.outputs.task-error != 'true' }}
+        uses: ./.ci-workflows/actions/hygiene # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          languages: ${{ inputs.languages }}
+          root: ${{ inputs.root }}
+          checks: ${{ inputs.hygiene }}
+          enforce: ${{ inputs.hygiene-enforce }}
+          dry-run: ${{ !inputs.enforce }}
+          vulture-paths: ${{ inputs.hygiene-vulture-paths }}
+          vulture-whitelist: ${{ inputs.hygiene-vulture-whitelist }}
+          jscpd-min-tokens: ${{ inputs.hygiene-jscpd-min-tokens }}
+          complexity-limit: ${{ inputs.hygiene-complexity-limit }}
+          node-version: ${{ inputs.hygiene-node-version }}
+          go-version: ${{ inputs.hygiene-go-version }}
+          pr-base: ${{ steps.exact-head.outputs.ref != '' && github.event.pull_request.base.sha || '' }}
 
       # Hadolint's findings on a schedule run, for sarif-upload.yml. Paths in it are repository-relative.
       # The job output `sarif-artifact-id` is the upload's artifact ID, and the `sarif` output is true only when it is set.

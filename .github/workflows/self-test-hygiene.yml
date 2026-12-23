@@ -8,15 +8,18 @@
 # with scripts/selftest_hygiene.py (docs/README.md#self-test). `self-test-hygiene` is the gate job.
 #
 #   hygiene-bad       every check finds its planted problem; with nothing enforced the verdict is pass
-#   hygiene-enforced  the same fixture with every check enforced: jscpd and lizard still never fail
+#   hygiene-enforced  the same fixture with every check enforced: jscpd still never fails; complexity fails
+#                     on the function the fixture's (absent) baseline does not allow
 #   hygiene-clean     the same projects without the problems: every check ran and found nothing
 #   hygiene-control   the bad fixture with each suppression its tool reads (cargo-shear `ignored`, a vulture
-#                     whitelist, deptry per_rule_ignores, knip ignore, a Go test that calls the function)
-#                     or a limit raised (jscpd, lizard): the findings go, so the checks read their config
+#                     whitelist, deptry per_rule_ignores, knip ignore, a Go test that calls the function,
+#                     .ciwf/complexity-baseline.json) or a limit raised (jscpd): the findings go, so the
+#                     checks read their config
 #
 # hygiene.yml is off by default and never required, so this block has a path filter like the other
-# optional blocks, and it is not a required check. The pr-mode plan, the diff filter and the fork
-# gate need no tools: tests/test_hygiene.py runs them.
+# optional blocks, and it is not a required check. The pr-mode plan, the diff rules against a base
+# and the fork gate need no tools: tests/test_hygiene.py runs them. self-test-lint runs the same steps
+# inside lint.yml's job.
 name: self-test-hygiene
 
 on:
@@ -28,8 +31,11 @@ on:
     paths:
       - ".github/workflows/hygiene.yml"
       - ".github/workflows/self-test-hygiene.yml"
+      - "actions/hygiene/**"
+      - "scripts/fetch-pinned.sh"
       - "scripts/ciwf/__init__.py"
       - "scripts/ciwf/cache.py"
+      - "scripts/ciwf/complexity.py"
       - "scripts/ciwf/ecosystems.py"
       - "scripts/ciwf/gha.py"
       - "scripts/ciwf/hygiene.py"
@@ -82,7 +88,6 @@ jobs:
       mode: full
       vulture-whitelist: python/whitelist.py
       jscpd-min-tokens: 500
-      lizard-cogc: 40
 
   assert-hygiene:
     needs: [hygiene-bad, hygiene-enforced, hygiene-clean, hygiene-control]

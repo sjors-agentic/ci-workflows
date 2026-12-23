@@ -39,7 +39,7 @@ def repos():
 
 
 def test_the_language_fragments_exist():
-    assert {f.stem for f in FRAGMENTS} == {"base", "rust", "python", "ts", "go", "shell", "docker", "pre-push"}
+    assert {f.stem for f in FRAGMENTS} == {"base", "rust", "python", "ts", "go", "shell", "docker", "pre-push", "hygiene"}
 
 
 @pytest.mark.parametrize(("name", "repo"), list(repos()), ids=lambda v: v if isinstance(v, str) else v["repo"])
@@ -67,6 +67,34 @@ def test_the_pre_push_fragment_is_one_local_hook_that_never_runs_in_the_pre_comm
     assert hook["stages"] == ["pre-push"]
     assert hook["pass_filenames"] is False
     assert hook["always_run"] is True
+
+
+def test_the_hygiene_fragment_checks_complexity_on_a_commit_and_dead_code_on_a_push():
+    """Opt-in, never in base.yaml: both hooks need the taskfiles/hygiene.yml include."""
+    (repo,) = load("hygiene")["repos"]
+    staged, deps = repo["hooks"]
+    assert (staged["id"], staged["stages"], staged["entry"]) == (
+        "hygiene-staged",
+        ["pre-commit"],
+        """bash -c '[ -n "${CI:-}" ] && exit 0; exec task hygiene:staged'""",
+    )
+    assert re.search(staged["files"], "src/a.py") and not re.search(staged["files"], "README.md")
+    assert (deps["id"], deps["stages"], deps["always_run"]) == ("hygiene-deps", ["pre-push"], True)
+    assert deps["entry"] == 'task hygiene:diff "HYGIENE_CHECKS=shear vulture"'
+
+
+def test_drift_names_the_taskfile_include_the_hygiene_hooks_need(tmp_path):
+    want = (
+        "c.yaml: the hygiene hooks run tasks of taskfiles/hygiene.yml, which Taskfile.yml does not include; add "
+        "`hygiene: {taskfile: https://github.com/sjors-agentic/ci-workflows.git//taskfiles/hygiene.yml?ref=v3.6.0, "
+        "flatten: true}` to its includes (docs/taskfiles.md)"
+    )
+    assert drift.check_hygiene_include(tmp_path, "c.yaml", "3.6.0") == [want]
+    (tmp_path / "Taskfile.yml").write_text(
+        "includes:\n  h:\n    taskfile: https://github.com/sjors-agentic/ci-workflows.git//taskfiles/hygiene.yml?ref=v3.6.0\n",
+        encoding="utf-8",
+    )
+    assert drift.check_hygiene_include(tmp_path, "c.yaml", "3.6.0") == []
 
 
 def test_the_go_formatter_runs_on_the_staged_files_only():
@@ -252,7 +280,7 @@ def test_the_pre_push_hook_must_stay_on_pre_push():
 
 def consumer_config(entry: str) -> dict:
     """What docs/presets/hooks.md#baseline tells a consumer to build: the base's top-level keys and the repos of every
-    fragment, with the pre-push hook's `entry` supplied. A remote repo becomes a local one whose hooks keep their id,
+    fragment, with the pre-push hooks' `entry` supplied. A remote repo becomes a local one whose hooks keep their id,
     `stages`, `always_run` and `files`/`exclude`, and fail if they run, so prek fetches nothing. A hook that sets no
     `stages` of its own and declares pre-push in its upstream manifest gets the manifest's stages, as prek would use them."""
     merged = {k: v for k, v in load("base").items() if k != "repos"}
@@ -260,7 +288,7 @@ def consumer_config(entry: str) -> dict:
     for fragment in FRAGMENTS:
         for repo in load(fragment.stem)["repos"]:
             for hook in repo["hooks"]:
-                if hook["id"] == "generated-drift":
+                if hook["id"] in ("generated-drift", "hygiene-deps"):
                     hook["entry"] = entry
             if repo["repo"] not in ("local", "builtin"):
                 keep = ("id", "stages", "always_run", "files", "exclude")
@@ -292,14 +320,14 @@ def effective_stages(hook: dict, cfg: dict) -> set[str] | None:
     return None if stages is None else set(stages)
 
 
-def test_only_the_drift_hook_is_configured_for_a_push():
+def test_only_the_drift_hook_and_the_opt_in_hygiene_hook_are_configured_for_a_push():
     cfg = consumer_config("true")
     on_push = {h["id"] for r in cfg["repos"] for h in r["hooks"] if (s := effective_stages(h, cfg)) is None or "pre-push" in s}
-    assert on_push == {"generated-drift"}
+    assert on_push == {"generated-drift", "hygiene-deps"}
 
 
 @pytest.mark.skipif(shutil.which("prek") is None, reason="prek is not installed")
-def test_a_push_runs_the_generated_drift_hook_and_no_formatter(tmp_path):
+def test_a_push_runs_the_generated_drift_and_hygiene_hooks_and_no_formatter(tmp_path):
     (tmp_path / ".pre-commit-config.yaml").write_text(yaml.safe_dump(consumer_config("true")), encoding="utf-8")
     unformatted = {"format_me.py": b"a = 1   \r\n", "notes.md": b"trailing  \r\nno final newline"}
     for name, content in unformatted.items():
@@ -316,6 +344,6 @@ def test_a_push_runs_the_generated_drift_hook_and_no_formatter(tmp_path):
     )
 
     assert run.returncode == 0, run.stdout + run.stderr
-    assert set(re.findall(r"^- hook id: (\S+)$", run.stdout, re.MULTILINE)) == {"generated-drift"}
+    assert set(re.findall(r"^- hook id: (\S+)$", run.stdout, re.MULTILINE)) == {"generated-drift", "hygiene-deps"}
     for name, content in unformatted.items():
         assert (tmp_path / name).read_bytes() == content

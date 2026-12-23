@@ -10,14 +10,15 @@ from __future__ import annotations
 import json
 import os
 
-CHECKS = ("shear", "vulture", "deptry", "knip", "deadcode", "jscpd", "lizard")
+CHECKS = ("shear", "vulture", "deptry", "knip", "deadcode", "jscpd", "complexity")
 EXPECT = {
     # every check finds its planted problem; nothing is enforced, so the verdict is pass
     "hygiene-bad": {"verdict": "pass", "failed": "", "found": CHECKS},
-    # everything enforced and dry-run: jscpd and lizard still never fail
-    "hygiene-enforced": {"verdict": "fail", "failed": "shear,vulture,deptry,knip,deadcode", "found": CHECKS},
+    # everything enforced and dry-run: jscpd still never fails; complexity fails on a function missing from the baseline
+    "hygiene-enforced": {"verdict": "fail", "failed": "shear,vulture,deptry,knip,deadcode,complexity", "found": CHECKS},
     "hygiene-clean": {"verdict": "pass", "failed": "", "found": ()},
-    # the bad fixture with each tool's suppression, or a raised limit: the checks ran and found nothing
+    # the bad fixture with each tool's suppression (complexity: the baseline allows the function), or jscpd's
+    # raised limit: the checks ran and found nothing
     "hygiene-control": {"verdict": "pass", "failed": "", "found": ()},
 }
 

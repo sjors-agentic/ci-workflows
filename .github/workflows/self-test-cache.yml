@@ -78,12 +78,15 @@ jobs:
               - ".github/workflows/warm-cache.yml"
               - Taskfile.yml
               - "actions/validate-config/**"
+              - "actions/hygiene/**"
               - scripts/ciwf/__init__.py
               - scripts/ciwf/cache.py
               - scripts/ciwf/cargo.py
               - scripts/ciwf/checks.py
+              - scripts/ciwf/complexity.py
               - scripts/ciwf/ecosystems.py
               - scripts/ciwf/gha.py
+              - scripts/ciwf/hygiene.py
               - scripts/ciwf/languages.py
               - scripts/ciwf/lint.py
               - scripts/ciwf/results.py

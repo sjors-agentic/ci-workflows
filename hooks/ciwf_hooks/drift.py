@@ -312,8 +312,33 @@ def _check_entry(root: Path, presets: Path, entry: mf.Entry, version: str) -> li
         lints, where = cargo_lints(root, path)
         return check_lints(where, lints, baseline)
     if entry.preset.startswith("prek/"):
-        return check_prek(entry.path, load_config(path), baseline, version)
+        errors = check_prek(entry.path, load_config(path), baseline, version)
+        if entry.preset == HYGIENE_FRAGMENT:
+            errors += check_hygiene_include(root, entry.path, version)
+        return errors
     return check_keys(entry.path, load_config(path), baseline)
+
+
+# The hygiene hooks run tasks of this shared Taskfile; the repository's Taskfile must include it.
+HYGIENE_FRAGMENT = "prek/hygiene.yaml"
+HYGIENE_TASKFILE = "taskfiles/hygiene.yml"
+TASKFILES = ("Taskfile.yml", "Taskfile.yaml", "taskfile.yml", "taskfile.yaml")
+
+
+def check_hygiene_include(root: Path, rel: str, version: str) -> list[str]:
+    """The hygiene fragment's hooks call `task hygiene:staged` and `task hygiene:diff`: without the include they fail
+    every commit, so drift names the include to add."""
+    for name in TASKFILES:
+        if (root / name).is_file() and HYGIENE_TASKFILE in (root / name).read_text(encoding="utf-8"):
+            return []
+    tag = version if version.startswith("v") else f"v{version}"
+    include = f"hygiene: {{taskfile: {CIWF_REPO}.git//{HYGIENE_TASKFILE}?ref={tag}, flatten: true}}"
+    return [
+        (
+            f"{rel}: the hygiene hooks run tasks of {HYGIENE_TASKFILE}, which Taskfile.yml does not include; "
+            f"add `{include}` to its includes (docs/taskfiles.md)"
+        )
+    ]
 
 
 def check(root: Path) -> list[str]:

@@ -9,11 +9,12 @@ from pathlib import Path
 
 import pytest
 import yaml
-from ciwf import gha, hygiene
+from ciwf import complexity, hygiene
 from ciwf.gha import CiwfError
 
 REPO = Path(__file__).resolve().parent.parent
 WORKFLOW = REPO / ".github" / "workflows" / "hygiene.yml"
+ACTION = REPO / "actions" / "hygiene" / "action.yml"
 
 
 def cfg(**over) -> dict:
@@ -41,7 +42,7 @@ def test_a_full_run_plans_every_check_of_a_resolved_language():
 
 def test_a_language_that_is_not_resolved_skips_its_checks_only():
     p = hygiene.plan(cfg(mode="full"), ["python"], None)
-    assert {n for n, c in p["checks"].items() if c["run"]} == {"vulture", "deptry", "jscpd", "lizard"}
+    assert {n for n, c in p["checks"].items() if c["run"]} == {"vulture", "deptry", "jscpd", "complexity"}
     assert reasons(p)["shear"] == "rust not selected"
 
 
@@ -52,9 +53,9 @@ def test_no_language_and_no_source_runs_no_check():
 
 
 def test_the_cross_language_checks_need_a_source_file_not_a_language():
-    """A Java-only or Ruby-only repository still gets jscpd and lizard."""
+    """A Java-only or Ruby-only repository still gets jscpd and complexity (lizard reads both languages)."""
     p = hygiene.plan(cfg(mode="full"), [], None, has_source=True)
-    assert {n for n, c in p["checks"].items() if c["run"]} == {"jscpd", "lizard"}
+    assert {n for n, c in p["checks"].items() if c["run"]} == {"jscpd", "complexity"}
 
 
 def test_checks_input_narrows_the_plan():
@@ -66,7 +67,7 @@ def test_checks_input_narrows_the_plan():
 def test_a_pull_request_runs_a_check_when_the_diff_touches_its_files():
     p = hygiene.plan(cfg(), ALL, ["src/app.py", "README.md"])
     assert p["mode"] == "pr"
-    assert {n for n, c in p["checks"].items() if c["run"]} == {"vulture", "deptry", "jscpd", "lizard"}
+    assert {n for n, c in p["checks"].items() if c["run"]} == {"vulture", "deptry", "jscpd", "complexity"}
     assert reasons(p)["shear"] == "no file it reads changed"
     assert reasons(p)["deadcode"] == "full mode only"
 
@@ -76,13 +77,13 @@ def test_a_pull_request_runs_a_check_when_the_diff_touches_its_files():
     [
         (["crates/a/Cargo.toml"], {"shear"}),
         (["Cargo.lock"], {"shear"}),
-        (["crates/a/src/lib.rs"], {"shear", "jscpd", "lizard"}),
+        (["crates/a/src/lib.rs"], {"shear", "jscpd", "complexity"}),
         (["uv.lock"], {"deptry"}),
         (["pyproject.toml"], {"deptry"}),
         (["web/package.json"], {"knip"}),
         (["web/pnpm-lock.yaml"], {"knip"}),
-        (["web/src/app.tsx"], {"knip", "jscpd", "lizard"}),
-        (["main.go"], {"jscpd", "lizard"}),
+        (["web/src/app.tsx"], {"knip", "jscpd", "complexity"}),
+        (["main.go"], {"jscpd", "complexity"}),
         (["docs/guide.md"], set()),
     ],
 )
@@ -118,6 +119,10 @@ def test_names_accept_all_or_a_separated_list():
     assert hygiene.parse_names("", "enforce") == set()
 
 
+def test_lizard_still_names_the_complexity_check():
+    assert hygiene.parse_names("lizard jscpd", "checks") == {"complexity", "jscpd"}
+
+
 def test_an_unknown_check_name_is_an_error():
     with pytest.raises(CiwfError, match="enforce: unknown check 'sheer'"):
         hygiene.parse_names("shear sheer", "enforce")
@@ -136,6 +141,11 @@ def test_an_unknown_check_name_is_an_error():
 )
 def test_the_mode_follows_the_event(mode, event, want):
     assert hygiene.resolve_mode(mode, event) == want
+
+
+def test_a_release_pr_gets_the_full_rules():
+    assert hygiene.resolve_mode("auto", "pull_request", release_pr=True) == "full"
+    assert hygiene.resolve_mode("pr", "pull_request", release_pr=True) == "pr"
 
 
 def test_an_unknown_mode_is_an_error():
@@ -422,19 +432,6 @@ def test_jscpd_clones_count_on_either_side(tmp_path):
     assert hygiene.keep_changed([x], ["c.py"]) == []
 
 
-def test_lizard_reports_functions_over_the_cognitive_limit(tmp_path):
-    out = tmp_path / "l.csv"
-    out.write_text(
-        '2,1,9,1,2,"ok@1-2@lz/ok.py","lz/ok.py","ok","ok( a )",1,2,0\n'
-        '18,10,72,2,18,"hard@1-18@lz/hard.py","lz/hard.py","hard","hard( xs , ys )",1,18,26\n'
-        '5,1,9,1,5,"edge@1-5@lz/e.py","lz/e.py","edge","edge()",1,5,15\n',
-        encoding="utf-8",
-    )
-    found = hygiene.parse_lizard(str(out), 15, lambda p: p)
-    assert [(x["file"], x["line"]) for x in found] == [("lz/hard.py", 1)]
-    assert "cognitive complexity 26 (limit 15)" in found[0]["message"]
-
-
 # --- running a check -----------------------------------------------------------------------------------------------
 
 
@@ -499,13 +496,35 @@ def test_a_missing_whitelist_is_an_error(hy):
     assert (r["status"], r["reason"]) == ("error", "vulture-whitelist 'nope.py' is not a file under root")
 
 
-def test_a_pull_request_keeps_only_vulture_findings_in_changed_files(hy):
+def test_a_pull_request_counts_vulture_findings_in_every_file_not_only_the_changed_ones(hy):
+    """Without a base to compare with, every finding counts: the changed-file filter is gone."""
     hy.tools["vulture"] = (
         3,
         "src/a.py:2: unused variable 'x' (100% confidence)\nsrc/b.py:2: unused variable 'y' (100% confidence)\n",
     )
-    r = hy(changed=["py/src/b.py"]).vulture()
-    assert r["count"] == 1
+    assert hy(changed=["py/src/b.py"]).vulture()["count"] == 2
+
+
+def test_a_pull_request_fails_only_on_dead_code_its_base_lacks_following_renames(hy, monkeypatch):
+    h = hy(changed=["py/src/new.py"])
+    h.base, h.renames = "b" * 40, {"py/src/old.py": "py/src/new.py"}
+    on_base = [hygiene.finding("vulture/unused-function", "py/src/old.py", 9, "unused function 'kept' (60% confidence)")]
+    monkeypatch.setattr(h, "on_base", lambda name: (hygiene.result("ran", 1, on_base), on_base))
+    found = [
+        hygiene.finding("vulture/unused-function", "py/src/new.py", 3, "unused function 'kept' (60% confidence)"),
+        hygiene.finding("vulture/unused-function", "py/src/new.py", 7, "unused function 'fresh' (60% confidence)"),
+    ]
+    r = h.done("vulture", found)
+    assert r["count"] == 1 and h.findings["vulture"][0]["message"].startswith("unused function 'fresh'")
+    assert [f["line"] for f in h.legacy["vulture"]] == [3]
+
+
+def test_a_base_that_cannot_run_the_check_is_an_error_not_a_pass(hy, monkeypatch):
+    h = hy(changed=["py/src/a.py"])
+    h.base = "b" * 40
+    monkeypatch.setattr(h, "on_base", lambda name: (hygiene.result("error", reason="vulture exited 2 in ."), []))
+    r = h.done("vulture", [hygiene.finding("vulture/unused-function", "py/src/a.py", 1, "unused function 'f'")])
+    assert (r["status"], r["reason"]) == ("error", f"on the base {'b' * 12}: vulture exited 2 in .")
 
 
 def test_shear_needs_cargo(hy, monkeypatch):
@@ -574,7 +593,7 @@ def test_js_install_follows_the_lockfile(tmp_path):
     assert cmd and cmd[0] == "pnpm" and "--ignore-scripts" in cmd and "--frozen-lockfile" in cmd
 
 
-# --- the workflow --------------------------------------------------------------------------------------------------
+# --- the workflow and the action ------------------------------------------------------------------------------------
 
 
 @pytest.fixture(scope="module")
@@ -582,18 +601,23 @@ def workflow() -> dict:
     return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 
 
-def step(workflow: dict, name: str) -> dict:
-    return next(s for s in workflow["jobs"]["check"]["steps"] if s.get("name") == name)
+@pytest.fixture(scope="module")
+def action() -> dict:
+    return yaml.safe_load(ACTION.read_text(encoding="utf-8"))
 
 
-def test_every_variable_the_module_reads_is_set_by_the_step_that_runs_it(workflow):
+def action_step(action: dict, name: str) -> dict:
+    return next(s for s in action["runs"]["steps"] if s.get("name") == f"hygiene / {name}")
+
+
+def test_every_variable_the_module_reads_is_set_by_the_step_that_runs_it(action):
     source = (REPO / "scripts" / "ciwf" / "hygiene.py").read_text(encoding="utf-8")
-    read = set(re.findall(r'"(CIWF_[A-Z_]+)"', source)) - {"CIWF_SARIF_DIR"}
-    for name in ("Plan", "Check"):
-        env = step(workflow, name)["env"]
-        # the plan reads the selection and the event, the run also reads the knobs and the outputs
-        assert set(env) <= read, (name, set(env) - read)
-    assert read <= set(step(workflow, "Check")["env"]) | {"CIWF_SARIF_DIR"}
+    # CIWF_SARIF_DIR is exported in the run block; CIWF_LOCAL_BASE is the local diff's base, never set in CI.
+    read = set(re.findall(r'"(CIWF_[A-Z_]+)"', source)) - {"CIWF_SARIF_DIR", "CIWF_LOCAL_BASE"}
+    for name in ("plan", "check"):
+        env = {k for k in action_step(action, name)["env"] if k.startswith("CIWF_")} - {"CIWF_SCRIPTS"}
+        assert env <= read, (name, env - read)
+    assert read <= set(action_step(action, "check")["env"])
 
 
 def test_every_input_reaches_the_job(workflow):
@@ -603,30 +627,34 @@ def test_every_input_reaches_the_job(workflow):
     assert inputs == used
 
 
-def test_binaries_are_pinned_by_sha256_and_the_tools_by_exact_version(workflow):
-    env = workflow["env"]
-    assert re.fullmatch(r"[0-9a-f]{64}", str(env["CARGO_SHEAR_SHA256_X64"]))
-    assert re.fullmatch(r"[0-9a-f]{64}", str(env["CARGO_SHEAR_SHA256_ARM64"]))
-    for name in ("CARGO_SHEAR", "VULTURE", "DEPTRY", "LIZARD", "KNIP", "JSCPD", "DEADCODE"):
+def test_the_action_pins_are_the_local_pins(action):
+    """Renovate bumps the action's env; the local tasks read complexity.PINS."""
+    env = {**action_step(action, "install tools")["env"], **action_step(action, "check")["env"]}
+    assert {k: str(env[k]) for k in complexity.PINS} == complexity.PINS
+    for name in ("CARGO_SHEAR", "BIOME"):
+        assert re.fullmatch(r"[0-9a-f]{64}", str(env[f"{name}_SHA256_X64"])), name
+        assert re.fullmatch(r"[0-9a-f]{64}", str(env[f"{name}_SHA256_ARM64"])), name
+    for name in ("CARGO_SHEAR", "VULTURE", "DEPTRY", "LIZARD", "COMPLEXIPY", "KNIP", "JSCPD", "DEADCODE", "GOCOGNIT", "BIOME"):
         assert re.fullmatch(r"v?\d+\.\d+(\.\d+)?", str(env[f"{name}_VERSION"])), name
-    assert "UV_EXCLUDE_NEWER" in env and "NPM_BEFORE" in env
+    assert "NPM_BEFORE" in env
 
 
-def test_the_job_asks_for_no_permission_beyond_reading_and_installs_no_script(workflow):
+def test_the_biome_pin_is_the_one_lint_yml_installs(action):
+    lint = yaml.safe_load((REPO / ".github" / "workflows" / "lint.yml").read_text(encoding="utf-8"))
+    assert action_step(action, "install tools")["env"]["BIOME_VERSION"] == lint["env"]["BIOME_VERSION"]
+
+
+def test_the_job_asks_for_no_permission_beyond_reading_and_installs_no_script(workflow, action):
     assert workflow["permissions"] == {}
     assert workflow["jobs"]["check"]["permissions"] == {"contents": "read"}
-    text = WORKFLOW.read_text(encoding="utf-8")
-    for name in ("Install knip", "Install jscpd"):
-        assert "npm install" in step(workflow, name)["run"] and "--ignore-scripts" in step(workflow, name)["run"]
-    for name in ("Install vulture", "Install lizard", "Install knip", "Install jscpd", "Install cargo-shear"):
-        assert step(workflow, name)["continue-on-error"] is True, "a failed install fails only its own check"
-    assert "secrets" not in text.split("jobs:", 1)[1]
+    assert "--ignore-scripts" in action_step(action, "install tools")["run"]
+    assert "secrets" not in WORKFLOW.read_text(encoding="utf-8").split("jobs:", 1)[1]
 
 
-def test_the_checkout_does_not_persist_credentials(workflow):
+def test_the_checkouts_do_not_persist_credentials(workflow):
     steps = workflow["jobs"]["check"]["steps"]
     checkouts = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@")]
-    assert checkouts and all(c["with"]["persist-credentials"] is False for c in checkouts)
+    assert len(checkouts) == 2 and all(c["with"]["persist-credentials"] is False for c in checkouts)
 
 
 def test_the_ignore_list_for_generated_code_is_a_glob_list():
@@ -635,17 +663,9 @@ def test_the_ignore_list_for_generated_code_is_a_glob_list():
     assert all(g.startswith("**/") for g in hygiene.JSCPD_IGNORE)
 
 
-def test_the_module_writes_outputs_the_workflow_reads(workflow, monkeypatch, tmp_path):
+def test_the_workflow_outputs_are_the_action_outputs(workflow, action):
     outputs = {k for k in workflow["jobs"]["check"]["outputs"] if k != "cache"}
-    declared = {
-        k.split("steps.run.outputs.")[1].split(" ")[0]
-        for k in map(str, workflow["jobs"]["check"]["outputs"].values())
-        if "steps.run" in k
-    }
-    out = tmp_path / "out"
-    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
-    gha.write_outputs({k: "x" for k in declared})
-    assert declared == outputs
+    assert outputs == set(action["outputs"])
 
 
 def test_vulture_reads_the_size_suffix_of_sort_by_size(tmp_path):
@@ -701,3 +721,177 @@ def test_a_root_changelog_does_not_touch_a_nested_crate_or_project():
     assert hygiene.touched_dirs(dirs, deptry) == {".", "tools/x"}
     assert hygiene.own_files(None, hygiene.SHEAR_SUFFIXES, hygiene.SHEAR_NAMES) is None
     assert hygiene.touched_dirs(dirs, hygiene.own_files(["README.md"], hygiene.SHEAR_SUFFIXES, hygiene.SHEAR_NAMES)) == set()
+
+
+# --- diff rules against a real base --------------------------------------------------------------------------------
+
+
+def test_the_diff_follows_renames_and_names_its_base(git_repo):
+    git_repo.write("src/old.py", "x = 1\n" * 20)
+    git_repo.commit()
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.git("mv", "src/old.py", "src/new.py")
+    git_repo.write("src/add.py", "y = 2\n")
+    git_repo.commit()
+    d = hygiene.diff_of("merge_group", base)
+    assert d is not None
+    assert (d["base"], sorted(d["changed"]), d["renames"]) == (base, ["src/add.py", "src/new.py", "src/old.py"],
+                                                                {"src/old.py": "src/new.py"})  # fmt: skip
+
+
+def test_the_staged_diff_is_the_index_against_head_and_the_local_one_counts_untracked_files(git_repo):
+    git_repo.write("a.py", "a = 1\n")
+    git_repo.commit()
+    git_repo.write("a.py", "a = 2\n")
+    git_repo.git("add", "a.py")
+    git_repo.write("untracked.py", "u = 1\n")
+    staged = hygiene.diff_of("staged")
+    assert staged is not None and staged["changed"] == ["a.py"]
+    git_repo.git("branch", "-q", "base")
+    local = hygiene.diff_of("local", local_base="base")
+    assert local is not None and sorted(local["changed"]) == ["a.py", "untracked.py"]
+
+
+def test_the_first_commit_is_staged_against_the_empty_tree(git_repo):
+    git_repo.write("a.py", "a = 1\n")
+    git_repo.git("add", "a.py")
+    assert hygiene.diff_of("staged") == {"base": hygiene.EMPTY_TREE, "changed": ["a.py"], "renames": {}}
+
+
+def vulture_cfg(work: Path) -> dict:
+    return {"root": ".", "excludes": [], "work": str(work), "vulture_paths": "src", "vulture_whitelist": "",
+            "vulture_confidence": 60, "lizard_cogc": 15}  # fmt: skip
+
+
+def test_a_pull_request_that_deletes_the_last_caller_fails_on_the_function_it_left_dead(git_repo, monkeypatch, tmp_path_factory):
+    """The dead function sits in a file the PR did not change: only the comparison with the base catches it."""
+    git_repo.write("pyproject.toml", "[project]\nname = 'x'\n")
+    git_repo.write("src/lib.py", "def helper():\n    return 1\n\n\ndef old():\n    return 2\n")
+    git_repo.write("src/app.py", "from lib import helper\n\nhelper()\n")
+    git_repo.commit()
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.write("src/app.py", "print(1)\n")
+    git_repo.commit()
+
+    def fake_vulture(cmd, *, cwd: str = ".", stdout: str = "", **_):
+        lines = ["src/lib.py:5: unused function 'old' (60% confidence)"]
+        if "helper()" not in Path(cwd, "src", "app.py").read_text(encoding="utf-8"):
+            lines.append("src/lib.py:1: unused function 'helper' (60% confidence)")
+        Path(stdout).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return 3
+
+    monkeypatch.setattr(hygiene, "run", fake_vulture)
+    monkeypatch.setattr(hygiene.shutil, "which", lambda name: f"/bin/{name}")
+    files = hygiene.languages.list_files(".", [])
+    hy = hygiene.Hygiene(vulture_cfg(tmp_path_factory.mktemp("work")), {"changed": ["src/app.py"], "base": base}, files)
+    try:
+        r = hy.vulture()
+    finally:
+        hy.close()
+    assert (r["status"], r["count"]) == ("ran", 1)
+    assert hy.findings["vulture"][0]["message"] == "unused function 'helper' (60% confidence)"
+    assert [f["message"] for f in hy.legacy["vulture"]] == ["unused function 'old' (60% confidence)"]
+    assert "base-tree" not in git_repo.git("worktree", "list")
+
+
+def fake_complexipy(cmd, *, cwd: str = ".", **_):
+    """complexipy, reading each function's score from a `# cc N` comment on its `def` line."""
+    out = cmd[cmd.index("--output") + 1]
+    rows = []
+    for path in [a for a in cmd if a.endswith(".py")]:
+        for no, line in enumerate(Path(cwd, path).read_text(encoding="utf-8").splitlines(), 1):
+            if m := re.match(r"def (\w+)\(.*# cc (\d+)", line):
+                rows.append({"path": path, "function_name": m[1], "line_start": no, "complexity": int(m[2])})
+    Path(out).write_text(json.dumps(rows), encoding="utf-8")
+    return 0
+
+
+def py(**scores: int) -> str:
+    return "".join(f"def {name}():  # cc {score}\n    pass\n\n\n" for name, score in scores.items())
+
+
+def test_a_pull_request_fails_a_new_or_worse_function_and_warns_on_an_unchanged_or_lower_one(
+    git_repo, monkeypatch, tmp_path_factory
+):
+    git_repo.write("src/a.py", py(legacy=20, worse=17, lower=22, fine=3))
+    git_repo.commit()
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.git("mv", "src/a.py", "src/b.py")
+    git_repo.write("src/b.py", py(legacy=20, worse=19, lower=18, fine=3, fresh=16))
+    git_repo.commit()
+    monkeypatch.setattr(complexity, "run", fake_complexipy)
+    monkeypatch.setattr(complexity.shutil, "which", lambda name: f"/bin/{name}")
+    p = {"changed": ["src/a.py", "src/b.py"], "base": base, "renames": {"src/a.py": "src/b.py"},
+         "complexity_tools": {"python": "complexipy"}}  # fmt: skip
+    hy = hygiene.Hygiene(vulture_cfg(tmp_path_factory.mktemp("work")), p, ["src/b.py"])
+    r = hy.complexity()
+    assert (r["status"], r["count"], r["ids"]) == ("ran", 2, ["complexity/complexipy"])
+    assert sorted(f["message"] for f in hy.findings["complexity"]) == [
+        "fresh has cognitive complexity 16 (limit 15): new over the limit",
+        "worse has cognitive complexity 19 (limit 15): rose from 17",
+    ]
+    assert sorted(f["message"].split(": ")[1] for f in hy.legacy["complexity"]) == ["lowered from 22", "unchanged"]
+    assert hy.coverage == {"python": "complexipy"}
+
+
+def test_a_full_run_judges_complexity_against_the_committed_baseline(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text(py(allowed=20, above=18, missing=16), encoding="utf-8")
+    complexity.write_baseline(str(tmp_path / complexity.BASELINE), {"src/a.py::allowed": 20, "src/a.py::above": 17,
+                              "src/gone.py::old": 30}, 15, [])  # fmt: skip
+    monkeypatch.setattr(complexity, "run", fake_complexipy)
+    monkeypatch.setattr(complexity.shutil, "which", lambda name: f"/bin/{name}")
+    hy = hygiene.Hygiene(vulture_cfg(tmp_path / "work"), {"changed": None, "complexity_tools": {"python": "complexipy"}},
+                         ["src/a.py"])  # fmt: skip
+    r = hy.complexity()
+    assert r["count"] == 2
+    assert sorted(f["message"].split(": ")[1] for f in hy.findings["complexity"]) == [
+        "above its baseline 17",
+        "not in the baseline",
+    ]
+    assert hy.prune == [{"key": "src/gone.py::old", "why": "gone"}]
+
+
+def run_finish(tmp_path, monkeypatch, capsys, report_only: bool) -> tuple[int, str, str]:
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    cfg = {"root": ".", "sarif": False, "dry_run": False, "lizard_cogc": 15, "work": str(tmp_path / "work")}
+    hy = hygiene.Hygiene(cfg, {"changed": None}, [])
+    found = [
+        hygiene.finding("complexity/lizard", "src/a.rs", 4, "hard has cognitive complexity 30 (limit 15): not in the baseline")
+    ]
+    hy.findings["complexity"] = found
+    results = {n: hygiene.result(reason="not in checks") for n in hygiene.CHECKS}
+    results["complexity"] = {**hygiene.result("ran", 1, found), "report_only": report_only}
+    rc = hygiene.finish(cfg, {"mode": "full", "why": "full scan", "languages": ["rust"]}, results, hy)
+    return rc, (tmp_path / "summary.md").read_text(encoding="utf-8"), capsys.readouterr().out
+
+
+def test_warn_mode_puts_the_finding_in_the_summary_and_passes(tmp_path, monkeypatch, capsys):
+    rc, summary, out = run_finish(tmp_path, monkeypatch, capsys, report_only=True)
+    assert rc == 0
+    assert "| complexity | `src/a.rs:4` | hard has cognitive complexity 30" in summary
+    assert "::warning file=src/a.rs,line=4::complexity/lizard: hard has" in out
+    assert "verdict=pass" in (tmp_path / "out").read_text(encoding="utf-8")
+
+
+def test_enforce_mode_fails_the_job_on_the_same_finding(tmp_path, monkeypatch, capsys):
+    rc, _, out = run_finish(tmp_path, monkeypatch, capsys, report_only=False)
+    assert rc == 1
+    assert "::error file=src/a.rs,line=4::complexity/lizard: hard has" in out
+    assert "::error::hygiene verdict fail: complexity" in out
+
+
+def test_the_staged_rule_fails_a_staged_function_that_rose(git_repo, monkeypatch, capsys):
+    git_repo.write("src/a.py", py(f=16))
+    git_repo.commit()
+    git_repo.write("src/a.py", py(f=18))
+    git_repo.git("add", "-A")
+    monkeypatch.setattr(complexity, "run", fake_complexipy)
+    monkeypatch.setattr(complexity.shutil, "which", lambda name: f"/bin/{name}")
+    assert hygiene.main(["local", "--mode", "staged"]) == 1
+    assert "f has cognitive complexity 18 (limit 15): rose from 16" in capsys.readouterr().out
+    git_repo.write("src/a.py", py(f=16))
+    git_repo.git("add", "-A")
+    assert hygiene.main(["local", "--mode", "staged"]) == 0

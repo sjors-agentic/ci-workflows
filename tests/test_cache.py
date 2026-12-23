@@ -192,7 +192,11 @@ def test_composites_write_caches_only_when_may_save(path):
     for s in doc["runs"]["steps"]:
         uses = s.get("uses", "")
         w = {k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in s.get("with", {}).items()}
-        assert not uses.startswith(("actions/cache@", "actions/setup-node@", "actions/setup-go@", "astral-sh/setup-uv@")), uses
+        assert not uses.startswith(("actions/cache@", "astral-sh/setup-uv@")), uses
+        if uses.startswith("actions/setup-node@"):
+            assert w.get("package-manager-cache") == "false" and "cache" not in w, s["name"]
+        if uses.startswith("actions/setup-go@"):
+            assert w.get("cache") == "false", s["name"]
         if uses.startswith("actions/cache/save@"):
             assert s["if"].startswith("${{ steps.plan.outputs.may-save == 'true' && "), s["name"]
         if uses.startswith("Swatinem/rust-cache@"):

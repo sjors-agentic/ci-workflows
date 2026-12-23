@@ -127,6 +127,11 @@ EXPECT: dict[str, dict[str, dict]] = {
             "secrets-scan-verdict": "",
         },
     },
+    # lint.yml's hygiene steps on fixtures/hygiene/bad's Python project: `found` checks ran with findings.
+    "lint-hygiene": {
+        "lint-hygiene-warn": {"hygiene-verdict": "pass", "hygiene": {"vulture": "found", "complexity": "found"}},
+        "lint-hygiene-enforce": {"hygiene-verdict": "fail", "hygiene": {"complexity": "found"}},
+    },
     "lint": {
         "lint-rust-bad": {"verdict": "fail", "failed": "cargo-fmt"},
         "lint-rust-clean": {"verdict": "pass"},
@@ -508,8 +513,16 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
             if results.get(name, {}).get("status") != status:
                 errs.append(f"{name}: status {results.get(name, {}).get('status')!r}, expected {status}")
         errs += [f"{name} ran, expected it not to" for name in exp.get("absent", []) if name in results]
+    if group == "lint-hygiene":
+        results = json.loads(out.get("hygiene-results") or "{}")
+        for name in exp["hygiene"]:
+            r = results.get(name, {})
+            if r.get("status") != "ran" or not r.get("count"):
+                errs.append(
+                    f"hygiene {name}: status {r.get('status')!r} ({r.get('reason')}) count {r.get('count')}, expected findings"
+                )
     for key, want in exp.items():
-        if key in ("fire", "clean", "off", "min_findings", "failed", "checks", "absent"):
+        if key in ("fire", "clean", "off", "min_findings", "failed", "checks", "absent", "hygiene"):
             continue
         if isinstance(want, str) and want.startswith("^"):
             if not out.get(key, "").startswith(want[1:]):
