@@ -260,11 +260,12 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: .ci-workflows
           persist-credentials: false
-          # No cone: only the actions and the Python they run.
+          # No cone: only the actions, the Python they run and the pinned-download helper.
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /actions/supply-chain/
             /scripts/ciwf/
+            /scripts/fetch-pinned.sh
       # The steps live in actions/supply-chain (docs/supply-chain.md); this job checks out and passes the inputs through.
       - name: supply-chain
         id: audit

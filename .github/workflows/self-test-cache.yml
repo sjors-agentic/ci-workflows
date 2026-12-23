@@ -71,6 +71,7 @@ jobs:
               - ".release-please-manifest.json"
             cache:
               - *shared
+              - scripts/fetch-pinned.sh
               - ".github/workflows/lint.yml"
               - ".github/workflows/supply-chain.yml"
               - "actions/supply-chain/**"

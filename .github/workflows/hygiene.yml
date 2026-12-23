@@ -1506,7 +1506,7 @@ jobs:
             *) echo "::error::no pinned cargo-shear for $(uname -m)"; exit 1 ;;
           esac
           f="cargo-shear-$t.tar.gz"
-          curl --proto '=https' --tlsv1.2 -fsSLo "$f" "https://github.com/Boshen/cargo-shear/releases/download/v${CARGO_SHEAR_VERSION}/$f"
+          curl --proto '=https' --tlsv1.2 --retry 4 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -fsSLo "$f" "https://github.com/Boshen/cargo-shear/releases/download/v${CARGO_SHEAR_VERSION}/$f"
           echo "$s  $f" | sha256sum -c -
           tar -xzf "$f" -C "$bin" cargo-shear
           echo "$bin" >> "$GITHUB_PATH"

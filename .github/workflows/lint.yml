@@ -1233,9 +1233,8 @@ jobs:
             aarch64 | arm64) a=arm64 ;;
             *) echo "::error::no pinned builds for $(uname -m)"; exit 1 ;;
           esac
-          fetch() { # url sha256 file
-            curl --proto '=https' --tlsv1.2 -fsSLo "$3" "$1"
-            echo "$2  $3" | sha256sum -c -
+          fetch() { # url sha256 file: fetch-pinned.sh retries, checks the digest and uses the tool cache
+            "$GITHUB_WORKSPACE/.ci-workflows/scripts/fetch-pinned.sh" "$1" "$2" "$3"
           }
           if [ "$DOCKER" = true ]; then
             if [ $a = x64 ]; then f=hadolint-linux-x86_64; s=$HADOLINT_SHA256_X64; else f=hadolint-linux-arm64; s=$HADOLINT_SHA256_ARM64; fi
@@ -1273,7 +1272,7 @@ jobs:
             *) echo "::error::no pinned golangci-lint for $(uname -m)"; exit 1 ;;
           esac
           d="golangci-lint-${GOLANGCI_LINT_VERSION}-linux-$a"; cd "$RUNNER_TEMP"
-          curl --proto '=https' --tlsv1.2 -fsSLo "$d.tar.gz" "https://github.com/golangci/golangci-lint/releases/download/v${GOLANGCI_LINT_VERSION}/$d.tar.gz"
+          curl --proto '=https' --tlsv1.2 --retry 4 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -fsSLo "$d.tar.gz" "https://github.com/golangci/golangci-lint/releases/download/v${GOLANGCI_LINT_VERSION}/$d.tar.gz"
           echo "$s  $d.tar.gz" | sha256sum -c -
           tar -xzf "$d.tar.gz" "$d/golangci-lint"
           echo "$RUNNER_TEMP/$d" >> "$GITHUB_PATH"
@@ -1292,7 +1291,7 @@ jobs:
             esac
             dir="$RUNNER_TEMP/rustup-init"; mkdir -p "$dir"; cd "$dir"
             # A versioned installer checked against a digest pinned in this file, not the moving dist/ copy.
-            curl --proto '=https' --tlsv1.2 -fsSLo rustup-init "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$triple/rustup-init"
+            curl --proto '=https' --tlsv1.2 --retry 4 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -fsSLo rustup-init "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$triple/rustup-init"
             echo "$sum  rustup-init" | sha256sum -c -
             chmod +x rustup-init
             ./rustup-init -y --no-modify-path --profile minimal --default-toolchain stable -c rustfmt -c clippy

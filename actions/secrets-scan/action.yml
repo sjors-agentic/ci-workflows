@@ -49,6 +49,7 @@ runs:
         GITLEAKS_VERSION: 8.30.1
         GITLEAKS_SHA256_X64: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
         GITLEAKS_SHA256_ARM64: e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
+        CIWF_SCRIPTS: ${{ github.action_path }}/../../scripts
       run: | # zizmor: ignore[github-env] fixed path $RUNNER_TEMP/gitleaks holding the checksummed gitleaks release; no caller input reaches it
         set -euo pipefail
         case "$(uname -m)" in
@@ -58,8 +59,7 @@ runs:
         esac
         dir="$RUNNER_TEMP/gitleaks"; mkdir -p "$dir"; cd "$dir"
         file="gitleaks_${GITLEAKS_VERSION}_linux_${arch}.tar.gz"
-        curl --proto '=https' --tlsv1.2 -fsSLo "$file" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$file"
-        echo "$sum  $file" | sha256sum -c -
+        "$CIWF_SCRIPTS/fetch-pinned.sh" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$file" "$sum" "$file"
         tar -xzf "$file" gitleaks
         echo "$dir" >> "$GITHUB_PATH"
 

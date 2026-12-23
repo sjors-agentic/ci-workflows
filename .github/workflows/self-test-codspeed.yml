@@ -22,12 +22,14 @@ on:
       - "scripts/ciwf/setup_ci.py"
       - "scripts/ciwf/codspeed.py"
       - "scripts/snippets/codspeed-inputs.sh"
+      - "scripts/fetch-pinned.sh"
       - "fixtures/codspeed/**"
       - "fixtures/codspeed-rust/**"
   push:
     branches: [main]
     paths:
       - ".github/workflows/codspeed.yml"
+      - "scripts/fetch-pinned.sh"
       - "fixtures/codspeed/**"
       - "fixtures/codspeed-rust/**"
   workflow_dispatch:
@@ -77,4 +79,4 @@ jobs:
       macro: none
       # A pull request that changes only fixtures/codspeed skips this call (the paths filter's skip); every other
       # trigger path of this self-test matches, so the filter's match runs too.
-      paths: '[".github/workflows/codspeed.yml", ".github/workflows/self-test-codspeed.yml", "actions/setup-ci/**", "scripts/ciwf/setup_ci.py", "scripts/ciwf/codspeed.py", "fixtures/codspeed-rust/**"]'
+      paths: '[".github/workflows/codspeed.yml", ".github/workflows/self-test-codspeed.yml", "actions/setup-ci/**", "scripts/ciwf/setup_ci.py", "scripts/ciwf/codspeed.py", "scripts/fetch-pinned.sh", "fixtures/codspeed-rust/**"]'

@@ -466,8 +466,7 @@ jobs:
           esac
           bin="$RUNNER_TEMP/cargo-codspeed-bin"
           mkdir -p "$bin"
-          curl -fsSL --retry 3 -o "$bin/cargo-codspeed" "https://github.com/CodSpeedHQ/codspeed-rust/releases/download/v$VERSION/cargo-codspeed-$target"
-          echo "$sha  $bin/cargo-codspeed" | sha256sum -c -
+          "$GITHUB_WORKSPACE/.ci-workflows/scripts/fetch-pinned.sh" "https://github.com/CodSpeedHQ/codspeed-rust/releases/download/v$VERSION/cargo-codspeed-$target" "$sha" "$bin/cargo-codspeed"
           chmod +x "$bin/cargo-codspeed"
           echo "$bin" >> "$GITHUB_PATH"
 
@@ -596,8 +595,7 @@ jobs:
           esac
           bin="$RUNNER_TEMP/cargo-codspeed-bin"
           mkdir -p "$bin"
-          curl -fsSL --retry 3 -o "$bin/cargo-codspeed" "https://github.com/CodSpeedHQ/codspeed-rust/releases/download/v$VERSION/cargo-codspeed-$target"
-          echo "$sha  $bin/cargo-codspeed" | sha256sum -c -
+          "$GITHUB_WORKSPACE/.ci-workflows/scripts/fetch-pinned.sh" "https://github.com/CodSpeedHQ/codspeed-rust/releases/download/v$VERSION/cargo-codspeed-$target" "$sha" "$bin/cargo-codspeed"
           chmod +x "$bin/cargo-codspeed"
           echo "$bin" >> "$GITHUB_PATH"
 

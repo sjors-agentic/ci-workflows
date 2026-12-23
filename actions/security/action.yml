@@ -197,9 +197,8 @@ runs:
           aarch64 | arm64) a=arm64 ;;
           *) echo "::error::no pinned builds for $(uname -m)"; exit 1 ;;
         esac
-        fetch() { # url sha256 file
-          curl --proto '=https' --tlsv1.2 -fsSLo "$3" "$1"
-          echo "$2  $3" | sha256sum -c -
+        fetch() { # url sha256 file: scripts/fetch-pinned.sh retries and checks the digest
+          "$CIWF_SCRIPTS/fetch-pinned.sh" "$1" "$2" "$3"
         }
         if [ "$ACTIONS" = true ]; then
           if [ $a = x64 ]; then f=actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz; s=$ACTIONLINT_SHA256_X64; else f=actionlint_${ACTIONLINT_VERSION}_linux_arm64.tar.gz; s=$ACTIONLINT_SHA256_ARM64; fi
