@@ -118,6 +118,10 @@ on:
         description: "The hygiene checks whose findings fail the job, or `all`. Empty (the default) only warns: findings are warning annotations and a job-summary table, and the job passes."
         type: string
         default: ""
+      hygiene-mode:
+        description: "auto: the diff rules on pull_request and merge_group (not a release PR), the full rules on every other event. pr or full forces one (docs/hygiene.md#event-rules)."
+        type: string
+        default: auto
       hygiene-vulture-paths:
         description: Space separated paths, relative to each pyproject.toml directory, that vulture scans.
         type: string
@@ -1663,6 +1667,7 @@ jobs:
         with:
           languages: ${{ inputs.languages }}
           root: ${{ inputs.root }}
+          mode: ${{ inputs.hygiene-mode }}
           checks: ${{ inputs.hygiene }}
           enforce: ${{ inputs.hygiene-enforce }}
           dry-run: ${{ !inputs.enforce }}

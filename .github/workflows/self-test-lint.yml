@@ -544,8 +544,8 @@ jobs:
           extra: '[{"glob": "multi/*.yml", "schema": "fixtures/config/doc-schema.json"}]'
           enforce: "false"
 
-  # lint.yml's hygiene steps, after the lint task in the same job, on the Python project of the hygiene fixture.
-  # Warn mode: findings, verdict pass. Enforced complexity (dry-run, as `enforce: false` makes it): verdict fail.
+  # lint.yml's hygiene steps, after the lint task in the same job, on the Python project of the hygiene fixture,
+  # with the full rules (a pull request's diff rule would skip the unchanged fixture). Warn mode: findings, verdict pass. Enforced complexity (dry-run, as `enforce: false` makes it): verdict fail.
   lint-hygiene-warn:
     needs: changes
     if: ${{ needs.changes.outputs.lint == 'true' }}
@@ -557,6 +557,7 @@ jobs:
       enforce: false
       toolchain: builtin
       hygiene: vulture complexity
+      hygiene-mode: full
 
   lint-hygiene-enforce:
     needs: changes
@@ -570,6 +571,7 @@ jobs:
       toolchain: builtin
       hygiene: complexity
       hygiene-enforce: complexity
+      hygiene-mode: full
 
   # The required check. It waits for every case, runs the assertions of the lanes that ran, audits the
   # pull request's caches, and judges the selection: a selected case must pass and any other must be
