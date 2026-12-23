@@ -7,8 +7,10 @@
 # (actions/supply-chain, actions/security, actions/secrets-scan), with the same inputs under a
 # `supply-chain-`, `security-` or `secrets-scan-` prefix, so one setup serves all three.
 #
-# Every enabled part runs even when an earlier one failed; the last step writes one summary row per part
-# and fails the job when any enabled part did not succeed. A disabled part shows `off`, never pass.
+# The secrets part runs first, then supply-chain, then security. Every enabled part runs even when an
+# earlier one failed; the last step writes one summary row per part and fails the job when any enabled
+# part did not succeed. A disabled part shows `off`, never pass. The parts share one job timeout, so a
+# slow supply-chain or security run cannot stop the secrets history scan: it has already finished.
 #
 # One job means one checkout: `exact-head` and `timeout-minutes` are shared. With the secrets part on,
 # the checkout holds the full history (the range needs its base commit), and on a pull request the part
@@ -427,7 +429,52 @@ jobs:
 
       # A part runs only after the trusted setup succeeded (the helper checkout runs only when every step
       # before it did). After that, a later part runs even when an earlier part failed (`!cancelled()`), and
-      # the Verdict step fails the job.
+      # the Verdict step fails the job. The secrets part runs first: the parts share one job timeout, so a
+      # supply-chain or security run that uses it up must not take the history scan with it, and the scan
+      # reads the checkout before any other tool has read config the checkout controls. Its worktree
+      # cleanup is an `always()` step, so it runs whatever a later part does.
+      #
+      # secrets-scan.yml checks out the PR head itself; here the checkout is the merge commit (or the
+      # exact head), so the part scans a worktree of the PR head: the same commits, the same config.
+      - name: secrets-scan / PR head worktree
+        id: secrets-head
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' && inputs.secrets-scan }}
+        env:
+          CIWF_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          path=caller
+          if [ -n "$CIWF_PR_HEAD" ] && [ "$(git -C caller rev-parse HEAD)" != "$CIWF_PR_HEAD" ]; then
+            # A fresh directory per job under RUNNER_TEMP, outside both checkouts: a persistent runner keeps
+            # the workspace, so a fixed path would refuse the next job's worktree. The cleanup step below
+            # removes it; prune drops the record of one a killed job left behind.
+            git -C caller worktree prune
+            dir=$(mktemp -d "$RUNNER_TEMP/ciwf-secrets-head.XXXXXX")
+            git -C caller worktree add --detach "$dir" "$CIWF_PR_HEAD"
+            echo "dir=$dir" >> "$GITHUB_OUTPUT"
+            path=$(realpath --relative-to="$GITHUB_WORKSPACE" "$dir")
+          fi
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+      - name: secrets-scan
+        id: secrets-scan
+        if: ${{ !cancelled() && steps.helper.outcome == 'success' && inputs.secrets-scan && steps.secrets-head.outcome == 'success' }}
+        uses: ./.ci-workflows/actions/secrets-scan # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          mode: ${{ inputs.secrets-scan-mode }}
+          config: ${{ inputs.secrets-scan-config }}
+          baseline: ${{ inputs.secrets-scan-baseline }}
+          enforce: ${{ inputs.secrets-scan-enforce }}
+          sarif: ${{ inputs.secrets-scan-sarif }}
+          path: ${{ steps.secrets-head.outputs.path }}
+      - name: secrets-scan / remove the PR head worktree
+        if: ${{ always() && steps.secrets-head.outputs.dir != '' }}
+        env:
+          CIWF_DIR: ${{ steps.secrets-head.outputs.dir }}
+        run: |
+          set -euo pipefail
+          git -C caller worktree remove --force "$CIWF_DIR"
+          git -C caller worktree prune
+
       - name: supply-chain
         id: supply-chain
         if: ${{ !cancelled() && steps.helper.outcome == 'success' && inputs.supply-chain }}
@@ -474,47 +521,6 @@ jobs:
           cache-plan: ${{ toJSON(steps.cache-security.outputs) }}
           cache-hosted: ${{ steps.cache-security.outputs.hosted }}
           may-save: ${{ steps.cache-security.outputs.save }}
-
-      # secrets-scan.yml checks out the PR head itself; here the checkout is the merge commit (or the
-      # exact head), so the part scans a worktree of the PR head: the same commits, the same config.
-      - name: secrets-scan / PR head worktree
-        id: secrets-head
-        if: ${{ !cancelled() && steps.helper.outcome == 'success' && inputs.secrets-scan }}
-        env:
-          CIWF_PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          path=caller
-          if [ -n "$CIWF_PR_HEAD" ] && [ "$(git -C caller rev-parse HEAD)" != "$CIWF_PR_HEAD" ]; then
-            # A fresh directory per job under RUNNER_TEMP, outside both checkouts: a persistent runner keeps
-            # the workspace, so a fixed path would refuse the next job's worktree. The cleanup step below
-            # removes it; prune drops the record of one a killed job left behind.
-            git -C caller worktree prune
-            dir=$(mktemp -d "$RUNNER_TEMP/ciwf-secrets-head.XXXXXX")
-            git -C caller worktree add --detach "$dir" "$CIWF_PR_HEAD"
-            echo "dir=$dir" >> "$GITHUB_OUTPUT"
-            path=$(realpath --relative-to="$GITHUB_WORKSPACE" "$dir")
-          fi
-          echo "path=$path" >> "$GITHUB_OUTPUT"
-      - name: secrets-scan
-        id: secrets-scan
-        if: ${{ !cancelled() && steps.helper.outcome == 'success' && inputs.secrets-scan && steps.secrets-head.outcome == 'success' }}
-        uses: ./.ci-workflows/actions/secrets-scan # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
-        with:
-          mode: ${{ inputs.secrets-scan-mode }}
-          config: ${{ inputs.secrets-scan-config }}
-          baseline: ${{ inputs.secrets-scan-baseline }}
-          enforce: ${{ inputs.secrets-scan-enforce }}
-          sarif: ${{ inputs.secrets-scan-sarif }}
-          path: ${{ steps.secrets-head.outputs.path }}
-      - name: secrets-scan / remove the PR head worktree
-        if: ${{ always() && steps.secrets-head.outputs.dir != '' }}
-        env:
-          CIWF_DIR: ${{ steps.secrets-head.outputs.dir }}
-        run: |
-          set -euo pipefail
-          git -C caller worktree remove --force "$CIWF_DIR"
-          git -C caller worktree prune
 
       # One row per part. An enabled part passes only when its step succeeded; skipped or failed fails.
       - name: Verdict
