@@ -1750,3 +1750,47 @@ def test_vulture_is_given_no_exclude_when_nothing_asks_for_one(helper_in_root, m
     helper_in_root.write("pyproject.toml", '[project]\nname = "x"\n\n[tool.vulture]\nexclude = ["*/hidden.py"]\n')
     (cmd,) = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "vulture", excludes=["archive/**"], helper="")
     assert "--exclude" not in cmd
+
+
+# --- the whitelist a pull request adds ---------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def whitelist_pr(git_repo, monkeypatch, tmp_path_factory, request):
+    """The base has a dead function and no whitelist file; the head adds `.ciwf/vulture-whitelist.py`. `request.param` is
+    the root: `.` or a subdirectory."""
+    root = request.param
+    at = (lambda p: p) if root == "." else (lambda p: f"{root}/{p}")
+    git_repo.write(at("pyproject.toml"), "[project]\nname = 'x'\n")
+    git_repo.write(at("src/lib.py"), "def old():\n    return 2\n")
+    git_repo.commit()
+    base = git_repo.git("rev-parse", "HEAD").strip()
+    git_repo.write(at(".ciwf/vulture-whitelist.py"), "_.unrelated  # whitelist\n")
+    git_repo.commit()
+    monkeypatch.setattr(hygiene, "run", semantic_vulture)
+    monkeypatch.setattr(hygiene.shutil, "which", lambda name: f"/bin/{name}")
+
+    def run(whitelist: str = ".ciwf/vulture-whitelist.py"):
+        cfg = {**vulture_cfg(tmp_path_factory.mktemp("work")), "root": root, "vulture_whitelist": whitelist}
+        plan_ = {"changed": [at(".ciwf/vulture-whitelist.py")], "base": base}
+        hy = hygiene.Hygiene(cfg, plan_, hygiene.languages.list_files(root, []))
+        try:
+            return hy.vulture(), hy
+        finally:
+            hy.close()
+
+    return run
+
+
+@pytest.mark.parametrize("whitelist_pr", [".", "sub"], indirect=True)
+def test_a_whitelist_the_pull_request_adds_does_not_fail_the_base_run(whitelist_pr):
+    """The adoption PR: the base has no whitelist file. The base run uses the head's, so both sides filter the same."""
+    r, hy = whitelist_pr()
+    assert (r["status"], r["count"]) == ("ran", 0)
+    assert [f["message"] for f in hy.legacy["vulture"]] == ["unused function 'old' (60% confidence)"]
+
+
+@pytest.mark.parametrize("whitelist_pr", ["."], indirect=True)
+def test_a_whitelist_missing_at_the_head_is_still_an_error(whitelist_pr):
+    r, _ = whitelist_pr(".ciwf/absent.py")
+    assert r["status"] == "error" and "is not a file under root" in r["reason"]

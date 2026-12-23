@@ -605,6 +605,9 @@ class Hygiene:
         inverse = {new: old for old, new in self.renames.items()}
         changed = None if self.changed is None else [inverse.get(p, p) for p in self.changed]
         cfg = {**self.cfg, "root": join(tree, self.root), "work": os.path.join(self.work, "base"), "excludes": []}
+        if self.cfg.get("vulture_whitelist"):
+            # The head's whitelist file filters both sides: a pull request that adds it has none at the base.
+            cfg["vulture_whitelist"] = os.path.abspath(self.at_root(self.cfg["vulture_whitelist"]))
         hy = Hygiene(cfg, {"changed": changed}, files)
         r = getattr(hy, name)()
         return r, hy.findings.get(name, [])
@@ -759,7 +762,8 @@ class Hygiene:
         if "." not in dirs and any(os.path.exists(os.path.join(self.root, p)) for p in paths):
             dirs = [".", *dirs]
         whitelist = self.cfg["vulture_whitelist"]
-        if whitelist and not os.path.isfile(self.at_root(whitelist)):
+        listed = whitelist if os.path.isabs(whitelist) else self.at_root(whitelist)  # the base run is given an absolute path
+        if whitelist and not os.path.isfile(listed):
             return result("error", reason=f"vulture-whitelist '{whitelist}' is not a file under root")
         found: list[dict] = []
         ran = 0
@@ -777,7 +781,7 @@ class Hygiene:
                 cmd += ["--exclude", os.path.join(os.path.abspath(os.path.join(self.at(d), helper)), "*")]
             cmd += targets
             if whitelist:
-                cmd.append(os.path.relpath(self.at_root(whitelist), self.at(d)))
+                cmd.append(os.path.relpath(listed, self.at(d)))
             out = os.path.join(self.work, f"vulture-{slug(d)}.txt")
             rc = run(cmd, cwd=self.at(d), stdout=out)
             if rc not in (0, 3):
