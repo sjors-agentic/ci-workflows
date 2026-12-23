@@ -243,11 +243,10 @@ def test_rust_fixture_builds_an_archive_with_the_stem_as_top_dir(tmp_path, monke
 # build_matrix ---------------------------------------------------------------------------------
 
 
-def test_rust_5_preset_expands_to_the_five_triples():
+def test_rust_5_preset_expands_to_the_four_triples_and_no_intel_macos():
     legs = build_matrix.parse_targets("rust", "rust-5")
     assert [(x["target"], x["os"]) for x in legs] == [
         ("aarch64-apple-darwin", "macos-latest"),
-        ("x86_64-apple-darwin", "macos-15-intel"),
         ("x86_64-unknown-linux-gnu", "ubuntu-latest"),
         ("aarch64-unknown-linux-gnu", "ubuntu-24.04-arm"),
         ("x86_64-unknown-linux-musl", "ubuntu-latest"),
@@ -302,7 +301,6 @@ def test_pool_legs_get_the_pool_timeout_and_hosted_legs_the_plain_one():
     m = build_matrix.expand("rust", "rust-5", '["self-hosted","linux"]', 60, 75)["include"]
     assert {x["target"]: x["timeout"] for x in m} == {
         "aarch64-apple-darwin": 60,
-        "x86_64-apple-darwin": 60,
         "x86_64-unknown-linux-gnu": 75,
         "aarch64-unknown-linux-gnu": 60,
         "x86_64-unknown-linux-musl": 75,

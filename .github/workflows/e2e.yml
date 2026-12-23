@@ -67,7 +67,7 @@ jobs:
     # web and desktop need apt (Playwright --with-deps, webkit2gtk, xvfb), so only cli takes the route.
     # Their legs run on a listed GitHub-hosted image only: any other os entry runs on ubuntu-latest,
     # where the type check fails it before any other step.
-    runs-on: ${{ (matrix.os == 'ubuntu-latest' && inputs.type == 'cli') && fromJSON(inputs.runs-on) || ((inputs.type == 'cli' || contains(fromJSON('["ubuntu-latest","ubuntu-24.04","ubuntu-22.04","ubuntu-24.04-arm","ubuntu-22.04-arm","windows-latest","windows-2025","windows-2022","windows-11-arm","macos-latest","macos-26","macos-15","macos-14","macos-15-intel"]'), matrix.os)) && matrix.os || 'ubuntu-latest') }}
+    runs-on: ${{ (matrix.os == 'ubuntu-latest' && inputs.type == 'cli') && fromJSON(inputs.runs-on) || ((inputs.type == 'cli' || contains(fromJSON('["ubuntu-latest","ubuntu-24.04","ubuntu-22.04","ubuntu-24.04-arm","ubuntu-22.04-arm","windows-latest","windows-2025","windows-2022","windows-11-arm","macos-latest","macos-26","macos-15","macos-14"]'), matrix.os)) && matrix.os || 'ubuntu-latest') }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
@@ -103,7 +103,7 @@ jobs:
           esac
           for j in "$CONFIG" "$SETUP"; do jq -e 'type == "object"' <<<"$j" >/dev/null || { echo "::error::config and setup must be JSON objects"; exit 1; }; done
           # The same list as runs-on above, matched as whole elements.
-          hosted='["ubuntu-latest","ubuntu-24.04","ubuntu-22.04","ubuntu-24.04-arm","ubuntu-22.04-arm","windows-latest","windows-2025","windows-2022","windows-11-arm","macos-latest","macos-26","macos-15","macos-14","macos-15-intel"]'
+          hosted='["ubuntu-latest","ubuntu-24.04","ubuntu-22.04","ubuntu-24.04-arm","ubuntu-22.04-arm","windows-latest","windows-2025","windows-2022","windows-11-arm","macos-latest","macos-26","macos-15","macos-14"]'
           if [ "$TYPE" != cli ] && ! jq -e --arg os "$LEG_OS" 'index($os) != null' <<<"$hosted" >/dev/null; then
             echo "::error::type $TYPE runs on GitHub-hosted images only, not '$LEG_OS'"; exit 1
           fi

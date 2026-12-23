@@ -16,11 +16,10 @@ from ciwf.gha import CiwfError
 
 KINDS = ("rust", "python", "js")
 
-# slopvac's five triples (design §6.5).
+# slopvac's triples (design §6.5). The name rust-5 stays so callers keep working; Intel macOS is no longer built.
 PRESETS: dict[str, list[dict[str, str]]] = {
     "rust-5": [
         {"target": "aarch64-apple-darwin", "os": "macos-latest"},
-        {"target": "x86_64-apple-darwin", "os": "macos-15-intel"},
         {"target": "x86_64-unknown-linux-gnu", "os": "ubuntu-latest"},
         {"target": "aarch64-unknown-linux-gnu", "os": "ubuntu-24.04-arm"},
         {"target": "x86_64-unknown-linux-musl", "os": "ubuntu-latest"},
