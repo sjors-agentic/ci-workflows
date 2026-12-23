@@ -1273,3 +1273,151 @@ def test_jscpd_ignores_the_helper_checkout_with_or_without_its_config(helper_in_
     helper_in_root.write(".jscpd.json", '{"ignore": ["**/gen/**"]}')
     (cmd,) = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "jscpd")
     assert cmd[cmd.index("--ignore") + 1] == "**/gen/**,.ci-workflows/**"
+
+
+# --- exclude-paths: lint.yml's hygiene-exclude-paths, `--exclude` and HYGIENE_EXCLUDE --------------------------------
+
+
+def test_lint_yml_passes_hygiene_exclude_paths_to_the_hygiene_step(workflow):
+    lint = yaml.safe_load((REPO / ".github" / "workflows" / "lint.yml").read_text(encoding="utf-8"))
+    given = lint[True]["workflow_call"]["inputs"]["hygiene-exclude-paths"]
+    want = workflow[True]["workflow_call"]["inputs"]["exclude-paths"]
+    assert (given["type"], given["default"], given["description"]) == (want["type"], "", want["description"])
+    (step,) = [s for s in lint["jobs"]["lint"]["steps"] if str(s.get("uses", "")).endswith("actions/hygiene")]
+    assert step["with"]["exclude-paths"] == "${{ inputs.hygiene-exclude-paths }}"
+
+
+@pytest.fixture
+def archive_repo(git_repo, monkeypatch):
+    """A kept src/a.py, and an archive/ and a gen/ tree that each hold a function over the complexity limit."""
+    monkeypatch.setattr(complexity, "run", fake_complexipy)
+    monkeypatch.setattr(complexity.shutil, "which", lambda name: f"/bin/{name}")
+    git_repo.write("src/a.py", py(fine=3))
+    return git_repo
+
+
+EXCLUDE_FORMS = [["--exclude", "archive/**", "--exclude", "gen/**"], ["--exclude", "archive/**\ngen/**"]]
+
+
+@pytest.mark.parametrize("exclude", EXCLUDE_FORMS, ids=["repeated", "newline-separated"])
+def test_a_full_run_leaves_the_excluded_trees_out(archive_repo, capsys, exclude):
+    archive_repo.write("archive/old.py", py(huge=40))
+    archive_repo.write("gen/g.py", py(big=30))
+    archive_repo.commit()
+    args = ["local", "--mode", "full", "--checks", "complexity"]
+    assert hygiene.main(args) == 1
+    out = capsys.readouterr().out
+    assert "archive/old.py" in out and "gen/g.py" in out
+    assert hygiene.main([*args, *exclude]) == 0
+    out = capsys.readouterr().out
+    assert "archive/old.py" not in out and "gen/g.py" not in out
+
+
+def test_a_diff_run_leaves_the_excluded_tree_out(archive_repo, capsys):
+    archive_repo.commit()
+    base = archive_repo.git("rev-parse", "HEAD").strip()
+    archive_repo.write("archive/old.py", py(huge=40))
+    archive_repo.commit()
+    args = ["local", "--mode", "diff", "--base", base, "--checks", "complexity"]
+    assert hygiene.main(args) == 1
+    assert "archive/old.py" in capsys.readouterr().out
+    assert hygiene.main([*args, "--exclude", "archive/**"]) == 0
+    assert "archive/old.py" not in capsys.readouterr().out
+
+
+def test_a_staged_run_does_not_measure_an_excluded_staged_file(archive_repo, capsys):
+    archive_repo.commit()
+    archive_repo.write("archive/old.py", py(huge=40))
+    archive_repo.git("add", "-A")
+    assert hygiene.main(["local", "--mode", "staged"]) == 1
+    assert "archive/old.py" in capsys.readouterr().out
+    assert hygiene.main(["local", "--mode", "staged", "--exclude", "archive/**"]) == 0
+    assert "archive/old.py" not in capsys.readouterr().out
+
+
+def baseline_keys(repo) -> list[str]:
+    return sorted(json.loads((repo.path / complexity.BASELINE).read_text(encoding="utf-8"))["functions"])
+
+
+def test_baseline_writes_no_entry_for_an_excluded_file(archive_repo):
+    archive_repo.write("src/b.py", py(hard=20))
+    archive_repo.write("archive/old.py", py(huge=40))
+    archive_repo.commit()
+    assert hygiene.main(["baseline"]) == 0
+    assert baseline_keys(archive_repo) == ["archive/old.py::huge", "src/b.py::hard"]
+    (archive_repo.path / complexity.BASELINE).unlink()
+    assert hygiene.main(["baseline", "--exclude", "archive/**"]) == 0
+    assert baseline_keys(archive_repo) == ["src/b.py::hard"]
+
+
+def test_baseline_drops_an_existing_entry_under_an_excluded_path(archive_repo, capsys):
+    archive_repo.write("src/b.py", py(hard=20))
+    archive_repo.write("archive/old.py", py(huge=40))
+    archive_repo.commit()
+    complexity.write_baseline(str(archive_repo.path / complexity.BASELINE),
+                              {"archive/old.py::huge": 40, "src/b.py::hard": 20}, 15, [])  # fmt: skip
+    assert hygiene.main(["baseline"]) == 0
+    assert baseline_keys(archive_repo) == ["archive/old.py::huge", "src/b.py::hard"]
+    assert hygiene.main(["baseline", "--exclude", "archive/**"]) == 0
+    assert baseline_keys(archive_repo) == ["src/b.py::hard"]
+    assert "1 removed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("glob", ["archive/**", "archive", "*.gen.py", "gen/?.py", "pkg/[ab]/*", "a[!b]c/x y", "*/vendor/*"])
+@pytest.mark.parametrize(
+    "path",
+    ["archive/x/y.py", "archive", "src/foo.gen.py", "gen/g.py", "gen/gg.py", "pkg/a/z", "pkg/c/z", "aXc/x y", "app/vendor/m.py"],
+)
+def test_the_regex_for_a_tool_selects_what_the_glob_does(glob, path):
+    assert bool(re.search(hygiene.glob_regex(glob), path)) == hygiene.languages.is_excluded(path, [glob])
+
+
+def test_each_tool_gets_the_callers_excludes(helper_in_root, monkeypatch, tmp_path_factory):
+    over = {"excludes": [".ci-workflows/**", "archive/**"]}
+    helper_in_root.write("pyproject.toml", "[project]\nname='x'\n")
+    helper_in_root.write("uv.lock", "")
+    abs_archive = os.path.abspath("archive")
+    (lizard,) = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "lizard", **over)
+    assert {lizard[i + 1] for i, a in enumerate(lizard) if a == "-x"} >= {"archive/**", "./archive/**", "archive/**/*"}
+    (vulture,) = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "vulture", **over)
+    assert vulture[vulture.index("--exclude") + 1].split(",") == [
+        os.path.join(os.path.abspath(".ci-workflows"), "*"),
+        f"{abs_archive}/**",
+        f"{abs_archive}/**/*",
+    ]
+    deptry = next(c for c in helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "deptry", **over) if "deptry" in c)
+    extend = [deptry[i + 1] for i, a in enumerate(deptry) if a == "--extend-exclude"]
+    assert extend == [r"(^|/)\.ci\-workflows(/|$)", hygiene.glob_regex("archive/**")]
+    (jscpd,) = helper_cmds(helper_in_root, monkeypatch, tmp_path_factory, "jscpd", **over)
+    assert jscpd[jscpd.index("--ignore") + 1].split(",")[-3:] == [".ci-workflows/**", "archive/**", "archive/**/**"]
+
+
+@pytest.mark.skipif(shutil.which("task") is None, reason="Task is not installed")
+@pytest.mark.parametrize("name", ["hygiene", "hygiene:diff", "hygiene:staged", "hygiene:baseline"])
+def test_the_task_variable_feeds_exclude_and_no_variable_adds_none(tmp_path, name):
+    env = {**os.environ, "XDG_CACHE_HOME": str(tmp_path / "cache")}
+    env.pop("CIWF_HYGIENE", None)
+
+    def command(*extra: str) -> str:
+        run = subprocess.run(["task", "--dry", "-t", str(REPO / "taskfiles/hygiene.yml"), name, *extra],
+                             cwd=tmp_path, env=env, capture_output=True, text=True, check=False)  # fmt: skip
+        assert run.returncode == 0, run.stderr
+        return next(line for line in (run.stdout + run.stderr).splitlines() if "bin/ciwf-hygiene" in line)
+
+    assert " --exclude 'archive/**' " in command("HYGIENE_EXCLUDE=archive/**")
+    assert " --exclude " not in command()
+
+
+def test_a_diff_that_only_touches_excluded_files_plans_no_check(archive_repo, monkeypatch, tmp_path):
+    archive_repo.commit()
+    base = archive_repo.git("rev-parse", "HEAD").strip()
+    archive_repo.write("archive/old.py", py(huge=40))
+    archive_repo.commit()
+    for k, v in {"CIWF_EVENT": "local", "CIWF_MODE": "pr", "CIWF_POLICY": "ratchet", "CIWF_LOCAL_BASE": base,
+                 "CIWF_CHECKS": "complexity", "RUNNER_TEMP": str(tmp_path)}.items():  # fmt: skip
+        monkeypatch.setenv(k, v)
+    assert hygiene.make_plan(hygiene.config_from_env())[0]["checks"]["complexity"]["run"] is True
+    monkeypatch.setenv("CIWF_EXCLUDE_PATHS", "archive/**")
+    p, outputs = hygiene.make_plan(hygiene.config_from_env())
+    assert p["checks"]["complexity"]["run"] is False
+    assert outputs["install-complexipy"] == "false"

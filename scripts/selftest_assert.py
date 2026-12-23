@@ -131,6 +131,8 @@ EXPECT: dict[str, dict[str, dict]] = {
     "lint-hygiene": {
         "lint-hygiene-warn": {"hygiene-verdict": "pass", "hygiene": {"vulture": "found", "complexity": "found"}},
         "lint-hygiene-enforce": {"hygiene-verdict": "fail", "hygiene": {"complexity": "found"}},
+        # hygiene-exclude-paths covers the file that holds the planted function: the same check passes.
+        "lint-hygiene-exclude": {"hygiene-verdict": "pass", "hygiene": {}},
     },
     "lint": {
         "lint-rust-bad": {"verdict": "fail", "failed": "cargo-fmt"},

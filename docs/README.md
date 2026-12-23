@@ -25,6 +25,9 @@ by default in the next major release. A tool version bump (osv-scanner, cargo-de
 minor or patch release. Its changelog lists the new rules that may fire. zizmor adds audits
 in minor releases, so treat a zizmor bump as a minor release.
 
+`hygiene-exclude-paths` (v3.7.0) adds no strictness: it is an opt-in input, empty by default, and it only
+removes paths from the hygiene checks.
+
 ## Deprecation
 
 A removal is announced for one minor release with a `::warning::`, then happens in the next

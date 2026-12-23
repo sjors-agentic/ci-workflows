@@ -122,6 +122,10 @@ on:
         description: "auto: the diff rules on pull_request and merge_group (not a release PR), the full rules on every other event. pr or full forces one (docs/hygiene.md#event-rules)."
         type: string
         default: auto
+      hygiene-exclude-paths:
+        description: Newline-separated fnmatch globs (repository-relative, `*` crosses `/`) whose findings are dropped.
+        type: string
+        default: ""
       hygiene-vulture-paths:
         description: Space separated paths, relative to each pyproject.toml directory, that vulture scans.
         type: string
@@ -755,9 +759,12 @@ jobs:
            return out
           def parse_excludes(text: str) -> list[str]:
            return [line.strip() for line in (text or "").splitlines() if line.strip() and not line.strip().startswith("#")]
+          def exclude_forms(glob: str) -> list[str]:
+           """The patterns one exclude glob stands for: itself, and everything under it when it names a directory."""
+           return [glob, glob.rstrip("/") + "/*"]
           def is_excluded(path: str, excludes: list[str]) -> bool:
            """fnmatch globs against the repository-relative path; `*` crosses `/`, `dir/**` covers a tree."""
-           return any(fnmatch.fnmatchcase(path, g) or fnmatch.fnmatchcase(path, g.rstrip("/") + "/*") for g in excludes)
+           return any(fnmatch.fnmatchcase(path, form) for g in excludes for form in exclude_forms(g))
           def main() -> int:
            """CLI for lint.yml and security.yml: resolve and write `languages` plus one boolean per name."""
            root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
@@ -1669,6 +1676,7 @@ jobs:
         with:
           languages: ${{ inputs.languages }}
           root: ${{ inputs.root }}
+          exclude-paths: ${{ inputs.hygiene-exclude-paths }}
           # New opt-in surface: always v3.6's rules (docs/hygiene.md#policies).
           policy: ratchet
           mode: ${{ inputs.hygiene-mode }}

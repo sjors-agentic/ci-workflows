@@ -16,7 +16,9 @@
 #                     `-- --grow "<reason>"` adds entries
 #
 # HYGIENE_CHECKS (default all) picks the checks, HYGIENE_ENFORCE (default all) the ones that fail
-# the task, and HYGIENE_LIMIT (default 15) the complexity limit. Set them in the including
+# the task, HYGIENE_LIMIT (default 15) the complexity limit, and HYGIENE_EXCLUDE (default none)
+# the paths no check analyses or reports: newline-separated fnmatch globs, repository-relative,
+# `*` crossing `/`, as lint.yml's hygiene-exclude-paths. Set them in the including
 # Taskfile's `vars:` to match the lint.yml inputs. This file declares no defaults of its own: one
 # here would override the including file's value. CIWF_HYGIENE replaces the command, for a checkout
 # of ci-workflows: `python3 -m ciwf.hygiene` with PYTHONPATH=scripts.
@@ -56,8 +58,9 @@ tasks:
       CHECKS: '--checks {{shellQuote (.HYGIENE_CHECKS | default "all")}}'
       ENFORCE: '--enforce {{shellQuote (.HYGIENE_ENFORCE | default "all")}}'
       SELECT: '{{if ne .ARGS "baseline"}}{{.CHECKS}} {{.ENFORCE}}{{end}}'
+      EXCLUDE: '{{if .HYGIENE_EXCLUDE}}--exclude {{shellQuote .HYGIENE_EXCLUDE}}{{end}}'
     cmds:
-      - '{{.CIWF}} {{.ARGS}} {{.SELECT}} --limit {{shellQuote (.HYGIENE_LIMIT | default "15")}} {{.CLI_ARGS}}'
+      - '{{.CIWF}} {{.ARGS}} {{.SELECT}} {{.EXCLUDE}} --limit {{shellQuote (.HYGIENE_LIMIT | default "15")}} {{.CLI_ARGS}}'
 
   hygiene-install:
     internal: true

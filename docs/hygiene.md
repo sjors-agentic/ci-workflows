@@ -4,7 +4,8 @@ Dead code, unused dependencies, duplication and cognitive complexity. The steps 
 [`actions/hygiene`](../actions/hygiene/action.yml) composite. Run them in one of two places:
 
 - inside the lint job, through [lint.yml](lint.md)'s `hygiene` input (v3.6.0). This needs no new job and
-  no new required check;
+  no new required check. `hygiene-exclude-paths` (v3.7.0) is lint.yml's name for `exclude-paths`: frozen,
+  generated, vendored and reference trees are [excluded by path](#excluding-paths), not baselined;
 - as their own `check` job, by calling hygiene.yml.
 
 Both are off by default. A repository opts in, and **no check fails the job until you name it in
@@ -177,6 +178,17 @@ annotations: GitHub shows no more per step.
   never reads them, nor does a Python-only run read `.golangci.*`.
 - <a id="lizard"></a>**lizard (legacy).** `lizard -Ecognitive --CogC <lizard-cogc>` over the changed
   source files, or `root` in full mode. Report-only: `enforce` never makes it fail, as in v3.5.
+- <a id="excluding-paths"></a>**Excluding paths.** `exclude-paths` (lint.yml: `hygiene-exclude-paths`) holds
+  newline-separated fnmatch globs, repository-relative, where `*` crosses `/`; `archive/**` excludes a tree.
+  The default is empty, so a caller that does not set it sees no change. An excluded path is neither analysed
+  nor reported, in every mode. It is left out of the file lists (so a project whose manifest is excluded does
+  not run), lizard `-x`, vulture `--exclude`, deptry `--extend-exclude` and jscpd `--ignore` (added to a
+  `.jscpd.json`'s own list), and complexity does not measure it. knip and deadcode take no path list: they
+  run in the projects the file list leaves, and a finding in an excluded path is dropped. Every
+  check drops the findings under an excluded path as a backstop. A glob is handed to a tool only when it
+  lies under the directory the tool runs in, and vulture gets no glob that holds a comma. Elsewhere the
+  backstop alone applies. `complexity` against the baseline never judges an excluded function, and a
+  baseline entry under an excluded path is pruned. In `staged` mode an excluded staged file is not measured.
 - **The ci-workflows checkout.** hygiene.yml and lint.yml check ci-workflows out at `.ci-workflows` in
   the workspace: a local `uses: ./.ci-workflows/actions/hygiene` needs a path there, so it cannot move to
   `$RUNNER_TEMP`. It is the helper, not the caller's code, so with `root: .` every analyzer leaves it out:
@@ -239,8 +251,13 @@ artifact (`sarif-hygiene` by default; two calls in one run need two names) for [
 | `task hygiene:staged` | the pre-commit rule: complexity only, on the staged content (the index, not the working tree), new or worse than at `HEAD`. The tool configs (`biome.json(c)` and the files it extends, `.golangci.*`, `package.json`, `pyproject.toml`, `ruff.toml`) come from the index too |
 | `task hygiene:baseline` | writes or ratchets `.ciwf/complexity-baseline.json`; `-- --grow "<reason>"` adds entries |
 
-`HYGIENE_CHECKS`, `HYGIENE_ENFORCE` (default `all`: locally every finding fails) and `HYGIENE_LIMIT` are
-task variables. The first run installs `ciwf-hygiene` at the Taskfile's release with `uv tool install`,
+`HYGIENE_CHECKS`, `HYGIENE_ENFORCE` (default `all`: locally every finding fails), `HYGIENE_LIMIT` and
+`HYGIENE_EXCLUDE` are task variables. Like the others, `HYGIENE_EXCLUDE` has no default in the shared file:
+set it in the including Taskfile to the same newline-separated globs as lint.yml's `hygiene-exclude-paths`,
+and CI and a local run give the same findings. It feeds `--exclude`, which `ciwf-hygiene local` and
+`ciwf-hygiene baseline` take: repeat the flag, or give one value of several newline-separated globs. Every
+mode honours it (`full`, `diff`, `staged` and `baseline`); `baseline` writes no entry for an excluded file
+and drops the entries under an excluded path. The first run installs `ciwf-hygiene` at the Taskfile's release with `uv tool install`,
 its dependencies resolved as of CI's `UV_EXCLUDE_NEWER` cutoff.
 Later runs start it with no network. The opt-in [prek hooks](presets/hooks.md#hygiene) call
 `hygiene:staged` before a commit, and `hygiene:diff` with cargo-shear and vulture before a push.

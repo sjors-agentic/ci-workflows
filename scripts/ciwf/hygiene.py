@@ -109,6 +109,30 @@ def words(text: str) -> list[str]:
     return [w for w in re.split(r"[\s,]+", text or "") if w]
 
 
+def glob_regex(glob: str) -> str:
+    """An exclude glob, and the directory it may name (languages.exclude_forms), as one anchored regex for a tool that
+    takes a regex. `*` crosses `/`, as in languages.is_excluded."""
+
+    def body(g: str) -> str:
+        out, i = [], 0
+        while i < len(g):
+            c = g[i]
+            i += 1
+            if c == "*":
+                out.append(".*")
+            elif c == "?":
+                out.append(".")
+            elif c == "[" and (j := g.find("]", i + 1 + (g[i : i + 1] == "!"))) != -1:
+                stuff = g[i:j].replace("\\", "\\\\").replace("[", "\\[")
+                i = j + 1
+                out.append("[" + ("^" + stuff[1:] if stuff[:1] == "!" else stuff) + "]")
+            else:
+                out.append("[ ]" if c == " " else re.escape(c))
+        return "".join(out)
+
+    return "^(?:" + "|".join(body(f) for f in languages.exclude_forms(glob)) + ")$"
+
+
 def helper_dir(root: str) -> str:
     """The helper checkout, relative to the working directory, when it lies strictly inside `root`; else ''. A run
     from ci-workflows' own tree (the helper is the root) or an installed tool (outside it) excludes nothing."""
@@ -359,7 +383,10 @@ def make_plan(cfg: dict, files: list[str] | None = None) -> tuple[dict, dict[str
     diff = diff_of(cfg["event"], cfg["merge_group_base"], cfg["pr_base"], cfg["local_base"]) if mode == "pr" else None
     changed = None
     if diff is not None:  # root-relative, and only what lies under the root
-        changed = [c for p in diff["changed"] if (c := gha.to_root(p, root)) is not None]
+        changed = [
+            c for p in diff["changed"]
+            if (c := gha.to_root(p, root)) is not None and not languages.is_excluded(p, cfg["excludes"])
+        ]  # fmt: skip
     has_source = any(f.endswith(SOURCE_EXT) or (ratchet and cx.measurable(f)) for f in files)
     p = plan({**cfg, "mode": mode}, res.languages, changed, has_source)
     p["policy"] = policy
@@ -607,6 +634,20 @@ class Hygiene:
     def at_root(self, path: str) -> str:
         return gha.from_root(path, self.root)
 
+    def excludes_under(self, base: str) -> list[str]:
+        """The caller's exclude-paths as globs relative to directory `base`, for the tools that take their own exclude
+        list. An exclude outside `base` is left to done(), which drops its findings. The helper checkout has its own
+        flags (helper_from)."""
+        helper = self.cfg.get("helper")
+        prefix = "" if base == "." else base.rstrip("/") + "/"
+        out = []
+        for g in self.cfg["excludes"]:
+            if helper and g == f"{helper}/**":
+                continue
+            if g.startswith(prefix):
+                out.append(g[len(prefix) :])
+        return out
+
     def cargo_member(self, outer: str, inner: str) -> bool:
         """True when the workspace at `outer` lists the crate at `inner` in `members` and not in `exclude`."""
         try:
@@ -711,8 +752,16 @@ class Hygiene:
                 continue
             ran += 1
             cmd = [*cx.uvx("vulture", "VULTURE_VERSION"), "--min-confidence", str(self.cfg["vulture_confidence"]), *targets]
-            if helper := self.helper_from(self.at(d)):  # vulture matches --exclude globs against absolute paths
-                cmd += ["--exclude", os.path.join(os.path.abspath(os.path.join(self.at(d), helper)), "*")]
+            # vulture matches --exclude globs against absolute paths, and takes one comma-separated list.
+            skip = [os.path.join(os.path.abspath(os.path.join(self.at(d), h)), "*") for h in [self.helper_from(self.at(d))] if h]
+            skip += [
+                os.path.join(os.path.abspath("."), f)
+                for g in self.excludes_under(".")
+                for f in languages.exclude_forms(g)
+                if "," not in f
+            ]
+            if skip:
+                cmd += ["--exclude", ",".join(skip)]
             if whitelist:
                 cmd.append(os.path.relpath(self.at_root(whitelist), self.at(d)))
             out = os.path.join(self.work, f"vulture-{slug(d)}.txt")
@@ -749,6 +798,8 @@ class Hygiene:
                    "deptry", ".", "--no-ansi", "--json-output", out]  # fmt: skip
             if helper := self.helper_from(self.at(d)):
                 cmd += ["--extend-exclude", f"(^|/){re.escape(helper)}(/|$)"]
+            for g in self.excludes_under(self.at(d)):  # deptry matches the path relative to the project
+                cmd += ["--extend-exclude", glob_regex(g)]
             rc = run(cmd, cwd=self.at(d), env=sync_env)
             if rc not in (0, 1):
                 return result("error", reason=f"deptry exited {rc} in {d}")
@@ -823,10 +874,12 @@ class Hygiene:
         config = os.path.join(self.root, ".jscpd.json")
         cmd = ["jscpd", "--reporters", "json", "--output", out, "--silent"]
         helper = [f"{h}/**"] if (h := self.helper_from(self.root)) else []
+        # jscpd globs are minimatch: `*` stays inside a segment, so a directory's second form is `/**`.
+        helper += [f for g in self.excludes_under(self.root) for f in (g, g.rstrip("/") + "/**")]
         if os.path.isfile(config):
             cmd += ["--config", ".jscpd.json"]
             # --ignore replaces the config's list, so it carries that list too; an unreadable config keeps its own,
-            # and done() drops the helper's findings.
+            # and done() drops the excluded findings.
             own = jscpd_config_ignore(config)
             cmd += ["--ignore", ",".join([*own, *helper])] if helper and own is not None else []
         else:
@@ -859,6 +912,8 @@ class Hygiene:
             "--csv",
             *(a for x in LIZARD_EXCLUDE for a in ("-x", x)),
             *(["-x", os.path.join(self.root, h, "*")] if (h := self.helper_from(self.root)) else []),
+            # lizard prints a path as given: `./a/b` under the root `.`, else `root/a/b` (or `a/b` for a changed file)
+            *(a for g in self.excludes_under(".") for f in languages.exclude_forms(g) for a in ("-x", f, "-x", f"./{f}")),
             *targets,
         ]
         rc = run(cmd, stdout=out)
@@ -1356,6 +1411,7 @@ def local_env(args: argparse.Namespace, work: str) -> dict[str, str]:
         "CIWF_CHECKS": "complexity" if args.mode == "staged" else args.checks,
         "CIWF_ENFORCE": args.enforce,
         "CIWF_ROOT": args.root,
+        "CIWF_EXCLUDE_PATHS": "\n".join(args.exclude),
         "CIWF_LIZARD_COGC": str(args.limit),
         "CIWF_VULTURE_PATHS": args.vulture_paths,
         "CIWF_VULTURE_WHITELIST": args.vulture_whitelist,
@@ -1375,6 +1431,11 @@ def write_report(path: str, p: dict, results: dict[str, dict], hy: Hygiene) -> N
         json.dump(doc, f, indent=1)
 
 
+def add_exclude(ap: argparse.ArgumentParser) -> None:
+    ap.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                    help="repeatable; a value may hold several newline-separated globs. A repository-relative fnmatch glob (`*` crosses `/`) whose files are not analysed and whose findings are dropped: lint.yml's hygiene-exclude-paths")  # fmt: skip
+
+
 def local_main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="ciwf-hygiene local", description="The hygiene checks outside Actions.")
     ap.add_argument("--mode", choices=("full", "diff", "staged"), required=True,
@@ -1383,6 +1444,7 @@ def local_main(argv: list[str]) -> int:
     ap.add_argument("--checks", default="all")
     ap.add_argument("--enforce", default="all", help="checks whose findings fail the run; empty only reports")
     ap.add_argument("--root", default=".")
+    add_exclude(ap)
     ap.add_argument("--limit", type=int, default=15, help="cognitive complexity limit")
     ap.add_argument("--vulture-paths", default="src")
     ap.add_argument("--vulture-whitelist", default="")
@@ -1412,6 +1474,7 @@ def baseline_main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="ciwf-hygiene baseline", description=baseline_main.__doc__)
     ap.add_argument("--grow", default="", metavar="REASON", help="also add new functions and raise scores, recording REASON")
     ap.add_argument("--root", default=".")
+    add_exclude(ap)
     ap.add_argument("--limit", type=int, default=15)
     args = ap.parse_args(argv)
     if "--grow" in argv and not args.grow.strip():
@@ -1420,7 +1483,8 @@ def baseline_main(argv: list[str]) -> int:
     saved = dict(os.environ)
     try:
         os.environ.update({"CIWF_EVENT": "local", "CIWF_MODE": "full", "CIWF_POLICY": "ratchet", "CIWF_CHECKS": "complexity", "CIWF_ENFORCE": "",
-                           "CIWF_ROOT": args.root, "CIWF_LIZARD_COGC": str(args.limit), "RUNNER_TEMP": work})  # fmt: skip
+                           "CIWF_ROOT": args.root, "CIWF_EXCLUDE_PATHS": "\n".join(args.exclude), "CIWF_LIZARD_COGC": str(args.limit),
+                           "RUNNER_TEMP": work})  # fmt: skip
         cfg = config_from_env()
         files = languages.list_files(cfg["root"], cfg["excludes"])
         p, _ = make_plan(cfg, files)
