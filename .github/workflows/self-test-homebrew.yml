@@ -68,15 +68,18 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      # A pull request diffs its merge commit against the first parent, the base branch as it merged.
-      # Other events have no diff and run every job.
+      # A pull request diffs its merge commit against the first parent, the base branch as it merged. A
+      # release-please branch and any other event run every job: a release PR checks its exact head.
       - id: base
         env:
           EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
         run: |
           set -euo pipefail
           case "$EVENT" in
-            pull_request) echo "base=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT" ;;
+            pull_request)
+              echo "base=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
+              case "$HEAD_REF" in release-please--*) echo "full=true" >> "$GITHUB_OUTPUT" ;; esac ;;
             *) echo "full=true" >> "$GITHUB_OUTPUT" ;;
           esac
       - id: filter
@@ -94,6 +97,8 @@ jobs:
               - scripts/ciwf/gha.py
               - scripts/ciwf/homebrew_tap.py
               - "fixtures/homebrew/tap/**"
+              - CHANGELOG.md
+              - ".release-please-manifest.json"
 
   tap-test:
     needs: changes

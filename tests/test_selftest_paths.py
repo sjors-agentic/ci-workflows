@@ -629,30 +629,15 @@ def test_lane_filter_lists_its_runtime_inputs(gate: str, lane: str) -> None:
     assert not missing, f"{gate}.yml filter {lane} misses files its cases read at run time: {missing}"
 
 
-# Lanes that run a hosted macOS job. A release PR changes no file such a case runs, and a hosted macOS
-# runner that never starts fails the gate, so these lanes leave out the release files.
-OS_LANES = {("self-test-blocks-e", "e2e-macos")}
-
-
 @pytest.mark.parametrize("gate", SELECTING)
 def test_shared_inputs_select_every_lane(gate: str) -> None:
     runner = "scripts/selftest_blocks_e.py" if gate == "self-test-blocks-e" else "scripts/selftest_gate.py"
     for changed in (f".github/workflows/{gate}.yml", runner, *RELEASE_FILES):
-        for lane in _lanes(gate):
-            if (gate, lane) in OS_LANES and changed in RELEASE_FILES:
-                continue
-            assert _starts_lane(gate, lane, changed), f"{gate} {lane}: {changed}"
-
-
-@pytest.mark.parametrize(("gate", "lane"), sorted(OS_LANES))
-def test_a_release_pr_runs_no_macos_lane(gate: str, lane: str) -> None:
-    assert lane in _lanes(gate)
-    for changed in RELEASE_FILES:
-        assert not _starts_lane(gate, lane, changed), changed
+        assert all(_starts_lane(gate, lane, changed) for lane in _lanes(gate)), changed
 
 
 # The block self-tests with a hosted macOS job. Each has a `changes` job with one `macos` lane; the macOS
-# jobs run on it, the gate expects them skipped otherwise, and a release PR does not select it.
+# jobs run on it, and the gate expects them skipped otherwise. A release PR selects the lane too (below).
 BLOCK_MACOS_JOBS = {
     "sign": ["minisign-macos", "macos", "macos-download"],
     "homebrew": ["tap-test"],
@@ -697,11 +682,34 @@ def test_block_macos_filter_has_no_stale_pattern(block: str) -> None:
 
 
 @pytest.mark.parametrize("block", BLOCK_MACOS_JOBS)
-def test_a_release_pr_runs_no_block_macos_job(block: str) -> None:
+def test_a_release_file_selects_the_block_macos_lane(block: str) -> None:
     patterns = _block_macos_filter(block)
-    assert any(glob_match(p, f".github/workflows/self-test-{block}.yml") for p in patterns)
+    for changed in (f".github/workflows/self-test-{block}.yml", *RELEASE_FILES):
+        assert any(glob_match(p, changed) for p in patterns), changed
+
+
+def test_a_release_file_selects_the_blocks_e_macos_lane() -> None:
+    assert "e2e-macos" in _lanes("self-test-blocks-e")
     for changed in RELEASE_FILES:
-        assert not any(glob_match(p, changed) for p in patterns), changed
+        assert _starts_lane("self-test-blocks-e", "e2e-macos", changed), changed
+
+
+@pytest.mark.parametrize(
+    ("head_ref", "full"),
+    [("release-please--branches--main", True), ("release-please--branches--main--components--x", True), ("feat/x", False)],
+)
+@pytest.mark.parametrize("gate", ["self-test-blocks-e", "self-test-sign", "self-test-homebrew"])
+def test_a_release_please_branch_runs_every_lane(tmp_path: Path, gate: str, head_ref: str, full: bool) -> None:
+    """A release PR checks its exact head, so its `changes` job reports every lane true, the macOS ones included."""
+    (step,) = [s for s in _jobs(gate)["changes"]["steps"] if s.get("id") == "base"]
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(tmp_path)]
+    subprocess.run([*git[:-2], "init", "-q", str(tmp_path)], check=True)
+    for msg in ("base", "merge"):
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", msg], check=True)
+    out = tmp_path / "out"
+    env = {**os.environ, "EVENT": "pull_request", "HEAD_REF": head_ref, "GITHUB_OUTPUT": str(out)}
+    subprocess.run(["bash", "-c", step["run"]], cwd=tmp_path, env=env, check=True)
+    assert ("full=true" in out.read_text(encoding="utf-8").splitlines()) is full
 
 
 @pytest.mark.parametrize(

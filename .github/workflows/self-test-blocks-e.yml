@@ -109,13 +109,17 @@ jobs:
       # A pull request diffs its merge commit against the first parent, the base branch as it merged; the
       # payload's base.sha may be older. A merge group diffs merge_group.base_sha..head_sha, which
       # paths-filter reads from the event. Other events have no diff and run every lane.
+      # A release-please branch runs every lane, the macOS lanes included: a release PR checks its exact head.
       - id: base
         env:
           EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
         run: |
           set -euo pipefail
           case "$EVENT" in
-            pull_request) echo "base=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT" ;;
+            pull_request)
+              echo "base=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
+              case "$HEAD_REF" in release-please--*) echo "full=true" >> "$GITHUB_OUTPUT" ;; esac ;;
             merge_group) ;;
             *) echo "full=true" >> "$GITHUB_OUTPUT" ;;
           esac
@@ -193,11 +197,10 @@ jobs:
               - pyproject.toml
               - uv.lock
             # The macOS refusal of e2e-desktop (actions/e2e-desktop, `runner.os == 'macOS'`), run on a hosted
-            # macOS runner. Not *shared: a release PR changes no file this case runs, and a hosted macOS
-            # runner that never starts fails the shard (docs/README.md#self-test-selection).
+            # macOS runner. Only the files it reaches: a change to e2e-cli, e2e-web or the e2e fixtures does
+            # not start it. A release PR starts it through *shared and the release-please branch rule.
             e2e-macos:
-              - ".github/workflows/self-test-blocks-e.yml"
-              - scripts/selftest_blocks_e.py
+              - *shared
               - ".github/workflows/e2e.yml"
               - "actions/e2e-cli/**"
               - "actions/e2e-desktop/**"
