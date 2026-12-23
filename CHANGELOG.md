@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.6.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.5.2...v3.6.0) (2026-12-23)
+
+
+### Features
+
+* **lint:** complexity and dead-code checks in the lint job, warn first ([#230](https://github.com/sjors-agentic/ci-workflows/issues/230)) ([5137ab7](https://github.com/sjors-agentic/ci-workflows/commit/5137ab761e8899c98755e7720ff33b09f6c0f00c))
+
 ## [3.5.2](https://github.com/sjors-agentic/ci-workflows/compare/v3.5.1...v3.5.2) (2026-12-23)
 
 
