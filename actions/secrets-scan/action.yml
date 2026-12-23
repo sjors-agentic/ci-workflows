@@ -10,12 +10,6 @@ name: secrets-scan
 description: gitleaks over a commit range (PR, merge group) or the whole history, with a SARIF report check.
 
 inputs:
-  cache-hosted:
-    description: "'true' restores the GitHub cache of the gitleaks download: the cache plan's hosted output."
-    default: "false"
-  may-save:
-    description: "'true' lets a trusted run save it: the cache plan's save output, never a literal."
-    default: "false"
   mode:
     description: "auto: range on pull_request and merge_group, history otherwise. range or history forces one."
     default: auto
@@ -49,46 +43,12 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: secrets-scan / tool versions
-      id: versions
+    - name: secrets-scan / install gitleaks
       shell: bash
       env:
         GITLEAKS_VERSION: 8.30.1
         GITLEAKS_SHA256_X64: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
         GITLEAKS_SHA256_ARM64: e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
-      run: |
-        set -euo pipefail
-        {
-          echo "GITLEAKS_VERSION=$GITLEAKS_VERSION"
-          echo "GITLEAKS_SHA256_X64=$GITLEAKS_SHA256_X64"
-          echo "GITLEAKS_SHA256_ARM64=$GITLEAKS_SHA256_ARM64"
-        } >> "$GITHUB_ENV"
-        # The tool cache key: the pinned digests, so a bump starts a new entry.
-        echo "tools-key=$(printf '%s\n' "$GITLEAKS_SHA256_X64" "$GITLEAKS_SHA256_ARM64" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
-
-    # Pinned tool downloads, by sha256 (scripts/fetch-pinned.sh, docs/caching.md "Tool downloads"). A runner whose
-    # environment already sets CIWF_TOOL_CACHE (the pool's host cache) keeps it, and the GitHub cache is skipped.
-    - name: secrets-scan / Tool cache directory
-      id: tool-cache
-      if: ${{ inputs.cache-hosted == 'true' }}
-      shell: bash
-      run: | # zizmor: ignore[github-env] fixed path $RUNNER_TEMP/ciwf-tools, a cache of checksummed downloads; no caller input reaches it
-        set -euo pipefail
-        if [ -n "${CIWF_TOOL_CACHE:-}" ]; then echo "use=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-        echo "CIWF_TOOL_CACHE=$RUNNER_TEMP/ciwf-tools" >> "$GITHUB_ENV"
-        echo "use=true" >> "$GITHUB_OUTPUT"
-
-    - name: secrets-scan / Restore tool downloads
-      id: tools-cache
-      if: ${{ steps.tool-cache.outputs.use == 'true' }}
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ runner.temp }}/ciwf-tools
-        key: ciwf-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.tools-key }}
-
-    - name: secrets-scan / install gitleaks
-      shell: bash
-      env:
         CIWF_SCRIPTS: ${{ github.action_path }}/../../scripts
       run: | # zizmor: ignore[github-env] fixed path $RUNNER_TEMP/gitleaks holding the checksummed gitleaks release; no caller input reaches it
         set -euo pipefail
@@ -185,17 +145,3 @@ runs:
         path: ${{ runner.temp }}/ciwf-sarif-secrets-scan/
         if-no-files-found: error
         retention-days: 7
-
-    # An entry is its own checksum, so a partly filled directory is safe; it saves once per key, on trusted runs.
-    - name: secrets-scan / Tool downloads to save
-      id: tools-state
-      if: ${{ inputs.may-save == 'true' && !cancelled() && steps.tools-cache.outcome == 'success' && steps.tools-cache.outputs.cache-hit != 'true' }}
-      shell: bash
-      run: echo "files=$(find "$RUNNER_TEMP/ciwf-tools/sha256" -type f ! -name '.tmp.*' 2>/dev/null | wc -l | tr -d ' ')" >> "$GITHUB_OUTPUT"
-
-    - name: secrets-scan / Save tool downloads
-      if: ${{ inputs.may-save == 'true' && steps.tools-state.outputs.files != '' && steps.tools-state.outputs.files != '0' }}
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ runner.temp }}/ciwf-tools
-        key: ${{ steps.tools-cache.outputs.cache-primary-key }}

@@ -94,9 +94,6 @@ do not change it.
 | supply-chain | cargo registry (`cargo metadata`) | `~/.cargo/registry/{index,cache}`, `~/.cargo/git/db` | `Cargo.lock`, `Cargo.toml` |
 | supply-chain | cargo-deny advisory database | `~/.cargo/advisory-dbs` | cargo-deny version, UTC day |
 | supply-chain | ruby-advisory-db | `~/.local/share/ruby-advisory-db` | UTC day |
-| security | pinned tool downloads (actionlint, trivy, Scorecard) | `$RUNNER_TEMP/ciwf-tools` | the pinned digests, which of the tools the run installs |
-| supply-chain | pinned tool download (rustup-init, when the runner has no cargo) | `$RUNNER_TEMP/ciwf-tools` | the pinned digests |
-| secrets-scan (in static-checks) | pinned tool download (gitleaks) | `$RUNNER_TEMP/ciwf-tools` | the pinned digests |
 | codeql | build dependencies of the languages codeql-action supports | codeql-action's `dependency-caching` | codeql-action's key |
 
 A tool version in the key means a toolchain bump starts a new entry, even with an unchanged
@@ -143,28 +140,23 @@ cache would therefore save on pull requests.
 Every pinned tool download that runs where this repository's scripts are checked out goes through
 `scripts/fetch-pinned.sh <url> <sha256> <dest>`. It downloads with `--proto '=https' --tlsv1.2 --retry 4
 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -f`, so a 5xx or a dropped connection from
-the release host is retried, and it verifies the pinned digest before the file is used. `CIWF_TOOL_CACHE` names a
-cache directory for it:
+the release host is retried, and it checks the pinned digest before the file is used. A download that fails the
+check exits 1 and leaves no `<dest>`. The helper refuses a digest that is not 64 lowercase hex digits, because the
+digest becomes a path.
 
-1. `$CIWF_TOOL_CACHE/sha256/<sha256>` exists: it is copied to `<dest>` and verified. A cached file that fails the
-   check is deleted and fetched again, never used.
-2. Otherwise the file is downloaded and verified. A download that fails the check exits 1 and leaves no `<dest>`.
-3. A verified download is stored at `$CIWF_TOOL_CACHE/sha256/<sha256>` under a temp name in that directory, then
+Hosted runners do not cache tools: those downloads take under a second, and the retries cover a flaky release
+host. The only cache is one the runner's environment provides. The gh-runner-pool image sets `CIWF_TOOL_CACHE`
+(`/pool-cache/ciwf-tools`); the helper uses it only when it is set, and never sets it itself:
+
+1. `$CIWF_TOOL_CACHE/sha256/<sha256>` exists: it is copied to `<dest>` and verified on every hit. A cached file
+   that fails the check is never used: it is deleted (a `::warning::` when it cannot be) and the file is
+   downloaded and verified instead.
+2. A verified download is stored at `$CIWF_TOOL_CACHE/sha256/<sha256>` under a temp name in that directory, then
    moved into place. A directory that cannot be written (read-only, full) costs a `::warning::`, not the step.
-   A missing directory is created. With `CIWF_TOOL_CACHE` unset there is no cache.
+   A missing directory is created.
 
-The key is the digest, so a version bump is a new entry and a poisoned entry cannot pass the check. The helper
-refuses a digest that is not 64 lowercase hex digits, because it becomes a path.
-
-On a hosted runner, the security, supply-chain and secrets-scan actions set `CIWF_TOOL_CACHE` to
-`$RUNNER_TEMP/ciwf-tools` when `cache-hosted` is `true` and the environment has not set it, and restore that
-directory with `actions/cache/restore`, keyed on the runner OS and arch and a hash of the digests the action pins
-(security also keys on which tools the run installs). A trusted run (`may-save`) saves it once per key after the
-job. A pull request restores only. The `cache` output of security and supply-chain reports it as `tools`.
-
-On the pool, the runner environment sets `CIWF_TOOL_CACHE=/pool-cache/ciwf-tools`. `cache-hosted` is `false`
-there, and an environment that already sets the variable keeps it, so the GitHub cache is skipped and the host
-cache wins. Its overlay is writable per job, and writes are promoted only after a trusted job.
+The key is the digest, so a version bump is a new entry and a poisoned entry cannot pass the check. On the pool the
+overlay is writable per job, and writes are promoted only after a trusted job (gh-runner-pool).
 
 Not routed through the helper: the downloads in lint.yml's golangci-lint and rustup steps and in hygiene.yml, which
 run where no ci-workflows checkout exists. They keep the same curl flags and digest check inline.
@@ -178,7 +170,7 @@ pnpm and Go at persistent per-org, per-class host caches. On the pool:
 
 - the uv, JS, Go, cargo and Rust GitHub caches are skipped (`hosted` is `false`);
 - `UV_LINK_MODE=copy` is exported, because the host cache sits on another filesystem;
-- `CIWF_TOOL_CACHE` comes from the runner environment (`/pool-cache/ciwf-tools`), not the GitHub cache (see Tool downloads);
+- `CIWF_TOOL_CACHE` (`/pool-cache/ciwf-tools`) holds the pinned tool downloads (see Tool downloads);
 - prek, mise and ruby-advisory-db still use GitHub caches, because the image does not cover them.
 
 `cache: false` disables the GitHub caches. It cannot disable the image's host caches.

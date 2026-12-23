@@ -82,7 +82,6 @@ runs:
   using: composite
   steps:
     - name: security / tool versions
-      id: versions
       shell: bash
       working-directory: ${{ inputs.path }}
       env:
@@ -123,8 +122,6 @@ runs:
           echo "UV_EXCLUDE_NEWER=$UV_EXCLUDE_NEWER"
           echo "UV_NO_PROGRESS=$UV_NO_PROGRESS"
         } >> "$GITHUB_ENV"
-        # The tool cache key: the pinned digests, so a bump starts a new entry.
-        echo "tools-key=$(printf '%s\n' "$ACTIONLINT_SHA256_X64" "$ACTIONLINT_SHA256_ARM64" "$TRIVY_SHA256_X64" "$TRIVY_SHA256_ARM64" "$SCORECARD_SHA256_X64" "$SCORECARD_SHA256_ARM64" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
     # setup-uv checks the uv archive against its bundled sha256 and caches uv's directory, which
     # holds checkov and its dependencies.
@@ -184,28 +181,7 @@ runs:
         uv tool install --python 3.12 "checkov==$CHECKOV_VERSION"
         echo "$UV_TOOL_BIN_DIR" >> "$GITHUB_PATH"
 
-    # Pinned tool downloads, by sha256 (scripts/fetch-pinned.sh, docs/caching.md "Tool downloads"). The pool sets
-    # CIWF_TOOL_CACHE to its host cache and has `cache-hosted` false, so this step and the restore skip there; a
-    # runner whose environment already sets CIWF_TOOL_CACHE keeps it.
-    - name: security / Tool cache directory
-      id: tool-cache
-      if: ${{ inputs.cache-hosted == 'true' }}
-      shell: bash
-      run: | # zizmor: ignore[github-env] fixed path $RUNNER_TEMP/ciwf-tools, a cache of checksummed downloads; no caller input reaches it
-        set -euo pipefail
-        if [ -n "${CIWF_TOOL_CACHE:-}" ]; then echo "use=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-        echo "CIWF_TOOL_CACHE=$RUNNER_TEMP/ciwf-tools" >> "$GITHUB_ENV"
-        echo "use=true" >> "$GITHUB_OUTPUT"
-
-    - name: security / Restore tool downloads
-      id: tools-cache
-      if: ${{ steps.tool-cache.outputs.use == 'true' }}
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ runner.temp }}/ciwf-tools
-        key: ciwf-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.tools-key }}-${{ steps.langs.outputs.actions }}-${{ steps.langs.outputs.docker }}-${{ steps.langs.outputs.k8s }}-${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
-
-    # Release downloads checked against the sha256 pinned above (fetch-pinned.sh).
+    # Release downloads checked against the sha256 in each release's checksums file.
     - name: security / Install actionlint, trivy and scorecard
       env:
         ACTIONS: ${{ inputs.actionlint == 'true' && steps.langs.outputs.actions == 'true' }}
@@ -221,7 +197,7 @@ runs:
           aarch64 | arm64) a=arm64 ;;
           *) echo "::error::no pinned builds for $(uname -m)"; exit 1 ;;
         esac
-        fetch() { # url sha256 file: scripts/fetch-pinned.sh retries, checks the digest and uses the tool cache
+        fetch() { # url sha256 file: scripts/fetch-pinned.sh retries and checks the digest
           "$CIWF_SCRIPTS/fetch-pinned.sh" "$1" "$2" "$3"
         }
         if [ "$ACTIONS" = true ]; then
@@ -275,20 +251,6 @@ runs:
         if-no-files-found: error
         retention-days: 7
 
-    # An entry is its own checksum, so a partly filled directory is safe; it saves once per key, on trusted runs.
-    - name: security / Tool downloads to save
-      id: tools-state
-      if: ${{ inputs.may-save == 'true' && !cancelled() && steps.tools-cache.outcome == 'success' && steps.tools-cache.outputs.cache-hit != 'true' }}
-      shell: bash
-      run: echo "files=$(find "$RUNNER_TEMP/ciwf-tools/sha256" -type f ! -name '.tmp.*' 2>/dev/null | wc -l | tr -d ' ')" >> "$GITHUB_OUTPUT"
-
-    - name: security / Save tool downloads
-      if: ${{ inputs.may-save == 'true' && steps.tools-state.outputs.files != '' && steps.tools-state.outputs.files != '0' }}
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ runner.temp }}/ciwf-tools
-        key: ${{ steps.tools-cache.outputs.cache-primary-key }}
-
     - name: security / Cache report
       id: cache-report
       if: ${{ !cancelled() }}
@@ -296,8 +258,7 @@ runs:
         CIWF_PLAN: ${{ inputs.cache-plan }}
         CIWF_CACHES: >-
           {
-          "uv": {"on": ${{ toJSON(inputs.cache-hosted == 'true') }}, "hit": ${{ toJSON(steps.uv.outputs.cache-hit) }}, "matched": ""},
-          "tools": {"on": ${{ toJSON(steps.tools-cache.outcome == 'success') }}, "hit": ${{ toJSON(steps.tools-cache.outputs.cache-hit) }}, "matched": ""}
+          "uv": {"on": ${{ toJSON(inputs.cache-hosted == 'true') }}, "hit": ${{ toJSON(steps.uv.outputs.cache-hit) }}, "matched": ""}
           }
       shell: bash
       working-directory: ${{ inputs.path }}

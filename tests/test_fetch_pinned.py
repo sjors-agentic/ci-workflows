@@ -119,6 +119,23 @@ def test_a_read_only_cache_still_succeeds_with_a_warning(tmp_path):
     assert "::warning::" in p.stdout + p.stderr and not list(cache.iterdir())
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only directory")
+def test_a_corrupt_entry_in_a_read_only_cache_still_ends_with_a_verified_download(tmp_path):
+    """The bad entry cannot be deleted and the store is skipped: the step still gets the right bytes."""
+    cache = tmp_path / "cache"
+    seed(cache, b"poisoned")
+    entry(cache).parent.chmod(0o500)
+    try:
+        with ReleaseHost(BODY, ("ok",)) as host:
+            p, dest, _ = fetch(tmp_path, host, cache)
+    finally:
+        entry(cache).parent.chmod(0o700)
+    assert p.returncode == 0, p.stderr
+    assert dest.read_bytes() == BODY and host.hits == {"/tool.tar.gz": 1}
+    assert entry(cache).read_bytes() == b"poisoned", "the entry is still there and never used"
+    assert p.stdout.count("::warning::") >= 2, "one warning for the entry, one for the store"
+
+
 @pytest.mark.parametrize("cache", [None, "missing/ciwf-tools"], ids=["unset", "missing-dir"])
 def test_an_unset_or_missing_cache_dir_works(tmp_path, cache):
     path = None if cache is None else tmp_path / cache

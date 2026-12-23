@@ -180,7 +180,7 @@ ACTIONS = sorted((REPO / "actions").glob("*/action.yml"))
 
 # The workflow logic of supply-chain.yml and security.yml, moved into composites that static-checks.yml shares.
 # They keep the workflows' setup-uv, setup-go and cache steps, gated on the caller's cache plan through inputs.
-CACHE_PLAN_ACTIONS = {"supply-chain", "security", "secrets-scan"}
+CACHE_PLAN_ACTIONS = {"supply-chain", "security"}
 
 
 @pytest.mark.parametrize("path", ACTIONS, ids=lambda p: p.parent.name)
@@ -205,7 +205,7 @@ def test_composites_write_caches_only_when_may_save(path):
 
 @pytest.mark.parametrize("name", sorted(CACHE_PLAN_ACTIONS))
 def test_cache_plan_composites_save_only_on_the_may_save_input(name):
-    """T4 for actions/supply-chain, actions/security and actions/secrets-scan: a caller that omits may-save never saves."""
+    """T4 for actions/supply-chain and actions/security: a caller that omits may-save never saves."""
     doc = yaml.safe_load((REPO / "actions" / name / "action.yml").read_text(encoding="utf-8"))
     assert doc["inputs"]["may-save"]["default"] == "false"
     assert doc["inputs"]["cache-hosted"]["default"] == "false"
@@ -223,8 +223,7 @@ def test_cache_plan_composites_save_only_on_the_may_save_input(name):
             assert "${{ env.UV_VERSION }}" in w["cache-suffix"], s["name"]
         if uses.startswith("actions/setup-go@"):
             assert w.get("cache") == "false", s["name"]
-    # supply-chain: Go, cargo, cargo-deny db, ruby db and the tool downloads; security and secrets-scan: the tool downloads.
-    assert saves == (5 if name == "supply-chain" else 1)
+    assert saves == (4 if name == "supply-chain" else 0)
 
 
 _PLAN_ACTION = re.compile(r"^\./\.ci-workflows/actions/(supply-chain|security)$")

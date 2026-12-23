@@ -467,8 +467,6 @@ jobs:
           enforce: ${{ inputs.secrets-scan-enforce }}
           sarif: ${{ inputs.secrets-scan-sarif }}
           path: ${{ steps.secrets-head.outputs.path }}
-          cache-hosted: ${{ steps.cache-security.outputs.hosted }}
-          may-save: ${{ steps.cache-security.outputs.save }}
       - name: secrets-scan / remove the PR head worktree
         if: ${{ always() && steps.secrets-head.outputs.dir != '' }}
         env:

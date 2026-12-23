@@ -13,8 +13,6 @@ repository out at `job.workflow_sha` into `.ci-workflows/` beside it, and passes
 
 | Input | Type | Default | Description |
 |---|---|---|---|
-| `cache-hosted` | string | `false` | 'true' restores the GitHub cache of the gitleaks download: the cache plan's hosted output. |
-| `may-save` | string | `false` | 'true' lets a trusted run save it: the cache plan's save output, never a literal. |
 | `mode` | string | `auto` | auto: range on pull_request and merge_group, history otherwise. range or history forces one. |
 | `config` | string | `""` | gitleaks config path. Empty means .gitleaks.toml when present, else the gitleaks defaults. |
 | `baseline` | string | `""` | gitleaks baseline report (JSON) of accepted historical findings. Empty means none. |
