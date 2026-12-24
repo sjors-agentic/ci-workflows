@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.8.1](https://github.com/sjors-agentic/ci-workflows/compare/v3.8.0...v3.8.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* package-contents passes when every package is unpublishable ([#239](https://github.com/sjors-agentic/ci-workflows/issues/239)) ([9e4624c](https://github.com/sjors-agentic/ci-workflows/commit/9e4624c5d01def5e274d25d3e314bb2c69245192))
+
 ## [3.8.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.7.0...v3.8.0) (2026-12-24)
 
 
