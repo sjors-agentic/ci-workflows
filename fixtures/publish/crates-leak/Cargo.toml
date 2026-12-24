@@ -1,0 +1,8 @@
+# No include: cargo package ships .pi/ and .github/ too (self-test-publish.yml, package contents).
+[package]
+name = "ciwf-pubfix-leak"
+version = "1.2.3"
+edition = "2021"
+description = "Publish fixture crate that ships agent and tooling files"
+license = "Apache-2.0"
+repository = "https://github.com/sjors-agentic/ci-workflows"

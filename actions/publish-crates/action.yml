@@ -6,9 +6,9 @@
 #
 # Order: guard (hosted Linux) -> channel (stable tags only: crates.io has no RC channel) -> plan
 # (the component's crates from cargo metadata, in dependency order, minus versions crates.io
-# already has) -> crates-io-auth-action (a short-lived token from OIDC) -> one cargo publish for
-# the set. The job needs id-token: write and, where the repository has environments, environment
-# crates. The caller installs Rust (cargo >= 1.90) first.
+# already has) -> package contents (docs/package-contents.md; report by default) -> crates-io-auth-action
+# (a short-lived token from OIDC) -> one cargo publish for the set. The job needs id-token: write and,
+# where the repository has environments, environment crates. The caller installs Rust (cargo >= 1.90) first.
 name: publish-crates
 description: Publish a component's crates to crates.io with trusted publishing, in dependency order.
 
@@ -37,6 +37,12 @@ inputs:
   no-verify:
     description: "true or false. true passes --no-verify. Use it for a crate whose default build needs a toolchain that hosted runners lack (esp-idf)."
     default: "false"
+  package-contents:
+    description: "off, report or block (docs/package-contents.md). Before the token exchange and cargo publish, list what each planned crate (cargo package --list) would ship and warn (report) or fail (block) on each agent or tooling path in it, such as .pi/, .github/ or Taskfile.yml. v4.0.0 makes block the default."
+    default: report
+  package-contents-allow:
+    description: "Newline-separated fnmatch globs (`*` crosses `/`) of shipped paths never reported, package-relative or repository-relative, for a deliberate export."
+    default: ""
 
 outputs:
   published:
@@ -45,6 +51,12 @@ outputs:
   planned:
     description: JSON list of the crates a real run would publish, in order, for a dry run to inspect.
     value: ${{ steps.publish.outputs.planned }}
+  package-contents-verdict:
+    description: "pass, warn (report mode found a denied path), fail (block mode found one), error (the listing failed), empty (nothing to list) or off."
+    value: ${{ steps.package-contents.outputs.verdict }}
+  package-contents-denied:
+    description: Number of denied paths the planned crates would ship, after package-contents-allow.
+    value: ${{ steps.package-contents.outputs.denied }}
 
 runs:
   using: composite
@@ -80,6 +92,17 @@ runs:
         CIWF_FAMILIES_FILE: ${{ github.workspace }}/${{ inputs.families-file }}
         CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
       run: bash "$CIWF_RUN" registry crates-plan
+
+    - name: publish-crates / package contents
+      id: package-contents
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CIWF_MODE: ${{ inputs.package-contents }}
+        CIWF_ALLOW: ${{ inputs.package-contents-allow }}
+        CIWF_PLAN: ${{ steps.plan.outputs.plan }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" package_contents crates
 
     - name: publish-crates / token
       id: auth

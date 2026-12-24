@@ -16,13 +16,15 @@ tasks. Task v3.55.0 or later is required: remote Taskfiles are generally availab
 | `terraform.yml` | `check-terraform`, `test-terraform` (`TF: tofu` for OpenTofu) |
 | `docs.yml` | `docs-build`, `docs-serve` |
 | `hygiene.yml` | `hygiene`, `hygiene:diff`, `hygiene:staged`, `hygiene:baseline` ([hygiene.md](hygiene.md#local)) |
+| `package.yml` | `package:contents` ([package-contents.md](package-contents.md#local)) |
 
 `check` and `test` run `check-<lang>` and `test-<lang>` for every word in `LANGS`, so a repository
 includes one file per language it lists. `ci` runs `lint`, `check` and `test` in that order.
 
 `hygiene.yml` runs `ciwf-hygiene`, the script hygiene CI runs, at the release the file came from (its
 `CIWF_REF`, which release-please moves with each tag). It declares that variable and `CIWF_HOME` itself;
-set `HYGIENE_CHECKS`, `HYGIENE_ENFORCE` and `HYGIENE_LIMIT` in the including file.
+set `HYGIENE_CHECKS`, `HYGIENE_ENFORCE` and `HYGIENE_LIMIT` in the including file. `package.yml` runs
+`ciwf-package-contents` the same way, from `CIWF_PACKAGE_REF` and `CIWF_PACKAGE_HOME`.
 
 `check`, `test` and so `ci` fail when `LANGS` is unset, empty or only spaces. Without that, `for:
 {var: LANGS}` runs zero iterations and exits 0, so a repository that lost its `LANGS` line would pass

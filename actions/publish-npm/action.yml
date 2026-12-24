@@ -5,7 +5,8 @@
 # beside this file).
 #
 # Order: guard (hosted Linux) -> channel (dist-tag and environment) -> npm-check (npm >= 11.5.1,
-# Node >= 22.14.0) -> npm publish per package. This action installs no Node: the caller runs
+# Node >= 22.14.0) -> package contents (docs/package-contents.md; report by default) -> npm publish
+# per package. This action installs no Node: the caller runs
 # setup-ci or setup-node first. The job needs id-token: write and, where the repository has
 # environments, environment npm.
 name: publish-npm
@@ -45,6 +46,12 @@ inputs:
   dry-run:
     description: "Exactly true or false. true adds npm's --dry-run and skips the environment claim check."
     default: "false"
+  package-contents:
+    description: "off, report or block (docs/package-contents.md). Before npm publish, list what each package (npm pack --dry-run --ignore-scripts, or the .tgz itself; in block mode a directory is packed with its scripts and that tarball is published) would ship and warn (report) or fail (block) on each agent or tooling path in it, such as .pi/, .github/ or Taskfile.yml. v4.0.0 makes block the default."
+    default: report
+  package-contents-allow:
+    description: "Newline-separated fnmatch globs (`*` crosses `/`) of shipped paths never reported, package-relative or repository-relative, for a deliberate export."
+    default: ""
 
 outputs:
   published:
@@ -53,6 +60,12 @@ outputs:
   planned:
     description: JSON list of the same shape that a real run would publish, for a dry run to inspect.
     value: ${{ steps.publish.outputs.planned }}
+  package-contents-verdict:
+    description: "pass, warn (report mode found a denied path), fail (block mode found one), error (the listing failed), empty (nothing to list) or off."
+    value: ${{ steps.package-contents.outputs.verdict }}
+  package-contents-denied:
+    description: Number of denied paths the packages would ship, after package-contents-allow.
+    value: ${{ steps.package-contents.outputs.denied }}
 
 runs:
   using: composite
@@ -83,6 +96,16 @@ runs:
         CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
       run: bash "$CIWF_RUN" registry npm-check
 
+    - name: publish-npm / package contents
+      id: package-contents
+      shell: bash
+      env:
+        CIWF_MODE: ${{ inputs.package-contents }}
+        CIWF_ALLOW: ${{ inputs.package-contents-allow }}
+        CIWF_PACKAGES: ${{ inputs.packages }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" package_contents npm
+
     - name: publish-npm / publish
       id: publish
       shell: bash
@@ -98,5 +121,6 @@ runs:
         CIWF_PROTECT_LATEST: ${{ inputs.protect-latest }}
         CIWF_FIRST_PUBLISH: ${{ inputs.first-publish }}
         CIWF_DRY_RUN: ${{ steps.channel.outputs.dry-run }}
+        CIWF_PACKED: ${{ steps.package-contents.outputs.packed }}
         CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
       run: bash "$CIWF_RUN" registry npm-publish

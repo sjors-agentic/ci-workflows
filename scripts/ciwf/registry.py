@@ -618,9 +618,16 @@ def cmd_npm_publish() -> int:
     paths = [line.strip() for line in gha.env("CIWF_PACKAGES").splitlines() if line.strip()]
     if not paths:
         raise CiwfError("packages is empty; list the package directories or .tgz files, one per line")
+    # package-contents block mode packed each directory with its scripts and checked that tarball: publish it.
+    # Report mode writes {} and off mode nothing, so every entry publishes as it did before package-contents.
+    try:
+        packed = json.loads(gha.env("CIWF_PACKED") or "{}")
+    except ValueError:
+        raise CiwfError("packed is not a JSON object; it comes from the package contents step") from None
     planned = []
     for path in paths:
-        meta = package_json(path)
+        source = packed.get(path, path)
+        meta = package_json(source)
         name, version = str(meta.get("name", "")), str(meta.get("version", ""))
         if not name:
             raise CiwfError(f"{path}: package.json has no name")
@@ -636,7 +643,7 @@ def cmd_npm_publish() -> int:
         if destination:
             check_latest_moves_forward(name, version, destination, first_publish)
         # An absolute path: npm reads `packages/web` as a git spec and `pkgdir` as a registry name.
-        cmd = ["npm", "publish", str(Path(path).resolve()), "--access", access, "--tag", dist_tag]
+        cmd = ["npm", "publish", str(Path(source).resolve()), "--access", access, "--tag", dist_tag]
         if provenance:
             cmd.append("--provenance")
         if dry_run:

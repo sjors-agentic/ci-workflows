@@ -125,6 +125,7 @@ jobs:
               - "fixtures/secrets/**"
             static-checks:
               - *shared
+              - scripts/ciwf-run
               - scripts/fetch-pinned.sh
               - ".github/workflows/static-checks.yml"
               - "actions/supply-chain/**"
@@ -136,6 +137,7 @@ jobs:
               - scripts/ciwf/ecosystems.py
               - scripts/ciwf/gha.py
               - scripts/ciwf/languages.py
+              - scripts/ciwf/package_contents.py
               - scripts/ciwf/pins.py
               - scripts/ciwf/results.py
               - scripts/ciwf/security.py
@@ -145,6 +147,7 @@ jobs:
               - "fixtures/security/**"
               - "fixtures/secrets/**"
               - "fixtures/supply/**"
+              - "fixtures/package-contents/**"
               - ".github/actionlint.yaml"
             pr-title:
               - *shared
@@ -335,8 +338,9 @@ jobs:
   # GitHub's expanded-workflow size limit. self-test-blocks-e.yml calls the gate on real results.
 
   # static-checks.yml: each part on its forced-fault fixture in one job (a vulnerable lockfile, a planted
-  # secret, workflow and IaC findings), so every part must still run and report fail after the one
-  # before it; then every part on its clean fixture. The job-level verdict is tests/test_static_checks.py.
+  # secret, workflow and IaC findings, crates and npm packages that ship agent and tooling files), so every
+  # part must still run and report fail (package-contents in report mode: warn) after the one before it;
+  # then every part on its clean fixture. The job-level verdict is tests/test_static_checks.py.
   static-checks-faults:
     needs: changes
     if: ${{ needs.changes.outputs.static-checks == 'true' }}
@@ -356,6 +360,8 @@ jobs:
       secrets-scan-config: fixtures/secrets/gitleaks.toml
       secrets-scan-enforce: false
       secrets-scan-sarif: false
+      package-contents: report
+      package-contents-paths: fixtures/package-contents/cargo fixtures/package-contents/npm/leak
 
   static-checks-clean:
     needs: changes
@@ -373,6 +379,16 @@ jobs:
       secrets-scan-mode: history
       secrets-scan-config: fixtures/secrets/gitleaks-clean.toml
       secrets-scan-sarif: false
+      # An include allowlist, publish = false (skipped), npm files, hatch only-include (whose sdist root .gitignore
+      # is the one exception), and an allow glob for a file npm/allow ships on purpose.
+      package-contents: block
+      package-contents-paths: |
+        fixtures/package-contents/cargo/include
+        fixtures/package-contents/cargo/private
+        fixtures/package-contents/npm/files
+        fixtures/package-contents/npm/allow
+        fixtures/package-contents/python/hatch
+      package-contents-allow: fixtures/package-contents/npm/allow/AGENTS.md
 
   # Expected failures (the gate's EXPECT_FAIL): one enforced fault each, every other part clean and
   # enforced. The called job must end `failure`, the faulted part must report fail, and the parts after
@@ -430,6 +446,20 @@ jobs:
       secrets-scan-mode: history
       secrets-scan-config: fixtures/secrets/gitleaks.toml
       secrets-scan-sarif: false
+
+  # Block mode on a crate without include, an npm package without files and a hatch project with a nested
+  # .gitignore fails the job, and names each denied path. The other parts are off, so the part installs its own uv.
+  static-checks-enforced-package-contents:
+    needs: changes
+    if: ${{ needs.changes.outputs.static-checks == 'true' }}
+    uses: ./.github/workflows/static-checks.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read, actions: read}
+    with:
+      supply-chain: false
+      security: false
+      secrets-scan: false
+      package-contents: block
+      package-contents-paths: fixtures/package-contents/cargo/leak fixtures/package-contents/npm/leak fixtures/package-contents/python/hatch-nested
 
   # A setup failure, against the scan failures above: a root with a line break (one that would have added
   # a save=true record) fails the cache plan before the ci-workflows checkout, so no part may run.
@@ -515,7 +545,7 @@ jobs:
   # pull request's caches, and judges the selection: a selected case must pass and any other must be
   # skipped (scripts/selftest_gate.py).
   self-test:
-    needs: [changes, lint, security-vulnerable, security-clean, security-scorecard, security-switches-off, secrets, secrets-clean, static-checks-faults, static-checks-clean, static-checks-enforced-supply-chain, static-checks-enforced-security, static-checks-enforced-secrets, static-checks-setup-failure, pr-title-accepted, pr-title-rejected, docs, release-please-github-token, release-please-app, smoke-pages-deploy]
+    needs: [changes, lint, security-vulnerable, security-clean, security-scorecard, security-switches-off, secrets, secrets-clean, static-checks-faults, static-checks-clean, static-checks-enforced-supply-chain, static-checks-enforced-security, static-checks-enforced-secrets, static-checks-enforced-package-contents, static-checks-setup-failure, pr-title-accepted, pr-title-rejected, docs, release-please-github-token, release-please-app, smoke-pages-deploy]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -578,8 +608,8 @@ jobs:
           LANES: ${{ toJSON(needs.changes.outputs) }}
           EVENT: ${{ github.event_name }}
           LANE_OF: >-
-            {"security-vulnerable": "security", "security-clean": "security", "security-scorecard": "security", "security-switches-off": "security", "secrets": "secrets", "secrets-clean": "secrets", "static-checks-faults": "static-checks", "static-checks-clean": "static-checks", "static-checks-enforced-supply-chain": "static-checks", "static-checks-enforced-security": "static-checks", "static-checks-enforced-secrets": "static-checks", "static-checks-setup-failure": "static-checks", "pr-title-accepted": "pr-title", "pr-title-rejected": "pr-title", "docs": "docs", "release-please-github-token": "smoke", "release-please-app": "smoke", "smoke-pages-deploy": "smoke"}
+            {"security-vulnerable": "security", "security-clean": "security", "security-scorecard": "security", "security-switches-off": "security", "secrets": "secrets", "secrets-clean": "secrets", "static-checks-faults": "static-checks", "static-checks-clean": "static-checks", "static-checks-enforced-supply-chain": "static-checks", "static-checks-enforced-security": "static-checks", "static-checks-enforced-secrets": "static-checks", "static-checks-enforced-package-contents": "static-checks", "static-checks-setup-failure": "static-checks", "pr-title-accepted": "pr-title", "pr-title-rejected": "pr-title", "docs": "docs", "release-please-github-token": "smoke", "release-please-app": "smoke", "smoke-pages-deploy": "smoke"}
           ONLY_ON: >-
             {"security-scorecard": ["schedule", "workflow_dispatch"]}
-          EXPECT_FAIL: '["static-checks-enforced-supply-chain", "static-checks-enforced-security", "static-checks-enforced-secrets", "static-checks-setup-failure"]'
+          EXPECT_FAIL: '["static-checks-enforced-supply-chain", "static-checks-enforced-security", "static-checks-enforced-secrets", "static-checks-enforced-package-contents", "static-checks-setup-failure"]'
         run: python3 scripts/selftest_gate.py

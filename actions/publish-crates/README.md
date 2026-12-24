@@ -77,6 +77,8 @@ Register the trust entry for each crate as design §8.5 describes.
 | `environment` | string | `auto` | Auto checks the job's OIDC token for environment crates. None expects no environment (design §17.4). A name expects that environment. |
 | `dry-run` | string | `false` | Exactly true or false. true runs cargo publish --dry-run and skips the token and the environment claim check. |
 | `no-verify` | string | `false` | true or false. true passes --no-verify. Use it for a crate whose default build needs a toolchain that hosted runners lack (esp-idf). |
+| `package-contents` | string | `report` | off, report or block (docs/package-contents.md). Before the token exchange and cargo publish, list what each planned crate (cargo package --list) would ship and warn (report) or fail (block) on each agent or tooling path in it, such as .pi/, .github/ or Taskfile.yml. v4.0.0 makes block the default. |
+| `package-contents-allow` | string | `""` | Newline-separated fnmatch globs (`*` crosses `/`) of shipped paths never reported, package-relative or repository-relative, for a deliberate export. |
 
 #### Outputs
 
@@ -84,5 +86,7 @@ Register the trust entry for each crate as design §8.5 describes.
 |---|---|
 | `published` | JSON list of the crates published. Empty with dry-run. A version already on crates.io is left out. |
 | `planned` | JSON list of the crates a real run would publish, in order, for a dry run to inspect. |
+| `package-contents-verdict` | pass, warn (report mode found a denied path), fail (block mode found one), error (the listing failed), empty (nothing to list) or off. |
+| `package-contents-denied` | Number of denied paths the planned crates would ship, after package-contents-allow. |
 
 <!-- interface:end -->

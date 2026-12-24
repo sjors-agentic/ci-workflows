@@ -1,0 +1,10 @@
+{
+  "name": "ciwf-pcfix-npm-files",
+  "version": "0.1.0",
+  "description": "package-contents fixture package",
+  "license": "Apache-2.0",
+  "main": "index.js",
+  "files": [
+    "index.js"
+  ]
+}

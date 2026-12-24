@@ -1,0 +1,16 @@
+# package-contents fixture: the sdist ships only src/ (only-include), so .claude/ and AGENTS.md stay out.
+[project]
+name = "ciwf-pcfix"
+version = "0.1.0"
+description = "package-contents fixture package"
+requires-python = ">=3.11"
+
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ciwf_pcfix"]

@@ -1,0 +1,7 @@
+[package]
+name = "ciwf-pcfix-leak"
+version = "0.1.0"
+edition = "2021"
+description = "package-contents fixture crate"
+license = "Apache-2.0"
+repository = "https://github.com/sjors-agentic/ci-workflows"

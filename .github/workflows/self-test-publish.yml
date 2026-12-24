@@ -17,6 +17,12 @@
 #            environment passes and a malformed name fails; ciwf-pubfix-c, which does not compile on
 #            the host, fails a verified dry run and passes with no-verify
 #
+# Package contents (docs/package-contents.md): each good case runs with package-contents: block and
+# passes (npm publishes the tarball the check packed). A crate without include, an npm package without
+# files and an sdist with .claude/ pass with the input omitted, which proves the default is report, and
+# count their denied paths; off passes through; and the check the action runs, in block mode on that
+# crate, exits 1.
+#
 # Not exercised: the upload itself, the registries' trust entries and the OIDC environment claim
 # check, which need an owner credential and a real environment.
 name: self-test-publish
@@ -37,11 +43,14 @@ on:
       - "scripts/ciwf/attest.py"
       - "scripts/ciwf/candidate.py"
       - "scripts/ciwf/certify.py"
+      - "scripts/ciwf/ecosystems.py"
       - "scripts/ciwf/families.py"
       - "scripts/ciwf/gha.py"
       - "scripts/ciwf/ghapi.py"
       - "scripts/ciwf/globs.py"
       - "scripts/ciwf/jsonpath.py"
+      - "scripts/ciwf/languages.py"
+      - "scripts/ciwf/package_contents.py"
       - "scripts/ciwf/publish.py"
       - "scripts/ciwf/registry.py"
       - "scripts/ciwf/t2.py"
@@ -92,6 +101,7 @@ jobs:
           tag: ${{ env.RC_TAG }}
           families-file: ${{ env.FAMILIES }}
           assets-file: fixtures/publish/assets.txt
+          package-contents: block
           dry-run: "true"
       - name: Extra file in dist-dir
         id: extra
@@ -131,6 +141,15 @@ jobs:
           families-file: ${{ env.FAMILIES }}
           assets-file: fixtures/publish/assets.txt
           dry-run: "true"
+      - name: A leaking sdist, with package-contents omitted (the default, report)
+        id: pypi-leak
+        uses: ./actions/publish-pypi # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          dist-dir: bad/leak
+          tag: ${{ env.RC_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          assets-file: fixtures/publish/assets.txt
+          dry-run: "true"
       - name: Inventory with other release assets
         id: mixed
         uses: ./actions/publish-pypi # zizmor: ignore[self-repository] (this job tests this commit's actions)
@@ -167,6 +186,9 @@ jobs:
           VERSION: ${{ steps.version.outcome }}
           NOCHAN: ${{ steps.nochan.outcome }}
           URLS: ${{ steps.good.outputs.urls }}
+          CONTENTS: ${{ steps.good.outputs.package-contents-verdict }}
+          LEAK: ${{ steps.pypi-leak.outcome }}
+          LEAK_CONTENTS: ${{ steps.pypi-leak.outputs.package-contents-verdict }}/${{ steps.pypi-leak.outputs.package-contents-denied }}
         run: |
           set -euo pipefail
           python3 scripts/selftest_publish.py outcome "good candidate" "$GOOD" success
@@ -178,6 +200,9 @@ jobs:
           python3 scripts/selftest_publish.py outcome "padded dry-run" "$PADDED" success
           python3 scripts/selftest_publish.py outcome "malformed dry-run" "$MALFORMED" failure
           test "$URLS" = '["https://pypi.org/project/ciwf-pubfix/1.2.3rc1/"]' || { echo "::error::urls output is $URLS"; exit 1; }
+          python3 scripts/selftest_publish.py outcome "package contents of the good candidate" "$CONTENTS" pass
+          python3 scripts/selftest_publish.py outcome "a leaking sdist in the default report mode" "$LEAK" success
+          python3 scripts/selftest_publish.py outcome "its package contents" "$LEAK_CONTENTS" warn/1
 
   npm:
     runs-on: ubuntu-latest
@@ -206,6 +231,15 @@ jobs:
         uses: ./actions/publish-npm # zizmor: ignore[self-repository] (this job tests this commit's actions)
         with:
           packages: fixtures/publish/npm
+          tag: ${{ env.RC_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          package-contents: block
+          dry-run: "true"
+      - name: A package without files, in the default report mode
+        id: npm-leak
+        uses: ./actions/publish-npm # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          packages: fixtures/publish/npm-leak
           tag: ${{ env.RC_TAG }}
           families-file: ${{ env.FAMILIES }}
           dry-run: "true"
@@ -255,9 +289,15 @@ jobs:
           LATEST: ${{ steps.latest.outcome }}
           BETA: ${{ steps.beta.outcome }}
           VERSION: ${{ steps.version.outcome }}
+          NEXT_CONTENTS: ${{ steps.next.outputs.package-contents-verdict }}
+          LEAK: ${{ steps.npm-leak.outcome }}
+          LEAK_CONTENTS: ${{ steps.npm-leak.outputs.package-contents-verdict }}/${{ steps.npm-leak.outputs.package-contents-denied }}
         run: |
           set -euo pipefail
           python3 scripts/selftest_publish.py outcome "candidate to next" "$NEXT" success
+          python3 scripts/selftest_publish.py outcome "package contents of the candidate" "$NEXT_CONTENTS" pass
+          python3 scripts/selftest_publish.py outcome "a package without files in report mode" "$LEAK" success
+          python3 scripts/selftest_publish.py outcome "its package contents" "$LEAK_CONTENTS" warn/1
           python3 scripts/selftest_publish.py npm-published "$PUBLISHED" ciwf-pubfix-npm 1.2.3-rc.1 next
           python3 scripts/selftest_publish.py outcome "channel none" "$NOCHAN" failure
           python3 scripts/selftest_publish.py outcome "candidate to latest" "$LATEST" failure
@@ -286,7 +326,47 @@ jobs:
           tag: ${{ env.STABLE_TAG }}
           families-file: ${{ env.FAMILIES }}
           working-directory: fixtures/publish/crates
+          package-contents: block
           dry-run: "true"
+      - name: A crate without include, in the default report mode
+        id: leak
+        uses: ./actions/publish-crates # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          tag: ${{ env.STABLE_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          working-directory: fixtures/publish/crates-leak
+          dry-run: "true"
+      - name: The same crate with package-contents off
+        id: leak-off
+        uses: ./actions/publish-crates # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          tag: ${{ env.STABLE_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          working-directory: fixtures/publish/crates-leak
+          package-contents: off
+          dry-run: "true"
+      # The command the action's package contents step runs, in block mode: no continue-on-error, the exit
+      # status is the assertion. Its output is kept out of the log unless the check misbehaves, so its
+      # expected ::error lines do not annotate a passing run.
+      - name: The same crate in block mode fails the check
+        working-directory: fixtures/publish/crates-leak
+        env:
+          CIWF_MODE: block
+          CIWF_PLAN: '["ciwf-pubfix-leak"]'
+          GITHUB_OUTPUT: /dev/null
+          GITHUB_STEP_SUMMARY: /dev/null
+        run: |
+          set -uo pipefail
+          set +e
+          out=$(bash "$GITHUB_WORKSPACE/scripts/ciwf-run" package_contents crates)
+          rc=$?
+          set -e
+          # On a failure, print the check's output with workflow commands stopped, so it adds no annotation.
+          fail() { echo "::error::$1"; t="ciwf-$RANDOM$RANDOM"; echo "::stop-commands::$t"; echo "$out"; echo "::$t::"; exit 1; }
+          test "$rc" = 1 || fail "block mode exited $rc, expected 1"
+          grep -q '^::error file=fixtures/publish/crates-leak/.pi/settings.json::' <<<"$out" || fail "no error names .pi/settings.json"
+          grep -q '^::error file=fixtures/publish/crates-leak/.github/CODEOWNERS::' <<<"$out" || fail "no error names .github/CODEOWNERS"
+          echo "block mode exited 1 and named .pi/settings.json and .github/CODEOWNERS"
       - name: Candidate tag
         id: rc
         continue-on-error: true
@@ -343,9 +423,17 @@ jobs:
           VERIFY: ${{ steps.verify.outcome }}
           NOVERIFY: ${{ steps.noverify.outcome }}
           NOVERIFY_PLANNED: ${{ steps.noverify.outputs.planned }}
+          STABLE_CONTENTS: ${{ steps.stable.outputs.package-contents-verdict }}
+          LEAK: ${{ steps.leak.outcome }}
+          LEAK_CONTENTS: ${{ steps.leak.outputs.package-contents-verdict }}/${{ steps.leak.outputs.package-contents-denied }}
+          LEAK_OFF: ${{ steps.leak-off.outputs.package-contents-verdict }}
         run: |
           set -euo pipefail
           python3 scripts/selftest_publish.py outcome "stable tag" "$STABLE" success
+          python3 scripts/selftest_publish.py outcome "package contents of a and b" "$STABLE_CONTENTS" pass
+          python3 scripts/selftest_publish.py outcome "a crate without include in report mode" "$LEAK" success
+          python3 scripts/selftest_publish.py outcome "its package contents" "$LEAK_CONTENTS" warn/2
+          python3 scripts/selftest_publish.py outcome "package-contents off" "$LEAK_OFF" off
           python3 scripts/selftest_publish.py crates-published "$PUBLISHED" ciwf-pubfix-a ciwf-pubfix-b
           python3 scripts/selftest_publish.py outcome "candidate tag" "$RC" failure
           python3 scripts/selftest_publish.py outcome "named environment" "$NAMED" success

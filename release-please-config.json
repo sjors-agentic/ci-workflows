@@ -9,6 +9,10 @@
         {
           "type": "generic",
           "path": "taskfiles/hygiene.yml"
+        },
+        {
+          "type": "generic",
+          "path": "taskfiles/package.yml"
         }
       ]
     }

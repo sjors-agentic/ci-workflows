@@ -31,3 +31,6 @@ includes:
   docs:
     taskfile: ../../taskfiles/docs.yml
     flatten: true
+  package:
+    taskfile: ../../taskfiles/package.yml
+    flatten: true

@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# package-contents fixtures (docs/package-contents.md): every member ships .pi/ and .github/ from its tree.
+# leak has no include, include lists only its sources, private has publish = false.
+[workspace]
+resolver = "2"
+members = ["leak", "include", "private"]

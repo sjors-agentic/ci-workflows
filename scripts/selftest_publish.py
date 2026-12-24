@@ -3,6 +3,8 @@
 python3 scripts/selftest_publish.py bad-dists <dist> <out>
     Copy the good wheel and sdist twice into <out>/extra (plus a stray wheel) and
     <out>/misnamed (the wheel renamed to another platform tag). verify-metadata must refuse both.
+    <out>/leak holds the wheel and the sdist plus a .claude/settings.json member: verify-metadata
+    accepts it, and package-contents reports that one path.
 python3 scripts/selftest_publish.py outcome <label> <actual> <expected>
     Fail unless a step's outcome is the expected one (`failure` for a negative case).
 python3 scripts/selftest_publish.py npm-published <json> <name> <version> <dist-tag>
@@ -13,9 +15,11 @@ python3 scripts/selftest_publish.py crates-published <json> <name>...
 
 from __future__ import annotations
 
+import io
 import json
 import shutil
 import sys
+import tarfile
 from pathlib import Path
 
 
@@ -38,7 +42,17 @@ def bad_dists(dist: str, out: str) -> None:
             shutil.copy(sdists[0], target / sdists[0].name)
             shutil.copy(wheels[0], target / (misnamed if case == "misnamed" else wheels[0].name))
         shutil.copy(wheels[0], Path(out, "extra", "stray-1.0-py3-none-any.whl"))
-    except OSError as exc:
+        leak = Path(out, "leak")
+        leak.mkdir(parents=True)
+        shutil.copy(wheels[0], leak / wheels[0].name)
+        with tarfile.open(sdists[0]) as src, tarfile.open(leak / sdists[0].name, "w:gz") as dst:
+            top = src.getmembers()[0].name.split("/")[0]
+            for member in src.getmembers():
+                dst.addfile(member, src.extractfile(member) if member.isfile() else None)
+            info = tarfile.TarInfo(f"{top}/.claude/settings.json")
+            info.size = 3
+            dst.addfile(info, io.BytesIO(b"{}\n"))
+    except (OSError, tarfile.TarError) as exc:
         fail(f"cannot write the bad dist directories under {out}: {exc}")
 
 

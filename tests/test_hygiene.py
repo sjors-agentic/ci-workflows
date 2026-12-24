@@ -711,10 +711,11 @@ def test_every_input_reaches_the_job(workflow):
     assert inputs == used
 
 
-def test_the_local_bootstrap_resolves_as_of_the_ci_cutoff():
-    """taskfiles/hygiene.yml's `uv tool install` gets the same --exclude-newer as CI's installs."""
-    tasks = yaml.safe_load((REPO / "taskfiles" / "hygiene.yml").read_text(encoding="utf-8"))
-    (install,) = tasks["tasks"]["hygiene-install"]["cmds"]
+@pytest.mark.parametrize(("name", "task"), [("hygiene.yml", "hygiene-install"), ("package.yml", "package-contents-install")])
+def test_the_local_bootstrap_resolves_as_of_the_ci_cutoff(name, task):
+    """taskfiles/hygiene.yml's and package.yml's `uv tool install` get the same --exclude-newer as CI's installs."""
+    tasks = yaml.safe_load((REPO / "taskfiles" / name).read_text(encoding="utf-8"))
+    (install,) = tasks["tasks"][task]["cmds"]
     cutoff = re.search(r'--exclude-newer "([^"{}]+)"', install)
     assert cutoff and cutoff[1] == complexity.PINS["UV_EXCLUDE_NEWER"]
 

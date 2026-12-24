@@ -1,0 +1,11 @@
+{
+  "name": "ciwf-pcfix-npm-allow",
+  "version": "0.1.0",
+  "description": "package-contents fixture package",
+  "license": "Apache-2.0",
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "AGENTS.md"
+  ]
+}

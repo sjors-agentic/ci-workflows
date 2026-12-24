@@ -109,6 +109,8 @@ describes.
 | `families-file` | string | `.github/release-families.yml` | The tag-family table. |
 | `environment` | string | `auto` | Auto checks the job's OIDC token for environment npm. None expects no environment (design §17.4). A name expects that environment. |
 | `dry-run` | string | `false` | Exactly true or false. true adds npm's --dry-run and skips the environment claim check. |
+| `package-contents` | string | `report` | off, report or block (docs/package-contents.md). Before npm publish, list what each package (npm pack --dry-run --ignore-scripts, or the .tgz itself; in block mode a directory is packed with its scripts and that tarball is published) would ship and warn (report) or fail (block) on each agent or tooling path in it, such as .pi/, .github/ or Taskfile.yml. v4.0.0 makes block the default. |
+| `package-contents-allow` | string | `""` | Newline-separated fnmatch globs (`*` crosses `/`) of shipped paths never reported, package-relative or repository-relative, for a deliberate export. |
 
 #### Outputs
 
@@ -116,5 +118,7 @@ describes.
 |---|---|
 | `published` | JSON list of {name, version, dist-tag, path} published. Empty with dry-run. A version already on the registry is left out. |
 | `planned` | JSON list of the same shape that a real run would publish, for a dry run to inspect. |
+| `package-contents-verdict` | pass, warn (report mode found a denied path), fail (block mode found one), error (the listing failed), empty (nothing to list) or off. |
+| `package-contents-denied` | Number of denied paths the packages would ship, after package-contents-allow. |
 
 <!-- interface:end -->
