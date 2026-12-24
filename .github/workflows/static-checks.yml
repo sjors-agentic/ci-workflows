@@ -252,7 +252,7 @@ on:
         description: "Number of leaks found."
         value: ${{ jobs.static-checks.outputs.secrets-scan-findings }}
       package-contents-verdict:
-        description: "pass, warn (report mode found a denied path), fail (block mode found one), error (a lister failed) or empty (no publishable package). No value when package-contents is off."
+        description: "pass, warn (report mode found a denied path), fail (block mode found one), error (a lister failed) or empty (a configured path holds no package manifest, or no package can be published). No value when package-contents is off."
         value: ${{ jobs.static-checks.outputs.package-contents-verdict }}
       package-contents-denied:
         description: "Number of denied paths the packages would ship, after package-contents-allow."
