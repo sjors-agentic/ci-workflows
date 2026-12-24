@@ -449,13 +449,14 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: .ci-workflows
           persist-credentials: false
-          # No cone: only the actions, the Python they run and the pinned-download helper.
+          # No cone: only the actions, the Python they run, its launcher and the pinned-download helper.
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /actions/supply-chain/
             /actions/security/
             /actions/secrets-scan/
             /scripts/ciwf/
+            /scripts/ciwf-run
             /scripts/fetch-pinned.sh
 
       # A part runs only after the trusted setup succeeded (the helper checkout runs only when every step
