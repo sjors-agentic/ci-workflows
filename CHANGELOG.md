@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.8.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.7.0...v3.8.0) (2026-12-24)
+
+
+### Features
+
+* package-contents check, off by default ([#236](https://github.com/sjors-agentic/ci-workflows/issues/236)) ([317a222](https://github.com/sjors-agentic/ci-workflows/commit/317a222182e7cf9e353b7f4ee5a47dbf59b309d5))
+
 ## [3.7.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.6.0...v3.7.0) (2026-12-23)
 
 
