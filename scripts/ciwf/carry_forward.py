@@ -21,6 +21,8 @@ from typing import Any
 from ciwf import gha
 from ciwf.gha import CiwfError
 from ciwf.ghapi import API, Api, ApiError
+from ciwf.pr_title import DEFAULT_TYPES
+from ciwf.pr_title import check as check_title
 from ciwf.release_pr import is_release_pr
 
 # The name of this module's step in ci-gate-carry.yml. A gate job with a step of this name is a carried
@@ -190,7 +192,8 @@ def look(api: Api, own: dict[str, Any], pr: dict[str, Any], gate_job: str) -> Ca
 
 
 def carry(api: Api, run_id: int, pr: dict[str, Any], gate_job: str, *, wait_seconds: float, poll_seconds: float,
-          sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> Carry:  # fmt: skip
+          sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
+          title_rules: dict[str, Any] | None = None) -> Carry:  # fmt: skip
     """The carried verdict, polling while the newest candidate runs, for at most wait_seconds."""
     deadline = clock() + wait_seconds
     try:
@@ -198,7 +201,7 @@ def carry(api: Api, run_id: int, pr: dict[str, Any], gate_job: str, *, wait_seco
         while True:
             got = look(api, own, pr, gate_job)
             if got.verdict == "pass":
-                return live_head(api, pr, got)
+                return live_head(api, pr, got, title_rules)
             if got.verdict != "wait":
                 return got
             if clock() + poll_seconds > deadline:
@@ -213,14 +216,31 @@ def carry(api: Api, run_id: int, pr: dict[str, Any], gate_job: str, *, wait_seco
         return Carry("fail", 0, f"the run lookup failed: {exc}. Re-run this job")
 
 
-def live_head(api: Api, pr: dict[str, Any], got: Carry) -> Carry:
-    """The carried pass, unless the PR head moved while the job ran: the new head's own run decides."""
+def live_head(api: Api, pr: dict[str, Any], got: Carry, title_rules: dict[str, Any] | None = None) -> Carry:
+    """The carried pass, unless the PR changed while the job ran. A moved head fails: the new head's own run
+    decides. With `title_rules` (pr-title on), the live title is checked with those rules: a title edited while
+    the carry waited keeps the same head, so the event's title alone would let an unchecked title go green."""
     sha = (pr.get("head") or {}).get("sha", "")
-    now = ((api.get(f"/repos/{{repo}}/pulls/{pr.get('number')}") or {}).get("head") or {}).get("sha", "")
+    live = api.get(f"/repos/{{repo}}/pulls/{pr.get('number')}") or {}
+    now = (live.get("head") or {}).get("sha", "")
     if now != sha:
         return Carry(
             "fail", got.run, f"the PR head moved to {now or 'an unknown commit'}; that commit's own run gives the verdict"
         )
+    if title_rules is None:
+        return got
+    title = live.get("title")
+    if not isinstance(title, str):
+        return Carry("fail", got.run, "the PR re-read has no title, so the live title is unchecked. Re-run this job")
+    try:
+        errors = check_title(title, **title_rules)
+    except CiwfError as exc:
+        return Carry("fail", got.run, f"the live PR title could not be checked: {exc}")
+    if errors:
+        return Carry("fail", got.run, f'the PR title is now "{title}" and fails the check: {"; ".join(errors)}')
+    event_title = pr.get("title")
+    if title != event_title:
+        gha.annotate("notice", f'carry-forward: the PR title changed from "{event_title}" to "{title}"; the new title passes')
     return got
 
 
@@ -271,7 +291,21 @@ def main() -> int:
         )
     elif pr.get("draft") is True:
         problems.append("draft PR: CI did not run. Mark the PR ready for review")
-    problem = title_problem(gha.env_bool("CIWF_TITLE_CHECK"), gha.env("CIWF_TITLE_VERDICT"))
+    title_check = gha.env_bool("CIWF_TITLE_CHECK")
+    title_rules: dict[str, Any] | None = None
+    if title_check:
+        # The pr-title inputs, under the names ciwf.pr_title reads, for the live title at the re-read.
+        try:
+            title_rules = {
+                "types": gha.env("CIWF_TYPES") or DEFAULT_TYPES,
+                "scope_pattern": gha.env("CIWF_SCOPE_PATTERN") or r"[a-z0-9._/-]+",
+                "require_scope": gha.env_bool("CIWF_REQUIRE_SCOPE"),
+                "allow_breaking": gha.env_bool("CIWF_ALLOW_BREAKING", True),
+                "max_length": int(gha.env("CIWF_MAX_LENGTH", "0") or 0),
+            }
+        except (ValueError, CiwfError) as exc:
+            problems.append(f"the pr-title inputs are invalid: {exc}")
+    problem = title_problem(title_check, gha.env("CIWF_TITLE_VERDICT"))
     if problem:
         problems.append(problem)
 
@@ -285,6 +319,7 @@ def main() -> int:
             gate_job,
             wait_seconds=timeout * 60 - TIMEOUT_MARGIN_SECONDS,
             poll_seconds=poll,
+            title_rules=title_rules,
         )
         if result.verdict != "pass":
             problems.append(result.reason)

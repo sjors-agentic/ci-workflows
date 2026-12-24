@@ -46,6 +46,9 @@ jobs:
   skipped check named `ci-gate`. A skipped caller job reports its own name, never `<name> / verdict`.
   The carry also re-derives P from the event payload and fails on any other event. A miswired caller
   then turns red instead of reporting two verdicts.
+- **P covers two actions only:** `edited` with no title or base change, and `labeled` with a label other
+  than `heavy-label`. The carry fails on any other action, `unlabeled` included. A caller that subscribes
+  to `unlabeled` leaves it in the real `ci-gate` branch of the two `if`s, as the snippet above does.
 - **Never name a caller job `ci-gate / verdict`.** A skipped job with that name reports a skipped
   `ci-gate / verdict`, and a required check counts a skipped check as passing.
 - **Pass the same `pr-title` inputs** to both jobs, and the same `heavy-label`, `bot-login` and
@@ -108,6 +111,24 @@ For each run, it reads the jobs of the run's latest attempt only:
 Before it passes, the step reads the PR again. When the head moved while the job ran, it fails: the new
 head's own run gives the verdict.
 
+With `pr-title: true`, that re-read also checks the live title, with the same `pr-title-*` rules. A title
+edit keeps the head, so a carry that waited would otherwise publish a verdict for a title it never checked.
+
+- A live title that fails the check fails the verdict.
+- A live title that changed and passes still passes. The step prints a notice that names both titles, so
+  the verdict matches the title at publish time.
+- A re-read without a title fails closed.
+
+The title check and the publication of the check run are not one atomic step. A title edit in the
+seconds between them is not seen. That title edit starts its own real run, which gives the next verdict.
+
+A known limit outside the carry: ci-gate.yml checks the event title too. An older real run that finishes
+after the run of a title edit has the same race.
+
+A base branch that advances needs no carry check either. Without the carry, a real verdict also stays on
+the head SHA, because GitHub starts no `pull_request` run when the base advances. The merge queue tests the
+combined tree, and a retarget (`changes.base`) is not metadata-only.
+
 The gate job's conclusion is the exact context the ruleset requires. It already judges the plan and
 folds in the title and the heavy tier. The conclusion of the run also counts advisory jobs, so the step
 does not read it.
@@ -125,6 +146,8 @@ draft PR fails, as in ci-gate.
 | the gate of run N reports success with no steps | re-run run N and then re-run this job, or push a commit |
 | run N reports no valid `run_attempt` | re-run run N and then re-run this job, or push a commit |
 | the PR head moved while the job ran | none: that commit's own run gives the verdict |
+| the live PR title fails the check | fix the title: the edit starts a real run |
+| the PR re-read has no title | re-run this job |
 | the real run's gate did not succeed | fix it and push, or re-run run N and then re-run this job |
 | the API lookup failed | re-run this job |
 | run N still running 2 minutes before the job timeout | re-run this job when run N ends |

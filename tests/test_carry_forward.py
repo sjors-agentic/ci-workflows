@@ -12,6 +12,7 @@ from typing import Any, cast
 import pytest
 import yaml
 from ciwf import carry_forward as cf
+from ciwf import pr_title
 from ciwf.ghapi import Api, ApiError
 
 SHA = "a" * 40
@@ -29,7 +30,7 @@ class FakeApi(Api):
     re-read of a run returns the next entry of `rereads[id]`, or else that run as the last listing showed it."""
 
     def __init__(self, runs: list[dict[str, Any]] | list[list[dict[str, Any]]], jobs: dict[int, list[dict[str, Any]]],
-                 fail: str = "", head: str = SHA,
+                 fail: str = "", head: str = SHA, title: Any = "",
                  rereads: dict[int, list[dict[str, Any]]] | None = None) -> None:  # fmt: skip
         super().__init__("", REPO)
         nested = bool(runs) and isinstance(runs[0], list)
@@ -38,6 +39,8 @@ class FakeApi(Api):
         self.rereads = {k: list(v) for k, v in (rereads or {}).items()}
         self.fail = fail
         self.head = head
+        # The live PR title at the re-read: "" is the event's own title, MISSING drops the key.
+        self.title = title
         self.listed = 0
         self.params: list[dict[str, Any]] = []
 
@@ -47,7 +50,10 @@ class FakeApi(Api):
         if path == "/repos/{repo}/pulls/7":
             if self.fail == "pull":
                 raise ApiError("GET", path, 502, "bad gateway")
-            return {"number": 7, "head": {"sha": self.head}}
+            live: dict[str, Any] = {"number": 7, "head": {"sha": self.head}, "title": self.title if self.title != "" else TITLE}
+            if self.title is MISSING:
+                del live["title"]
+            return live
         if path == f"/repos/{{repo}}/actions/runs/{OWN}":
             return {"id": OWN, "run_number": 50, "workflow_id": WORKFLOW}
         m = re.fullmatch(r"/repos/\{repo\}/actions/runs/(\d+)", path)
@@ -90,10 +96,16 @@ def other(name: str = "plan", conclusion: str = "success", attempt: int = 1) -> 
     return {"name": name, "conclusion": conclusion, "run_attempt": attempt, "steps": [{"name": "Set up job"}]}
 
 
-PR = {"number": 7, "draft": False, "head": {"sha": SHA, "ref": REF, "repo": {"full_name": REPO}}}
+TITLE = "feat(ci-gate): carry the verdict"
+MISSING = object()
+PR = {"number": 7, "title": TITLE, "draft": False, "head": {"sha": SHA, "ref": REF, "repo": {"full_name": REPO}}}
+# pr-title on, with pr_title.check's defaults: what main() passes as title_rules.
+RULES = {"types": pr_title.DEFAULT_TYPES, "scope_pattern": r"[a-z0-9._/-]+", "require_scope": False, "allow_breaking": True,
+         "max_length": 0}  # fmt: skip
 
 
-def carry(api: FakeApi, pr: dict[str, Any] = PR, *, wait: float = 600, poll: float = 30) -> tuple[cf.Carry, list[float]]:
+def carry(api: FakeApi, pr: dict[str, Any] = PR, *, wait: float = 600, poll: float = 30,
+          title_rules: dict[str, Any] | None = None) -> tuple[cf.Carry, list[float]]:  # fmt: skip
     slept: list[float] = []
     now = [0.0]
 
@@ -101,7 +113,8 @@ def carry(api: FakeApi, pr: dict[str, Any] = PR, *, wait: float = 600, poll: flo
         slept.append(s)
         now[0] += s
 
-    got = cf.carry(api, OWN, pr, GATE, wait_seconds=wait, poll_seconds=poll, sleep=sleep, clock=lambda: now[0])
+    got = cf.carry(api, OWN, pr, GATE, wait_seconds=wait, poll_seconds=poll, sleep=sleep, clock=lambda: now[0],
+                   title_rules=title_rules)  # fmt: skip
     return got, slept
 
 
@@ -224,6 +237,37 @@ def test_a_missing_or_invalid_run_attempt_fails_closed(attempt):
     got, _ = carry(FakeApi([listed], {10: [gate()]}))
     assert (got.verdict, got.run) == ("fail", 10)
     assert "no valid run_attempt" in got.reason
+
+
+def test_a_live_title_edited_to_a_bad_title_fails():
+    # A title edit keeps the head, so the head check alone would carry a green for a title never checked.
+    got, _ = carry(FakeApi([run(10, 40)], {10: [gate()]}, title="Carry the verdict"), title_rules=RULES)
+    assert (got.verdict, got.run) == ("fail", 10)
+    assert got.reason.startswith('the PR title is now "Carry the verdict" and fails the check: title must look like')
+
+
+def test_a_live_title_edited_to_a_good_title_passes_with_a_notice(capsys):
+    got, _ = carry(FakeApi([run(10, 40)], {10: [gate()]}, title="fix(ci-gate): check the live title"), title_rules=RULES)
+    assert (got.verdict, got.run) == ("pass", 10)
+    out = capsys.readouterr().out
+    assert "::notice::" in out and TITLE in out and "fix(ci-gate): check the live title" in out
+
+
+@pytest.mark.parametrize("title", [MISSING, 7, None])
+def test_a_missing_or_non_string_live_title_fails_closed(title):
+    got, _ = carry(FakeApi([run(10, 40)], {10: [gate()]}, title=title), title_rules=RULES)
+    assert (got.verdict, got.run) == ("fail", 10)
+    assert "no title" in got.reason
+
+
+def test_without_pr_title_the_live_title_is_not_checked():
+    got, _ = carry(FakeApi([run(10, 40)], {10: [gate()]}, title="Carry the verdict"))
+    assert (got.verdict, got.run) == ("pass", 10)
+
+
+def test_an_invalid_scope_pattern_fails_the_live_title_check_closed():
+    got, _ = carry(FakeApi([run(10, 40)], {10: [gate()]}), title_rules={**RULES, "scope_pattern": "("})
+    assert got.verdict == "fail" and "could not be checked" in got.reason
 
 
 def test_a_moved_pr_head_fails_the_carry():
@@ -410,6 +454,28 @@ def test_main_passes_a_good_title_and_a_green_carry(step):
     api = FakeApi([run(10, 40)], {10: [gate()]})
     code, out = step("pull_request", payload("edited"), api, CIWF_TITLE_CHECK="true", CIWF_TITLE_VERDICT="pass")
     assert (code, out["verdict"]) == (0, "pass")
+
+
+def test_main_checks_the_live_title_with_the_pr_title_inputs(step):
+    # The title step passed on the event title; by the re-read the title breaks the caller's max-length.
+    api = FakeApi([run(10, 40)], {10: [gate()]}, title="feat(ci-gate): a title edited to be much longer")
+    env = {"CIWF_TITLE_CHECK": "true", "CIWF_TITLE_VERDICT": "pass", "CIWF_MAX_LENGTH": "40"}
+    code, out = step("pull_request", payload("edited"), api, **env)
+    assert (code, out["verdict"]) == (1, "fail")
+    assert "the limit is 40" in out["reason"]
+
+
+def test_main_without_pr_title_ignores_a_bad_live_title(step):
+    api = FakeApi([run(10, 40)], {10: [gate()]}, title="Carry the verdict")
+    code, out = step("pull_request", payload("edited"), api, CIWF_TITLE_CHECK="false")
+    assert (code, out["verdict"]) == (0, "pass")
+
+
+def test_main_refuses_a_bad_pr_title_max_length(step):
+    env = {"CIWF_TITLE_CHECK": "true", "CIWF_TITLE_VERDICT": "pass", "CIWF_MAX_LENGTH": "ten"}
+    code, out = step("pull_request", payload("edited"), FakeApi([run(10, 40)], {10: [gate()]}), **env)
+    assert (code, out["verdict"]) == (1, "fail")
+    assert "pr-title inputs are invalid" in out["reason"]
 
 
 @pytest.mark.parametrize(("env", "why"), [({"CIWF_TIMEOUT_MINUTES": "2"}, "at least 3"), ({"CIWF_GATE_JOB": " "}, "gate-job")])
