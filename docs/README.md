@@ -28,6 +28,9 @@ in minor releases, so treat a zizmor bump as a minor release.
 `hygiene-exclude-paths` (v3.7.0) adds no strictness: it is an opt-in input, empty by default, and it only
 removes paths from the hygiene checks.
 
+`ci-gate-carry.yml` (v3.10.0) adds no strictness either. It is a new workflow that a caller opts into. ci-gate.yml
+and its `permissions: {}` do not change ([ci-gate-carry.md](ci-gate-carry.md)).
+
 `package-contents` (v3.8.0) follows that rule: it is `off` in `static-checks.yml`, and `report` (warn,
 never fail) in `publish-crates`, `publish-npm` and `publish-pypi`. v4.0.0 makes `block` the publish
 actions' default ([package-contents.md](package-contents.md)).
@@ -86,6 +89,11 @@ see a passing, a failed, a timed-out and a skipped lane. The failed and timed-ou
 failures, so they run on `workflow_dispatch` only. Three `since-*` cases call `nightly-since.yml`
 against this repository's `nightly.yml` runs ([nightly-since.md](nightly-since.md#self-test)). Its
 gate job is `self-test-blocks-e`.
+
+`self-test-carry.yml` calls ci-gate.yml and ci-gate-carry.yml against its own runs. It is not a block:
+it needs `edited` in its `pull_request` types and has no schedule, because a carry needs a PR event. Its
+gate job is `self-test-carry`, and no ruleset requires it
+([ci-gate-carry.md](ci-gate-carry.md#self-test)). `tests/test_selftest_paths.py` checks its path filter.
 release-please runs as the release App. Its release PR therefore triggers
 self-test like any other PR.
 
