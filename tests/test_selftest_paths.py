@@ -407,6 +407,26 @@ def test_release_self_test_runs_on_a_release_pr() -> None:
     assert all(any(glob_match(p, f) for p in paths) for f in RELEASE_FILES)
 
 
+def test_carry_self_test_runs_on_a_body_edit_and_on_every_file_it_uses() -> None:
+    """self-test-carry.yml is not a block: it needs `edited` in its types, has no schedule (a carry needs a PR
+    event) and no required check. Its filter still lists the workflows it calls, every module ci-gate-carry.yml
+    embeds, ci-gate's shared snippet and the release files."""
+    import embed
+
+    pr = _on("self-test-carry")["pull_request"]
+    assert "edited" in pr["types"]
+    used = [
+        ".github/workflows/self-test-carry.yml",
+        ".github/workflows/ci-gate-carry.yml",
+        ".github/workflows/ci-gate.yml",
+        "scripts/snippets/ci-gate.sh",
+        *(f"scripts/ciwf/{m}.py" for m in embed.closure(["carry_forward", "pr_title", "release_pr"])),
+        *RELEASE_FILES,
+    ]
+    assert [f for f in used if not _selects(pr["paths"], f)] == []
+    assert [p for p in pr["paths"] if not any(glob_match(p, f) for f in _repo_files())] == []
+
+
 # --- the required shards: case selection and the gate (docs/README.md#self-test-selection) --------
 
 SHARDS = {"self-test": "self-test", "lint": "self-test-lint", "supply": "self-test-supply", "cache": "self-test-cache"}

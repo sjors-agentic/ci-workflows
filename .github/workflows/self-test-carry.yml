@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# self-test-carry.yml: ci-gate-carry.yml against this workflow's own runs (docs/ci-gate-carry.md#self-test).
+#
+# An ordinary-PR fixture, wired like the caller template for a PR that is not a release PR; it does not
+# exercise the release-PR exclusion (tests/test_carry_forward.py covers that). A new head, a reopen, a draft
+# marked ready, or a title or base edit is a real run: `ci-gate` calls ci-gate.yml over the `probe` job. A body
+# edit is metadata-only: `ci-gate` skips and `ci-gate-carry`, named `ci-gate` too, carries the newest real run's
+# `ci-gate / verdict` forward. Two dry-run negative controls run next to it: `carry-none` looks for a gate job
+# that the newest real run lacks, and `carry-failed` for the `skipped-gate` job, which every run skips; both
+# must fail closed. The gate job checks all of them. No ruleset requires it.
+#
+# To prove the carry on a PR: wait for the real run to pass, then edit the PR body. The newest run of this
+# workflow shows a green `ci-gate / verdict` that names the real run, and both negatives report fail.
+name: self-test-carry
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+    paths:
+      - ".github/workflows/self-test-carry.yml"
+      - ".github/workflows/ci-gate-carry.yml"
+      - ".github/workflows/ci-gate.yml"
+      - "scripts/ciwf/carry_forward.py"
+      - "scripts/ciwf/gha.py"
+      - "scripts/ciwf/ghapi.py"
+      - "scripts/ciwf/globs.py"
+      - "scripts/ciwf/pr_title.py"
+      - "scripts/ciwf/release_pr.py"
+      - "scripts/snippets/ci-gate.sh"
+      # A release-please PR changes these: the carry self-test runs before every release.
+      - "CHANGELOG.md"
+      - ".release-please-manifest.json"
+
+permissions: {}
+
+# As the caller template: a body edit gets a group of its own per run, so no carry is ever cancelled while
+# pending (a cancelled pending run has no jobs and fails the next carry closed). A title or base edit gets a
+# `-meta` group. Neither is cancelled, so neither cancels the run on the head; a new head cancels the older
+# code run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}${{ (github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base) && format('-carry-{0}', github.run_id) || (github.event.action == 'edited' && '-meta' || '') }}
+  cancel-in-progress: ${{ github.event.action != 'edited' }}
+
+jobs:
+  probe:
+    if: ${{ !(github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: echo "a code lane that passes"
+
+  # carry-failed's target: a gate job that every run skips, so a real run's gate "did not succeed".
+  skipped-gate:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: echo "never runs on a pull request"
+
+  ci-gate:
+    if: ${{ always() && !(github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base) }}
+    needs: [probe]
+    uses: ./.github/workflows/ci-gate.yml # zizmor: ignore[self-repository]
+    permissions: {}
+    with:
+      needs: ${{ toJSON(needs) }}
+      plan-adapter: none
+      pr-title: true
+
+  ci-gate-carry:
+    name: ci-gate
+    if: ${{ github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base }}
+    uses: ./.github/workflows/ci-gate-carry.yml # zizmor: ignore[self-repository]
+    permissions:
+      actions: read # list the runs and jobs of this workflow for the PR head
+      pull-requests: read # re-read the PR head before a pass (private repositories)
+    with:
+      pr-title: true
+      timeout-minutes: 30
+
+  carry-none:
+    if: ${{ github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base }}
+    uses: ./.github/workflows/ci-gate-carry.yml # zizmor: ignore[self-repository]
+    permissions:
+      actions: read # list the runs and jobs of this workflow for the PR head
+      pull-requests: read # re-read the PR head before a pass (private repositories)
+    with:
+      gate-job: no-such / verdict
+      dry-run: true
+      timeout-minutes: 10
+
+  carry-failed:
+    if: ${{ github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base }}
+    uses: ./.github/workflows/ci-gate-carry.yml # zizmor: ignore[self-repository]
+    permissions:
+      actions: read # list the runs and jobs of this workflow for the PR head
+      pull-requests: read # re-read the PR head before a pass (private repositories)
+    with:
+      gate-job: skipped-gate
+      dry-run: true
+      timeout-minutes: 10
+
+  self-test-carry:
+    if: ${{ always() }}
+    needs: [probe, skipped-gate, ci-gate, ci-gate-carry, carry-none, carry-failed]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check the carry cases
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          CARRY: ${{ github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base }}
+        run: |
+          set -euo pipefail
+          jq -c 'map_values({result, outputs})' <<<"$NEEDS"
+          bad=$(jq -r --arg carry "$CARRY" '
+            def is($j; $r): if .[$j].result == $r then empty else "\($j): result \(.[$j].result), want \($r)" end;
+            def out($j; $k; $v): if .[$j].outputs[$k] == $v then empty else "\($j): \($k) \(.[$j].outputs[$k] | tojson), want \($v)" end;
+            def has($j; $k; $s): if (.[$j].outputs[$k] // "") | contains($s) then empty else "\($j): \($k) \(.[$j].outputs[$k] | tojson) lacks \($s | tojson)" end;
+            is("skipped-gate"; "skipped"),
+            (if $carry == "true" then
+              is("probe"; "skipped"), is("ci-gate"; "skipped"),
+              is("ci-gate-carry"; "success"), out("ci-gate-carry"; "verdict"; "pass"),
+              (if (.["ci-gate-carry"].outputs["carried-run"] // "") | test("^[0-9]+$") then empty
+               else "ci-gate-carry: carried-run \(.["ci-gate-carry"].outputs["carried-run"] | tojson) is not a run id" end),
+              is("carry-none"; "success"), out("carry-none"; "verdict"; "fail"), has("carry-none"; "reason"; "has no no-such / verdict job"),
+              is("carry-failed"; "success"), out("carry-failed"; "verdict"; "fail"), has("carry-failed"; "reason"; "ended skipped-gate skipped")
+            else
+              is("probe"; "success"), is("ci-gate"; "success"), out("ci-gate"; "verdict"; "pass"),
+              is("ci-gate-carry"; "skipped"), is("carry-none"; "skipped"), is("carry-failed"; "skipped")
+            end)' <<<"$NEEDS")
+          if [ -n "$bad" ]; then
+            while IFS= read -r line; do echo "::error::$line"; done <<<"$bad"
+            exit 1
+          fi
+          echo "carry: $CARRY; every case matches"

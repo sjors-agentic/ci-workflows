@@ -120,7 +120,9 @@ To adopt it, make these changes in one PR:
 2. Delete the `pr-title` job or the `pr-title.yml` workflow. Remove the job from the gate's `needs` and
    from the plan.
 3. Keep `edited` in the `pull_request` types of the workflow that calls ci-gate. A retitled PR then
-   re-runs the check: `types: [opened, edited, synchronize, reopened]`.
+   re-runs the check: `types: [opened, edited, synchronize, reopened]`. A caller that skips its jobs on a
+   body edit reports the verdict there with [ci-gate-carry.yml](ci-gate-carry.md), which re-checks the
+   title and carries the newest real run's verdict forward.
 4. Remove `pr-title / check` from the ruleset's required status checks, in the same change. Otherwise
    the PR waits for a check that no longer runs. `ci-gate / verdict` now carries the title.
 
