@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.10.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.9.0...v3.10.0) (2026-12-24)
+
+
+### Features
+
+* **ci-gate:** carry the verdict forward on metadata-only PR events ([#245](https://github.com/sjors-agentic/ci-workflows/issues/245)) ([ad99e80](https://github.com/sjors-agentic/ci-workflows/commit/ad99e80c4bc241cd3effada250dd4669ef672aa0))
+
 ## [3.9.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.8.1...v3.9.0) (2026-12-24)
 
 
