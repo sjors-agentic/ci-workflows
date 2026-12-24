@@ -45,13 +45,17 @@ on:
         description: Job timeout.
         type: number
         default: 30
+      runs-on:
+        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). macos-latest runs Homebrew on macOS. ubuntu-latest runs Homebrew on Linux, from the copy the image ships, and brew audit skips its macOS-only checks there."
+        type: string
+        default: macos-latest
 
 permissions: {}
 
 jobs:
   audit:
     name: audit
-    runs-on: macos-latest
+    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
@@ -299,6 +303,24 @@ jobs:
           # A pull request checks the changed files; the merge queue and every other event check all of them.
           CIWF_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.homebrew_tap select
+
+      # Homebrew for Linux: the ubuntu-latest image ships it, but not on every step's PATH. brew shellenv
+      # gives the prefix; PATH and the HOMEBREW_* paths persist to the later steps through the runner files.
+      - name: Put Homebrew for Linux on PATH
+        if: ${{ runner.os == 'Linux' && steps.select.outputs.count != '0' }}
+        run: |
+          set -euo pipefail
+          brew_bin=/home/linuxbrew/.linuxbrew/bin/brew
+          if [ ! -x "$brew_bin" ]; then echo "::error::no Homebrew at $brew_bin on this runner image"; exit 1; fi
+          eval "$("$brew_bin" shellenv)"
+          echo "$HOMEBREW_PREFIX/bin" >> "$GITHUB_PATH"
+          echo "$HOMEBREW_PREFIX/sbin" >> "$GITHUB_PATH"
+          {
+            echo "HOMEBREW_PREFIX=$HOMEBREW_PREFIX"
+            echo "HOMEBREW_CELLAR=$HOMEBREW_CELLAR"
+            echo "HOMEBREW_REPOSITORY=$HOMEBREW_REPOSITORY"
+          } >> "$GITHUB_ENV"
+          brew --version
 
       - name: Tap a copy as ciwf-test/tap
         if: ${{ steps.select.outputs.count != '0' }}

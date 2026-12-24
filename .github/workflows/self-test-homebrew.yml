@@ -7,7 +7,8 @@
 # in dry-run mode against fixtures/homebrew/ (docs/homebrew-tap-test.md, actions/publish-homebrew).
 # `self-test-homebrew` is the gate job.
 #
-#   tap-test   brew style, brew audit --online, install and uninstall of the fixture formula
+#   tap-test   brew style, brew audit --online, install and uninstall of the fixture formula, on hosted macOS
+#              (the Linux call is homebrew-tap-test-linux in self-test.yml, which the required check waits for)
 #   render     a formula and a cask from templates, and a cargo-dist formula, against a fixture
 #              SHA256SUMS with tag v1.2.3, compared byte for byte with fixtures/homebrew/expected;
 #              then a candidate tag, a missing asset, a wrong digest and empty inputs must fail

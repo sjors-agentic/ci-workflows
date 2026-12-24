@@ -69,6 +69,7 @@ jobs:
       pr-title: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.pr-title }}
       docs: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.docs }}
       smoke: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.smoke }}
+      homebrew: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.homebrew }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -164,6 +165,13 @@ jobs:
               - ".github/workflows/release-please.yml"
               - ".github/workflows/pages-deploy.yml"
               - release-please-config.json
+            homebrew:
+              - *shared
+              - ".github/workflows/homebrew-tap-test.yml"
+              - scripts/ciwf/__init__.py
+              - scripts/ciwf/gha.py
+              - scripts/ciwf/homebrew_tap.py
+              - "fixtures/homebrew/tap/**"
 
   lint:
     runs-on: ubuntu-latest
@@ -514,6 +522,20 @@ jobs:
       publish-from: sjors-agentic/ci-workflows
       publish-ref: self-test-never-publishes
 
+  # Homebrew for Linux on a hosted ubuntu runner, so the case is required (docs/homebrew-tap-test.md). The macOS case
+  # is in self-test-homebrew.yml, which no required check waits for.
+  homebrew-tap-test-linux:
+    needs: changes
+    if: ${{ needs.changes.outputs.homebrew == 'true' }}
+    uses: ./.github/workflows/homebrew-tap-test.yml # zizmor: ignore[self-repository]
+    permissions: {contents: read}
+    with:
+      kind: formula
+      tap-dir: fixtures/homebrew/tap
+      changed-only: false
+      # The JSON form, so the required case runs the decode path; the macOS case in self-test-homebrew.yml takes the bare default.
+      runs-on: '"ubuntu-latest"'
+
   # Dry runs: validate the inputs and config, resolve bot-login; no token, no release-please run.
   release-please-github-token:
     needs: changes
@@ -545,7 +567,7 @@ jobs:
   # pull request's caches, and judges the selection: a selected case must pass and any other must be
   # skipped (scripts/selftest_gate.py).
   self-test:
-    needs: [changes, lint, security-vulnerable, security-clean, security-scorecard, security-switches-off, secrets, secrets-clean, static-checks-faults, static-checks-clean, static-checks-enforced-supply-chain, static-checks-enforced-security, static-checks-enforced-secrets, static-checks-enforced-package-contents, static-checks-setup-failure, pr-title-accepted, pr-title-rejected, docs, release-please-github-token, release-please-app, smoke-pages-deploy]
+    needs: [changes, lint, security-vulnerable, security-clean, security-scorecard, security-switches-off, secrets, secrets-clean, static-checks-faults, static-checks-clean, static-checks-enforced-supply-chain, static-checks-enforced-security, static-checks-enforced-secrets, static-checks-enforced-package-contents, static-checks-setup-failure, pr-title-accepted, pr-title-rejected, docs, release-please-github-token, release-please-app, smoke-pages-deploy, homebrew-tap-test-linux]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -587,6 +609,11 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 scripts/selftest_assert.py docs
+      - name: Assert homebrew
+        if: ${{ !cancelled() && needs.changes.outputs.homebrew == 'true' }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/selftest_assert.py homebrew
       - name: Assert smoke
         if: ${{ !cancelled() && needs.changes.outputs.smoke == 'true' }}
         env:
@@ -608,7 +635,7 @@ jobs:
           LANES: ${{ toJSON(needs.changes.outputs) }}
           EVENT: ${{ github.event_name }}
           LANE_OF: >-
-            {"security-vulnerable": "security", "security-clean": "security", "security-scorecard": "security", "security-switches-off": "security", "secrets": "secrets", "secrets-clean": "secrets", "static-checks-faults": "static-checks", "static-checks-clean": "static-checks", "static-checks-enforced-supply-chain": "static-checks", "static-checks-enforced-security": "static-checks", "static-checks-enforced-secrets": "static-checks", "static-checks-enforced-package-contents": "static-checks", "static-checks-setup-failure": "static-checks", "pr-title-accepted": "pr-title", "pr-title-rejected": "pr-title", "docs": "docs", "release-please-github-token": "smoke", "release-please-app": "smoke", "smoke-pages-deploy": "smoke"}
+            {"security-vulnerable": "security", "security-clean": "security", "security-scorecard": "security", "security-switches-off": "security", "secrets": "secrets", "secrets-clean": "secrets", "static-checks-faults": "static-checks", "static-checks-clean": "static-checks", "static-checks-enforced-supply-chain": "static-checks", "static-checks-enforced-security": "static-checks", "static-checks-enforced-secrets": "static-checks", "static-checks-enforced-package-contents": "static-checks", "static-checks-setup-failure": "static-checks", "pr-title-accepted": "pr-title", "pr-title-rejected": "pr-title", "docs": "docs", "release-please-github-token": "smoke", "release-please-app": "smoke", "smoke-pages-deploy": "smoke", "homebrew-tap-test-linux": "homebrew"}
           ONLY_ON: >-
             {"security-scorecard": ["schedule", "workflow_dispatch"]}
           EXPECT_FAIL: '["static-checks-enforced-supply-chain", "static-checks-enforced-security", "static-checks-enforced-secrets", "static-checks-enforced-package-contents", "static-checks-setup-failure"]'
