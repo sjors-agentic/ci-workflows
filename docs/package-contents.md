@@ -63,8 +63,8 @@ checked for all three ecosystems:
   the directory. A member with `publish = false` is skipped with a notice. Each other member runs
   `cargo package --list --allow-dirty -p <crate>`, which compiles nothing.
 - **npm:** a `package.json` there, and its workspaces: `workspaces` in package.json, else the
-  `packages:` list of `pnpm-workspace.yaml` (`!` excludes, `{web,cli}` expands as npm expands it).
-  Declared workspaces that match no `package.json` are an error. A `"private": true` package is
+  `packages:` list of `pnpm-workspace.yaml` (`!` excludes, and `{web,cli}` and `{1..3}` expand as npm
+  expands them). A workspace pattern that matches no `package.json` is an error. A `"private": true` package is
   skipped. Each other package runs `npm pack --dry-run --json --ignore-scripts` in its directory, so
   no `prepack` or `prepare` script runs.
 - **Python:** a `pyproject.toml` with a `[build-system]` there, and the `[tool.uv.workspace]` members

@@ -31,6 +31,7 @@ import tarfile
 import tempfile
 import tomllib
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -104,10 +105,15 @@ class Listing:
     ecosystem: str  # cargo, npm or python
     where: str
     files: list[str] = field(default_factory=list)
-    error: str = ""
+    error: str | None = None  # set when listing failed, even by an exception without a message (`describe`)
     in_tree: bool = True
     sdist: bool = False  # a Python sdist, whose root .gitignore is SDIST_ROOT_EXCEPTION
     tarball: str = ""  # publish-npm block mode: the tarball npm pack wrote, which publish then ships
+
+
+def describe(exc: BaseException) -> str:
+    """An exception as listing-error text; `RuntimeError()` has no message, so its type stands in."""
+    return str(exc) or type(exc).__name__
 
 
 def denied_by(path: str, ecosystem: str, sdist: bool = False) -> Rule | None:
@@ -201,9 +207,40 @@ def expand_braces(pattern: str) -> list[str]:
                         last = j + 1
                 parts.append(body[last:])
                 if len(parts) == 1:
+                    parts = brace_range(body)
+                if parts is None or len(parts) == 1:
                     return [pattern]
                 return [x for part in parts for x in expand_braces(pattern[:start] + part + pattern[i + 1 :])]
     return [pattern]
+
+
+def brace_range(body: str) -> list[str] | None:
+    """A brace-expansion sequence, as minimatch reads it: `1..3`, `3..1`, `01..10` (zero-padded), `1..9..2` (a
+    step) or `a..e`; None when `body` is not one."""
+    m = re.fullmatch(r"(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?", body)
+    if m:
+        lo, hi, step = int(m[1]), int(m[2]), abs(int(m[3] or 1)) or 1
+        padded = any(re.match(r"-?0\d", s) for s in (m[1], m[2]))
+        width = max(len(m[1]), len(m[2])) if padded else 0
+        seq = range(lo, hi + 1, step) if lo <= hi else range(lo, hi - 1, -step)
+        return [str(n).zfill(width) for n in seq]
+    m = re.fullmatch(r"([A-Za-z])\.\.([A-Za-z])(?:\.\.(-?\d+))?", body)
+    if m:
+        lo, hi, step = ord(m[1]), ord(m[2]), abs(int(m[3] or 1)) or 1
+        seq = range(lo, hi + 1, step) if lo <= hi else range(lo, hi - 1, -step)
+        return [chr(n) for n in seq]
+    return None
+
+
+def _matches(base: Path, pattern: str, manifest: str) -> list[Path]:
+    """The directories one (brace-expanded) glob names that hold `manifest`, outside node_modules."""
+    found: list[Path] = []
+    for glob in expand_braces(pattern):
+        for d in sorted(base.glob(glob)):
+            d = d.resolve()
+            if (d / manifest).is_file() and "node_modules" not in d.parts and d not in found:
+                found.append(d)
+    return found
 
 
 def _globbed(base: Path, patterns: list[str], manifest: str) -> list[Path]:
@@ -240,7 +277,7 @@ def list_crate(name: str, cwd: Path, folder: Path, root: Path) -> Listing:
     try:
         item.files = tool(["cargo", "package", "--list", "--allow-dirty", "-p", name], cwd).splitlines()
     except Exception as exc:  # noqa: BLE001 - a lister failure is a listing error, never a crash of the step
-        item.error = str(exc)
+        item.error = describe(exc)
     return item
 
 
@@ -251,7 +288,7 @@ def cargo_listings(base: Path, root: Path) -> list[Listing]:
         members = cargo_members(base)
     except Exception as exc:  # noqa: BLE001
         where, in_tree = place(base, root)
-        return [Listing(where, "cargo", where, error=f"cargo metadata: {exc}", in_tree=in_tree)]
+        return [Listing(where, "cargo", where, error=f"cargo metadata: {describe(exc)}", in_tree=in_tree)]
     out = []
     for name, (folder, publish) in members.items():
         if not publish:
@@ -284,12 +321,32 @@ def pnpm_packages(text: str) -> list[str]:
             key, _, rest = line.partition(":")
             inside = key.strip() == "packages"
             if inside and rest.strip().startswith("["):
-                out += [v.strip().strip("'\"") for v in rest.strip()[1:-1].split(",") if v.strip()]
+                out += flow_entries(rest.strip()[1:-1])
             continue
         m = re.match(r"\s*-\s*(.+)$", line)
         if inside and m:
             out.append(m.group(1).strip().strip("'\""))
     return out
+
+
+def flow_entries(body: str) -> list[str]:
+    """The entries of a YAML flow list body, `'libs/core', 'libs/{web,cli}'`: split on commas outside quotes and
+    braces, then unquoted."""
+    out, current, quote, depth = [], "", "", 0
+    for ch in body:
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch in "{}":
+            depth += 1 if ch == "{" else -1
+        elif ch == "," and depth == 0:
+            out.append(current)
+            current = ""
+            continue
+        current += ch
+    out.append(current)
+    return [v.strip().strip("'\"") for v in out if v.strip()]
 
 
 def npm_dirs(base: Path) -> list[Path]:
@@ -302,14 +359,16 @@ def npm_dirs(base: Path) -> list[Path]:
     if not patterns and pnpm.is_file():
         patterns = pnpm_packages(pnpm.read_text(encoding="utf-8"))
     members = [d for d in _globbed(base, patterns, "package.json") if d != base.resolve()]
-    if any(not p.startswith("!") for p in patterns) and not members:
-        raise CiwfError(f"workspaces {patterns} match no package.json under {base}")
+    unmatched = [p for p in patterns if not p.startswith("!") and not _matches(base, p, "package.json")]
+    if unmatched:
+        raise CiwfError(f"workspaces {unmatched} match no package.json under {base}")
     return [base.resolve(), *members]
 
 
-def list_npm_dir(folder: Path, root: Path, pack_to: Path | None = None) -> Listing | None:
-    """npm pack --dry-run --ignore-scripts of a package directory; with `pack_to`, a real `npm pack` with its
-    lifecycle scripts into that directory, and the listing of the tarball it wrote (`Listing.tarball`)."""
+def list_npm_dir(folder: Path, root: Path, pack_into: Callable[[], Path] | None = None) -> Listing | None:
+    """npm pack --dry-run --ignore-scripts of a package directory; with `pack_into`, a real `npm pack` with its
+    lifecycle scripts into the fresh directory it returns, and the listing of the tarball it wrote
+    (`Listing.tarball`)."""
     where, in_tree = place(folder, root)
     item = Listing(folder.name, "npm", where, in_tree=in_tree)
     try:
@@ -318,16 +377,17 @@ def list_npm_dir(folder: Path, root: Path, pack_to: Path | None = None) -> Listi
         if meta.get("private") is True:
             print(f"{item.name}: private; skipped", flush=True)
             return None
-        if pack_to is None:
+        if pack_into is None:
             packed = json.loads(tool(["npm", "pack", "--dry-run", "--json", "--ignore-scripts"], folder))
             item.files = [f["path"] for f in packed[0]["files"]]
         else:
+            pack_to = pack_into()
             packed = json.loads(tool(["npm", "pack", "--json", "--pack-destination", str(pack_to)], folder))
             item.tarball = str(pack_to / packed[0]["filename"])
             item.files = archive_files(Path(item.tarball))
         item.name = str(packed[0].get("name") or item.name)
     except Exception as exc:  # noqa: BLE001
-        item.error = f"npm pack: {exc}"
+        item.error = f"npm pack: {describe(exc)}"
     return item
 
 
@@ -338,7 +398,7 @@ def npm_listings(base: Path, root: Path) -> list[Listing]:
         dirs = npm_dirs(base)
     except Exception as exc:  # noqa: BLE001
         where, in_tree = place(base, root)
-        return [Listing(where, "npm", where, error=str(exc), in_tree=in_tree)]
+        return [Listing(where, "npm", where, error=describe(exc), in_tree=in_tree)]
     return [item for d in dirs if (item := list_npm_dir(d, root))]
 
 
@@ -386,7 +446,7 @@ def list_python(folder: Path, root: Path) -> list[Listing]:
             for a in archives
         ]
     except Exception as exc:  # noqa: BLE001
-        return [Listing(name, "python", where, error=f"uv build: {exc}", in_tree=in_tree)]
+        return [Listing(name, "python", where, error=f"uv build: {describe(exc)}", in_tree=in_tree)]
     finally:
         shutil.rmtree(out, ignore_errors=True)
 
@@ -398,7 +458,7 @@ def python_listings(base: Path, root: Path) -> list[Listing]:
         dirs = python_dirs(base)
     except Exception as exc:  # noqa: BLE001
         where, in_tree = place(base, root)
-        return [Listing(where, "python", where, error=str(exc), in_tree=in_tree)]
+        return [Listing(where, "python", where, error=describe(exc), in_tree=in_tree)]
     return [item for d in dirs for item in list_python(d, root)]
 
 
@@ -430,7 +490,7 @@ def _cell(denied: list[tuple[str, Rule]]) -> str:
 
 def _one(item: Listing, level: str, allow: list[str], root: Path) -> tuple[str, dict, int]:
     """Annotate one listing: its summary row, its results entry and its number of denied paths."""
-    if item.error:
+    if item.error is not None:
         gha.annotate(level, f"{item.ecosystem} package {item.name}: {item.error}")
         entry = {"package": item.name, "ecosystem": item.ecosystem, "where": item.where, "error": item.error}
         return f"| {item.name} | {item.ecosystem} | error | {item.error.replace('|', '/')} |", entry, 0
@@ -477,7 +537,7 @@ def report(listings: list[Listing], mode: str, allow: list[str], empty: str = ""
 def _verdict(listings: list[Listing], denied_total: int, mode: str) -> str:
     if not listings:
         return "empty"
-    if any(item.error for item in listings):
+    if any(item.error is not None for item in listings):
         return "error"
     if denied_total:
         return "fail" if mode == "block" else "warn"
@@ -539,7 +599,7 @@ def cmd_crates() -> int:
         listings = [list_crate(n, cwd, members[n][0] if n in members else cwd, root) for n in plan]
     except Exception as exc:  # noqa: BLE001
         where, in_tree = place(cwd, root)
-        listings = [Listing(", ".join(map(str, plan)), "cargo", where, error=f"cargo metadata: {exc}", in_tree=in_tree)]
+        listings = [Listing(", ".join(map(str, plan)), "cargo", where, error=f"cargo metadata: {describe(exc)}", in_tree=in_tree)]
     return report(listings, mode, _allow())
 
 
@@ -552,10 +612,16 @@ def cmd_npm() -> int:
     root = repo_root()
     listings: list[Listing] = []
     packed: dict[str, str] = {}
+    pack_root: list[Path] = []
+
+    def pack_into() -> Path:
+        """A private directory per packed input, so two packages with one tarball name never collide. The shared
+        parent is made on the first pack only, under RUNNER_TEMP."""
+        if not pack_root:
+            pack_root.append(Path(tempfile.mkdtemp(prefix="ciwf-npm-packed-", dir=os.environ.get("RUNNER_TEMP") or None)))
+        return Path(tempfile.mkdtemp(prefix="entry-", dir=pack_root[0]))
+
     try:
-        pack_to = None
-        if mode == "block":
-            pack_to = Path(tempfile.mkdtemp(prefix="ciwf-npm-packed-", dir=os.environ.get("RUNNER_TEMP") or None))
         for line in gha.env("CIWF_PACKAGES").splitlines():
             entry = line.strip()
             if not entry:
@@ -565,8 +631,8 @@ def cmd_npm() -> int:
                 try:
                     listings.append(Listing(path.name, "npm", path.as_posix(), archive_files(path), in_tree=False))
                 except Exception as exc:  # noqa: BLE001
-                    listings.append(Listing(path.name, "npm", path.as_posix(), error=f"cannot read the tarball: {exc}"))
-            elif item := list_npm_dir(path.resolve(), root, pack_to):
+                    listings.append(Listing(path.name, "npm", path.as_posix(), error=f"cannot read the tarball: {describe(exc)}"))
+            elif item := list_npm_dir(path.resolve(), root, pack_into if mode == "block" else None):
                 listings.append(item)
                 if item.tarball:
                     packed[entry] = item.tarball
@@ -593,7 +659,9 @@ def cmd_dists() -> int:
                 Listing(archive.name, "python", archive.as_posix(), files, in_tree=False, sdist=archive.suffix != ".whl")
             )
         except Exception as exc:  # noqa: BLE001
-            listings.append(Listing(archive.name, "python", archive.as_posix(), error=f"cannot read the archive: {exc}"))
+            listings.append(
+                Listing(archive.name, "python", archive.as_posix(), error=f"cannot read the archive: {describe(exc)}")
+            )
     return report(listings, mode, _allow())
 
 

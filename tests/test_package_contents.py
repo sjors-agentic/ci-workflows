@@ -61,6 +61,8 @@ def run(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    (tmp_path / "rt").mkdir()
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path / "rt"))  # block mode packs here, never in the system temp
     monkeypatch.setattr(pc, "repo_root", lambda: repo)
 
     class Run:
@@ -366,16 +368,20 @@ def test_publish_npm_lists_a_directory_outside_the_checkout(run, monkeypatch, tm
     assert "::warning::npm package web would ship AGENTS.md" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("message", ["lister bug", ""])  # RuntimeError() has no message, yet is an error
 @pytest.mark.parametrize("command", ["check", "crates", "npm", "dists"])
-def test_a_lister_crash_warns_in_report_mode_and_fails_only_block(run, monkeypatch, capsys, command):
+def test_a_lister_crash_warns_in_report_mode_and_fails_only_block(run, monkeypatch, capsys, command, message):
     write(run.root, "Cargo.toml", "[package]\n")
     write(run.root, "package.json", json.dumps({"name": "web"}))
     write(run.root, "pyproject.toml", "[build-system]\n")
     tar_gz(run.root / "web.tgz", ["package/package.json"])
     tar_gz(run.root / "dist" / "probe-1.0.tar.gz", ["probe-1.0/PKG-INFO"])
+    metadata = {"packages": [{"name": "probe", "manifest_path": str(run.root / "Cargo.toml")}]}
 
-    def crash(*_args, **_kwargs):
-        raise RuntimeError("lister bug")
+    def crash(cmd=None, *_args, **_kwargs):
+        if isinstance(cmd, list) and cmd[:2] == ["cargo", "metadata"]:
+            return json.dumps(metadata)  # the lister itself crashes, past discovery
+        raise RuntimeError(message) if message else RuntimeError()
 
     monkeypatch.setattr(pc, "tool", crash)
     monkeypatch.setattr(pc, "archive_files", crash)
@@ -386,7 +392,9 @@ def test_a_lister_crash_warns_in_report_mode_and_fails_only_block(run, monkeypat
     monkeypatch.setenv("CIWF_MODE", "report")
     assert cmd() == 0
     assert run.outputs()["verdict"] == "error"
-    assert "lister bug" in capsys.readouterr().out
+    results = json.loads(run.outputs()["results"])
+    assert results and all((message or "RuntimeError") in r.get("error", "") for r in results), results
+    assert (message or "RuntimeError") in capsys.readouterr().out
     monkeypatch.setenv("CIWF_MODE", "block")
     assert cmd() == 1
 
@@ -413,6 +421,47 @@ def test_npm_workspaces_expand_braces(run, monkeypatch):
     monkeypatch.setenv("CIWF_MODE", "block")
     assert pc.cmd_check() == 1
     assert sorted(r["package"] for r in json.loads(run.outputs()["results"])) == ["cli", "web"]
+
+
+def test_pnpm_flow_list_entries_keep_their_braces(run, monkeypatch):
+    assert pc.pnpm_packages("packages: ['libs/core', 'libs/{web,cli}']\n") == ["libs/core", "libs/{web,cli}"]
+    write(run.root, "package.json", json.dumps({"name": "root", "private": True}))
+    write(run.root, "pnpm-workspace.yaml", "packages: ['libs/core', \"libs/{web,cli}\"]\n")
+    for name in ("core", "web", "cli"):
+        write(run.root, f"libs/{name}/package.json", json.dumps({"name": name}))
+    assert [d.name for d in pc.npm_dirs(run.root)[1:]] == ["core", "web", "cli"]
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expanded"),
+    [
+        ("libs/pkg-{1..2}", ["libs/pkg-1", "libs/pkg-2"]),
+        ("v{3..1}", ["v3", "v2", "v1"]),
+        ("n{01..03..2}", ["n01", "n03"]),
+        ("{a..c}", ["a", "b", "c"]),
+        ("x{1..2}{a,b}", ["x1a", "x1b", "x2a", "x2b"]),
+        ("{only}", ["{only}"]),
+    ],
+)
+def test_brace_ranges_expand_as_npm_does(pattern, expanded):
+    assert pc.expand_braces(pattern) == expanded
+
+
+def test_npm_workspaces_with_a_numeric_range_list_each_member(run, monkeypatch):
+    """npm 11.19.1 enumerates ["libs/core", "libs/pkg-{1..2}"] as core, pkg-1 and pkg-2."""
+    write(run.root, "package.json", json.dumps({"name": "root", "private": True, "workspaces": ["libs/core", "libs/pkg-{1..2}"]}))
+    for name in ("core", "pkg-1", "pkg-2", "pkg-3"):
+        write(run.root, f"libs/{name}/package.json", json.dumps({"name": name}))
+    assert [d.name for d in pc.npm_dirs(run.root)[1:]] == ["core", "pkg-1", "pkg-2"]
+
+
+def test_a_workspace_pattern_that_matches_nothing_is_an_error_even_when_others_match(run, monkeypatch):
+    write(run.root, "package.json", json.dumps({"name": "root", "private": True, "workspaces": ["libs/core", "apps/*"]}))
+    write(run.root, "libs/core/package.json", json.dumps({"name": "core"}))
+    monkeypatch.setenv("CIWF_MODE", "block")
+    assert pc.cmd_check() == 1
+    (result,) = json.loads(run.outputs()["results"])
+    assert "workspaces ['apps/*'] match no package.json" in result["error"]
 
 
 def test_declared_workspaces_that_resolve_to_no_package_are_an_error(run, monkeypatch):
@@ -459,6 +508,42 @@ def test_block_packs_each_directory_with_its_scripts_and_hands_publish_that_tarb
     assert cmd[:3] == ["npm", "pack", "--json"] and "--ignore-scripts" not in cmd and "--dry-run" not in cmd
     packed = json.loads(run.outputs()["packed"])
     assert list(packed) == ["web"] and Path(packed["web"]).name == "web-1.0.0.tgz" and Path(packed["web"]).is_file()
+
+
+def test_block_packs_each_input_into_its_own_directory_so_same_named_tarballs_never_collide(run, monkeypatch):
+    """@acme/widget and acme-widget 1.0.0 both pack to acme-widget-1.0.0.tgz."""
+    for folder, name in (("a", "@acme/widget"), ("b", "acme-widget")):
+        write(run.root, f"{folder}/package.json", json.dumps({"name": name, "version": "1.0.0"}))
+
+    def pack(cmd: list[str], cwd: Path) -> str:
+        dest = Path(cmd[cmd.index("--pack-destination") + 1])
+        manifest = (cwd / "package.json").read_bytes()
+        with tarfile.open(dest / "acme-widget-1.0.0.tgz", "w:gz") as tar:
+            info = tarfile.TarInfo("package/package.json")
+            info.size = len(manifest)
+            tar.addfile(info, io.BytesIO(manifest))
+        return json.dumps([{"name": json.loads(manifest)["name"], "filename": "acme-widget-1.0.0.tgz", "files": []}])
+
+    run.tools = {"npm pack": pack}
+    monkeypatch.setenv("CIWF_MODE", "block")
+    monkeypatch.setenv("CIWF_PACKAGES", "a\nb")
+    assert pc.cmd_npm() == 0
+    packed = json.loads(run.outputs()["packed"])
+    assert packed["a"] != packed["b"]
+    for entry in ("a", "b"):
+        with tarfile.open(packed[entry]) as tar:
+            member = tar.extractfile("package/package.json")
+            assert member is not None
+            assert json.loads(member.read())["name"] == json.loads((run.root / entry / "package.json").read_text())["name"]
+
+
+def test_block_with_only_tarballs_allocates_no_pack_directory(run, monkeypatch, tmp_path):
+    tar_gz(run.root / "web.tgz", ["package/package.json"])
+    write(run.root, "private/package.json", json.dumps({"name": "p", "private": True}))
+    monkeypatch.setenv("CIWF_MODE", "block")
+    monkeypatch.setenv("CIWF_PACKAGES", "web.tgz\nprivate")
+    assert pc.cmd_npm() == 0
+    assert list((tmp_path / "rt").iterdir()) == []
 
 
 def test_report_mode_packs_nothing_so_publish_is_unchanged(run, monkeypatch):
