@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -22,22 +23,27 @@ WORKFLOW = 77
 
 
 class FakeApi(Api):
-    """The three endpoints the carry reads: this run, the workflow's runs and a run's jobs. `runs` and
-    `jobs` may be lists of states: each lookup of the runs list takes the next state, so a test can let a
-    run finish between polls."""
+    """The endpoints the carry reads: this run, the workflow's runs, the jobs of a run attempt and the PR.
+    `runs` may be a list of states: each lookup of the runs list takes the next state, so a test can let a
+    run finish between polls. `jobs` holds every attempt's jobs; an attempt's endpoint returns its own."""
 
     def __init__(self, runs: list[dict[str, Any]] | list[list[dict[str, Any]]], jobs: dict[int, list[dict[str, Any]]],
-                 fail: str = "") -> None:  # fmt: skip
+                 fail: str = "", head: str = SHA) -> None:  # fmt: skip
         super().__init__("", REPO)
         self.states = runs if runs and isinstance(runs[0], list) else [runs]
         self.jobs = jobs
         self.fail = fail
+        self.head = head
         self.listed = 0
         self.params: list[dict[str, Any]] = []
 
     def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         if self.fail == "own":
             raise ApiError("GET", path, 500, "boom")
+        if path == "/repos/{repo}/pulls/7":
+            if self.fail == "pull":
+                raise ApiError("GET", path, 502, "bad gateway")
+            return {"number": 7, "head": {"sha": self.head}}
         assert path == f"/repos/{{repo}}/actions/runs/{OWN}"
         return {"id": OWN, "run_number": 50, "workflow_id": WORKFLOW}
 
@@ -49,9 +55,10 @@ class FakeApi(Api):
             state = self.states[min(self.listed, len(self.states) - 1)]
             self.listed += 1
             return iter(state)
-        rid = int(path.split("/runs/")[1].split("/")[0])
-        assert params == {"filter": "all"}
-        return iter(self.jobs.get(rid, []))
+        m = re.fullmatch(r"/repos/\{repo\}/actions/runs/(\d+)/attempts/(\d+)/jobs", path)
+        assert m and not params, path
+        rid, attempt = int(m[1]), int(m[2])
+        return iter([j for j in self.jobs.get(rid, []) if j.get("run_attempt", 1) == attempt])
 
 
 def run(rid: int, number: int, status: str = "completed", *, prs: tuple[int, ...] = (7,), attempt: int = 1,
@@ -66,6 +73,10 @@ def run(rid: int, number: int, status: str = "completed", *, prs: tuple[int, ...
 def gate(conclusion: str = "success", *, carried: bool = False, attempt: int = 1, steps: bool = True, name: str = GATE):
     names = ["Set up job", cf.CARRY_STEP if carried else "gate"] if steps else []
     return {"name": name, "conclusion": conclusion, "run_attempt": attempt, "steps": [{"name": n} for n in names]}
+
+
+def other(name: str = "plan", conclusion: str = "success", attempt: int = 1) -> dict[str, Any]:
+    return {"name": name, "conclusion": conclusion, "run_attempt": attempt, "steps": [{"name": "Set up job"}]}
 
 
 PR = {"number": 7, "draft": False, "head": {"sha": SHA, "ref": REF, "repo": {"full_name": REPO}}}
@@ -131,11 +142,59 @@ def test_only_carried_runs_is_no_real_run():
     assert (got.verdict, got.run) == ("fail", 0)
 
 
-def test_a_run_without_the_gate_job_is_skipped():
+def test_a_legacy_metadata_run_that_skipped_every_job_is_passed_over():
     # A legacy run that skipped every job reports the caller job `ci-gate`, never `ci-gate / verdict`.
-    api = FakeApi([run(12, 45), run(10, 40)], {12: [gate("skipped", name="ci-gate", steps=False)], 10: [gate()]})
+    skipped = [gate("skipped", name="ci-gate", steps=False), other("plan", "skipped")]
+    api = FakeApi([run(12, 45), run(10, 40)], {12: skipped, 10: [gate()]})
     got, _ = carry(api)
     assert (got.verdict, got.run) == ("pass", 10)
+
+
+@pytest.mark.parametrize(
+    "jobs",
+    [
+        [],  # cancelled while pending: no jobs at all
+        [other("plan", "cancelled")],  # cancelled before the gate started
+        [other("plan", "failure"), other("lint", "skipped")],
+    ],
+)
+def test_a_real_run_cancelled_before_its_gate_fails_closed_over_an_older_green(jobs):
+    api = FakeApi([run(12, 45), run(10, 40)], {12: jobs, 10: [gate()]})
+    got, _ = carry(api)
+    assert (got.verdict, got.run) == ("fail", 12)
+    assert "has no ci-gate / verdict job" in got.reason and "re-run run 12" in got.reason
+
+
+def test_a_gate_reported_success_with_no_steps_fails_closed():
+    for job in (gate("success", steps=False), {"name": GATE, "conclusion": "success", "run_attempt": 1}):
+        got, _ = carry(FakeApi([run(10, 40)], {10: [job]}))
+        assert (got.verdict, got.run) == ("fail", 10)
+        assert "no steps" in got.reason
+
+
+def test_a_latest_attempt_without_the_gate_never_falls_back_to_an_older_attempt():
+    jobs = {10: [gate("success", attempt=1), other("plan", "cancelled", attempt=2)]}
+    got, _ = carry(FakeApi([run(10, 40, attempt=2)], jobs))
+    assert (got.verdict, got.run) == ("fail", 10)
+    assert "attempt 2" in got.reason
+
+
+def test_an_older_carry_in_progress_is_waited_for_then_passed_over():
+    states = [[run(12, 45, "in_progress"), run(10, 40)], [run(12, 45), run(10, 40)]]
+    api = FakeApi(states, {12: [gate("failure", carried=True)], 10: [gate()]})
+    got, slept = carry(api)
+    assert (got.verdict, got.run, slept) == ("pass", 10, [30])
+
+
+def test_a_moved_pr_head_fails_the_carry():
+    got, _ = carry(FakeApi([run(10, 40)], {10: [gate()]}, head="c" * 40))
+    assert (got.verdict, got.run) == ("fail", 10)
+    assert got.reason == f"the PR head moved to {'c' * 40}; that commit's own run gives the verdict"
+
+
+def test_a_failed_pr_head_read_fails_closed():
+    got, _ = carry(FakeApi([run(10, 40)], {10: [gate()]}, fail="pull"))
+    assert got.verdict == "fail" and "lookup failed" in got.reason
 
 
 def test_a_gate_job_that_never_started_counts_as_real_and_fails_closed():
@@ -167,10 +226,13 @@ def test_runs_of_another_pr_repo_branch_commit_or_event_are_ignored(other):
     assert (got.verdict, got.run) == ("fail", 10)
 
 
-def test_a_fork_pr_run_names_no_pull_request_and_still_counts():
-    fork = {**PR, "head": {"sha": SHA, "ref": REF, "repo": {"full_name": "fork/r"}}}
-    got, _ = carry(FakeApi([run(10, 40, prs=(), head_repo="fork/r")], {10: [gate()]}), fork)
-    assert (got.verdict, got.run) == ("pass", 10)
+@pytest.mark.parametrize("head_repo", ["fork/r", REPO])
+def test_a_run_that_names_no_pull_request_fails_closed(head_repo):
+    # A fork PR's runs name no PR, and neither do a merged sibling PR's runs on the same branch and commit.
+    pr = {**PR, "head": {"sha": SHA, "ref": REF, "repo": {"full_name": head_repo}}}
+    got, _ = carry(FakeApi([run(11, 45, prs=(), head_repo=head_repo), run(10, 40, head_repo=head_repo)], {10: [gate()]}), pr)
+    assert (got.verdict, got.run) == ("fail", 11)
+    assert "names no PR (a fork PR or a merged sibling); push, or re-run the real run" in got.reason
 
 
 def test_the_newest_attempt_of_the_gate_job_counts():
@@ -226,6 +288,9 @@ def test_any_label_is_metadata_only_without_a_heavy_label():
         ("pull_request", payload("labeled", label={"name": "ci:heavy"}), "ci:heavy"),
         ("merge_group", payload("edited"), "merge_group"),
         ("pull_request", {"action": "edited"}, "no pull_request"),
+        ("pull_request", payload("labeled"), "names no label"),
+        ("pull_request", payload("labeled", label={"name": ""}), "names no label"),
+        ("pull_request", payload("labeled", label={}), "names no label"),
     ],
 )
 def test_a_code_event_is_not_metadata_only(event, body, why):
@@ -336,7 +401,7 @@ REAL_NEEDS = {
 CARRY_NEEDS = {
     "probe": job("skipped"), "skipped-gate": job("skipped"), "ci-gate": job("skipped"),
     "ci-gate-carry": job("success", verdict="pass", **{"carried-run": "123"}),
-    "carry-none": job("success", verdict="fail", reason="no real CI run of this workflow for abc"),
+    "carry-none": job("success", verdict="fail", reason="run 5 for abc has no no-such / verdict job in attempt 1"),
     "carry-failed": job("success", verdict="fail", reason="the newest real run 5 for abc ended skipped-gate skipped. Fix it"),
 }  # fmt: skip
 

@@ -3,11 +3,13 @@
 #
 # self-test-carry.yml: ci-gate-carry.yml against this workflow's own runs (docs/ci-gate-carry.md#self-test).
 #
-# It is wired like the caller template. A new head, a reopen, a draft marked ready, or a title or base edit is a
-# real run: `ci-gate` calls ci-gate.yml over the `probe` job. A body edit is metadata-only: `ci-gate` skips and
-# `ci-gate-carry`, named `ci-gate` too, carries the newest real run's `ci-gate / verdict` forward. Two dry-run
-# negative controls run next to it: `carry-none` looks for a gate job no run has, and `carry-failed` for the
-# `skipped-gate` job, which every run skips. The gate job checks all of them. No ruleset requires it.
+# An ordinary-PR fixture, wired like the caller template for a PR that is not a release PR; it does not
+# exercise the release-PR exclusion (tests/test_carry_forward.py covers that). A new head, a reopen, a draft
+# marked ready, or a title or base edit is a real run: `ci-gate` calls ci-gate.yml over the `probe` job. A body
+# edit is metadata-only: `ci-gate` skips and `ci-gate-carry`, named `ci-gate` too, carries the newest real run's
+# `ci-gate / verdict` forward. Two dry-run negative controls run next to it: `carry-none` looks for a gate job
+# that the newest real run lacks, and `carry-failed` for the `skipped-gate` job, which every run skips; both
+# must fail closed. The gate job checks all of them. No ruleset requires it.
 #
 # To prove the carry on a PR: wait for the real run to pass, then edit the PR body. The newest run of this
 # workflow shows a green `ci-gate / verdict` that names the real run, and both negatives report fail.
@@ -33,10 +35,12 @@ on:
 
 permissions: {}
 
-# As the caller template: a body edit gets a `-carry` group and a title or base edit a `-meta` group, neither
-# cancelled, so neither cancels the run on the head; a new head cancels the older code run.
+# As the caller template: a body edit gets a group of its own per run, so no carry is ever cancelled while
+# pending (a cancelled pending run has no jobs and fails the next carry closed). A title or base edit gets a
+# `-meta` group. Neither is cancelled, so neither cancels the run on the head; a new head cancels the older
+# code run.
 concurrency:
-  group: self-test-carry-pr-${{ github.event.pull_request.number }}${{ (github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base) && '-carry' || (github.event.action == 'edited' && '-meta' || '') }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}${{ (github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base) && format('-carry-{0}', github.run_id) || (github.event.action == 'edited' && '-meta' || '') }}
   cancel-in-progress: ${{ github.event.action != 'edited' }}
 
 jobs:
@@ -121,7 +125,7 @@ jobs:
               is("ci-gate-carry"; "success"), out("ci-gate-carry"; "verdict"; "pass"),
               (if (.["ci-gate-carry"].outputs["carried-run"] // "") | test("^[0-9]+$") then empty
                else "ci-gate-carry: carried-run \(.["ci-gate-carry"].outputs["carried-run"] | tojson) is not a run id" end),
-              is("carry-none"; "success"), out("carry-none"; "verdict"; "fail"), has("carry-none"; "reason"; "no real CI run"),
+              is("carry-none"; "success"), out("carry-none"; "verdict"; "fail"), has("carry-none"; "reason"; "has no no-such / verdict job"),
               is("carry-failed"; "success"), out("carry-failed"; "verdict"; "fail"), has("carry-failed"; "reason"; "ended skipped-gate skipped")
             else
               is("probe"; "success"), is("ci-gate"; "success"), out("ci-gate"; "verdict"; "pass"),

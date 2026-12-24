@@ -252,7 +252,8 @@ jobs:
 - **Metadata-only events:** a caller with `edited` and `labeled` in its code CI types skips every job on
   a body edit or a label other than the heavy label, so that run has no `ci-gate / verdict` and the merge
   queue refuses the PR. Add a `ci-gate-carry` job, named `ci-gate`, to carry the newest real run's
-  verdict forward, in a concurrency group of its own that never cancels ([ci-gate-carry.md](ci-gate-carry.md)).
+  verdict forward, with a concurrency group of its own per run that never cancels
+  ([ci-gate-carry.md](ci-gate-carry.md#rules-for-the-caller)).
 - **The heavy label:** `labeled` in the code CI types makes every label addition restart code CI.
   For a PR from a branch of the same repository, prefer a dispatch on the PR branch. The dispatch
   resolves the branch in the repository it runs in, so it cannot test a fork PR. Where people start

@@ -60,19 +60,27 @@ def not_metadata_only(event_name: str, payload: dict[str, Any], *, bot_login: st
             return f"the edit changes the {' and '.join(changed)}"
         return ""
     if action == "labeled":
-        label = (payload.get("label") or {}).get("name", "")
+        label = (payload.get("label") or {}).get("name") or ""
+        if not isinstance(label, str) or not label.strip():
+            return "the labeled event names no label"
         if heavy_label and label == heavy_label:
             return f"the label is {heavy_label}, which starts the heavy tier"
         return ""
     return f"the action is {action or 'unknown'}, not edited or labeled"
 
 
-def newest_job(jobs: list[dict[str, Any]], name: str, attempt: int) -> dict[str, Any] | None:
-    """The newest attempt of the job `name`, up to the run's attempt `attempt`."""
-    mine = [j for j in jobs if j.get("name") == name and j.get("run_attempt", 0) <= attempt]
+def gate_of(jobs: list[dict[str, Any]], name: str) -> dict[str, Any] | None:
+    """The job `name` among the jobs of one run attempt, or None."""
+    mine = [j for j in jobs if j.get("name") == name]
     if not mine:
         return None
     return max(mine, key=lambda j: (j.get("run_attempt", 0), j.get("completed_at") or ""))
+
+
+def is_legacy_metadata_run(run: dict[str, Any], jobs: list[dict[str, Any]]) -> bool:
+    """A completed run in which every job was skipped: a metadata run of a caller without the carry. A run
+    with no jobs (cancelled while pending) or any job that did not skip is not one."""
+    return run.get("status") == "completed" and bool(jobs) and all(j.get("conclusion") == "skipped" for j in jobs)
 
 
 def is_carried(job: dict[str, Any]) -> bool:
@@ -81,7 +89,8 @@ def is_carried(job: dict[str, Any]) -> bool:
 
 def candidates(api: Api, own: dict[str, Any], pr: dict[str, Any]) -> list[dict[str, Any]]:
     """The pull_request runs of this workflow for this PR's head commit and branch that started before
-    this run, newest first. A run that names other PRs only is another PR's; a fork PR's runs name none."""
+    this run, newest first. A run that names other PRs only is another PR's and is dropped. A run that names
+    no PR stays in the list, and `look` fails closed on it."""
     head = pr.get("head") or {}
     sha, ref = head.get("sha", ""), head.get("ref", "")
     repo = (head.get("repo") or {}).get("full_name", "")
@@ -114,24 +123,48 @@ def look(api: Api, own: dict[str, Any], pr: dict[str, Any], gate_job: str) -> Ca
         rid = r["id"]
         if r.get("status") != "completed":
             return Carry("wait", rid, f"run {rid} is {r.get('status')}")
-        jobs = list(api.paginate(f"/repos/{{repo}}/actions/runs/{rid}/jobs", {"filter": "all"}, key="jobs"))
-        job = newest_job(jobs, gate_job, r.get("run_attempt", 1))
+        if not r.get("pull_requests"):
+            # A fork PR's runs and a merged sibling PR's runs both name no PR, so the run may not be this PR's.
+            return Carry(
+                "fail",
+                rid,
+                f"run {rid} for {sha[:12]} names no PR (a fork PR or a merged sibling); push, or re-run the real run",
+            )
+        attempt = r.get("run_attempt") or 1
+        # The latest attempt alone: an older attempt's gate never stands in for a newer attempt's.
+        jobs = list(api.paginate(f"/repos/{{repo}}/actions/runs/{rid}/attempts/{attempt}/jobs", key="jobs"))
+        job = gate_of(jobs, gate_job)
         if job is None:
-            # No gate job: a run that skipped every job, or one cancelled before it started. It holds no verdict.
-            print(f"run {rid}: no {gate_job} job; not a gate run")
-            continue
+            if is_legacy_metadata_run(r, jobs):
+                print(f"run {rid}: every job skipped; a metadata run with no verdict")
+                continue
+            # Cancelled before the gate started, failed at startup, or otherwise unknown: it may be a real run
+            # whose verdict differs, so an older verdict never stands in for it.
+            return Carry(
+                "fail",
+                rid,
+                f"run {rid} for {sha[:12]} has no {gate_job} job in attempt {attempt} (run conclusion "
+                f"{r.get('conclusion')}). Push a commit, or re-run run {rid} and then re-run this job",
+            )
         if is_carried(job):
             print(f"run {rid}: {gate_job} is a carried verdict; skipped")
             continue
         conclusion = job.get("conclusion")
-        if conclusion == "success":
-            return Carry("pass", rid, f"carried {gate_job} success from run {rid}")
-        return Carry(
-            "fail",
-            rid,
-            f"the newest real run {rid} for {sha[:12]} ended {gate_job} {conclusion}. Fix it and push, "
-            f"or re-run run {rid} and then re-run this job",
-        )
+        if conclusion != "success":
+            return Carry(
+                "fail",
+                rid,
+                f"the newest real run {rid} for {sha[:12]} ended {gate_job} {conclusion}. Fix it and push, "
+                f"or re-run run {rid} and then re-run this job",
+            )
+        if not job.get("steps"):
+            return Carry(
+                "fail",
+                rid,
+                f"run {rid} reports {gate_job} success with no steps, so no gate ran. "
+                f"Re-run run {rid} and then re-run this job, or push a commit",
+            )
+        return Carry("pass", rid, f"carried {gate_job} success from run {rid}")
     return Carry(
         "fail",
         0,
@@ -148,6 +181,8 @@ def carry(api: Api, run_id: int, pr: dict[str, Any], gate_job: str, *, wait_seco
         own = api.get(f"/repos/{{repo}}/actions/runs/{run_id}")
         while True:
             got = look(api, own, pr, gate_job)
+            if got.verdict == "pass":
+                return live_head(api, pr, got)
             if got.verdict != "wait":
                 return got
             if clock() + poll_seconds > deadline:
@@ -160,6 +195,17 @@ def carry(api: Api, run_id: int, pr: dict[str, Any], gate_job: str, *, wait_seco
             sleep(poll_seconds)
     except ApiError as exc:
         return Carry("fail", 0, f"the run lookup failed: {exc}. Re-run this job")
+
+
+def live_head(api: Api, pr: dict[str, Any], got: Carry) -> Carry:
+    """The carried pass, unless the PR head moved while the job ran: the new head's own run decides."""
+    sha = (pr.get("head") or {}).get("sha", "")
+    now = ((api.get(f"/repos/{{repo}}/pulls/{pr.get('number')}") or {}).get("head") or {}).get("sha", "")
+    if now != sha:
+        return Carry(
+            "fail", got.run, f"the PR head moved to {now or 'an unknown commit'}; that commit's own run gives the verdict"
+        )
+    return got
 
 
 def title_problem(title_check: bool, title_verdict: str) -> str:

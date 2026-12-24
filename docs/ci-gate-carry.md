@@ -11,6 +11,10 @@ refuses the PR with `Required status check "ci-gate / verdict" is expected`. Thi
 the verdict back.
 
 ```yaml
+# A P event gets a concurrency group of its own per run; title, base and heavy-label edits get `-meta`.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}${{ (github.event_name == 'pull_request' && !(startsWith(github.head_ref, 'release-please--') && vars.RELEASE_APP_BOT_LOGIN != '' && github.event.pull_request.user.login == vars.RELEASE_APP_BOT_LOGIN) && ((github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base) || (github.event.action == 'labeled' && github.event.label.name != 'ci:heavy'))) && format('-carry-{0}', github.run_id) || ((github.event.action == 'edited' || github.event.action == 'labeled') && '-meta' || '') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' && github.event.action != 'labeled' }}
 # P, the metadata-only predicate: a pull_request body edit or a label other than ci:heavy, on a PR that is
 # not a release PR. ci-gate takes `always() && !(P)`, ci-gate-carry takes `P`: exact complements.
 jobs:
@@ -48,9 +52,21 @@ jobs:
 - **Grant `actions: read` on `ci-gate-carry` only.** ci-gate.yml stays `permissions: {}`. A called job
   that requests more than its caller grants fails the whole run at startup, even when an `if` skips it.
   So the permission lives in this separate workflow.
-- **Concurrency:** put P events in a group of their own that never cancels, for example the suffix
-  `-carry`. A carry then never cancels the code run it waits for, and a push still cancels the older
-  code run.
+- **Concurrency: one group per carry run.** Give each P event the group
+  `${{ github.workflow }}-${{ github.event.pull_request.number }}-carry-${{ github.run_id }}`, never
+  cancelled. Title, base and heavy-label edits keep the `-meta` group, and pushes the code group.
+  - **Why per run:** the default `queue: single` keeps one pending run per group and cancels the older
+    one. A run cancelled while pending has no jobs. The next carry cannot tell it from a real run
+    cancelled before its gate, so it fails closed. In a shared group, a burst of three labels would turn
+    the newest suite red.
+  - **The cost:** a burst of N metadata events runs N short carry jobs. Each newer carry waits while an
+    older one is still running, then passes over it by its marker step.
+  - **What stays fail-closed:** a replaced pending `-meta` or code run at the same head. The fix is to
+    re-run the real run and then the carry, or to push.
+  - **The repo-template follow-up** (`ci.yml.jinja`) must use the same group.
+- **Fork PRs need a real run after a metadata edit.** A fork PR's runs name no PR in the Actions API,
+  and neither do the runs of a merged sibling PR on the same branch. The carry fails closed on such a
+  run. On a fork PR, push or re-run the real run after a body edit or a label.
 
 ## Which events carry
 
@@ -70,18 +86,23 @@ The step `carry-forward` (`scripts/ciwf/carry_forward.py`) reads this run's `wor
 PR. It keeps the runs that match all of these, newest first:
 
 - the run comes from the head repository of the PR;
-- the run names this PR, or names no PR (a fork PR);
+- the run does not name only other PRs;
 - the run has a lower `run_number` than this run.
 
-For each run:
+For each run, it reads the jobs of the run's latest attempt only:
 
+- **A run that names no PR:** it fails closed, because the run may be a merged sibling PR's.
 - **A run that has not completed:** it waits and polls every 30 s.
-- **No job named `gate-job`** (a run that skipped every job, or one cancelled before it started): the
-  next run.
+- **No job named `gate-job`:** a run in which every job was skipped is a legacy metadata run, so the
+  next run. Any other run without the gate fails closed: it was cancelled before its gate, failed at
+  startup, or cannot be classified. An older attempt's gate never stands in.
 - **A `gate-job` with a step named `carry-forward`:** a carried verdict, so the next run. A carry only
   reads real verdicts, and it waits only for runs older than itself.
-- **Otherwise the real run:** the newest attempt of its `gate-job` decides. `success` passes. Any other
-  conclusion fails. A gate job that never started counts as real and fails.
+- **Otherwise the real run:** its `gate-job` decides. `success` with steps passes. Any other conclusion
+  fails, and so does a `success` with no steps.
+
+Before it passes, the step reads the PR again. When the head moved while the job ran, it fails: the new
+head's own run gives the verdict.
 
 The gate job's conclusion is the exact context the ruleset requires. It already judges the plan and
 folds in the title and the heavy tier. The conclusion of the run also counts advisory jobs, so the step
@@ -95,6 +116,10 @@ draft PR fails, as in ci-gate.
 | Cause | Message ends with |
 |---|---|
 | no real run for the head | push a commit, or close and reopen the PR |
+| run N names no PR (a fork PR or a merged sibling) | push, or re-run the real run |
+| run N has no gate job in its latest attempt, and not every job was skipped | push a commit, or re-run run N and then re-run this job |
+| the gate of run N reports success with no steps | re-run run N and then re-run this job, or push a commit |
+| the PR head moved while the job ran | none: that commit's own run gives the verdict |
 | the real run's gate did not succeed | fix it and push, or re-run run N and then re-run this job |
 | the API lookup failed | re-run this job |
 | run N still running 2 minutes before the job timeout | re-run this job when run N ends |
@@ -109,13 +134,14 @@ and a release PR never carries.
 
 ## Self-test
 
-`self-test-carry.yml` follows the caller template and reads its own runs. It is not a required
-check.
+`self-test-carry.yml` is an ordinary-PR fixture: it follows the caller template for a PR that is not a
+release PR, and reads its own runs. It does not exercise the release-PR exclusion, which the unit tests
+cover. It is not a required check.
 
 - On a real event, `ci-gate` calls ci-gate.yml over a passing `probe` job.
 - On a body edit, `ci-gate-carry`, also named `ci-gate`, carries that verdict.
 - Two dry-run controls run next to it, and both must report `fail`:
-  - `carry-none` looks for a gate job that no run has.
+  - `carry-none` looks for a gate job that the newest real run lacks, so it fails closed.
   - `carry-failed` reads `skipped-gate`, a job that every pull request run skips.
 
 To prove it on a PR, wait for the real run to pass, then edit the PR body. The unit tests in
