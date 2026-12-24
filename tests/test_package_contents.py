@@ -484,6 +484,54 @@ def test_check_with_no_publishable_package_fails_block_and_warns_report(run, mon
     assert run.outputs()["verdict"] == "empty"
 
 
+def unpublishable_repo(run, crates: dict[str, str]) -> None:
+    """A Cargo workspace whose crates all set publish = false, and a private package.json at the root."""
+    write(run.root, "Cargo.toml", "[workspace]\n")
+    packages = [{"name": n, "publish": [], "manifest_path": str(run.root / d / "Cargo.toml")} for n, d in crates.items()]
+    run.tools = {"cargo metadata": json.dumps({"packages": packages})}
+    write(run.root, "package.json", json.dumps({"name": "web", "private": True}))
+
+
+@pytest.mark.parametrize("mode", ["report", "block"])
+def test_check_passes_with_a_notice_when_every_package_is_unpublishable(run, monkeypatch, capsys, mode):
+    """Nothing can ship, so there is nothing to check: a fresh render whose packages are all publish = false or
+    private passes in every mode."""
+    unpublishable_repo(run, {"demo-rust": "."})
+    monkeypatch.setenv("CIWF_MODE", mode)
+    assert pc.cmd_check() == 0
+    out = capsys.readouterr().out
+    assert "::notice::no publishable package: demo-rust (publish = false), web (private)" in out
+    assert "::error::" not in out and "::warning::" not in out
+    assert run.outputs()["verdict"] == "empty"
+
+
+def test_check_passes_on_a_cargo_workspace_whose_members_are_all_unpublishable(run, monkeypatch, capsys):
+    unpublishable_repo(run, {"cli": "crates/cli", "core": "crates/core"})
+    monkeypatch.setenv("CIWF_MODE", "block")
+    assert pc.cmd_check() == 0
+    assert "::notice::no publishable package: cli (publish = false), core (publish = false), web (private)" in (
+        capsys.readouterr().out
+    )
+
+
+def test_check_with_no_manifest_at_all_still_fails_block(run, monkeypatch, capsys):
+    monkeypatch.setenv("CIWF_MODE", "block")
+    assert pc.cmd_check() == 1
+    assert "::error::no publishable package at ." in capsys.readouterr().out
+    assert run.outputs()["verdict"] == "empty"
+
+
+def test_check_lists_the_publishable_package_beside_an_unpublishable_one(run, monkeypatch, capsys):
+    unpublishable_repo(run, {"demo-rust": "."})
+    write(run.root, "package.json", json.dumps({"name": "web"}))
+    run.tools["npm pack"] = json.dumps([{"name": "web", "files": [{"path": "index.js"}]}])
+    monkeypatch.setenv("CIWF_MODE", "block")
+    assert pc.cmd_check() == 0
+    assert [r["package"] for r in json.loads(run.outputs()["results"])] == ["web"]
+    assert run.outputs()["verdict"] == "pass"
+    assert "no publishable package" not in capsys.readouterr().out
+
+
 def test_an_empty_publish_plan_stays_a_notice_in_block_mode(run, monkeypatch, capsys):
     monkeypatch.setenv("CIWF_MODE", "block")
     monkeypatch.setenv("CIWF_PLAN", "[]")

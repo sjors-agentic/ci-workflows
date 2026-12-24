@@ -33,11 +33,14 @@ jobs ([publish.md](publish.md)), so a caller sets `package-contents: block` on i
   A lister that fails, or a bug in the check itself, is a warning too, with the verdict `error`.
 - `block`: one `::error` per denied path. The step fails when any path is denied or a lister failed.
 
-**No package found.** In `static-checks.yml` and the Task, a run that finds no publishable package in
+**No package found.** In `static-checks.yml` and the Task, a run that finds no manifest in
 `package-contents-paths` fails in `block` mode and warns in `report` mode: "no publishable package at
 <paths>; set package-contents-paths to the package directories". The check does not search the whole
 tree for manifests, because fixtures, vendored trees and `node_modules` hold manifests that are never
-published. In a publish action an empty plan (every crate already on crates.io) stays a notice and passes.
+published. A run that finds manifests whose packages are all unpublishable (`publish = false` crates,
+`"private": true` npm packages) passes in every mode, since nothing can ship. Its verdict is `empty`,
+and a notice names them: "no publishable package: demo-rust (publish = false), web (private)". In a
+publish action an empty plan (every crate already on crates.io) stays a notice and passes.
 
 Each mode writes a job-summary table: package, ecosystem, file count and denied paths.
 
