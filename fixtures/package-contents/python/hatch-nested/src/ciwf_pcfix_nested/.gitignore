@@ -1,0 +1,2 @@
+# A nested .gitignore: only the sdist root one is exempt, so this one is denied in the sdist and the wheel.
+*.tmp

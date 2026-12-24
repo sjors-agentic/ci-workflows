@@ -28,6 +28,10 @@ in minor releases, so treat a zizmor bump as a minor release.
 `hygiene-exclude-paths` (v3.7.0) adds no strictness: it is an opt-in input, empty by default, and it only
 removes paths from the hygiene checks.
 
+`package-contents` (v3.8.0) follows that rule: it is `off` in `static-checks.yml`, and `report` (warn,
+never fail) in `publish-crates`, `publish-npm` and `publish-pypi`. v4.0.0 makes `block` the publish
+actions' default ([package-contents.md](package-contents.md)).
+
 ## Deprecation
 
 A removal is announced for one minor release with a `::warning::`, then happens in the next

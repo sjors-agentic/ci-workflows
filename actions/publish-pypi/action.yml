@@ -6,7 +6,8 @@
 #
 # Order: guard (hosted Linux) -> channel (the tag's environment, checked against the job's OIDC
 # environment claim) -> verify-metadata (dist-dir holds exactly the distributions of
-# .github/release-assets/<component>.txt, with matching metadata) -> the PyPA publish action, which
+# .github/release-assets/<component>.txt, with matching metadata) -> package contents (each archive in
+# dist-dir against docs/package-contents.md; report by default) -> the PyPA publish action, which
 # also writes PEP 740 attestations. The PyPA action runs a container, so the job is GitHub-hosted
 # Linux. The job needs id-token: write and, where the repository has environments, environment pypi
 # (pypi-rc for a candidate).
@@ -47,11 +48,23 @@ inputs:
   dry-run:
     description: "Exactly true or false. true runs every check and skips the upload and the environment claim check."
     default: "false"
+  package-contents:
+    description: "off, report or block (docs/package-contents.md). Before the upload, list what each wheel and sdist in dist-dir would ship and warn (report) or fail (block) on each agent or tooling path in it, such as .pi/, .github/ or Taskfile.yml. v4.0.0 makes block the default."
+    default: report
+  package-contents-allow:
+    description: "Newline-separated fnmatch globs (`*` crosses `/`) of shipped paths never reported, package-relative or repository-relative, for a deliberate export."
+    default: ""
 
 outputs:
   urls:
     description: JSON list of the project release URLs on the registry.
     value: ${{ steps.verify.outputs.urls }}
+  package-contents-verdict:
+    description: "pass, warn (report mode found a denied path), fail (block mode found one), error (the listing failed), empty (nothing to list) or off."
+    value: ${{ steps.package-contents.outputs.verdict }}
+  package-contents-denied:
+    description: Number of denied paths the distributions would ship, after package-contents-allow.
+    value: ${{ steps.package-contents.outputs.denied }}
 
 runs:
   using: composite
@@ -91,6 +104,16 @@ runs:
         CIWF_PYTHON_PACKAGES: ${{ inputs.python-packages }}
         CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
       run: bash "$CIWF_RUN" registry pypi-verify
+
+    - name: publish-pypi / package contents
+      id: package-contents
+      shell: bash
+      env:
+        CIWF_MODE: ${{ inputs.package-contents }}
+        CIWF_ALLOW: ${{ inputs.package-contents-allow }}
+        CIWF_DIST_DIR: ${{ inputs.dist-dir }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" package_contents dists
 
     - name: publish-pypi / upload
       if: ${{ steps.channel.outputs.dry-run == 'false' }}

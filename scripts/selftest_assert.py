@@ -97,9 +97,34 @@ EXPECT: dict[str, dict[str, dict]] = {
         "secrets-clean": {"verdict": "pass", "findings": "0"},
     },
     # One job, three parts: each part's fault reaches its own verdict, and the clean run passes every part.
+    # package-contents: (package, ecosystem, denied paths) per listed package, in order; file counts vary with cargo.
     "static-checks": {
-        "static-checks-faults": {"supply-chain-verdict": "fail", "security-verdict": "fail", "secrets-scan-verdict": "fail"},
-        "static-checks-clean": {"supply-chain-verdict": "pass", "security-verdict": "pass", "secrets-scan-verdict": "pass"},
+        "static-checks-faults": {
+            "supply-chain-verdict": "fail",
+            "security-verdict": "fail",
+            "secrets-scan-verdict": "fail",
+            "package-contents-verdict": "warn",
+            "package-contents-denied": "3",
+            "package-contents": [
+                ("ciwf-pcfix-include", "cargo", []),
+                ("ciwf-pcfix-leak", "cargo", [".github/CODEOWNERS", ".pi/settings.json"]),
+                ("ciwf-pcfix-npm-leak", "npm", [".claude/settings.json"]),
+            ],
+        },
+        "static-checks-clean": {
+            "supply-chain-verdict": "pass",
+            "security-verdict": "pass",
+            "secrets-scan-verdict": "pass",
+            "package-contents-verdict": "pass",
+            "package-contents-denied": "0",
+            "package-contents": [
+                ("ciwf-pcfix-include", "cargo", []),
+                ("ciwf-pcfix-npm-files", "npm", []),
+                ("ciwf-pcfix-npm-allow", "npm", []),
+                ("ciwf-pcfix (sdist)", "python", []),
+                ("ciwf-pcfix (wheel)", "python", []),
+            ],
+        },
         # Enforced: the called job fails, the faulted part says why, and every later part still ran and passed.
         "static-checks-enforced-supply-chain": {
             "result": "failure",
@@ -118,6 +143,18 @@ EXPECT: dict[str, dict[str, dict]] = {
             "supply-chain-verdict": "pass",
             "security-verdict": "pass",
             "secrets-scan-verdict": "fail",
+        },
+        # Block mode: the job fails and names every denied path. Only an sdist's root .gitignore is exempt.
+        "static-checks-enforced-package-contents": {
+            "result": "failure",
+            "supply-chain-verdict": "",
+            "package-contents-verdict": "fail",
+            "package-contents-denied": "4",
+            "package-contents": [
+                ("ciwf-pcfix-leak", "cargo", [".github/CODEOWNERS", ".pi/settings.json"]),
+                ("ciwf-pcfix-nested (sdist)", "python", ["src/ciwf_pcfix_nested/.gitignore"]),
+                ("ciwf-pcfix-nested (wheel)", "python", ["ciwf_pcfix_nested/.gitignore"]),
+            ],
         },
         # Setup failed before the ci-workflows checkout: the job fails and no part ran, so none has a verdict.
         "static-checks-setup-failure": {
@@ -510,6 +547,11 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
             r = results.get(name, {})
             if r.get("status") != "ran" or r.get("count"):
                 errs.append(f"{name}: status {r.get('status')!r} count {r.get('count')} {r.get('ids')}, expected ran with 0")
+    if "package-contents" in exp:
+        results = json.loads(out.get("package-contents-results") or "[]")
+        got = [(r.get("package"), r.get("ecosystem"), sorted(d["path"] for d in r.get("denied", []))) for r in results]
+        if got != [(p, e, sorted(d)) for p, e, d in exp["package-contents"]]:
+            errs.append(f"package-contents results {got}, expected {exp['package-contents']}")
     if group == "secrets" and "min_findings" in exp and int(out.get("findings") or 0) < exp["min_findings"]:
         errs.append(f"findings {out.get('findings')}, expected >= {exp['min_findings']}")
     if group == "lint" and "failed" in exp:
@@ -539,7 +581,18 @@ def check(group: str, job: str, out: dict, exp: dict) -> list[str]:
                     f"hygiene {name}: status {r.get('status')!r} ({r.get('reason')}) count {r.get('count')}, expected ran with 0"
                 )
     for key, want in exp.items():
-        if key in ("fire", "clean", "off", "min_findings", "failed", "checks", "absent", "hygiene", "hygiene_clean"):
+        if key in (
+            "fire",
+            "clean",
+            "off",
+            "min_findings",
+            "failed",
+            "checks",
+            "absent",
+            "hygiene",
+            "hygiene_clean",
+            "package-contents",
+        ):
             continue
         if isinstance(want, str) and want.startswith("^"):
             if not out.get(key, "").startswith(want[1:]):

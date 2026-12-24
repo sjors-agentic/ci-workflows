@@ -21,6 +21,11 @@ and the SARIF artifacts (`sarif-supply-chain`, `sarif-security`, `sarif-secrets-
   `secrets-scan.yml` (tests/test_static_checks.py builds a history where they differ).
 - Permissions: `contents: read` and `actions: read` (the security part's Scorecard), the union of the
   three.
+- A fourth part, `package-contents` (`off`, `report` or `block`, default `off`), lists what each
+  publishable crate, npm package and Python distribution would ship and reports or blocks the agent and
+  tooling paths in it ([package-contents.md](package-contents.md)). It runs last, in `caller/`, with the
+  runner's cargo and npm, and installs uv only when the runner has none. `package-contents-allow` and
+  `package-contents-paths` go with it. Off, it shows `off` in the summary and runs no step.
 
 ## Layout
 
@@ -133,6 +138,9 @@ in one PR, because ci-gate's plan keys must equal its gated job ids ([ci-gate.md
 | `secrets-scan-baseline` | string | `""` | gitleaks baseline report (JSON) of accepted historical findings. Empty means none. |
 | `secrets-scan-enforce` | boolean | `true` | false reports the verdict but never fails the job. |
 | `secrets-scan-sarif` | boolean | `true` | Off pull_request, save the redacted SARIF as the `sarif-secrets-scan` artifact for sarif-upload.yml. |
+| `package-contents` | string | `off` | off, report or block (docs/package-contents.md). report warns on each agent or tooling path a publishable crate, npm package or Python sdist or wheel would ship; block fails on one. It lists with cargo package --list, npm pack --dry-run and uv build, and publishes nothing. |
+| `package-contents-allow` | string | `""` | Newline-separated fnmatch globs (`*` crosses `/`) of shipped paths never reported, package-relative or repository-relative, for a deliberate export. |
+| `package-contents-paths` | string | `""` | Package directories to check, space or newline separated, each with its Cargo, npm or uv workspace members. Empty means the repository root. |
 | `exact-head` | string | `auto` | auto, true or false, for the one checkout every part reads. true checks out the PR head commit, not the merge commit. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. |
 | `runs-on` | string | `ubuntu-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners). Ruby needs a runner with Ruby (hosted has it). |
 | `timeout-minutes` | number | `45` | Job timeout, for all three parts. The default is the sum of the three workflows' defaults. |
@@ -159,6 +167,9 @@ in one PR, because ci-gate's plan keys must equal its gated job ids ([ci-gate.md
 | `secrets-scan-sarif` | 'true' when the run saved SARIF in the `sarif-secrets-scan` artifact. A caller uploads it only then. |
 | `secrets-scan-verdict` | pass, fail (leaks found) or error. |
 | `secrets-scan-findings` | Number of leaks found. |
+| `package-contents-verdict` | pass, warn (report mode found a denied path), fail (block mode found one), error (a lister failed) or empty (no publishable package). No value when package-contents is off. |
+| `package-contents-denied` | Number of denied paths the packages would ship, after package-contents-allow. |
+| `package-contents-results` | JSON list: {"package", "ecosystem", "where", "files", "denied": [{"path", "rule"}]}, or {"package", "ecosystem", "where", "error"} for a lister that failed. |
 
 #### Secrets
 

@@ -1,0 +1,7 @@
+{
+  "name": "ciwf-pubfix-npm-leak",
+  "version": "1.2.3-rc.1",
+  "description": "npm publish fixture without files, so it ships .claude/ too",
+  "license": "Apache-2.0",
+  "main": "index.js"
+}

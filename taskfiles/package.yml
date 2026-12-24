@@ -1,0 +1,49 @@
+# Package tasks: sjors-agentic/ci-workflows taskfiles/package.yml (docs/package-contents.md#local).
+# Include it flattened; see ci.yml.
+#
+#   package:contents   what each publishable crate, npm package and Python sdist and wheel would ship;
+#                      fails on an agent or tooling path in it (the deny list in docs/package-contents.md)
+#
+# The task runs scripts/ciwf/package_contents.py, the script static-checks.yml and the publish actions run,
+# as the `ciwf-package-contents` command of this repository at CIWF_PACKAGE_REF: the release this file
+# belongs to (release-please moves it with each tag). The first run installs it with `uv tool install`
+# into ~/.cache/ciwf-package-contents/<CIWF_PACKAGE_REF> (or under XDG_CACHE_HOME); later runs start it
+# directly, with no network. It lists with the cargo, npm and uv on PATH and publishes nothing.
+#
+# PACKAGE_CONTENTS (default block; report warns only), PACKAGE_CONTENTS_ALLOW (newline-separated globs
+# that are never reported) and PACKAGE_CONTENTS_PATHS (package directories, default the root) match
+# static-checks.yml's package-contents inputs; set them in the including Taskfile's `vars:`. This file
+# declares no defaults of its own: one here would override the including file's value.
+# CIWF_PACKAGE_CONTENTS replaces the command, for a checkout of ci-workflows: `python3 -m
+# ciwf.package_contents` with PYTHONPATH=scripts.
+# docs: https://github.com/sjors-agentic/ci-workflows/blob/main/docs/package-contents.md
+version: '3.55'
+
+tasks:
+  package:contents:
+    desc: What each publishable package would ship; fails on an agent or tooling path (docs/package-contents.md).
+    deps: [package-contents-install]
+    vars:
+      CIWF: '{{.CIWF_PACKAGE_CONTENTS | default (printf "\"%s/bin/ciwf-package-contents\"" .CIWF_PACKAGE_HOME)}}'
+      ALLOW: '{{if .PACKAGE_CONTENTS_ALLOW}}--allow {{shellQuote .PACKAGE_CONTENTS_ALLOW}}{{end}}'
+      PATHS: '{{if .PACKAGE_CONTENTS_PATHS}}--paths {{shellQuote .PACKAGE_CONTENTS_PATHS}}{{end}}'
+    cmds:
+      - '{{.CIWF}} --mode {{shellQuote (.PACKAGE_CONTENTS | default "block")}} {{.ALLOW}} {{.PATHS}} {{.CLI_ARGS}}'
+
+  package-contents-install:
+    internal: true
+    status:
+      - test -n "$CIWF_PACKAGE_CONTENTS" || test -x "{{.CIWF_PACKAGE_HOME}}/bin/ciwf-package-contents"
+    env:
+      UV_TOOL_DIR: '{{.CIWF_PACKAGE_HOME}}/tools'
+      UV_TOOL_BIN_DIR: '{{.CIWF_PACKAGE_HOME}}/bin'
+    cmds:
+      # The same pin and resolution date as taskfiles/hygiene.yml's install: one package, two entry points.
+      - >-
+        uv tool install --force --python 3.12 --exclude-newer "2026-12-21T00:00:00Z"
+        "git+https://github.com/sjors-agentic/ci-workflows@{{.CIWF_PACKAGE_REF}}"
+
+vars:
+  CIWF_PACKAGE_REF: v3.7.0 # x-release-please-version
+  CIWF_PACKAGE_HOME:
+    sh: echo "${XDG_CACHE_HOME:-$HOME/.cache}/ciwf-package-contents/{{.CIWF_PACKAGE_REF}}"

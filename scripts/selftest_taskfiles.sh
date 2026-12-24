@@ -49,6 +49,7 @@ want="lint check-rust check-python check-ts check-go check-shell check-terraform
 [ "$order" = "$want" ] || { echo "ci ran: $order"; echo "wanted: $want"; exit 1; }
 task --dry check-terraform
 task --dry docs-build
+CIWF_PACKAGE_CONTENTS=true task --dry package:contents
 out=$(task --color=false --taskfile bun/Taskfile.yml --dry test 2>&1) || { echo "$out"; exit 1; }
 grep -q 'bun test' <<<"$out" || { echo "Bun tasks missing"; exit 1; }
 

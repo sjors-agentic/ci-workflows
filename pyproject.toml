@@ -11,6 +11,8 @@ dependencies = ["pyyaml>=6.0"]
 ciwf-hook = "ciwf_hooks.cli:main"
 # taskfiles/hygiene.yml runs it with uvx at the release tag, so the local tasks run the scripts CI runs.
 ciwf-hygiene = "ciwf.hygiene:cli"
+# taskfiles/package.yml runs it the same way.
+ciwf-package-contents = "ciwf.package_contents:cli"
 
 [build-system]
 requires = ["hatchling==1.33.0"]

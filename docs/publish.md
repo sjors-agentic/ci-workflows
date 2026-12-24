@@ -175,6 +175,14 @@ The pinned PyPA action runs a container, so the job must be GitHub-hosted Linux.
 `.github/release-assets/<component>.txt` lists. `build-python` also writes `BUILD-SHA256SUMS`
 into `dist/`. The upload above therefore takes only the wheels and the sdist.
 
+## Package contents
+
+`publish-crates`, `publish-npm` and `publish-pypi` list what they are about to upload before the
+upload, and report each agent or tooling path in it, such as `.pi/`, `.github/` or `Taskfile.yml`
+([package-contents.md](package-contents.md)). The default in v3.8.0 is `package-contents: report`,
+which warns and never fails. Set `package-contents: block` on the step to fail the publish instead;
+v4.0.0 makes that the default. `package-contents: off` skips the check.
+
 ## Homebrew
 
 `publish-homebrew` renders a formula or cask from the release's `SHA256SUMS` and opens a PR on

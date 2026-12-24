@@ -258,7 +258,7 @@ def _condition(expr: str | None, state: dict) -> bool:
     return bool(eval(py, {"__builtins__": {}}, funcs))
 
 
-def _job(fail: set[str], stop: str | None = None, **inputs: bool) -> tuple[dict[str, str], int, str]:
+def _job(fail: set[str], stop: str | None = None, **inputs: bool | str) -> tuple[dict[str, str], int, str]:
     """Run static-checks.yml's step sequence: each step whose `if` holds succeeds unless named in `fail`
     (by id or name); the Verdict step runs the real verdict script on the parts' outcomes when its own `if`
     holds, and reads `skipped` (with no verdict, status -1) when it does not. `stop` names
@@ -266,7 +266,7 @@ def _job(fail: set[str], stop: str | None = None, **inputs: bool) -> tuple[dict[
     step runs only if its `if` still holds (`always()`), as on the runner."""
     doc = yaml.safe_load((REPO / ".github" / "workflows" / "static-checks.yml").read_text(encoding="utf-8"))
     state = {
-        "inputs": {"supply-chain": True, "security": True, "secrets-scan": True, **inputs},
+        "inputs": {"supply-chain": True, "security": True, "secrets-scan": True, "package-contents": "off", **inputs},
         "steps": {},
         "failed": False,
         "cancelled": False,
@@ -280,6 +280,13 @@ def _job(fail: set[str], stop: str | None = None, **inputs: bool) -> tuple[dict[
                 {"part": p, "enabled": state["inputs"][p], "outcome": state["steps"].get(p, {}).get("outcome", "skipped")}
                 for p in PARTS
             ]
+            parts.append(
+                {
+                    "part": "package-contents",
+                    "enabled": state["inputs"]["package-contents"] != "off",
+                    "outcome": state["steps"].get("package-contents", {}).get("outcome", "skipped"),
+                }
+            )
             env = {"PATH": os.environ["PATH"], "CIWF_PARTS": json.dumps(parts), "GITHUB_STEP_SUMMARY": os.devnull}
             if _condition(s.get("if"), state):
                 proc = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, check=False)
@@ -354,6 +361,27 @@ def test_a_failed_worktree_skips_the_secrets_scan_and_fails_it():
     ran, rc, out = _job({"secrets-head"})
     assert ran["secrets-scan"] == "skipped"
     assert rc == 1 and "static-checks failed: secrets-scan" in out
+
+
+def test_package_contents_off_runs_none_of_its_steps_and_reads_off():
+    ran, rc, _ = _job(set())
+    assert [ran[s] for s in ("package-contents-uv", "package-contents / Install uv", "package-contents")] == ["skipped"] * 3
+    assert rc == 0
+
+
+@pytest.mark.parametrize("mode", ["report", "block"])
+def test_package_contents_runs_after_the_other_parts_and_its_failure_fails_the_job(mode):
+    ran, rc, out = _job({"package-contents"}, **{"package-contents": mode})
+    assert ran["package-contents"] == "failure"
+    assert all(ran[p] == "success" for p in PARTS)
+    assert list(ran).index("package-contents") > list(ran).index("security")
+    assert rc == 1 and "static-checks failed: package-contents\n" in out
+
+
+def test_a_setup_failure_skips_package_contents_too():
+    ran, rc, out = _job({"helper"}, **{"package-contents": "block"})
+    assert ran["package-contents"] == "skipped"
+    assert rc == 1 and "static-checks failed: supply-chain security secrets-scan package-contents\n" in out
 
 
 # --- which tree the checks read ---------------------------------------------------------------------------

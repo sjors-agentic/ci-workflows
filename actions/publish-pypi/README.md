@@ -88,11 +88,15 @@ Register the trusted publisher for `release.yml` and the environment as design ย
 | `python-packages` | string | `""` | One name per line, for a package whose sdist <name>-{pep440}.tar.gz is in the asset list without a wheel. |
 | `environment` | string | `auto` | Auto checks the job's OIDC token for pypi, or pypi-rc for a candidate. None expects no environment (design ยง17.4). A name expects that environment. |
 | `dry-run` | string | `false` | Exactly true or false. true runs every check and skips the upload and the environment claim check. |
+| `package-contents` | string | `report` | off, report or block (docs/package-contents.md). Before the upload, list what each wheel and sdist in dist-dir would ship and warn (report) or fail (block) on each agent or tooling path in it, such as .pi/, .github/ or Taskfile.yml. v4.0.0 makes block the default. |
+| `package-contents-allow` | string | `""` | Newline-separated fnmatch globs (`*` crosses `/`) of shipped paths never reported, package-relative or repository-relative, for a deliberate export. |
 
 #### Outputs
 
 | Output | Description |
 |---|---|
 | `urls` | JSON list of the project release URLs on the registry. |
+| `package-contents-verdict` | pass, warn (report mode found a denied path), fail (block mode found one), error (the listing failed), empty (nothing to list) or off. |
+| `package-contents-denied` | Number of denied paths the distributions would ship, after package-contents-allow. |
 
 <!-- interface:end -->
