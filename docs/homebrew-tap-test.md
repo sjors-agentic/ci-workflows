@@ -44,11 +44,13 @@ switches `homebrew/core` and `homebrew/cask` to large local clones, which a tap 
 ## Homebrew for Linux
 
 `runs-on: ubuntu-latest` runs the same steps on Homebrew for Linux. The default is `macos-latest`, so
-a caller that does not set the input sees no change.
+a caller that does not set the input sees no change. Like the other `runs-on` inputs, it takes a bare
+label or JSON. The workflow decodes a value that starts with `[`, `{` or `"`, so `'"ubuntu-latest"'`
+and `'["ubuntu-latest"]'` both work.
 
 - The `ubuntu-latest` image ships Homebrew at `/home/linuxbrew/.linuxbrew`, but not on every step's
-  `PATH`. A step that runs only when `runner.os == 'Linux'` does these things before the first `brew`
-  call:
+  `PATH`. A step that runs only when `runner.os == 'Linux'` and a file matched does these things
+  before the first `brew` call:
   - It runs `brew shellenv` from that prefix.
   - It appends `bin` and `sbin` to `$GITHUB_PATH`.
   - It appends `HOMEBREW_PREFIX`, `HOMEBREW_CELLAR` and `HOMEBREW_REPOSITORY` to `$GITHUB_ENV`.
@@ -98,8 +100,8 @@ to define.
 
 ### Self-test
 
-`homebrew-tap-test-linux` in `self-test.yml` calls the workflow with `runs-on: ubuntu-latest` on
-`fixtures/homebrew/tap`, in the lane `homebrew`. It is in the core shard. The required check
+`homebrew-tap-test-linux` in `self-test.yml` calls the workflow with `runs-on: '"ubuntu-latest"'`
+(the JSON form) on `fixtures/homebrew/tap`, in the lane `homebrew`. It is in the core shard. The required check
 `self-test` waits for it when a file it uses changes, on a pull request and in the merge queue.
 The macOS case, `tap-test` in `self-test-homebrew.yml`, is unchanged. It is a block self-test, and
 no required check waits for one ([self-test path filters](README.md#self-test-path-filters)).
@@ -118,7 +120,7 @@ no required check waits for one ([self-test path filters](README.md#self-test-pa
 | `changed-only` | boolean | `true` | On a pull request, check only the files the change touched. The merge queue and any other event check every file. |
 | `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. |
 | `timeout-minutes` | number | `30` | Job timeout. |
-| `runs-on` | string | `macos-latest` | The runner label. macos-latest runs Homebrew on macOS. ubuntu-latest runs Homebrew on Linux, from the copy the image ships, and brew audit skips its macOS-only checks there. |
+| `runs-on` | string | `macos-latest` | A runner label, or JSON (a value that starts with [, { or " is decoded). macos-latest runs Homebrew on macOS. ubuntu-latest runs Homebrew on Linux, from the copy the image ships, and brew audit skips its macOS-only checks there. |
 
 #### Secrets
 

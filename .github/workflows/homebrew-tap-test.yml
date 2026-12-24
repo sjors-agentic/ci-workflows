@@ -46,7 +46,7 @@ on:
         type: number
         default: 30
       runs-on:
-        description: "The runner label. macos-latest runs Homebrew on macOS. ubuntu-latest runs Homebrew on Linux, from the copy the image ships, and brew audit skips its macOS-only checks there."
+        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). macos-latest runs Homebrew on macOS. ubuntu-latest runs Homebrew on Linux, from the copy the image ships, and brew audit skips its macOS-only checks there."
         type: string
         default: macos-latest
 
@@ -55,7 +55,7 @@ permissions: {}
 jobs:
   audit:
     name: audit
-    runs-on: ${{ inputs.runs-on }}
+    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
@@ -307,7 +307,7 @@ jobs:
       # Homebrew for Linux: the ubuntu-latest image ships it, but not on every step's PATH. brew shellenv
       # gives the prefix; PATH and the HOMEBREW_* paths persist to the later steps through the runner files.
       - name: Put Homebrew for Linux on PATH
-        if: ${{ runner.os == 'Linux' }}
+        if: ${{ runner.os == 'Linux' && steps.select.outputs.count != '0' }}
         run: |
           set -euo pipefail
           brew_bin=/home/linuxbrew/.linuxbrew/bin/brew

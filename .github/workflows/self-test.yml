@@ -533,7 +533,8 @@ jobs:
       kind: formula
       tap-dir: fixtures/homebrew/tap
       changed-only: false
-      runs-on: ubuntu-latest
+      # The JSON form, so the required case runs the decode path; the macOS case in self-test-homebrew.yml takes the bare default.
+      runs-on: '"ubuntu-latest"'
 
   # Dry runs: validate the inputs and config, resolve bot-login; no token, no release-please run.
   release-please-github-token:
