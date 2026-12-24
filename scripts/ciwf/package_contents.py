@@ -10,8 +10,11 @@
 
 CIWF_MODE is off (the default), report (a warning per denied path) or block (an error per denied path, and
 exit 1). CIWF_ALLOW holds newline-separated globs; a path a glob matches is never reported. CIWF_PATHS holds
-the package directories to check, each with its workspaces. A lister that fails is an error in block mode and
-a warning in report mode, so report mode never fails the step.
+the package directories to check, each with its workspaces. A lister that fails, for any reason, is an error in
+block mode and a warning in report mode, so report mode never fails the step.
+
+In block mode `npm` packs each package directory with its lifecycle scripts into RUNNER_TEMP, checks that
+tarball, and writes the `packed` output (packages entry -> tarball) that publish-npm then publishes.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -103,6 +107,7 @@ class Listing:
     error: str = ""
     in_tree: bool = True
     sdist: bool = False  # a Python sdist, whose root .gitignore is SDIST_ROOT_EXCEPTION
+    tarball: str = ""  # publish-npm block mode: the tarball npm pack wrote, which publish then ships
 
 
 def denied_by(path: str, ecosystem: str, sdist: bool = False) -> Rule | None:
@@ -154,16 +159,55 @@ def relative(path: Path, root: Path) -> str:
     return rel or "."
 
 
+def place(folder: Path, root: Path) -> tuple[str, bool]:
+    """(where, in_tree) of a package directory: repository-relative inside the checkout, else its absolute path
+    (a package staged under RUNNER_TEMP), which gets no file annotation and no repository-relative allow glob."""
+    try:
+        return relative(folder, root), True
+    except ValueError:
+        return folder.resolve().as_posix(), False
+
+
+def is_tarball(path: Path) -> bool:
+    """registry.package_json's rule: a .tgz or .tar.gz file is an npm pack tarball."""
+    return path.name.endswith((".tgz", ".tar.gz"))
+
+
 def archive_files(path: Path) -> list[str]:
     """A wheel's paths as they are; an sdist's or npm tarball's without the top directory (name-version/, package/)."""
     if path.suffix == ".whl":
         with zipfile.ZipFile(path) as zf:
             return [n for n in zf.namelist() if not n.endswith("/")]
     with tarfile.open(path) as tar:
-        return [m.name.split("/", 1)[1] for m in tar.getmembers() if m.isfile() and "/" in m.name]
+        # A symlink or hardlink ships under its own name; its target is not followed.
+        shipped = (m for m in tar.getmembers() if m.isfile() or m.issym() or m.islnk())
+        return [m.name.split("/", 1)[1] for m in shipped if "/" in m.name]
+
+
+def expand_braces(pattern: str) -> list[str]:
+    """`packages/{web,cli}` -> `packages/web`, `packages/cli`, as npm's workspace globs expand them; nested groups too."""
+    depth, start = 0, -1
+    for i, ch in enumerate(pattern):
+        if ch == "{":
+            depth, start = depth + 1, (i if depth == 0 else start)
+        elif ch == "}" and depth:
+            depth -= 1
+            if depth == 0:
+                body, parts, level, last = pattern[start + 1 : i], [], 0, 0
+                for j, c in enumerate(body):
+                    level += (c == "{") - (c == "}")
+                    if c == "," and level == 0:
+                        parts.append(body[last:j])
+                        last = j + 1
+                parts.append(body[last:])
+                if len(parts) == 1:
+                    return [pattern]
+                return [x for part in parts for x in expand_braces(pattern[:start] + part + pattern[i + 1 :])]
+    return [pattern]
 
 
 def _globbed(base: Path, patterns: list[str], manifest: str) -> list[Path]:
+    patterns = [x for p in patterns for x in expand_braces(p)]
     excluded = {d.resolve() for p in patterns if p.startswith("!") for d in base.glob(p[1:])}
     dirs: list[Path] = []
     for pattern in patterns:
@@ -191,10 +235,11 @@ def cargo_members(base: Path) -> dict[str, tuple[Path, bool]]:
 
 
 def list_crate(name: str, cwd: Path, folder: Path, root: Path) -> Listing:
-    item = Listing(name, "cargo", relative(folder, root))
+    where, in_tree = place(folder, root)
+    item = Listing(name, "cargo", where, in_tree=in_tree)
     try:
         item.files = tool(["cargo", "package", "--list", "--allow-dirty", "-p", name], cwd).splitlines()
-    except CiwfError as exc:
+    except Exception as exc:  # noqa: BLE001 - a lister failure is a listing error, never a crash of the step
         item.error = str(exc)
     return item
 
@@ -204,8 +249,9 @@ def cargo_listings(base: Path, root: Path) -> list[Listing]:
         return []
     try:
         members = cargo_members(base)
-    except (CiwfError, ValueError, KeyError) as exc:
-        return [Listing(relative(base, root), "cargo", relative(base, root), error=f"cargo metadata: {exc}")]
+    except Exception as exc:  # noqa: BLE001
+        where, in_tree = place(base, root)
+        return [Listing(where, "cargo", where, error=f"cargo metadata: {exc}", in_tree=in_tree)]
     out = []
     for name, (folder, publish) in members.items():
         if not publish:
@@ -247,28 +293,40 @@ def pnpm_packages(text: str) -> list[str]:
 
 
 def npm_dirs(base: Path) -> list[Path]:
-    """The package at `base` and its workspaces: package.json `workspaces`, else pnpm-workspace.yaml `packages`."""
+    """The package at `base` and its workspaces: package.json `workspaces`, else pnpm-workspace.yaml `packages`,
+    with npm's brace expansion. Declared workspaces that match no package.json are an error."""
     meta = read_json(base / "package.json")
     spaces = meta.get("workspaces") or []
     patterns = list(spaces.get("packages", []) if isinstance(spaces, dict) else spaces)
     pnpm = base / "pnpm-workspace.yaml"
     if not patterns and pnpm.is_file():
         patterns = pnpm_packages(pnpm.read_text(encoding="utf-8"))
-    return [base.resolve(), *(d for d in _globbed(base, patterns, "package.json") if d != base.resolve())]
+    members = [d for d in _globbed(base, patterns, "package.json") if d != base.resolve()]
+    if any(not p.startswith("!") for p in patterns) and not members:
+        raise CiwfError(f"workspaces {patterns} match no package.json under {base}")
+    return [base.resolve(), *members]
 
 
-def list_npm_dir(folder: Path, root: Path) -> Listing | None:
-    meta = read_json(folder / "package.json")
-    name = str(meta.get("name") or folder.name)
-    if meta.get("private") is True:
-        print(f"{name}: private; skipped", flush=True)
-        return None
-    item = Listing(name, "npm", relative(folder, root))
+def list_npm_dir(folder: Path, root: Path, pack_to: Path | None = None) -> Listing | None:
+    """npm pack --dry-run --ignore-scripts of a package directory; with `pack_to`, a real `npm pack` with its
+    lifecycle scripts into that directory, and the listing of the tarball it wrote (`Listing.tarball`)."""
+    where, in_tree = place(folder, root)
+    item = Listing(folder.name, "npm", where, in_tree=in_tree)
     try:
-        packed = json.loads(tool(["npm", "pack", "--dry-run", "--json", "--ignore-scripts"], folder))
-        item.files = [f["path"] for f in packed[0]["files"]]
-        item.name = str(packed[0].get("name") or name)
-    except (CiwfError, ValueError, KeyError, IndexError) as exc:
+        meta = read_json(folder / "package.json")
+        item.name = str(meta.get("name") or folder.name)
+        if meta.get("private") is True:
+            print(f"{item.name}: private; skipped", flush=True)
+            return None
+        if pack_to is None:
+            packed = json.loads(tool(["npm", "pack", "--dry-run", "--json", "--ignore-scripts"], folder))
+            item.files = [f["path"] for f in packed[0]["files"]]
+        else:
+            packed = json.loads(tool(["npm", "pack", "--json", "--pack-destination", str(pack_to)], folder))
+            item.tarball = str(pack_to / packed[0]["filename"])
+            item.files = archive_files(Path(item.tarball))
+        item.name = str(packed[0].get("name") or item.name)
+    except Exception as exc:  # noqa: BLE001
         item.error = f"npm pack: {exc}"
     return item
 
@@ -276,7 +334,12 @@ def list_npm_dir(folder: Path, root: Path) -> Listing | None:
 def npm_listings(base: Path, root: Path) -> list[Listing]:
     if not (base / "package.json").is_file():
         return []
-    return [item for d in npm_dirs(base) if (item := list_npm_dir(d, root))]
+    try:
+        dirs = npm_dirs(base)
+    except Exception as exc:  # noqa: BLE001
+        where, in_tree = place(base, root)
+        return [Listing(where, "npm", where, error=str(exc), in_tree=in_tree)]
+    return [item for d in dirs if (item := list_npm_dir(d, root))]
 
 
 # --- Python ----------------------------------------------------------------------------------
@@ -302,10 +365,11 @@ def python_dirs(base: Path) -> list[Path]:
 
 
 def list_python(folder: Path, root: Path) -> list[Listing]:
-    name = str(read_toml(folder / "pyproject.toml").get("project", {}).get("name") or folder.name)
-    where = relative(folder, root)
+    name = folder.name
+    where, in_tree = place(folder, root)
     out = tempfile.mkdtemp(prefix="ciwf-package-contents-")
     try:
+        name = str(read_toml(folder / "pyproject.toml").get("project", {}).get("name") or folder.name)
         tool(["uv", "build", "--quiet", "--out-dir", out, str(folder)], folder)
         archives = sorted(Path(out).glob("*.tar.gz")) + sorted(Path(out).glob("*.whl"))
         if not archives:
@@ -316,13 +380,13 @@ def list_python(folder: Path, root: Path) -> list[Listing]:
                 "python",
                 where,
                 archive_files(a),
-                in_tree=a.suffix != ".whl",
+                in_tree=in_tree and a.suffix != ".whl",
                 sdist=a.suffix != ".whl",
             )
             for a in archives
         ]
-    except (CiwfError, tarfile.TarError, zipfile.BadZipFile) as exc:
-        return [Listing(name, "python", where, error=f"uv build: {exc}")]
+    except Exception as exc:  # noqa: BLE001
+        return [Listing(name, "python", where, error=f"uv build: {exc}", in_tree=in_tree)]
     finally:
         shutil.rmtree(out, ignore_errors=True)
 
@@ -330,7 +394,12 @@ def list_python(folder: Path, root: Path) -> list[Listing]:
 def python_listings(base: Path, root: Path) -> list[Listing]:
     if not (base / "pyproject.toml").is_file():
         return []
-    return [item for d in python_dirs(base) for item in list_python(d, root)]
+    try:
+        dirs = python_dirs(base)
+    except Exception as exc:  # noqa: BLE001
+        where, in_tree = place(base, root)
+        return [Listing(where, "python", where, error=str(exc), in_tree=in_tree)]
+    return [item for d in dirs for item in list_python(d, root)]
 
 
 # --- the report ------------------------------------------------------------------------------
@@ -359,54 +428,65 @@ def _cell(denied: list[tuple[str, Rule]]) -> str:
     return shown + (f"<br>and {len(denied) - 10} more" if len(denied) > 10 else "") if denied else "-"
 
 
-def report(listings: list[Listing], mode: str, allow: list[str]) -> int:
-    """Annotate each denied path, write the summary table and the outputs; non-zero only in block mode with a
-    denied path or a lister error."""
+def _one(item: Listing, level: str, allow: list[str], root: Path) -> tuple[str, dict, int]:
+    """Annotate one listing: its summary row, its results entry and its number of denied paths."""
+    if item.error:
+        gha.annotate(level, f"{item.ecosystem} package {item.name}: {item.error}")
+        entry = {"package": item.name, "ecosystem": item.ecosystem, "where": item.where, "error": item.error}
+        return f"| {item.name} | {item.ecosystem} | error | {item.error.replace('|', '/')} |", entry, 0
+    denied = findings(item, allow)
+    print(f"{item.ecosystem} {item.name} ({item.where}): {len(item.files)} files, {len(denied)} denied", flush=True)
+    for path, rule in denied:
+        rel = gha.from_root(path, item.where)
+        gha.annotate(
+            level,
+            f"{item.ecosystem} package {item.name} would ship {path}: the deny rule {rule.pattern} "
+            f"({GROUPS[rule.group]}) covers it. {FIX[item.ecosystem]}, or allow it with package-contents-allow",
+            file=rel if item.in_tree and (root / rel).is_file() else None,
+        )
+    entry = {
+        "package": item.name,
+        "ecosystem": item.ecosystem,
+        "where": item.where,
+        "files": len(item.files),
+        "denied": [{"path": path, "rule": rule.pattern} for path, rule in denied],
+    }
+    return f"| {item.name} | {item.ecosystem} | {len(item.files)} | {_cell(denied)} |", entry, len(denied)
+
+
+def report(listings: list[Listing], mode: str, allow: list[str], empty: str = "", extra: dict[str, str] | None = None) -> int:
+    """Annotate each denied path, write the summary table and the outputs (plus `extra`); non-zero only in block
+    mode with a denied path or a lister error. With no listing, `empty` is the message: an error in block mode and
+    a warning in report mode (the check of package-contents-paths); without one, a notice (an empty publish plan)."""
     level = "error" if mode == "block" else "warning"
     root = repo_root()
     rows = ["### package-contents", "", f"Mode: `{mode}`", "", "| Package | Ecosystem | Files | Denied |", "|---|---|---|---|"]
-    results = []
-    denied_total = errors = 0
-    for item in listings:
-        if item.error:
-            errors += 1
-            gha.annotate(level, f"{item.ecosystem} package {item.name}: {item.error}")
-            rows.append(f"| {item.name} | {item.ecosystem} | error | {item.error.replace('|', '/')} |")
-            results.append({"package": item.name, "ecosystem": item.ecosystem, "where": item.where, "error": item.error})
-            continue
-        denied = findings(item, allow)
-        denied_total += len(denied)
-        print(f"{item.ecosystem} {item.name} ({item.where}): {len(item.files)} files, {len(denied)} denied", flush=True)
-        for path, rule in denied:
-            rel = gha.from_root(path, item.where)
-            gha.annotate(
-                level,
-                f"{item.ecosystem} package {item.name} would ship {path}: the deny rule {rule.pattern} "
-                f"({GROUPS[rule.group]}) covers it. {FIX[item.ecosystem]}, or allow it with package-contents-allow",
-                file=rel if item.in_tree and (root / rel).is_file() else None,
-            )
-        rows.append(f"| {item.name} | {item.ecosystem} | {len(item.files)} | {_cell(denied)} |")
-        results.append(
-            {
-                "package": item.name,
-                "ecosystem": item.ecosystem,
-                "where": item.where,
-                "files": len(item.files),
-                "denied": [{"path": path, "rule": rule.pattern} for path, rule in denied],
-            }
-        )
+    done = [_one(item, level, allow, root) for item in listings]
+    rows += [row for row, _, _ in done]
+    results = [entry for _, entry, _ in done]
+    denied_total = sum(n for _, _, n in done)
+    verdict = _verdict(listings, denied_total, mode)
     if not listings:
-        verdict = "empty"
-        gha.annotate("notice", "package-contents: no publishable package found")
-    elif errors:
-        verdict = "error"
-    elif denied_total:
-        verdict = "fail" if mode == "block" else "warn"
-    else:
-        verdict = "pass"
-    gha.write_outputs({"verdict": verdict, "denied": str(denied_total), "results": json.dumps(results)})
+        gha.annotate(level if empty else "notice", empty or "package-contents: no publishable package found")
+    gha.write_outputs({"verdict": verdict, "denied": str(denied_total), "results": json.dumps(results), **(extra or {})})
     gha.write_summary("\n".join(rows if listings else rows[:3] + ["No publishable package found."]))
-    return 1 if mode == "block" and (denied_total or errors) else 0
+    failed = verdict in ("fail", "error") or (verdict == "empty" and bool(empty))
+    return 1 if mode == "block" and failed else 0
+
+
+def _verdict(listings: list[Listing], denied_total: int, mode: str) -> str:
+    if not listings:
+        return "empty"
+    if any(item.error for item in listings):
+        return "error"
+    if denied_total:
+        return "fail" if mode == "block" else "warn"
+    return "pass"
+
+
+def crashed(ecosystem: str, exc: Exception) -> list[Listing]:
+    """A lister bug as a listing error: a warning in report mode (exit 0), an error in block mode (exit 1)."""
+    return [Listing("package-contents", ecosystem, ".", error=f"the check failed: {exc!r}", in_tree=False)]
 
 
 def _off() -> int:
@@ -423,13 +503,19 @@ def check(mode: str, allow: list[str], paths: str) -> int:
     if mode == "off":
         return _off()
     root = repo_root()
+    bases = parse_paths(paths, root)
     listings: list[Listing] = []
-    for base in parse_paths(paths, root):
-        for lister in (cargo_listings, npm_listings, python_listings):
-            for item in lister(base, root):
-                if not any((i.ecosystem, i.name, i.where) == (item.ecosystem, item.name, item.where) for i in listings):
-                    listings.append(item)
-    return report(listings, mode, allow)
+    try:
+        for base in bases:
+            for lister in (cargo_listings, npm_listings, python_listings):
+                for item in lister(base, root):
+                    if not any((i.ecosystem, i.name, i.where) == (item.ecosystem, item.name, item.where) for i in listings):
+                        listings.append(item)
+    except Exception as exc:  # noqa: BLE001
+        listings = crashed("any", exc)
+    shown = " ".join(relative(b, root) for b in bases)
+    empty = f"no publishable package at {shown}; set package-contents-paths to the package directories"
+    return report(listings, mode, allow, empty=empty)
 
 
 def cmd_check() -> int:
@@ -450,31 +536,43 @@ def cmd_crates() -> int:
     root, cwd = repo_root(), Path.cwd().resolve()
     try:
         members = cargo_members(cwd)
-    except (CiwfError, ValueError, KeyError) as exc:
-        return report([Listing(", ".join(plan), "cargo", relative(cwd, root), error=f"cargo metadata: {exc}")], mode, [])
-    listings = [list_crate(n, cwd, members[n][0] if n in members else cwd, root) for n in plan]
+        listings = [list_crate(n, cwd, members[n][0] if n in members else cwd, root) for n in plan]
+    except Exception as exc:  # noqa: BLE001
+        where, in_tree = place(cwd, root)
+        listings = [Listing(", ".join(map(str, plan)), "cargo", where, error=f"cargo metadata: {exc}", in_tree=in_tree)]
     return report(listings, mode, _allow())
 
 
 def cmd_npm() -> int:
-    """publish-npm: each package directory or .tgz file of its packages input."""
+    """publish-npm: each package directory or tarball of its packages input. In block mode a directory is packed
+    with its lifecycle scripts, and its tarball is both what is checked and what publish ships (`packed`)."""
     mode = parse_mode(gha.env("CIWF_MODE", "off"))
     if mode == "off":
         return _off()
     root = repo_root()
-    listings = []
-    for line in gha.env("CIWF_PACKAGES").splitlines():
-        path = Path(line.strip())
-        if not line.strip():
-            continue
-        if path.suffix == ".tgz":
-            try:
-                listings.append(Listing(path.name, "npm", path.as_posix(), archive_files(path), in_tree=False))
-            except (OSError, tarfile.TarError) as exc:
-                listings.append(Listing(path.name, "npm", path.as_posix(), error=f"cannot read the tarball: {exc}"))
-        elif item := list_npm_dir(path.resolve(), root):
-            listings.append(item)
-    return report(listings, mode, _allow())
+    listings: list[Listing] = []
+    packed: dict[str, str] = {}
+    try:
+        pack_to = None
+        if mode == "block":
+            pack_to = Path(tempfile.mkdtemp(prefix="ciwf-npm-packed-", dir=os.environ.get("RUNNER_TEMP") or None))
+        for line in gha.env("CIWF_PACKAGES").splitlines():
+            entry = line.strip()
+            if not entry:
+                continue
+            path = Path(entry)
+            if is_tarball(path) and not path.is_dir():
+                try:
+                    listings.append(Listing(path.name, "npm", path.as_posix(), archive_files(path), in_tree=False))
+                except Exception as exc:  # noqa: BLE001
+                    listings.append(Listing(path.name, "npm", path.as_posix(), error=f"cannot read the tarball: {exc}"))
+            elif item := list_npm_dir(path.resolve(), root, pack_to):
+                listings.append(item)
+                if item.tarball:
+                    packed[entry] = item.tarball
+    except Exception as exc:  # noqa: BLE001
+        listings, packed = crashed("npm", exc), {}
+    return report(listings, mode, _allow(), extra={"packed": json.dumps(packed)})
 
 
 def cmd_dists() -> int:
@@ -484,13 +582,17 @@ def cmd_dists() -> int:
         return _off()
     dist = Path(gha.env("CIWF_DIST_DIR", "dist"))
     listings = []
-    for archive in sorted([*dist.glob("*.whl"), *dist.glob("*.tar.gz")]):
+    try:
+        archives = sorted([*dist.glob("*.whl"), *dist.glob("*.tar.gz")])
+    except Exception as exc:  # noqa: BLE001
+        archives, listings = [], crashed("python", exc)
+    for archive in archives:
         try:
             files = archive_files(archive)
             listings.append(
                 Listing(archive.name, "python", archive.as_posix(), files, in_tree=False, sdist=archive.suffix != ".whl")
             )
-        except (OSError, tarfile.TarError, zipfile.BadZipFile) as exc:
+        except Exception as exc:  # noqa: BLE001
             listings.append(Listing(archive.name, "python", archive.as_posix(), error=f"cannot read the archive: {exc}"))
     return report(listings, mode, _allow())
 

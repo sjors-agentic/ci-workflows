@@ -701,6 +701,21 @@ def test_npm_publish_reads_a_tarball(fams, out, tmp_path, monkeypatch):
     assert calls[0][2] == str(tmp_path / "demo.tgz")
 
 
+def test_npm_publish_publishes_the_tarball_package_contents_checked(fams, out, tmp_path, monkeypatch):
+    """package-contents block packs a directory with its scripts; publish ships that tarball, and the outputs keep
+    the packages entry as given."""
+    calls = npm_env(monkeypatch, tmp_path)
+    src = tmp_path / "package.json"
+    src.write_text(json.dumps({"name": "demo", "version": "1.2.3-rc.1"}))
+    with tarfile.open(tmp_path / "demo-1.2.3-rc.1.tgz", "w:gz") as t:
+        t.add(src, arcname="package/package.json")
+    monkeypatch.setenv("CIWF_PACKED", json.dumps({"pkgdir": str(tmp_path / "demo-1.2.3-rc.1.tgz")}))
+    monkeypatch.setattr(registry, "npm_has_version", lambda n, v, url=None: False)
+    registry.cmd_npm_publish()
+    assert calls == [["npm", "publish", str(tmp_path / "demo-1.2.3-rc.1.tgz"), "--access", "public", "--tag", "next"]]
+    assert json.loads(outputs(out)["planned"])[0]["path"] == "pkgdir"
+
+
 @pytest.mark.parametrize(
     ("spec", "rel"), [("packages/web", "packages/web"), ("pkgdir", "pkgdir"), ("./packages/web/", "packages/web")]
 )

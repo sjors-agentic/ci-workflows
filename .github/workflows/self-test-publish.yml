@@ -18,9 +18,10 @@
 #            the host, fails a verified dry run and passes with no-verify
 #
 # Package contents (docs/package-contents.md): each good case runs with package-contents: block and
-# passes. A crate without include and an npm package without files pass in the default report mode
-# and count their denied paths; off passes through; and the check the action runs, in block mode on
-# that crate, exits 1.
+# passes (npm publishes the tarball the check packed). A crate without include, an npm package without
+# files and an sdist with .claude/ pass with the input omitted, which proves the default is report, and
+# count their denied paths; off passes through; and the check the action runs, in block mode on that
+# crate, exits 1.
 #
 # Not exercised: the upload itself, the registries' trust entries and the OIDC environment claim
 # check, which need an owner credential and a real environment.
@@ -140,6 +141,15 @@ jobs:
           families-file: ${{ env.FAMILIES }}
           assets-file: fixtures/publish/assets.txt
           dry-run: "true"
+      - name: A leaking sdist, with package-contents omitted (the default, report)
+        id: pypi-leak
+        uses: ./actions/publish-pypi # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          dist-dir: bad/leak
+          tag: ${{ env.RC_TAG }}
+          families-file: ${{ env.FAMILIES }}
+          assets-file: fixtures/publish/assets.txt
+          dry-run: "true"
       - name: Inventory with other release assets
         id: mixed
         uses: ./actions/publish-pypi # zizmor: ignore[self-repository] (this job tests this commit's actions)
@@ -177,6 +187,8 @@ jobs:
           NOCHAN: ${{ steps.nochan.outcome }}
           URLS: ${{ steps.good.outputs.urls }}
           CONTENTS: ${{ steps.good.outputs.package-contents-verdict }}
+          LEAK: ${{ steps.pypi-leak.outcome }}
+          LEAK_CONTENTS: ${{ steps.pypi-leak.outputs.package-contents-verdict }}/${{ steps.pypi-leak.outputs.package-contents-denied }}
         run: |
           set -euo pipefail
           python3 scripts/selftest_publish.py outcome "good candidate" "$GOOD" success
@@ -189,6 +201,8 @@ jobs:
           python3 scripts/selftest_publish.py outcome "malformed dry-run" "$MALFORMED" failure
           test "$URLS" = '["https://pypi.org/project/ciwf-pubfix/1.2.3rc1/"]' || { echo "::error::urls output is $URLS"; exit 1; }
           python3 scripts/selftest_publish.py outcome "package contents of the good candidate" "$CONTENTS" pass
+          python3 scripts/selftest_publish.py outcome "a leaking sdist in the default report mode" "$LEAK" success
+          python3 scripts/selftest_publish.py outcome "its package contents" "$LEAK_CONTENTS" warn/1
 
   npm:
     runs-on: ubuntu-latest

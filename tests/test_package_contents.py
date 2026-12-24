@@ -6,13 +6,15 @@ self-test-publish.yml; here their output is stubbed through `package_contents.to
 
 import io
 import json
+import os
+import shutil
+import subprocess
 import tarfile
 import zipfile
 from pathlib import Path
 from typing import ClassVar
 
 import pytest
-import yaml
 from ciwf import package_contents as pc
 from ciwf.gha import CiwfError
 
@@ -26,12 +28,18 @@ def write(root: Path, rel: str, text: str = "") -> Path:
     return path
 
 
-def tar_gz(path: Path, names: list[str]) -> Path:
+def tar_gz(path: Path, names: list[str], links: dict[str, tuple[bytes, str]] | None = None) -> Path:
+    """A gzipped tar of one-byte files, plus `links`: member name -> (tarfile.SYMTYPE or LNKTYPE, target)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
     with tarfile.open(path, "w:gz") as tar:
         for name in names:
             info = tarfile.TarInfo(name)
             info.size = 1
             tar.addfile(info, io.BytesIO(b"x"))
+        for name, (kind, target) in (links or {}).items():
+            info = tarfile.TarInfo(name)
+            info.type, info.linkname = kind, target
+            tar.addfile(info)
     return path
 
 
@@ -92,16 +100,6 @@ def test_an_unset_mode_is_off_and_runs_no_lister(run):
     assert pc.cmd_check() == 0
     assert run.calls == []
     assert run.outputs()["verdict"] == "off"
-
-
-def test_the_ci_check_is_off_by_default_and_the_publish_actions_report():
-    """The versioning policy: a default that can fail a passing caller is a major (docs/README.md). v3.8.0 ships
-    the CI check off and the publish actions in report mode; v4.0.0 makes the publish actions block."""
-    static = yaml.safe_load((REPO / ".github/workflows/static-checks.yml").read_text(encoding="utf-8"))
-    assert static[True]["workflow_call"]["inputs"]["package-contents"]["default"] == "off"
-    for name in ("publish-crates", "publish-npm", "publish-pypi"):
-        action = yaml.safe_load((REPO / "actions" / name / "action.yml").read_text(encoding="utf-8"))
-        assert action["inputs"]["package-contents"]["default"] == "report", name
 
 
 def test_an_unknown_mode_is_an_error(run, monkeypatch):
@@ -339,3 +337,152 @@ def test_off_in_a_publish_action_lists_nothing(run, monkeypatch):
     assert pc.cmd_crates() == 0
     assert run.calls == []
     assert run.outputs() == {"verdict": "off", "denied": "0", "results": "[]"}
+
+
+# --- review round 1: default report mode never fails an existing publish ------------------------------
+
+
+def test_publish_npm_reads_a_tar_gz_file_as_a_tarball_in_report_mode(run, monkeypatch):
+    """registry.package_json takes .tgz and .tar.gz files; report mode (the default) must read both."""
+    tar_gz(run.root / "web-1.0.0.tar.gz", ["package/package.json", "package/AGENTS.md"])
+    monkeypatch.setenv("CIWF_MODE", "report")
+    monkeypatch.setenv("CIWF_PACKAGES", "web-1.0.0.tar.gz")
+    assert pc.cmd_npm() == 0
+    assert run.calls == []
+    assert json.loads(run.outputs()["results"])[0]["denied"] == [{"path": "AGENTS.md", "rule": "AGENTS.md"}]
+
+
+def test_publish_npm_lists_a_directory_outside_the_checkout(run, monkeypatch, tmp_path, capsys):
+    """A package staged under RUNNER_TEMP has no repository path: it is listed by its absolute path, unannotated."""
+    staged = tmp_path / "runner-temp" / "pkg"
+    write(staged, "package.json", json.dumps({"name": "web"}))
+    write(staged, "AGENTS.md")
+    run.tools = {"npm pack": json.dumps([{"name": "web", "files": [{"path": "index.js"}, {"path": "AGENTS.md"}]}])}
+    monkeypatch.setenv("CIWF_MODE", "report")
+    monkeypatch.setenv("CIWF_PACKAGES", str(staged))
+    assert pc.cmd_npm() == 0
+    (result,) = json.loads(run.outputs()["results"])
+    assert (result["where"], result["denied"]) == (str(staged.resolve()), [{"path": "AGENTS.md", "rule": "AGENTS.md"}])
+    assert "::warning::npm package web would ship AGENTS.md" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", ["check", "crates", "npm", "dists"])
+def test_a_lister_crash_warns_in_report_mode_and_fails_only_block(run, monkeypatch, capsys, command):
+    write(run.root, "Cargo.toml", "[package]\n")
+    write(run.root, "package.json", json.dumps({"name": "web"}))
+    write(run.root, "pyproject.toml", "[build-system]\n")
+    tar_gz(run.root / "web.tgz", ["package/package.json"])
+    tar_gz(run.root / "dist" / "probe-1.0.tar.gz", ["probe-1.0/PKG-INFO"])
+
+    def crash(*_args, **_kwargs):
+        raise RuntimeError("lister bug")
+
+    monkeypatch.setattr(pc, "tool", crash)
+    monkeypatch.setattr(pc, "archive_files", crash)
+    monkeypatch.setenv("CIWF_PLAN", '["probe"]')
+    monkeypatch.setenv("CIWF_PACKAGES", "web.tgz\n.")
+    monkeypatch.setenv("CIWF_DIST_DIR", "dist")
+    cmd = getattr(pc, f"cmd_{command}")
+    monkeypatch.setenv("CIWF_MODE", "report")
+    assert cmd() == 0
+    assert run.outputs()["verdict"] == "error"
+    assert "lister bug" in capsys.readouterr().out
+    monkeypatch.setenv("CIWF_MODE", "block")
+    assert cmd() == 1
+
+
+def test_tar_links_are_listed_without_following_them(run, monkeypatch):
+    dist = run.root / "dist"
+    links = {
+        "probe-1.0/AGENTS.md": (tarfile.SYMTYPE, "README.md"),
+        "probe-1.0/.github/x": (tarfile.LNKTYPE, "probe-1.0/README.md"),
+    }
+    tar_gz(dist / "probe-1.0.tar.gz", ["probe-1.0/README.md"], links)
+    monkeypatch.setenv("CIWF_MODE", "block")
+    monkeypatch.setenv("CIWF_DIST_DIR", "dist")
+    assert pc.cmd_dists() == 1
+    (result,) = json.loads(run.outputs()["results"])
+    assert result["files"] == 3 and [d["path"] for d in result["denied"]] == ["AGENTS.md", ".github/x"]
+
+
+def test_npm_workspaces_expand_braces(run, monkeypatch):
+    write(run.root, "package.json", json.dumps({"name": "root", "private": True, "workspaces": ["packages/{web,cli}"]}))
+    for name in ("web", "cli", "other"):
+        write(run.root, f"packages/{name}/package.json", json.dumps({"name": name}))
+    run.tools = {"npm pack": lambda cmd, cwd: json.dumps([{"name": cwd.name, "files": [{"path": ".claude/x"}]}])}
+    monkeypatch.setenv("CIWF_MODE", "block")
+    assert pc.cmd_check() == 1
+    assert sorted(r["package"] for r in json.loads(run.outputs()["results"])) == ["cli", "web"]
+
+
+def test_declared_workspaces_that_resolve_to_no_package_are_an_error(run, monkeypatch):
+    write(run.root, "package.json", json.dumps({"name": "root", "private": True, "workspaces": ["packages/*"]}))
+    monkeypatch.setenv("CIWF_MODE", "block")
+    assert pc.cmd_check() == 1
+    (result,) = json.loads(run.outputs()["results"])
+    assert "workspaces ['packages/*'] match no package.json" in result["error"]
+
+
+def test_check_with_no_publishable_package_fails_block_and_warns_report(run, monkeypatch, capsys):
+    write(run.root, "packages/web/package.json", json.dumps({"name": "web"}))  # not a workspace of a root manifest
+    monkeypatch.setenv("CIWF_MODE", "report")
+    assert pc.cmd_check() == 0
+    assert (
+        "::warning::no publishable package at .; set package-contents-paths to the package directories" in capsys.readouterr().out
+    )
+    monkeypatch.setenv("CIWF_MODE", "block")
+    assert pc.cmd_check() == 1
+    assert run.outputs()["verdict"] == "empty"
+
+
+def test_an_empty_publish_plan_stays_a_notice_in_block_mode(run, monkeypatch, capsys):
+    monkeypatch.setenv("CIWF_MODE", "block")
+    monkeypatch.setenv("CIWF_PLAN", "[]")
+    assert pc.cmd_crates() == 0
+    assert "::notice::" in capsys.readouterr().out
+
+
+def test_block_packs_each_directory_with_its_scripts_and_hands_publish_that_tarball(run, monkeypatch, tmp_path):
+    write(run.root, "web/package.json", json.dumps({"name": "web"}))
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+
+    def pack(cmd: list[str], cwd: Path) -> str:
+        dest = Path(cmd[cmd.index("--pack-destination") + 1])
+        tar_gz(dest / "web-1.0.0.tgz", ["package/package.json", "package/AGENTS.md"])  # a prepack script wrote AGENTS.md
+        return json.dumps([{"name": "web", "filename": "web-1.0.0.tgz", "files": [{"path": "package.json"}]}])
+
+    run.tools = {"npm pack": pack}
+    monkeypatch.setenv("CIWF_MODE", "block")
+    monkeypatch.setenv("CIWF_PACKAGES", "web")
+    assert pc.cmd_npm() == 1  # the tarball, not npm's file list, is what is checked
+    ((cmd, _),) = run.calls
+    assert cmd[:3] == ["npm", "pack", "--json"] and "--ignore-scripts" not in cmd and "--dry-run" not in cmd
+    packed = json.loads(run.outputs()["packed"])
+    assert list(packed) == ["web"] and Path(packed["web"]).name == "web-1.0.0.tgz" and Path(packed["web"]).is_file()
+
+
+def test_report_mode_packs_nothing_so_publish_is_unchanged(run, monkeypatch):
+    write(run.root, "web/package.json", json.dumps({"name": "web"}))
+    run.tools = {"npm pack": json.dumps([{"name": "web", "files": [{"path": "index.js"}]}])}
+    monkeypatch.setenv("CIWF_MODE", "report")
+    monkeypatch.setenv("CIWF_PACKAGES", "web")
+    assert pc.cmd_npm() == 0
+    assert run.calls[0][0] == ["npm", "pack", "--dry-run", "--json", "--ignore-scripts"]
+    assert run.outputs()["packed"] == "{}"
+
+
+@pytest.mark.skipif(shutil.which("task") is None, reason="Task is not installed")
+def test_the_task_installs_into_its_own_bin_whatever_uv_tool_bin_dir_says(tmp_path):
+    """Task 3.55.0 lets an inherited variable beat `env:`; the install sets uv's directories inline instead, so the
+    executable lands in the bin the task then runs."""
+    cache = tmp_path / "cache"
+    env = {**os.environ, "XDG_CACHE_HOME": str(cache), "UV_TOOL_BIN_DIR": str(tmp_path / "elsewhere")}
+    env.pop("CIWF_PACKAGE_CONTENTS", None)
+    proc = subprocess.run(["task", "--dry", "-t", str(REPO / "taskfiles/package.yml"), "package:contents"],
+                          env=env, capture_output=True, text=True, check=False, cwd=tmp_path)  # fmt: skip
+    assert proc.returncode == 0, proc.stderr
+    lines = (proc.stdout + proc.stderr).splitlines()
+    install = next(line for line in lines if "uv tool install" in line)
+    runs = next(line for line in lines if "bin/ciwf-package-contents" in line and "uv tool install" not in line)
+    bin_dir = runs.split("task: [package:contents] ")[-1].split()[0].strip("\"'").rsplit("/", 1)[0]
+    assert f"UV_TOOL_BIN_DIR={bin_dir} " in install.replace("'", "")

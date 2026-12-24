@@ -126,8 +126,10 @@ EXPECT: dict[str, dict[str, dict]] = {
             ],
         },
         # Enforced: the called job fails, the faulted part says why, and every later part still ran and passed.
+        # No package-contents input: the shipped default is off, so the part has no verdict.
         "static-checks-enforced-supply-chain": {
             "result": "failure",
+            "package-contents-verdict": "",
             "supply-chain-verdict": "fail",
             "security-verdict": "pass",
             "secrets-scan-verdict": "pass",
@@ -149,9 +151,10 @@ EXPECT: dict[str, dict[str, dict]] = {
             "result": "failure",
             "supply-chain-verdict": "",
             "package-contents-verdict": "fail",
-            "package-contents-denied": "4",
+            "package-contents-denied": "5",
             "package-contents": [
                 ("ciwf-pcfix-leak", "cargo", [".github/CODEOWNERS", ".pi/settings.json"]),
+                ("ciwf-pcfix-npm-leak", "npm", [".claude/settings.json"]),
                 ("ciwf-pcfix-nested (sdist)", "python", ["src/ciwf_pcfix_nested/.gitignore"]),
                 ("ciwf-pcfix-nested (wheel)", "python", ["ciwf_pcfix_nested/.gitignore"]),
             ],

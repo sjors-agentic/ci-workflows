@@ -34,12 +34,13 @@ tasks:
     internal: true
     status:
       - test -n "$CIWF_PACKAGE_CONTENTS" || test -x "{{.CIWF_PACKAGE_HOME}}/bin/ciwf-package-contents"
-    env:
-      UV_TOOL_DIR: '{{.CIWF_PACKAGE_HOME}}/tools'
-      UV_TOOL_BIN_DIR: '{{.CIWF_PACKAGE_HOME}}/bin'
     cmds:
       # The same pin and resolution date as taskfiles/hygiene.yml's install: one package, two entry points.
+      # uv's directories are set inline, not in `env:`: an inherited UV_TOOL_BIN_DIR beats `env:` (Task 3.55.0),
+      # and the task runs the command from CIWF_PACKAGE_HOME/bin.
       - >-
+        UV_TOOL_DIR={{shellQuote (printf "%s/tools" .CIWF_PACKAGE_HOME)}}
+        UV_TOOL_BIN_DIR={{shellQuote (printf "%s/bin" .CIWF_PACKAGE_HOME)}}
         uv tool install --force --python 3.12 --exclude-newer "2026-12-21T00:00:00Z"
         "git+https://github.com/sjors-agentic/ci-workflows@{{.CIWF_PACKAGE_REF}}"
 

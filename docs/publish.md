@@ -181,7 +181,9 @@ into `dist/`. The upload above therefore takes only the wheels and the sdist.
 upload, and report each agent or tooling path in it, such as `.pi/`, `.github/` or `Taskfile.yml`
 ([package-contents.md](package-contents.md)). The default in v3.8.0 is `package-contents: report`,
 which warns and never fails. Set `package-contents: block` on the step to fail the publish instead;
-v4.0.0 makes that the default. `package-contents: off` skips the check.
+v4.0.0 makes that the default. `package-contents: off` skips the check. With `block`, `publish-npm` packs each
+package directory with its scripts, checks that tarball and publishes it, so `prepublishOnly`, `publish` and
+`postpublish` scripts do not run ([package-contents.md](package-contents.md#what-each-lister-reads)).
 
 ## Homebrew
 

@@ -447,8 +447,8 @@ jobs:
       secrets-scan-config: fixtures/secrets/gitleaks.toml
       secrets-scan-sarif: false
 
-  # Block mode on a crate without include and a hatch project with a nested .gitignore fails the job, and names
-  # each denied path. The other parts are off, so the part installs its own uv.
+  # Block mode on a crate without include, an npm package without files and a hatch project with a nested
+  # .gitignore fails the job, and names each denied path. The other parts are off, so the part installs its own uv.
   static-checks-enforced-package-contents:
     needs: changes
     if: ${{ needs.changes.outputs.static-checks == 'true' }}
@@ -459,7 +459,7 @@ jobs:
       security: false
       secrets-scan: false
       package-contents: block
-      package-contents-paths: fixtures/package-contents/cargo/leak fixtures/package-contents/python/hatch-nested
+      package-contents-paths: fixtures/package-contents/cargo/leak fixtures/package-contents/npm/leak fixtures/package-contents/python/hatch-nested
 
   # A setup failure, against the scan failures above: a root with a line break (one that would have added
   # a save=true record) fails the cache plan before the ci-workflows checkout, so no part may run.

@@ -29,9 +29,15 @@ jobs ([publish.md](publish.md)), so a caller sets `package-contents: block` on i
 ## Modes
 
 - `off`: nothing runs. In a publish action the outputs read `off` and `0`.
-- `report`: one `::warning` per denied path, naming the package and the rule. The step passes, even
-  when a lister fails: the failure is a warning too.
+- `report`: one `::warning` per denied path, naming the package and the rule. The step always passes.
+  A lister that fails, or a bug in the check itself, is a warning too, with the verdict `error`.
 - `block`: one `::error` per denied path. The step fails when any path is denied or a lister failed.
+
+**No package found.** In `static-checks.yml` and the Task, a run that finds no publishable package in
+`package-contents-paths` fails in `block` mode and warns in `report` mode: "no publishable package at
+<paths>; set package-contents-paths to the package directories". The check does not search the whole
+tree for manifests, because fixtures, vendored trees and `node_modules` hold manifests that are never
+published. In a publish action an empty plan (every crate already on crates.io) stays a notice and passes.
 
 Each mode writes a job-summary table: package, ecosystem, file count and denied paths.
 
@@ -40,7 +46,7 @@ Each mode writes a job-summary table: package, ecosystem, file count and denied 
 | Input | Where | Meaning |
 |---|---|---|
 | `package-contents` | static-checks, publish actions | `off`, `report` or `block`. |
-| `package-contents-allow` | static-checks, publish actions | Newline-separated fnmatch globs (`*` crosses `/`, a directory covers its tree) of shipped paths that are never reported, for a deliberate export. A glob matches the path inside the package (`AGENTS.md`) or the repository path (`packages/web/AGENTS.md`). |
+| `package-contents-allow` | static-checks, publish actions | Newline-separated fnmatch globs (`*` crosses `/`, a directory covers its tree) of shipped paths that are never reported, for a deliberate export. For a package directory in the checkout, a glob matches the path inside the package (`AGENTS.md`) or the repository path (`packages/web/AGENTS.md`). For a prebuilt archive (the wheels and sdists of `publish-pypi`, an npm `.tgz` or `.tar.gz`, any wheel) and a directory outside the checkout, it matches the path inside the package only. |
 | `package-contents-paths` | static-checks | Package directories to check, space or newline separated. Empty means the repository root. |
 
 The Task reads the same values from `PACKAGE_CONTENTS`, `PACKAGE_CONTENTS_ALLOW` and
@@ -57,9 +63,10 @@ checked for all three ecosystems:
   the directory. A member with `publish = false` is skipped with a notice. Each other member runs
   `cargo package --list --allow-dirty -p <crate>`, which compiles nothing.
 - **npm:** a `package.json` there, and its workspaces: `workspaces` in package.json, else the
-  `packages:` list of `pnpm-workspace.yaml` (`!` excludes). A `"private": true` package is skipped.
-  Each other package runs `npm pack --dry-run --json --ignore-scripts` in its directory, so no
-  `prepack` or `prepare` script runs.
+  `packages:` list of `pnpm-workspace.yaml` (`!` excludes, `{web,cli}` expands as npm expands it).
+  Declared workspaces that match no `package.json` are an error. A `"private": true` package is
+  skipped. Each other package runs `npm pack --dry-run --json --ignore-scripts` in its directory, so
+  no `prepack` or `prepare` script runs.
 - **Python:** a `pyproject.toml` with a `[build-system]` there, and the `[tool.uv.workspace]` members
   that have one. `uv build --out-dir <temp>` builds the sdist and the wheel. The check lists both
   archives, then deletes them. A build backend that compiles (maturin, scikit-build) compiles here too.
@@ -67,11 +74,25 @@ checked for all three ecosystems:
 The publish actions check what they are about to upload:
 
 - `publish-crates`: the crates of its plan.
-- `publish-npm`: each entry of `packages`, a directory through `npm pack`, a `.tgz` file as it is.
+- `publish-npm`: each entry of `packages`. A `.tgz` or `.tar.gz` file is read as it is. A directory
+  depends on the mode, below.
 - `publish-pypi`: each wheel and sdist already in `dist-dir`. It builds nothing.
 
+**publish-npm and lifecycle scripts.** In `block` mode, the action runs `npm pack` in each package
+directory, with its scripts (`prepack`, `prepare`, `postpack`), into a directory under `RUNNER_TEMP`.
+It checks that tarball, then publishes that same tarball, so the files checked are the files uploaded.
+Publishing a tarball runs no script, so a `prepublishOnly`, `publish` or `postpublish` script does not
+run in `block` mode. Move such a step into `prepack` or an earlier job step. In `report` mode (the
+v3.8.0 default) and `off` mode, the publish step is the v3.7.0 one, and the check lists the directory
+with `npm pack --dry-run --ignore-scripts`. A file that a `prepack` or `prepare` script writes is
+then published without being checked: that gap is why `block` packs for real.
+
+A package directory outside the checkout, such as one staged under `RUNNER_TEMP`, is listed by its
+absolute path, with no file annotation.
+
 An sdist's and an npm tarball's paths are read without their top directory (`name-1.0/`, `package/`),
-so every path is relative to the package root.
+so every path is relative to the package root. A symlink or hardlink member counts under its own
+name. The check does not follow its target.
 
 ## The deny list
 
