@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.9.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.8.1...v3.9.0) (2026-12-24)
+
+
+### Features
+
+* **homebrew-tap-test:** runs-on input, so a tap can run its blocking check on Homebrew for Linux ([#242](https://github.com/sjors-agentic/ci-workflows/issues/242)) ([bbaa8c1](https://github.com/sjors-agentic/ci-workflows/commit/bbaa8c13f89ec9e70897b7364d7a5b9dd2d7bf5e))
+
 ## [3.8.1](https://github.com/sjors-agentic/ci-workflows/compare/v3.8.0...v3.8.1) (2026-12-24)
 
 
