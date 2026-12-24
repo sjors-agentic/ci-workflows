@@ -34,6 +34,7 @@ jobs:
     uses: sjors-agentic/ci-workflows/.github/workflows/ci-gate-carry.yml@<40-hex> # vX.Y.Z
     permissions:
       actions: read
+      pull-requests: read
     with:
       bot-login: ${{ vars.RELEASE_APP_BOT_LOGIN }}
       pr-title: true
@@ -49,9 +50,10 @@ jobs:
   `ci-gate / verdict`, and a required check counts a skipped check as passing.
 - **Pass the same `pr-title` inputs** to both jobs, and the same `heavy-label`, `bot-login` and
   `release-pr-head-ref` that plan.yml gets.
-- **Grant `actions: read` on `ci-gate-carry` only.** ci-gate.yml stays `permissions: {}`. A called job
-  that requests more than its caller grants fails the whole run at startup, even when an `if` skips it.
-  So the permission lives in this separate workflow.
+- **Grant `actions: read` and `pull-requests: read` on `ci-gate-carry` only.** The step lists runs and
+  jobs, and re-reads the PR head, which a private repository allows only with `pull-requests: read`.
+  ci-gate.yml stays `permissions: {}`. A called job that requests more than its caller grants fails the
+  whole run at startup, even when an `if` skips it. So the permissions live in this separate workflow.
 - **Concurrency: one group per carry run.** Give each P event the group
   `${{ github.workflow }}-${{ github.event.pull_request.number }}-carry-${{ github.run_id }}`, never
   cancelled. Title, base and heavy-label edits keep the `-meta` group, and pushes the code group.
@@ -99,7 +101,9 @@ For each run, it reads the jobs of the run's latest attempt only:
 - **A `gate-job` with a step named `carry-forward`:** a carried verdict, so the next run. A carry only
   reads real verdicts, and it waits only for runs older than itself.
 - **Otherwise the real run:** its `gate-job` decides. `success` with steps passes. Any other conclusion
-  fails, and so does a `success` with no steps.
+  fails, and so does a `success` with no steps. A run with no valid `run_attempt` fails closed.
+- **Before a pass, the run again:** the step re-reads the run. When a re-run started since the listing,
+  it waits for the new attempt, because an older attempt's green never stands in for it.
 
 Before it passes, the step reads the PR again. When the head moved while the job ran, it fails: the new
 head's own run gives the verdict.
@@ -119,6 +123,7 @@ draft PR fails, as in ci-gate.
 | run N names no PR (a fork PR or a merged sibling) | push, or re-run the real run |
 | run N has no gate job in its latest attempt, and not every job was skipped | push a commit, or re-run run N and then re-run this job |
 | the gate of run N reports success with no steps | re-run run N and then re-run this job, or push a commit |
+| run N reports no valid `run_attempt` | re-run run N and then re-run this job, or push a commit |
 | the PR head moved while the job ran | none: that commit's own run gives the verdict |
 | the real run's gate did not succeed | fix it and push, or re-run run N and then re-run this job |
 | the API lookup failed | re-run this job |

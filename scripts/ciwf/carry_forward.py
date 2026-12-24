@@ -130,7 +130,14 @@ def look(api: Api, own: dict[str, Any], pr: dict[str, Any], gate_job: str) -> Ca
                 rid,
                 f"run {rid} for {sha[:12]} names no PR (a fork PR or a merged sibling); push, or re-run the real run",
             )
-        attempt = r.get("run_attempt") or 1
+        attempt = r.get("run_attempt")
+        if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt < 1:
+            return Carry(
+                "fail",
+                rid,
+                f"run {rid} reports no valid run_attempt ({attempt!r}), so its latest attempt is unknown. "
+                f"Re-run run {rid} and then re-run this job, or push a commit",
+            )
         # The latest attempt alone: an older attempt's gate never stands in for a newer attempt's.
         jobs = list(api.paginate(f"/repos/{{repo}}/actions/runs/{rid}/attempts/{attempt}/jobs", key="jobs"))
         job = gate_of(jobs, gate_job)
@@ -163,6 +170,15 @@ def look(api: Api, own: dict[str, Any], pr: dict[str, Any], gate_job: str) -> Ca
                 rid,
                 f"run {rid} reports {gate_job} success with no steps, so no gate ran. "
                 f"Re-run run {rid} and then re-run this job, or push a commit",
+            )
+        # A re-run may have started since the listing: the gate read above counts only while the run is still
+        # completed at that attempt. Otherwise wait for the new attempt.
+        live = api.get(f"/repos/{{repo}}/actions/runs/{rid}") or {}
+        if live.get("status") != "completed" or live.get("run_attempt") != attempt:
+            return Carry(
+                "wait",
+                rid,
+                f"run {rid} is now attempt {live.get('run_attempt')} {live.get('status')}, not completed attempt {attempt}",
             )
         return Carry("pass", rid, f"carried {gate_job} success from run {rid}")
     return Carry(

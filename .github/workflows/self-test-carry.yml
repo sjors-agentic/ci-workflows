@@ -77,6 +77,7 @@ jobs:
     uses: ./.github/workflows/ci-gate-carry.yml # zizmor: ignore[self-repository]
     permissions:
       actions: read # list the runs and jobs of this workflow for the PR head
+      pull-requests: read # re-read the PR head before a pass (private repositories)
     with:
       pr-title: true
       timeout-minutes: 30
@@ -86,6 +87,7 @@ jobs:
     uses: ./.github/workflows/ci-gate-carry.yml # zizmor: ignore[self-repository]
     permissions:
       actions: read # list the runs and jobs of this workflow for the PR head
+      pull-requests: read # re-read the PR head before a pass (private repositories)
     with:
       gate-job: no-such / verdict
       dry-run: true
@@ -96,6 +98,7 @@ jobs:
     uses: ./.github/workflows/ci-gate-carry.yml # zizmor: ignore[self-repository]
     permissions:
       actions: read # list the runs and jobs of this workflow for the PR head
+      pull-requests: read # re-read the PR head before a pass (private repositories)
     with:
       gate-job: skipped-gate
       dry-run: true

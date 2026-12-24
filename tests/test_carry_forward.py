@@ -7,7 +7,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -25,13 +25,17 @@ WORKFLOW = 77
 class FakeApi(Api):
     """The endpoints the carry reads: this run, the workflow's runs, the jobs of a run attempt and the PR.
     `runs` may be a list of states: each lookup of the runs list takes the next state, so a test can let a
-    run finish between polls. `jobs` holds every attempt's jobs; an attempt's endpoint returns its own."""
+    run finish between polls. `jobs` holds every attempt's jobs; an attempt's endpoint returns its own. A
+    re-read of a run returns the next entry of `rereads[id]`, or else that run as the last listing showed it."""
 
     def __init__(self, runs: list[dict[str, Any]] | list[list[dict[str, Any]]], jobs: dict[int, list[dict[str, Any]]],
-                 fail: str = "", head: str = SHA) -> None:  # fmt: skip
+                 fail: str = "", head: str = SHA,
+                 rereads: dict[int, list[dict[str, Any]]] | None = None) -> None:  # fmt: skip
         super().__init__("", REPO)
-        self.states = runs if runs and isinstance(runs[0], list) else [runs]
+        nested = bool(runs) and isinstance(runs[0], list)
+        self.states = cast("list[list[dict[str, Any]]]", runs if nested else [runs])
         self.jobs = jobs
+        self.rereads = {k: list(v) for k, v in (rereads or {}).items()}
         self.fail = fail
         self.head = head
         self.listed = 0
@@ -44,8 +48,15 @@ class FakeApi(Api):
             if self.fail == "pull":
                 raise ApiError("GET", path, 502, "bad gateway")
             return {"number": 7, "head": {"sha": self.head}}
-        assert path == f"/repos/{{repo}}/actions/runs/{OWN}"
-        return {"id": OWN, "run_number": 50, "workflow_id": WORKFLOW}
+        if path == f"/repos/{{repo}}/actions/runs/{OWN}":
+            return {"id": OWN, "run_number": 50, "workflow_id": WORKFLOW}
+        m = re.fullmatch(r"/repos/\{repo\}/actions/runs/(\d+)", path)
+        assert m, path
+        rid = int(m[1])
+        if self.rereads.get(rid):
+            return self.rereads[rid].pop(0)
+        last = self.states[max(0, min(self.listed, len(self.states)) - 1)]
+        return next(r for r in last if r["id"] == rid)
 
     def paginate(self, path: str, params: dict[str, Any] | None = None, key: str | None = None):
         if path == f"/repos/{{repo}}/actions/workflows/{WORKFLOW}/runs":
@@ -184,6 +195,35 @@ def test_an_older_carry_in_progress_is_waited_for_then_passed_over():
     api = FakeApi(states, {12: [gate("failure", carried=True)], 10: [gate()]})
     got, slept = carry(api)
     assert (got.verdict, got.run, slept) == ("pass", 10, [30])
+
+
+def test_a_rerun_that_starts_after_the_listing_is_waited_for_not_carried():
+    # The listing shows attempt 1 completed and green; by the re-read, attempt 2 is in progress. Attempt 1's green
+    # must not pass: the carry waits, and passes once attempt 2 completes green.
+    states = [[run(10, 40, attempt=1)], [run(10, 40, "in_progress", attempt=2)], [run(10, 40, attempt=2)]]
+    jobs = {10: [gate("success", attempt=1), gate("success", attempt=2)]}
+    rereads = {10: [run(10, 40, "in_progress", attempt=2)]}
+    got, slept = carry(FakeApi(states, jobs, rereads=rereads))
+    assert (got.verdict, got.run, slept) == ("pass", 10, [30, 30])
+
+
+def test_a_rerun_whose_new_attempt_fails_is_not_carried_green():
+    states = [[run(10, 40, attempt=1)], [run(10, 40, attempt=2)]]
+    jobs = {10: [gate("success", attempt=1), gate("failure", attempt=2)]}
+    got, _ = carry(FakeApi(states, jobs, rereads={10: [run(10, 40, "in_progress", attempt=2)]}))
+    assert (got.verdict, got.run) == ("fail", 10)
+
+
+@pytest.mark.parametrize("attempt", [None, "2", 0, True, 1.0])
+def test_a_missing_or_invalid_run_attempt_fails_closed(attempt):
+    listed = run(10, 40)
+    if attempt is None:
+        del listed["run_attempt"]
+    else:
+        listed["run_attempt"] = attempt
+    got, _ = carry(FakeApi([listed], {10: [gate()]}))
+    assert (got.verdict, got.run) == ("fail", 10)
+    assert "no valid run_attempt" in got.reason
 
 
 def test_a_moved_pr_head_fails_the_carry():
