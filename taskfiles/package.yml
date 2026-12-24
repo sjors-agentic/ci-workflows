@@ -45,6 +45,6 @@ tasks:
         "git+https://github.com/sjors-agentic/ci-workflows@{{.CIWF_PACKAGE_REF}}"
 
 vars:
-  CIWF_PACKAGE_REF: v3.8.1 # x-release-please-version
+  CIWF_PACKAGE_REF: v3.9.0 # x-release-please-version
   CIWF_PACKAGE_HOME:
     sh: echo "${XDG_CACHE_HOME:-$HOME/.cache}/ciwf-package-contents/{{.CIWF_PACKAGE_REF}}"
