@@ -258,6 +258,8 @@ EXPECT: dict[str, dict[str, dict]] = {
     },
     "pr-title": {"pr-title-accepted": {"verdict": "pass"}, "pr-title-rejected": {"verdict": "fail"}},
     "docs": {"docs": {"published": ""}},
+    # homebrew-tap-test.yml has no outputs: the case passes when every brew step passed on Homebrew for Linux.
+    "homebrew": {"homebrew-tap-test-linux": {}},
     # cache-*-cold and cache-*-warm run the same call twice; warm needs cold. Only the schedule
     # saves here (self-test has no push, and a hosted merge group restores only), so a hit is
     # required on the schedule only.

@@ -58,7 +58,7 @@ The self-test calls every workflow against `fixtures/` and checks the outputs wi
 whose files changed ([Self-test selection](#self-test-selection)):
 
 - `self-test.yml` (core, gate `self-test`): the repository's own lint job, security, secrets,
-  pr-title, docs-publish, release-please and pages-deploy. Its Scorecard case runs
+  pr-title, docs-publish, release-please, pages-deploy and homebrew-tap-test on Homebrew for Linux. Its Scorecard case runs
   only on the nightly schedule and on a manual dispatch.
 - `self-test-lint.yml` (gate `self-test-lint`): lint.yml on `fixtures/lint/`. The `tc-*` cases call
   lint with `parts: '["typecheck"]'` on a passing and a failing fixture per checker. The `cfg-*`
@@ -109,9 +109,10 @@ The release blocks have five more self-test files:
   (`scripts/selftest_sign.py`).
 - `self-test-publish.yml` runs `publish-pypi`, `publish-npm` and `publish-crates` in dry-run
   on `fixtures/publish/`, including their refusals. It publishes nothing.
-- `self-test-homebrew.yml` calls `homebrew-tap-test.yml` on the tap in `fixtures/homebrew/tap`.
-  It then renders a formula and a cask with `publish-homebrew` in dry-run, and compares them
-  with the expected files.
+- `self-test-homebrew.yml` calls `homebrew-tap-test.yml` on the tap in `fixtures/homebrew/tap`, on
+  hosted macOS. It then renders a formula and a cask with `publish-homebrew` in dry-run, and compares them
+  with the expected files. The Linux call of `homebrew-tap-test.yml` is `homebrew-tap-test-linux` in
+  `self-test.yml`, which the required check `self-test` waits for.
 
 ### Self-test shards
 
@@ -169,7 +170,7 @@ action diffs with git and calls no API:
 
 | Workflow | Lanes |
 | --- | --- |
-| `self-test.yml` | `security`, `secrets`, `pr-title`, `docs`, `smoke`; the repository's own `lint` job runs on every event |
+| `self-test.yml` | `security`, `secrets`, `pr-title`, `docs`, `smoke`, `homebrew`; the repository's own `lint` job runs on every event |
 | `self-test-lint.yml` | `lint` (every lint.yml call and `config-direct`), `typecheck-direct` |
 | `self-test-supply.yml` | `supply` |
 | `self-test-cache.yml` | `cache` (the lint and supply-chain cache calls), `setup-ci` |
