@@ -530,9 +530,10 @@ def report(
     empty_notice: str = "",
 ) -> int:
     """Annotate each denied path, write the summary table and the outputs (plus `extra`); non-zero only in block
-    mode with a denied path or a lister error. With no listing, `empty` is the message: an error in block mode and
-    a warning in report mode (the check of package-contents-paths). Without one, it is a notice that passes:
-    `empty_notice` (every package found is unpublishable) or a generic one (an empty publish plan)."""
+    mode with a denied path, a lister error or `empty`. `empty` names the configured paths that hold no package
+    manifest: an error in block mode and a warning in report mode, beside any listing, and it makes a `pass`
+    verdict `empty`. With no listing, `empty_notice` (every package found is unpublishable) or, without `empty`, a
+    generic notice (an empty publish plan) is a notice that passes."""
     level = "error" if mode == "block" else "warning"
     root = repo_root()
     rows = ["### package-contents", "", f"Mode: `{mode}`", "", "| Package | Ecosystem | Files | Denied |", "|---|---|---|---|"]
@@ -540,30 +541,30 @@ def report(
     rows += [row for row, _, _ in done]
     results = [entry for _, entry, _ in done]
     denied_total = sum(n for _, _, n in done)
-    verdict = _verdict(listings, denied_total, mode)
-    if not listings:
-        _annotate_empty(level, empty, empty_notice)
+    verdict = _verdict(listings, denied_total, mode, missing=bool(empty))
+    _annotate_empty(level, empty, empty_notice if not listings else "", generic=not listings)
     gha.write_outputs({"verdict": verdict, "denied": str(denied_total), "results": json.dumps(results), **(extra or {})})
     gha.write_summary("\n".join(rows if listings else rows[:3] + ["No publishable package found."]))
-    failed = verdict in ("fail", "error") or (verdict == "empty" and bool(empty))
+    failed = verdict in ("fail", "error") or bool(empty)
     return 1 if mode == "block" and failed else 0
 
 
-def _annotate_empty(level: str, empty: str, empty_notice: str) -> None:
+def _annotate_empty(level: str, empty: str, notice: str, generic: bool) -> None:
     if empty:
         gha.annotate(level, empty)
-    else:
-        gha.annotate("notice", empty_notice or "package-contents: no publishable package found")
+    if notice or (generic and not empty):
+        gha.annotate("notice", notice or "package-contents: no publishable package found")
 
 
-def _verdict(listings: list[Listing], denied_total: int, mode: str) -> str:
+def _verdict(listings: list[Listing], denied_total: int, mode: str, missing: bool = False) -> str:
+    """error > fail > warn > empty > pass; `missing` (a configured path with no manifest) is at least empty."""
     if not listings:
         return "empty"
     if any(item.error is not None for item in listings):
         return "error"
     if denied_total:
         return "fail" if mode == "block" else "warn"
-    return "pass"
+    return "empty" if missing else "pass"
 
 
 def crashed(ecosystem: str, exc: Exception) -> list[Listing]:
@@ -588,19 +589,22 @@ def check(mode: str, allow: list[str], paths: str) -> int:
     bases = parse_paths(paths, root)
     listings: list[Listing] = []
     skipped: list[str] = []  # publish = false crates and private npm packages: found, but nothing can ship
+    missing: list[Path] = []  # configured paths that yield neither a listing nor a skip: no manifest there
     try:
         for base in bases:
+            skips_before = len(skipped)
             found = [*cargo_listings(base, root, skipped), *npm_listings(base, root, skipped), *python_listings(base, root)]
+            if not found and len(skipped) == skips_before:
+                missing.append(base)
             for item in found:
                 if not any((i.ecosystem, i.name, i.where) == (item.ecosystem, item.name, item.where) for i in listings):
                     listings.append(item)
     except Exception as exc:  # noqa: BLE001
-        listings = crashed("any", exc)
-    if not listings and skipped:
-        return report(listings, mode, allow, empty_notice=f"no publishable package: {', '.join(dict.fromkeys(skipped))}")
-    shown = " ".join(relative(b, root) for b in bases)
-    empty = f"no publishable package at {shown}; set package-contents-paths to the package directories"
-    return report(listings, mode, allow, empty=empty)
+        listings, missing = crashed("any", exc), []
+    shown = " ".join(relative(b, root) for b in missing)
+    empty = f"no publishable package at {shown}; set package-contents-paths to the package directories" if missing else ""
+    notice = f"no publishable package: {', '.join(dict.fromkeys(skipped))}" if skipped else ""
+    return report(listings, mode, allow, empty=empty, empty_notice=notice)
 
 
 def cmd_check() -> int:

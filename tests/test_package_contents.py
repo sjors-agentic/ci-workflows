@@ -532,6 +532,34 @@ def test_check_lists_the_publishable_package_beside_an_unpublishable_one(run, mo
     assert "no publishable package" not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(("mode", "code", "level"), [("block", 1, "error"), ("report", 0, "warning")])
+def test_a_skip_in_one_path_does_not_hide_another_path_with_no_manifest(run, monkeypatch, capsys, mode, code, level):
+    """private-app is private (nothing to ship there), but `empty` holds no manifest: a misconfigured path."""
+    write(run.root, "private-app/package.json", json.dumps({"name": "private-app", "private": True}))
+    (run.root / "empty").mkdir()
+    monkeypatch.setenv("CIWF_MODE", mode)
+    monkeypatch.setenv("CIWF_PATHS", "private-app empty")
+    assert pc.cmd_check() == code
+    out = capsys.readouterr().out
+    assert f"::{level}::no publishable package at empty; set package-contents-paths to the package directories" in out
+    assert "::notice::no publishable package: private-app (private)" in out
+    assert run.outputs()["verdict"] == "empty"
+
+
+@pytest.mark.parametrize(("mode", "code", "level"), [("block", 1, "error"), ("report", 0, "warning")])
+def test_a_listed_package_does_not_hide_another_path_with_no_manifest(run, monkeypatch, capsys, mode, code, level):
+    """web lists cleanly, so its verdict alone is pass; the empty path makes it empty, and block fails."""
+    write(run.root, "web/package.json", json.dumps({"name": "web"}))
+    (run.root / "empty").mkdir()
+    run.tools = {"npm pack": json.dumps([{"name": "web", "files": [{"path": "index.js"}]}])}
+    monkeypatch.setenv("CIWF_MODE", mode)
+    monkeypatch.setenv("CIWF_PATHS", "web empty")
+    assert pc.cmd_check() == code
+    assert f"::{level}::no publishable package at empty; set" in capsys.readouterr().out
+    assert [r["package"] for r in json.loads(run.outputs()["results"])] == ["web"]
+    assert run.outputs()["verdict"] == "empty"
+
+
 def test_an_empty_publish_plan_stays_a_notice_in_block_mode(run, monkeypatch, capsys):
     monkeypatch.setenv("CIWF_MODE", "block")
     monkeypatch.setenv("CIWF_PLAN", "[]")

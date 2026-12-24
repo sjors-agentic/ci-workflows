@@ -167,7 +167,7 @@ in one PR, because ci-gate's plan keys must equal its gated job ids ([ci-gate.md
 | `secrets-scan-sarif` | 'true' when the run saved SARIF in the `sarif-secrets-scan` artifact. A caller uploads it only then. |
 | `secrets-scan-verdict` | pass, fail (leaks found) or error. |
 | `secrets-scan-findings` | Number of leaks found. |
-| `package-contents-verdict` | pass, warn (report mode found a denied path), fail (block mode found one), error (a lister failed) or empty (no publishable package). No value when package-contents is off. |
+| `package-contents-verdict` | pass, warn (report mode found a denied path), fail (block mode found one), error (a lister failed) or empty (a configured path holds no package manifest, or no package can be published). No value when package-contents is off. |
 | `package-contents-denied` | Number of denied paths the packages would ship, after package-contents-allow. |
 | `package-contents-results` | JSON list: {"package", "ecosystem", "where", "files", "denied": [{"path", "rule"}]}, or {"package", "ecosystem", "where", "error"} for a lister that failed. |
 

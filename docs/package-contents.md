@@ -33,14 +33,22 @@ jobs ([publish.md](publish.md)), so a caller sets `package-contents: block` on i
   A lister that fails, or a bug in the check itself, is a warning too, with the verdict `error`.
 - `block`: one `::error` per denied path. The step fails when any path is denied or a lister failed.
 
-**No package found.** In `static-checks.yml` and the Task, a run that finds no manifest in
-`package-contents-paths` fails in `block` mode and warns in `report` mode: "no publishable package at
-<paths>; set package-contents-paths to the package directories". The check does not search the whole
-tree for manifests, because fixtures, vendored trees and `node_modules` hold manifests that are never
-published. A run that finds manifests whose packages are all unpublishable (`publish = false` crates,
-`"private": true` npm packages) passes in every mode, since nothing can ship. Its verdict is `empty`,
-and a notice names them: "no publishable package: demo-rust (publish = false), web (private)". In a
-publish action an empty plan (every crate already on crates.io) stays a notice and passes.
+**No package found.** In `static-checks.yml` and the Task, the check judges each directory in
+`package-contents-paths` on its own:
+
+- **No manifest there:** a misconfigured path. It fails in `block` mode and warns in `report` mode,
+  naming that path: "no publishable package at <path>; set package-contents-paths to the package
+  directories". This holds even when other paths list or skip packages, and it makes a `pass` verdict
+  `empty`.
+- **Only unpublishable packages there** (`publish = false` crates, `"private": true` npm packages):
+  nothing can ship, so the path passes. A notice names the packages: "no publishable package: demo-rust
+  (publish = false), web (private)".
+- **Packages listed:** the check lists and matches them against the deny list.
+
+When every path holds only unpublishable packages, the verdict is `empty` and the step passes in every
+mode. The check does not search the whole tree for manifests, because fixtures, vendored trees and
+`node_modules` hold manifests that are never published. In a publish action an empty plan (every crate
+already on crates.io) stays a notice and passes.
 
 Each mode writes a job-summary table: package, ecosystem, file count and denied paths.
 
@@ -54,7 +62,7 @@ Each mode writes a job-summary table: package, ecosystem, file count and denied 
 
 The Task reads the same values from `PACKAGE_CONTENTS`, `PACKAGE_CONTENTS_ALLOW` and
 `PACKAGE_CONTENTS_PATHS`. Outputs: `package-contents-verdict` (`pass`, `warn`, `fail`, `error` or
-`empty`), `package-contents-denied` (a count), and in static-checks `package-contents-results` (JSON,
+`empty`, which means a configured path holds no manifest or no package there can ship), `package-contents-denied` (a count), and in static-checks `package-contents-results` (JSON,
 one entry per package with its denied paths and rules).
 
 ## What each lister reads
