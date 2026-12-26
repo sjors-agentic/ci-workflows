@@ -364,6 +364,10 @@ jobs:
         env:
           KIND: ${{ inputs.kind }}
           NAMES: ${{ steps.select.outputs.names }}
+          # --online calls the GitHub API. Unauthenticated, every job on a hosted runner's IP shares one
+          # small hourly limit and the audit fails with "API rate limit exceeded". The job token
+          # (contents: read) gives the audit the repository's authenticated limit instead.
+          HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
           rc=0
