@@ -36,7 +36,9 @@ these steps:
 5. For each file it runs `brew style` and `brew audit --online`, with `--formula` or `--cask`. The
    audit step passes the job token as `HOMEBREW_GITHUB_API_TOKEN`: `--online` calls the GitHub API,
    and without a token a hosted runner's shared IP runs out of its hourly limit ("API rate limit
-   exceeded").
+   exceeded"). The tap's own Ruby runs in that step and can read the token, which has
+   `contents: read`: in a private repository that reads private contents, and a fork pull request
+   can spend the caller's API quota (it cannot write).
 6. With `install: true` it runs `brew install` and `brew uninstall`. A formula also runs `brew test`.
 
 A failure does not stop the loop. Every file gets its checks, and then the step fails. The job sets
