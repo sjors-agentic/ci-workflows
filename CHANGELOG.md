@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.10.2](https://github.com/sjors-agentic/ci-workflows/compare/v3.10.1...v3.10.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **homebrew-tap-test:** give brew audit --online the job token ([#251](https://github.com/sjors-agentic/ci-workflows/issues/251)) ([e7a4946](https://github.com/sjors-agentic/ci-workflows/commit/e7a4946ad58a839e7866e45239bf73a37ca70f27))
+
 ## [3.10.1](https://github.com/sjors-agentic/ci-workflows/compare/v3.10.0...v3.10.1) (2026-12-24)
 
 
