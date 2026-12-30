@@ -1,0 +1,104 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# release-verified-run.yml: fetch the artifacts that a successful merge_group run built for the commit a release tag names (docs/release-verified-run.md).
+#
+# The tag side of build once, publish on the tag. The release PR's merge-queue entry builds, tests and checks the
+# release artifacts, and the queue merges that entry's commit, so the tag names the tested commit. The tag's
+# workflow calls this one instead of building again. Only a run of `workflow` in this repository counts, on the
+# merge_group event, with head_sha `sha` and conclusion success: a pull_request run (a fork's included), a
+# workflow_dispatch or push run, or a run of another workflow with the same name does not. It fails closed, naming
+# the run it looked for, when there is no such run or no artifact of that run matches `pattern`. The files go into one
+# artifact of the calling run, `artifact`, one directory per fetched artifact, so later jobs read them without
+# `actions: read`.
+name: release-verified-run
+
+on:
+  workflow_call:
+    inputs:
+      workflow:
+        description: The file name in .github/workflows of the workflow whose merge_group run built the artifacts, for example ci.yml.
+        type: string
+        required: true
+      pattern:
+        description: The names of the artifacts to fetch from that run, a glob. Give the exact name of the one artifact that the build's last job uploads, so no other job of the run can add to it.
+        type: string
+        required: true
+      sha:
+        description: The commit the run must have tested; the caller's commit when empty.
+        type: string
+        default: ""
+      artifact:
+        description: The name of the artifact this run gets, holding one directory per fetched artifact.
+        type: string
+        default: verified-run
+    outputs:
+      run-id:
+        description: The id of the merge_group run the artifacts came from.
+        value: ${{ jobs.fetch.outputs.run-id }}
+
+permissions: {}
+
+jobs:
+  fetch:
+    name: fetch
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read # list the runs and download their artifacts
+    outputs:
+      run-id: ${{ steps.find.outputs.run-id }}
+    steps:
+      - name: Find the verified run
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CIWF_WORKFLOW: ${{ inputs.workflow }}
+          CIWF_SHA: ${{ inputs.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          [[ $CIWF_WORKFLOW =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || fail "workflow must be a file name in .github/workflows, not '$CIWF_WORKFLOW'"
+          [[ $CIWF_SHA =~ ^[0-9a-f]{40}$ ]] || fail "sha must be a full commit SHA, not '$CIWF_SHA'"
+          wanted="successful merge_group run of $CIWF_WORKFLOW in $GITHUB_REPOSITORY with head_sha $CIWF_SHA"
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$CIWF_WORKFLOW/runs?event=merge_group&status=success&head_sha=$CIWF_SHA&per_page=100") ||
+            fail "cannot list the runs of $CIWF_WORKFLOW to find a $wanted; publish nothing"
+          # The query filters already; the select checks each run again, so a filter the API ignores cannot widen it.
+          id=$(jq -r --arg sha "$CIWF_SHA" --arg repo "$GITHUB_REPOSITORY" '
+            [.workflow_runs[]? | select(.event == "merge_group" and .status == "completed" and .conclusion == "success"
+              and .head_sha == $sha and .repository.full_name == $repo and .head_repository.full_name == $repo) | .id]
+            | max // empty' <<<"$runs") || fail "cannot read the runs of $CIWF_WORKFLOW to find a $wanted; publish nothing"
+          [[ $id =~ ^[1-9][0-9]*$ ]] || fail "found no $wanted; publish nothing"
+          echo "run-id=$id" >> "$GITHUB_OUTPUT"
+          echo "::notice::the artifacts come from $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id"
+
+      - name: Download the artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ steps.find.outputs.run-id }}
+          github-token: ${{ github.token }}
+          pattern: ${{ inputs.pattern }}
+          path: ${{ runner.temp }}/verified
+
+      - name: Require the artifacts
+        env:
+          CIWF_DIR: ${{ runner.temp }}/verified
+          CIWF_PATTERN: ${{ inputs.pattern }}
+          CIWF_RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ steps.find.outputs.run-id }}
+        run: |
+          set -euo pipefail
+          files=$(cd "$CIWF_DIR" 2>/dev/null && find . -type f | sort) || files=""
+          if [[ -z $files ]]; then
+            echo "::error::no artifact of $CIWF_RUN matches '$CIWF_PATTERN', or it has expired; publish nothing"
+            exit 1
+          fi
+          { echo "### Artifacts of $CIWF_RUN"; echo; echo '```'; echo "$files"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "$files"
+
+      - name: Upload them to this run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/verified/
+          if-no-files-found: error
