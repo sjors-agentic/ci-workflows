@@ -30,7 +30,7 @@ import sys
 from dataclasses import dataclass, field
 
 from ciwf import gha
-from ciwf.contracts_plan import Change, diff_changes, matches, tree_files
+from ciwf.contracts_plan import UNRESOLVED_DIGEST, Change, diff_changes, matches, tree_files
 from ciwf.gha import CiwfError
 from ciwf.release_pr import DEFAULT_RELEASE_HEAD_REF, is_release_pr
 
@@ -975,7 +975,8 @@ def main() -> int:
         fires_always=hits is None or ev.name == "merge_group" or is_release,
     )
     # A merge group without a diff base shows the head tree only: a schema that an entry ahead deleted is
-    # invisible. So the contracts job is never skippable then, and it resolves its own base (no digest to match).
+    # invisible. So the contracts job is never skippable then: plan marks its digest unresolved, and the job
+    # resolves its own base and requires every kind its base..head inventory holds.
     contracts_unknown = ev.name == "merge_group" and not base and contracts_mode != "none"
     contracts_forced = (entry := force.get(ev.name)) is not None and entry.explicit and "contracts" in entry.names
     if "contracts" in lanes and not contracts_forced:
@@ -1007,7 +1008,7 @@ def main() -> int:
         "contracts-present": json.dumps(contracts["present"]),
         "contracts-required": json.dumps(contracts["required"]),
         "contracts-skippable": str(contracts["skippable"] and not contracts_unknown).lower(),
-        "contracts-plan-digest": "" if contracts_unknown else contracts["digest"],
+        "contracts-plan-digest": UNRESOLVED_DIGEST if contracts_unknown else contracts["digest"],
         "run": str(sel.lanes[own_lane]).lower() if own_lane else "",
     }
     gha.write_outputs(outputs)

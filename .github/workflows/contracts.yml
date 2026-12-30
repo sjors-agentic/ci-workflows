@@ -42,7 +42,7 @@ on:
         type: string
         default: auto
       plan-digest:
-        description: plan's contracts-plan-digest. A different recomputed digest fails plan-mismatch.
+        description: plan's contracts-plan-digest. A different recomputed digest fails plan-mismatch; `unresolved` (no merge group base) requires every kind present in base..head.
         type: string
         default: ""
       lanes-file:

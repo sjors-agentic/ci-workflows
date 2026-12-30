@@ -1290,11 +1290,12 @@ def uncovered(plan: cp.Plan, results: dict[str, dict], plan_exclude: list[str]) 
     return out
 
 
-def required_kinds(required: list[str], present: list[str], *, event: str, plan_digest: str) -> list[str]:
-    """The kinds that must run. A merge group planned without a queue base sends no digest and a required
-    list taken from the head tree alone, which misses a kind that an entry ahead deleted: then every kind
-    in either tree of the recovered base..head inventory is required, as plan requires on a merge group."""
-    if event == "merge_group" and not plan_digest:
+def required_kinds(required: list[str], present: list[str], *, plan_digest: str) -> list[str]:
+    """The kinds that must run. plan marks its digest unresolved when a merge group had no queue base: its
+    required list then came from the head tree only and misses a kind that an entry ahead deleted, so every
+    kind in the recovered base..head inventory (plan's own `present`) is required, as on a resolved merge
+    group. An empty digest (a standalone call) or a real one keeps the given list."""
+    if plan_digest == cp.UNRESOLVED_DIGEST:
         return sorted(set(required) | set(present), key=cp.KINDS.index)
     return list(required)
 
@@ -1321,7 +1322,9 @@ def main() -> int:
     if inp.exclude is not None:
         plan.exclude = inp.exclude
     problems: list[str] = []
-    if inp.plan_digest and inp.plan_digest != plan.digest:
+    if inp.plan_digest == cp.UNRESOLVED_DIGEST:
+        gha.annotate("notice", "contracts: plan had no merge group base; every kind present in base..head is required")
+    elif inp.plan_digest and inp.plan_digest != plan.digest:
         problems.append(
             f"plan-mismatch: plan digest {inp.plan_digest[:12]}, recomputed {plan.digest[:12]} for {base[:12]}..{head[:12]}"
         )
@@ -1342,7 +1345,7 @@ def main() -> int:
 
     run = Run(inp, cwd, scratch, plan, allow, Tools(scratch))
     run.present = effective_present(run, plan)
-    required = required_kinds(inp.required, run.present, event=event, plan_digest=inp.plan_digest)
+    required = required_kinds(inp.required, plan.present, plan_digest=inp.plan_digest)
     if inp.cel_engine:
         kinds = ["cel"]
     elif inp.kinds is not None:

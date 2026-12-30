@@ -268,8 +268,8 @@ def test_plan_never_skips_contracts_without_a_queue_base(git_repo, tmp_path_fact
     break_queue_base(queue, "api-error")
     got = planned(queue, {"lanes": {"contracts": {}}})
     assert json.loads(got["lanes"]) == {"contracts": True}
-    # An empty digest: the contracts job resolves its own base and must not compare with a plan made without one.
-    assert (got["contracts-skippable"], got["contracts-plan-digest"]) == ("false", "")
+    # The unresolved marker: the contracts job resolves its own base and requires every kind it then finds.
+    assert (got["contracts-skippable"], got["contracts-plan-digest"]) == ("false", "unresolved")
 
 
 def supply(queue: Queue) -> dict:

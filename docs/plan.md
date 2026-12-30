@@ -432,8 +432,8 @@ and `proto`. `contracts: none` turns detection off.
   event without a diff.
 - `contracts-skippable`: true when nothing is required. A merge group without a
   [diff base](#the-merge_group-diff-base) shows the head tree only, so it is false there. The plan
-  then selects the `contracts` lane and leaves `contracts-plan-digest` empty. The contracts job
-  resolves its own base.
+  then selects the `contracts` lane and sets `contracts-plan-digest` to `unresolved`. The contracts
+  job resolves its own base and requires every kind present in that base..head.
 - `contracts-plan-digest`: the SHA-256 of the sorted `{kind, status, base_path, head_path}`
   pairs from `git diff --name-status --find-renames`, for actions/contracts to recompute.
 

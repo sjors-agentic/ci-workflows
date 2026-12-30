@@ -29,7 +29,7 @@ inputs:
     description: The commit the checkout must be at (plan's head-sha). Empty uses HEAD.
     default: ""
   plan-digest:
-    description: plan's contracts-plan-digest. A different recomputed digest fails plan-mismatch. Empty skips the check with a notice.
+    description: plan's contracts-plan-digest. A different recomputed digest fails plan-mismatch. Empty skips the check with a notice; `unresolved` (plan had no merge group base) skips it and requires every kind present in base..head.
     default: ""
   working-directory:
     description: The repository checkout, absolute or relative to the workspace.
