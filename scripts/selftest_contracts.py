@@ -168,9 +168,13 @@ def check_step() -> tuple[dict[str, str], dict[str, str], str]:
 
 
 def step_env(env: dict[str, str], defaults: dict[str, str], inputs: dict[str, str]) -> dict[str, str]:
-    """Resolve the step's `${{ inputs.x }}` and `${{ github.action_path }}` the way the runner does."""
+    """Resolve the step's `${{ inputs.x }}` and `${{ github.action_path }}` the way the runner does. The
+    queue-base step is skipped when a case gives a base-sha, so its output is empty then."""
     out = {}
     for key, value in env.items():
+        if value == "${{ steps.queue-base.outputs.sha }}" and inputs.get("base-sha") not in (None, "", "auto"):
+            out[key] = ""
+            continue
         match = re.fullmatch(r"\$\{\{ (inputs\.([\w-]+)|github\.action_path) \}\}", value)
         if match is None:
             if "${{" in value:

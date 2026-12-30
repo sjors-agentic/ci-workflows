@@ -101,7 +101,13 @@ runs:
         if [ "$mode" = auto ]; then
           case "$EVENT" in pull_request | merge_group) mode=range ;; *) mode=history ;; esac
           # A merge group without a queue base scans everything: never a range from the entry ahead.
-          if [ "$EVENT" = merge_group ] && [ -z "$MQ_BASE" ]; then mode=history; fi
+          if [ "$EVENT" = merge_group ] && [ -z "$MQ_BASE" ]; then
+            mode=history
+            if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+              echo "::error::no merge group diff base and a shallow checkout, so the history scan would miss commits; use fetch-depth: 0"
+              finish error 0
+            fi
+          fi
         fi
         # gitleaks exits 1 on its own errors too, so findings get a code of their own.
         leaks_rc=42

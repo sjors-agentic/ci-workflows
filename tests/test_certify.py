@@ -466,6 +466,17 @@ def test_an_ordinary_group_without_a_merge_base_is_unresolved():
     assert v.state == "failure" and v.description.startswith("unresolved")
 
 
+def test_an_ordinary_group_whose_head_is_already_merged_is_unresolved():
+    # The merge base is the head itself, so the comparison would be of identical trees.
+    w = World()
+    head = w.f.commit("feat", files())
+    w.f.pull(8, head, w.base, release=False)
+    w.f.queue = [queue_entry(1, 8, head, w.base)]
+    w.ro.merge_base_override = {head: head}
+    v = w.verdict(certify.Target("queue", 8, w.base, head))
+    assert v.state == "failure" and v.description.startswith("unresolved")
+
+
 def test_v11_a_release_pr_grouped_with_others_fails():
     w = World()
     other = w.f.commit("feat", files(extra={"a": "1"}))

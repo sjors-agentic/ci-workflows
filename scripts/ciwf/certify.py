@@ -27,6 +27,7 @@ from typing import Any
 
 from ciwf import families as fam_mod
 from ciwf import gha, t2
+from ciwf.changed_base import queue_base
 from ciwf.families import Component, Families
 from ciwf.gha import CiwfError
 from ciwf.ghapi import Api, ApiError
@@ -596,7 +597,7 @@ class Judge:
         if not release:
             # Against the base branch, not base_sha (the entry ahead): under HEADGREEN the entries ahead merge
             # on this head's verdict, so it covers their changes too.
-            if self.affected(self.g.repo.merge_base(self.g.default_branch, t.head_sha), t.head_sha):
+            if self.affected(queue_base(self.g.ro, self.g.default_branch, t.head_sha), t.head_sha):
                 return Verdict("failure", "release-owned field changed outside a release PR", "V10")
             return Verdict("success", "ordinary group", "V9")
         if len(members) > 1:

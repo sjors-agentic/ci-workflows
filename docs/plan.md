@@ -230,13 +230,14 @@ branch. The block then never falls back to `base_sha`. The table shows what it d
 
 | Block | Without a merge base |
 |---|---|
-| plan | no diff: every eligible lane runs, and `base-sha` is empty |
+| plan | no diff: every eligible lane runs, `base-sha` is empty, and contracts are never skippable |
 | changed-files | every file of the head |
 | affected | every package |
 | supply-chain | every resolved auditor |
 | hygiene | a `full` run |
 | secrets-scan | the full history |
-| contracts, bench (`compare: base`) | the job fails |
+| contracts | the job fails |
+| bench (`compare: base`) | a gated run fails; a report-only run benchmarks the head and reports `empty` |
 | the release certifier | an `unresolved` failure status |
 
 Five blocks diff in the caller's checkout: changed-files, affected, supply-chain, hygiene and
@@ -429,7 +430,10 @@ and `proto`. `contracts: none` turns detection off.
   `openapi` kinds, on every event. Every present kind joins them in four cases. The cases are a
   changed path that matches a kind's `paths` or `inputs`, a merge group, a release PR, and an
   event without a diff.
-- `contracts-skippable`: true when nothing is required.
+- `contracts-skippable`: true when nothing is required. A merge group without a
+  [diff base](#the-merge_group-diff-base) shows the head tree only, so it is false there. The plan
+  then selects the `contracts` lane and leaves `contracts-plan-digest` empty. The contracts job
+  resolves its own base.
 - `contracts-plan-digest`: the SHA-256 of the sorted `{kind, status, base_path, head_path}`
   pairs from `git diff --name-status --find-renames`, for actions/contracts to recompute.
 

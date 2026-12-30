@@ -10,16 +10,21 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import threading
 from fnmatch import fnmatch
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 import yaml
-from ciwf import affected, changed_base, contracts, hygiene, plan, supply_plan
+from ciwf import affected, bench, changed_base, contracts, hygiene, plan, supply_plan
+from ciwf.gha import CiwfError
 from ghfake import Fake, FakeApi
+from test_bench import inputs as bench_inputs
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASE_SHA = "${{ github.event.merge_group.base_sha }}"
@@ -32,21 +37,26 @@ LANES = {
 FAKE_GH = """#!/usr/bin/env bash
 set -euo pipefail
 [ -z "${FAKE_GH_FAIL:-}" ] || { echo '{"message":"Not Found"}'; exit 1; }
+[ -z "${FAKE_GH_ANSWER+set}" ] || { echo "$FAKE_GH_ANSWER"; exit 0; }
 [ "$1" = api ] && [[ "$2" == repos/o/r/compare/main...* ]] && [ "$3 $4" = "--jq .merge_base_commit.sha" ] || exit 2
 git -C "$FAKE_GH_REPO" merge-base refs/heads/main "${2##*...}"
 """
 
 
 class Queue:
-    def __init__(self, repo, scratch: Path, monkeypatch) -> None:
+    def __init__(self, repo, scratch: Path, monkeypatch, *, schema: bool = False) -> None:
         self.repo, self.scratch, self.monkeypatch = repo, scratch, monkeypatch
         repo.write("uv.lock", "version = 1\n")
         repo.write("notes.md", "one\n")
         repo.write("smoke.txt", "smoke\n")
+        if schema:
+            repo.write("schemas/a.schema.json", "{}\n")
         repo.commit("main")
         self.main = self.rev("HEAD")
         repo.git("checkout", "-q", "--detach")
         repo.write("uv.lock", "version = 2\n")
+        if schema:
+            repo.git("rm", "-q", "schemas/a.schema.json")
         repo.commit("entry A")
         self.ahead = self.rev("HEAD")
         repo.write("notes.md", "two\n")
@@ -67,6 +77,7 @@ class Queue:
             "GITHUB_EVENT_PATH": str(self.event),
             "GITHUB_EVENT_NAME": "merge_group",
             "GITHUB_REPOSITORY": "o/r",
+            "GITHUB_WORKSPACE": str(repo.path),
             "GH_TOKEN": "t",
         }.items():
             monkeypatch.setenv(key, value)
@@ -119,14 +130,14 @@ class Queue:
         if base is not None:
             self.monkeypatch.setenv("CIWF_MERGE_GROUP_BASE", base)
 
-    def bash(self, step: dict, values: dict[str, str], **extra: str) -> subprocess.CompletedProcess:
+    def bash(self, step: dict, values: dict[str, str], *, cwd: Path | None = None, **extra: str) -> subprocess.CompletedProcess:
         """A workflow or action step's script, its env expressions read from `values` (unlisted: empty)."""
         env = {k: values.get(str(v), "" if "${{" in str(v) else str(v)) for k, v in step.get("env", {}).items()}
         env = {**os.environ, **env, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", **extra}
         env |= {"FAKE_GH_REPO": str(self.repo.path), "RUNNER_TEMP": str(self.scratch)}
         env["GITHUB_STEP_SUMMARY"] = str(self.scratch / "summary.md")
         return subprocess.run(
-            ["bash", "-e", "-c", step["run"]], cwd=self.repo.path, env=env, capture_output=True, text=True, check=False
+            ["bash", "-e", "-c", step["run"]], cwd=cwd or self.repo.path, env=env, capture_output=True, text=True, check=False
         )
 
     def event_values(self) -> dict[str, str]:
@@ -182,10 +193,7 @@ def test_an_unresolved_queue_base_is_empty_and_says_why(queue, how, capsys):
 
 
 def test_a_depth_1_checkout_resolves_the_sha_but_has_no_history_to_diff(queue, monkeypatch):
-    shallow = queue.scratch / "shallow"
-    queue.repo.git("branch", "entry-b", queue.head)
-    subprocess.run(["git", "clone", "-q", "--depth=1", "--branch=entry-b", f"file://{queue.repo.path}", str(shallow)], check=True)
-    monkeypatch.chdir(shallow)
+    monkeypatch.chdir(shallow_clone(queue))
     assert queue.resolve("--no-history") == queue.main
     assert queue.resolve() == ""
 
@@ -213,10 +221,10 @@ def test_changed_files_lists_every_file_without_a_queue_base(queue, how):
     assert changed_files(queue) == ["notes.md", "smoke.txt", "uv.lock"]
 
 
-def planned_lanes(queue: Queue) -> dict[str, bool]:
+def planned(queue: Queue, lanes: dict = LANES) -> dict[str, str]:
     """plan's render and plan steps, with paths-filter between them matching the diff render asks for."""
     for key, value in {
-        "CIWF_LANES": json.dumps(LANES),
+        "CIWF_LANES": json.dumps(lanes),
         "CIWF_BASE_DIR": "no-base-directory",
         "CIWF_REPO_PRIVATE": "false",
         "CIWF_OWNER_TYPE": "Organization",
@@ -236,7 +244,11 @@ def planned_lanes(queue: Queue) -> dict[str, bool]:
     queue.set_base("plan", "plan")
     out = queue.output()
     assert plan.main() == 0
-    return json.loads(queue.outputs(out)["lanes"])
+    return queue.outputs(out)
+
+
+def planned_lanes(queue: Queue) -> dict[str, bool]:
+    return json.loads(planned(queue)["lanes"])
 
 
 def test_plan_with_a_forced_subset_still_selects_the_lane_of_the_entry_ahead(queue):
@@ -250,12 +262,14 @@ def test_plan_selects_every_lane_without_a_queue_base(queue):
     assert planned_lanes(queue) == {"area_a": True, "area_b": True, "smoke": True}
 
 
-def test_plan_checks_out_the_queue_base_beside_the_head():
-    steps = action_steps("plan")
-    (directory,) = [s for s in steps if s.get("id") == "base"]
-    assert "github.event_name == 'merge_group' && steps.queue-base.outputs.sha != ''" in directory["if"]
-    (checkout,) = [s for s in steps if s.get("name") == "plan / base commit"]
-    assert checkout["with"]["ref"] == "${{ steps.queue-base.outputs.sha || github.event.before }}"
+def test_plan_never_skips_contracts_without_a_queue_base(git_repo, tmp_path_factory, monkeypatch):
+    """Entry A deletes the last schema and B changes notes only: without a base, the head tree shows no contract."""
+    queue = Queue(git_repo, tmp_path_factory.mktemp("scratch"), monkeypatch, schema=True)
+    break_queue_base(queue, "api-error")
+    got = planned(queue, {"lanes": {"contracts": {}}})
+    assert json.loads(got["lanes"]) == {"contracts": True}
+    # An empty digest: the contracts job resolves its own base and must not compare with a plan made without one.
+    assert (got["contracts-skippable"], got["contracts-plan-digest"]) == ("false", "")
 
 
 def supply(queue: Queue) -> dict:
@@ -322,7 +336,7 @@ def test_affected_selects_everything_without_a_queue_base(queue, capsys):
     assert "0 changed paths, everything selected: true" in selected(queue, capsys)
 
 
-def gitleaks_args(queue: Queue) -> list[str]:
+def secrets_scan(queue: Queue, cwd: Path | None = None) -> tuple[subprocess.CompletedProcess, Path]:
     """actions/secrets-scan's scan step with a gitleaks that records its arguments and reports no leak."""
     (step,) = [s for s in action_steps("secrets-scan") if s.get("id") == "scan"]
     seen = queue.scratch / "gitleaks-args"
@@ -337,9 +351,29 @@ def gitleaks_args(queue: Queue) -> list[str]:
     wired = queue.wired("secrets-scan", "scan", "MQ_BASE")
     values = queue.event_values() | {"${{ inputs.mode }}": "auto", "${{ inputs.enforce }}": "true"}
     values[step["env"]["MQ_BASE"]] = wired or ""
-    done = queue.bash(step, values, GITHUB_OUTPUT=str(queue.output()))
+    return queue.bash(step, values, cwd=cwd, GITHUB_OUTPUT=str(queue.output())), seen
+
+
+def gitleaks_args(queue: Queue) -> list[str]:
+    done, seen = secrets_scan(queue)
     assert done.returncode == 0, done.stdout + done.stderr
     return seen.read_text(encoding="utf-8").splitlines()
+
+
+def shallow_clone(queue: Queue) -> Path:
+    clone = queue.scratch / "shallow"
+    queue.repo.git("branch", "entry-b", queue.head)
+    url = f"file://{queue.repo.path}"
+    subprocess.run(["git", "clone", "-q", "--depth=1", "--branch=entry-b", url, str(clone)], check=True)
+    return clone
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq")
+def test_secrets_scan_does_not_pass_a_shallow_history_without_a_queue_base(queue):
+    break_queue_base(queue, "api-error")
+    done, _ = secrets_scan(queue, shallow_clone(queue))
+    assert done.returncode != 0, done.stdout
+    assert queue.outputs(queue.scratch / "out")["verdict"] == "error"
 
 
 @pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq")
@@ -353,10 +387,10 @@ def test_secrets_scan_scans_the_history_without_a_queue_base(queue):
     assert not [a for a in gitleaks_args(queue) if a.startswith("--log-opts")]
 
 
-def contracts_workflow_base(queue: Queue, **extra: str) -> tuple[subprocess.CompletedProcess, dict[str, str]]:
+def contracts_workflow_base(queue: Queue) -> tuple[subprocess.CompletedProcess, dict[str, str]]:
     (step,) = [s for s in workflow_job_steps("contracts.yml", "contracts") if s.get("id") == "base"]
     out = queue.output()
-    return queue.bash(step, queue.event_values(), GITHUB_OUTPUT=str(out), **extra), queue.outputs(out)
+    return queue.bash(step, queue.event_values(), GITHUB_OUTPUT=str(out)), queue.outputs(out)
 
 
 def test_contracts_workflow_compares_with_the_base_branch(queue):
@@ -368,7 +402,9 @@ def test_contracts_workflow_compares_with_the_base_branch(queue):
 @pytest.mark.parametrize("how", ["api-error", "head-merged"])
 def test_contracts_workflow_fails_without_a_queue_base(queue, how):
     break_queue_base(queue, how)
-    done, outputs = contracts_workflow_base(queue, **({"FAKE_GH_FAIL": "1"} if how == "api-error" else {}))
+    if how == "api-error":
+        queue.monkeypatch.setenv("FAKE_GH_FAIL", "1")
+    done, outputs = contracts_workflow_base(queue)
     assert done.returncode != 0 and "sha" not in outputs
 
 
@@ -388,17 +424,111 @@ def test_contracts_action_has_no_base_without_a_queue_base(queue):
     assert contracts_action_base(queue) == ""
 
 
-def test_bench_compares_with_the_base_branch(queue):
+def bench_queue_base(queue: Queue) -> str:
+    """bench.yml's queue-base step; its sha is what the Plan step gets."""
     steps = workflow_job_steps("bench.yml", "bench")
-    (planned,) = [s for s in steps if s.get("id") == "plan"]
-    expr = planned["env"]["CIWF_MERGE_GROUP_BASE_SHA"]
+    (planned_step,) = [s for s in steps if s.get("id") == "plan"]
+    expr = planned_step["env"]["CIWF_MERGE_GROUP_BASE_SHA"]
     if expr == BASE_SHA:
-        got = queue.ahead
+        return queue.ahead
+    assert expr == QUEUE_SHA
+    (step,) = [s for s in steps if s.get("id") == "queue-base"]
+    out = queue.output()
+    done = queue.bash(step, queue.event_values(), GITHUB_OUTPUT=str(out))
+    assert done.returncode == 0, done.stdout + done.stderr
+    return queue.outputs(out)["sha"]
+
+
+def test_bench_compares_with_the_base_branch(queue):
+    assert bench_queue_base(queue) == queue.main
+
+
+@pytest.mark.parametrize("lookup", ["fails", "empty", "head"])
+@pytest.mark.parametrize("gate", ["false", "true"])
+def test_bench_without_a_queue_base_reports_nothing_or_fails_the_gate(queue, lookup, gate):
+    answers = {"fails": {"FAKE_GH_FAIL": "1"}, "empty": {"FAKE_GH_ANSWER": ""}, "head": {"FAKE_GH_ANSWER": queue.head}}
+    for key, value in answers[lookup].items():
+        queue.monkeypatch.setenv(key, value)
+    sha = bench_queue_base(queue)
+    env = bench_inputs(event="merge_group", merge_group_base=sha, gate=gate, runner="gungraun")
+    env["root"] = str(queue.scratch)
+    (queue.scratch / "Cargo.lock").write_text('[[package]]\nname = "gungraun"\nversion = "0.17.0"\n')
+    if gate == "true":
+        with pytest.raises(CiwfError, match="no merge base"):
+            bench.plan(env)
     else:
-        assert expr == QUEUE_SHA
-        (step,) = [s for s in steps if s.get("id") == "queue-base"]
-        out = queue.output()
-        done = queue.bash(step, queue.event_values(), GITHUB_OUTPUT=str(out))
-        assert done.returncode == 0, done.stdout + done.stderr
-        got = queue.outputs(out)["sha"]
-    assert got == queue.main
+        assert bench.plan(env)["base-sha"] == ""
+
+
+# --- the packaged workflows --------------------------------------------------------------------------
+
+
+def packaged_checkouts() -> list:
+    """Every job that runs an action with a queue-base step from its own sparse checkout of this repository."""
+    found = []
+    for path in sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml")):
+        if path.name.startswith("self-test"):
+            continue
+        for job_name, job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].items():
+            steps = job.get("steps", [])
+            sparse = {str(s["with"].get("path")): s["with"] for s in steps if "sparse-checkout" in (s.get("with") or {})}
+            for step in steps:
+                used = re.fullmatch(r"\./([\w.-]+)/actions/([\w-]+)", step.get("uses", ""))
+                if used and used[1] in sparse and any(s.get("id") == "queue-base" for s in action_steps(used[2])):
+                    checkout = sparse[used[1]]
+                    cone = checkout.get("sparse-checkout-cone-mode", True)
+                    patterns = checkout["sparse-checkout"].split()
+                    found.append(pytest.param(used[2], patterns, cone, id=f"{path.stem}-{job_name}-{used[2]}"))
+    return found
+
+
+@pytest.fixture
+def compare_api(queue, monkeypatch):
+    """The compare endpoint over HTTP, for a resolver that runs in its own process."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            head = re.match(r"/repos/o/r/compare/main\.\.\.(\w+)", self.path)
+            assert head, self.path
+            merge_base = queue.repo.git("merge-base", "refs/heads/main", head[1]).strip()
+            body = json.dumps({"merge_base_commit": {"sha": merge_base}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("GITHUB_API_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    yield
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize(("action", "patterns", "cone"), packaged_checkouts())
+def test_the_workflows_sparse_checkout_resolves_the_queue_base(queue, compare_api, action, patterns, cone):
+    packaged = queue.scratch / "packaged"
+    for name in ("actions", "scripts"):
+        shutil.copytree(REPO_ROOT / name, packaged / name, ignore=shutil.ignore_patterns("__pycache__"))
+    git = ["git", "-C", str(packaged), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    for command in (
+        ["init", "-q"],
+        ["add", "-A"],
+        ["commit", "-q", "--no-verify", "-m", "packaged"],
+        ["sparse-checkout", "set", "--cone" if cone else "--no-cone", *patterns],
+    ):
+        subprocess.run([*git, *command], check=True)
+    (step,) = [s for s in action_steps(action) if s.get("id") == "queue-base"]
+    scripts = f"{packaged}/actions/{action}/../../scripts"
+    values = queue.event_values() | {
+        "${{ github.action_path }}/../../scripts": scripts,
+        "${{ github.action_path }}/../../scripts/ciwf-run": f"{scripts}/ciwf-run",
+    }
+    out = queue.output()
+    path = f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"
+    done = queue.bash(step, values, GITHUB_OUTPUT=str(out), CIWF_PYTHON=sys.executable, CIWF_SCRIPTS=scripts, PATH=path)
+    assert queue.outputs(out).get("sha") == queue.main, done.stdout + done.stderr

@@ -278,6 +278,7 @@ jobs:
           sparse-checkout: |
             /actions/hygiene/
             /scripts/ciwf/
+            /scripts/ciwf-run
             /scripts/fetch-pinned.sh
       - name: Hide the ci-workflows checkout
         run: echo "/.ci-workflows/" >> "$(git rev-parse --git-path info/exclude)"

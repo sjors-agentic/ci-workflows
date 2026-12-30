@@ -51,6 +51,7 @@ directory for the run.
   or the push's previous tip. The checkout is a
   full clone in this mode. If the base commit is absent or its command fails, the job compares
   nothing and the verdict is `empty`.
+  A merge group without a merge base does the same, except with `gate: true`: that job fails.
 - `compare: baseline`. The job restores the baseline that a trusted run saved, then runs the
   head. A push or schedule on the default branch, or a merge group on the pool, saves its head
   as the next baseline. A hosted merge group only restores. It saves only a head that ran, was readable and measured at least one benchmark. The

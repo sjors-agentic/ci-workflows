@@ -55,7 +55,7 @@ jobs:
           case "$EVENT" in
             pull_request) echo "base=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT" ;;
             merge_group)
-              if base=$(gh api "repos/$GITHUB_REPOSITORY/compare/${BASE_REF#refs/heads/}...$HEAD_SHA" --jq .merge_base_commit.sha) && [ "$base" != "$HEAD_SHA" ]; then
+              if base=$(gh api "repos/$GITHUB_REPOSITORY/compare/${BASE_REF#refs/heads/}...$HEAD_SHA" --jq .merge_base_commit.sha) && [[ "$base" =~ ^[0-9a-f]{40}$ ]] && [ "$base" != "$HEAD_SHA" ]; then
                 echo "base=$base" >> "$GITHUB_OUTPUT"
               else echo "full=true" >> "$GITHUB_OUTPUT"; fi ;;
             *) echo "full=true" >> "$GITHUB_OUTPUT" ;;
