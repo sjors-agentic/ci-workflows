@@ -1,0 +1,91 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# cargo-dist-dispatch.yml: start cargo-dist's release workflow once a merged release PR moves a
+# release-please package to a stable version (docs/cargo-dist.md).
+#
+# Call it from a workflow that runs on push to the default branch. The job reads the package's
+# version from the release-please manifest at the pushed commit and at its parent. When the push's
+# own commit changed it, and the new version has no prerelease suffix, it dispatches the release
+# workflow on the default branch with the tag `<tag-prefix><version>`. dist (`dispatch-releases =
+# true`) then runs its plan, the caller's plan-jobs, the builds and the publish jobs, and creates
+# the tag with the GitHub Release last. Nothing here creates a tag. GITHUB_TOKEN may start a
+# workflow_dispatch run, so no App token is needed.
+name: cargo-dist-dispatch
+on:
+  workflow_call:
+    inputs:
+      manifest-file:
+        description: release-please manifest, relative to the repository root.
+        type: string
+        default: .release-please-manifest.json
+      package:
+        description: Manifest key of the package dist releases.
+        type: string
+        default: "."
+      workflow:
+        description: File name of dist's release workflow.
+        type: string
+        default: release.yml
+      tag-prefix:
+        description: Text before the version in the tag.
+        type: string
+        default: v
+    outputs:
+      tag:
+        description: The tag that this job passed to the release workflow. Empty when it started no run.
+        value: ${{ jobs.dispatch.outputs.tag }}
+permissions: {}
+jobs:
+  dispatch:
+    # A push to another branch, or another event, never releases.
+    if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write # workflow_dispatch of the release workflow
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      # Only the pushed commit itself counts: dist releases the head of the branch it is
+      # dispatched on, so a release PR that is not the push's last commit dispatches nothing.
+      - name: Compare the package version with the parent commit
+        id: version
+        env:
+          MANIFEST: ${{ inputs.manifest-file }}
+          PACKAGE: ${{ inputs.package }}
+          PREFIX: ${{ inputs.tag-prefix }}
+        run: |
+          set -euo pipefail
+          read_version() {
+            git show "$1:$MANIFEST" 2>/dev/null | jq -r --arg p "$PACKAGE" '.[$p] // ""' || true
+          }
+          new="$(read_version HEAD)"
+          old="$(read_version HEAD^)"
+          if [ -z "$new" ]; then
+            echo "::error::$MANIFEST has no key $PACKAGE at $(git rev-parse HEAD)"
+            exit 1
+          fi
+          if [ "$new" = "$old" ]; then
+            echo "$PACKAGE stays at $new; nothing to release"
+          elif ! printf '%s\n' "$new" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "$PACKAGE moved to $new, not a stable version; nothing to release"
+          else
+            echo "$PACKAGE moved from ${old:-nothing} to $new"
+            echo "tag=${PREFIX}${new}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Dispatch the release workflow
+        if: ${{ steps.version.outputs.tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: ${{ inputs.workflow }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: gh workflow run "$WORKFLOW" --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f tag="$TAG"

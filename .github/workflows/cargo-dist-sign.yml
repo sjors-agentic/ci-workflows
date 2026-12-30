@@ -1,0 +1,117 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# cargo-dist-sign.yml: minisign signatures for a cargo-dist release, as one of dist's
+# `publish-jobs` (docs/cargo-dist.md).
+#
+# dist calls a publish job with the plan and waits for it before `announce`, and with
+# `github-release = "announce"` the announce job uploads every `artifacts-*` artifact of the run to
+# the GitHub Release it creates. This job downloads those artifacts, signs each one with
+# actions/sign-minisign, verifies every signature against the committed public key, and uploads
+# the signatures as `artifacts-minisign`. So the release goes out with a signature beside each
+# asset, or not at all: a failed publish job stops `announce`.
+#
+# It also closes a gap of dist's generated workflow: `host` does not check the result of
+# plan-jobs, so when the caller's tests fail, the builds are skipped and `host` still runs. This
+# job then finds the planned artifacts missing and fails, so `announce` creates no tag and no
+# release.
+name: cargo-dist-sign
+on:
+  workflow_call:
+    inputs:
+      plan:
+        description: dist's plan, as dist passes it to every publish job.
+        type: string
+        required: true
+      public-key:
+        description: Path of the committed minisign public key. Every signature is verified against it.
+        type: string
+        required: true
+      trusted-comment:
+        description: One-line trusted comment written into each signature. Empty keeps minisign's default (timestamp and file name).
+        type: string
+        default: ""
+      environment:
+        description: Environment that holds the signing secrets. Give it a deployment rule for the default branch.
+        type: string
+        default: signing
+      allow-prerelease:
+        description: "true signs a prerelease too. Set `publish-prereleases = true` in the dist config either way: otherwise dist skips this job for a prerelease and announces it unsigned."
+        type: boolean
+        default: false
+    secrets:
+      minisign-secret-key:
+        description: The text of the minisign secret key file.
+        required: true
+      minisign-password:
+        description: Password of the secret key. Leave it empty for an unencrypted key.
+        required: false
+permissions: {}
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The composite comes from the commit the caller pinned (design §1).
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            scripts
+
+      - name: Download the release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: artifacts-*
+          path: dist
+          merge-multiple: true
+
+      # The per-build manifests are not release assets; announce deletes them as well.
+      - name: Require every planned artifact
+        env:
+          PLAN: ${{ inputs.plan }}
+          ALLOW_PRERELEASE: ${{ inputs.allow-prerelease }}
+        run: |
+          set -euo pipefail
+          if [ "$(jq -r '.announcement_is_prerelease' <<<"$PLAN")" = true ] && [ "$ALLOW_PRERELEASE" != true ]; then
+            echo "::error::$(jq -r '.announcement_tag' <<<"$PLAN") is a prerelease; set allow-prerelease to sign it"
+            exit 1
+          fi
+          rm -f dist/*-dist-manifest.json dist/dist-manifest.json
+          missing=0
+          while IFS= read -r name; do
+            if [ ! -f "dist/$name" ]; then
+              echo "::error::planned artifact $name was not built"
+              missing=1
+            fi
+          done < <(jq -r '.releases[].artifacts[]' <<<"$PLAN")
+          [ "$missing" -eq 0 ]
+
+      - name: Sign and verify
+        uses: ./.ci-workflows/actions/sign-minisign # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          dir: dist
+          public-key: ${{ inputs.public-key }}
+          trusted-comment: ${{ inputs.trusted-comment }}
+          secret-key: ${{ secrets.minisign-secret-key }}
+          password: ${{ secrets.minisign-password }}
+
+      - name: Upload the signatures for announce
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: artifacts-minisign
+          path: dist/*.minisig
+          if-no-files-found: error

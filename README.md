@@ -43,6 +43,8 @@ against intentionally broken fixtures first (`self-test.yml` and its area shards
 | `release-verified-run.yml` | on a release tag, fetch the one artifact of the first-attempt successful merge_group run of the tag's commit, by id; fail closed when there is none | `workflow_call` from the tag's workflow | `actions: read` | none | [doc](docs/release-verified-run.md) |
 | `rc-gate.yml` | RC certificates, the heavy tier of release PRs, and the `release/rc-gate` status (T8) | pull_request (pull_request_target is deprecated), merge_group, workflow_run, dispatch | `contents, pull-requests, actions, checks, statuses: read` | `app-private-key` (with `app-client-id`) | [doc](docs/rc-gate.md) |
 | `homebrew-tap-test.yml` | `brew style`, `brew audit --online`, install and uninstall of a tap's changed files | pull_request | `contents: read` | none | [doc](docs/homebrew-tap-test.md) |
+| `cargo-dist-dispatch.yml` | dispatch cargo-dist's `release.yml` with the tag once a merge moves the version to a stable one ([cargo-dist releases](docs/cargo-dist.md)) | push | `contents: read, actions: write` | none | [doc](docs/cargo-dist-dispatch.md) |
+| `cargo-dist-sign.yml` | cargo-dist publish job: minisign signatures of every release asset, for `announce` | `workflow_call` from dist's `release.yml` | `contents: read` | `minisign-secret-key`, `minisign-password` | [doc](docs/cargo-dist-sign.md) |
 | `pages-deploy.yml` | deploy a Pages artifact in the same repository | push | `pages: write, id-token: write` | none | [doc](docs/pages-deploy.md) |
 | `docs-publish.yml` | build a site and push it to another repository | push, pull_request (build only) | `contents: read` | `deploy-key` or `app-private-key` | [doc](docs/docs-publish.md) |
 

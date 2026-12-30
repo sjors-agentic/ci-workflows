@@ -5,6 +5,9 @@
 # It also types jobs.<id> in workflow_call outputs as outputs only, while GitHub documents
 # jobs.<id>.result there too.
 paths:
+  .github/workflows/cargo-dist-sign.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
   .github/workflows/supply-chain.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'
