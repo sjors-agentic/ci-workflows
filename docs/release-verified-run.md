@@ -1,0 +1,176 @@
+# release-verified-run.yml
+
+Finds the successful `merge_group` run of a workflow whose `head_sha` is the release tag's commit.
+It downloads that run's one artifact `name` by its id, and uploads its files to the calling run as
+one artifact. A release tag's workflow calls it instead of building and testing again, then signs,
+attests and uploads exactly those files.
+
+It fails closed, and names the run it looked for, when:
+
+- no run of `workflow` in this repository has event `merge_group`, conclusion `success`, run
+  attempt 1 and `head_sha` equal to `sha`. A `pull_request` run, a fork's included, does not
+  count. Nor does a `push` or `workflow_dispatch` run, a rerun, or a run of another workflow with
+  the same name;
+- the runs or the run's artifacts cannot be listed, or the list has a next page;
+- the run has no unexpired artifact `name`, or more than one;
+- after the download, the run is no longer that first attempt: a rerun started meanwhile;
+- the artifact holds no files.
+
+When more than one run matches, it takes the newest. Each was built from the same commit.
+
+A rerun counts for nothing because its artifacts can come from either attempt. When the queue
+run of a release entry fails, fix the cause and queue the entry again: the new merge group is a
+new run.
+
+## Why the tag's commit is the tested commit
+
+A merge queue tests each entry on a temporary `gh-readonly-queue/<base>/pr-<n>-<sha>` branch. When
+the entry's checks pass, GitHub merges that temporary branch into the base branch
+([Managing a merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)).
+The base branch then points at the commit that the `merge_group` run tested: its `head_sha`.
+release-please tags that commit.
+
+Set the queue's grouping strategy to `ALLGREEN`: each entry's own commit must pass the required
+checks
+([merge queue rule parameters](https://docs.github.com/en/rest/repos/rules#create-a-repository-ruleset)).
+A group of several entries then has one `merge_group` run per entry, each with that entry's
+commit as `head_sha`, and the base branch takes every one of those commits. A release entry
+need not be last in its group. Under `HEADGREEN` only the group's last commit must pass, so an
+earlier entry's commit can land without a successful run, and its tag run then fails closed.
+
+A tag on a commit that never went through the queue, such as a branch head tagged by hand, has
+no such run either, and its tag run fails closed.
+
+## Build side: the merge-group run
+
+The release PR's queue entry does all the build and test work, so a failure blocks the merge and
+nothing is tagged. Put the build in the workflow that reports the queue's required check, as a job
+that the gate needs. Run it only on `merge_group`, and only when the entry changes the released
+version or the build and publish workflows. Compare the version with the manifest at the entry's
+`merge_group.base_sha`, the commit the entry sits on. The base branch before the whole group would
+also select the entries behind the release entry. A change to the release
+build is then verified in the queue before a tag needs it. Make the plan fail, not skip the
+build, when the classification is missing.
+
+```yaml
+on:
+  merge_group:
+    types: [checks_requested]
+
+jobs:
+  release-build:
+    if: ${{ github.event_name == 'merge_group' && needs.changes.outputs.release-build == 'true' }}
+    needs: changes
+    uses: ./.github/workflows/release-build.yml
+    permissions:
+      contents: read
+
+  ci-gate:
+    needs: [changes, release-build] # with every other gated job
+```
+
+`release-build.yml` builds each target in its own job and uploads intermediate artifacts. Its last
+job downloads them, runs the checks of the distributions, and uploads exactly the checked files as
+one artifact. A run takes each artifact name once, so no other job of the run can add to that
+artifact. A job that took the name first makes the last job fail, and with it the run.
+
+A called workflow's job reports success when a job inside it skips, so the gate cannot see a
+skipped build job. End `release-build.yml` with one job that runs always, needs every other job,
+and fails unless each succeeded and the last job uploaded the artifact:
+
+```yaml
+  verdict:
+    needs: [wheels, archives, release-dist] # every other job
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: >-
+          jq -e 'all(.[]; .result == "success")
+          and (.["release-dist"].outputs["artifact-id"] // "" | test("^[1-9][0-9]*$"))' <<<"$NEEDS"
+```
+
+A called workflow inside the build, a test suite for example, needs the same: its own terminal
+job, with an output that this verdict requires.
+
+```yaml
+  release-dist:
+    needs: [wheels, archives]
+    runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/download-artifact@<40-hex> # vX.Y.Z
+        with:
+          pattern: "{wheels,archive}-*"
+          path: release-dist
+      # check the files here: versions, targets, contents
+      - id: upload
+        uses: actions/upload-artifact@<40-hex> # vX.Y.Z
+        with:
+          name: release-dist
+          path: release-dist/
+          if-no-files-found: error
+          retention-days: 14 # from the queue run to the tag run
+```
+
+## Tag side: the caller
+
+```yaml
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  verified:
+    uses: sjors-agentic/ci-workflows/.github/workflows/release-verified-run.yml@<40-hex> # vX.Y.Z
+    permissions:
+      actions: read
+    with:
+      workflow: ci.yml
+      name: release-dist
+
+  sign:
+    needs: verified
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@<40-hex> # vX.Y.Z
+        with:
+          name: verified-run
+          path: verified
+      # verified/release-dist/ holds the files the queue run checked
+```
+
+Only the `verified` job holds `actions: read`. The signing and upload jobs read the files from the
+calling run's own `verified-run` artifact and keep their permissions. A dry run calls the same
+workflow on a branch with `sha` left empty, and skips the signing and upload jobs.
+
+## Interface
+
+<!-- interface:begin -->
+<!-- Generated by scripts/gen_docs.py from the workflow's on.workflow_call; do not edit. -->
+
+#### Inputs
+
+| Input | Type | Default | Description |
+|---|---|---|---|
+| `workflow` | string | required | The file name in .github/workflows of the workflow whose merge_group run built the artifacts, for example ci.yml. |
+| `name` | string | required | The exact name of the one artifact to fetch from that run. Give the artifact that the build's last job uploads, so no other job of the run can add to it. |
+| `sha` | string | `""` | The commit the run must have tested; the caller's commit when empty. |
+| `artifact` | string | `verified-run` | The name of the artifact this run gets, holding the fetched files under the directory `name`. |
+
+#### Outputs
+
+| Output | Description |
+|---|---|
+| `run-id` | The id of the merge_group run the artifacts came from. |
+| `artifact-id` | The id of the artifact of that run the files came from. |
+
+#### Secrets
+
+None. Never pass `secrets: inherit`.
+
+<!-- interface:end -->
