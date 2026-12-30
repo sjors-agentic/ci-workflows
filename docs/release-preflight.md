@@ -1,28 +1,22 @@
 # release-preflight.yml
 
 Dispatches the workflow that the release tag starts, with `dry-run: true`, on the release PR's
-head branch. It fails unless that run succeeds on the PR head commit. Merging the release PR
-creates the tag, so a required check on this job verifies the tag workflow before the tag exists.
+head branch, and fails unless that run succeeds on the head commit. A required check on this job
+verifies the tag workflow before merging the release PR creates the tag.
 
-The job dispatches with `return_run_details` and polls only the run that the dispatch returns. It
-prints the run's link. The job fails when:
+The job polls only the run that the dispatch returns (`return_run_details`) and prints its link.
+It fails on a tag ref or a fork, a refused dispatch or a missing run id, a run on another commit
+(which it cancels), any conclusion but `success`, five failed reads in a row, and a run still
+open five minutes before the job's 180-minute timeout.
 
-- the event is not a pull request from this repository, for example on a tag ref or a fork;
-- GitHub refuses the dispatch or returns no run id;
-- the run tests another commit (the branch moved). The job cancels that run;
-- the run concludes anything but `success`, including `skipped`, or ends after the deadline,
-  five minutes before the job's 180-minute timeout;
-- five run reads in a row fail.
-
-The dispatched workflow needs a `workflow_dispatch` trigger with a `dry-run` input, and it must be
-on the default branch. On a branch ref, its dry run builds and tests and never publishes. Put dry
-runs in a per-branch concurrency group with `cancel-in-progress`, so a stale run does not hold up
-a new head.
+The dispatched workflow needs a `dry-run` workflow_dispatch input and must be on the default
+branch. Its dry run never publishes. Give dry runs a per-branch concurrency group with
+`cancel-in-progress`.
 
 ## Caller
 
-Run it on the release PR only, and make the PR's required check wait for it, for example
-through the `needs` of [ci-gate.yml](ci-gate.md).
+Run it on the release PR only, and make the PR's required check wait for it, for example through
+the `needs` of [ci-gate.yml](ci-gate.md).
 
 ```yaml
   release-preflight:

@@ -2,10 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # yamllint disable rule:line-length
 #
-# release-preflight.yml: before the tag exists, dispatch the tag's workflow with `dry-run: true` on
-# the release PR's head, and fail unless that run succeeds on that commit (docs/release-preflight.md).
-# GITHUB_TOKEN may start a workflow_dispatch run: that event is exempt from the rule that its events
-# start no workflow.
+# release-preflight.yml: dry-run the tag's workflow on the release PR's head (docs/release-preflight.md).
+# GITHUB_TOKEN may start a workflow_dispatch run: that event is exempt from the token's no-trigger rule.
 name: release-preflight
 
 on:
