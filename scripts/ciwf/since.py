@@ -83,8 +83,10 @@ def scheduled_successes(api: Api, workflow: str, branch: str) -> tuple[list[dict
     return runs, False
 
 
-def started_at(run: dict[str, Any]) -> datetime | None:
-    """When the run started, or None when it carries no readable, zoned start time."""
+def started_at(run: Any) -> datetime | None:
+    """When the run started, or None when the answer is no run object or carries no readable, zoned start time."""
+    if not isinstance(run, dict):
+        return None
     stamp = str(run.get("run_started_at") or run.get("created_at") or "")
     try:
         started = datetime.fromisoformat(stamp)

@@ -225,3 +225,29 @@ def test_two_nights_at_the_weekly_boundary_run_the_heavy_tier_once(tmp_path, mon
         got.append("changed=true" in out.read_text(encoding="utf-8").splitlines())
         runs.append({**current, "conclusion": "success"})
     assert got == want
+
+
+@pytest.mark.parametrize("body", [None, [], "text"])
+def test_an_unreadable_current_run_runs_the_heavy_tier_and_the_job_succeeds(tmp_path, monkeypatch, body):
+    """An empty or non-object answer for this run is a missing start time: fail safe, never crash."""
+
+    class Empty(Runs):
+        def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+            return body if path.endswith("/actions/runs/7") else super().get(path, params)
+
+    out = tmp_path / "out"
+    monkeypatch.setattr(since, "Api", lambda token, repo: Empty([run(1, OLD)]))
+    for name, value in {
+        "GITHUB_OUTPUT": str(out),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_EVENT_NAME": "schedule",
+        "GITHUB_SHA": HEAD,
+        "GITHUB_RUN_ID": "7",
+        "CIWF_WORKFLOW": "nightly.yml",
+        "CIWF_BRANCH": "main",
+        "CIWF_MAX_AGE_HOURS": "168",
+    }.items():
+        monkeypatch.setenv(name, value)
+    assert since.main() == 0
+    assert "changed=true" in out.read_text(encoding="utf-8").splitlines()

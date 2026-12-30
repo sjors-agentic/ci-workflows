@@ -333,3 +333,31 @@ def test_pool_sccache_env(monkeypatch):
     assert kept == {"SCCACHE_LOCAL_RW_MODE": "READ_ONLY"}
     monkeypatch.setattr(setup_ci.shutil, "which", lambda name: None)
     assert setup_ci.pool_sccache_env(pool=True, rust=True, save=True, environ={}) == {}
+
+
+def test_the_self_test_accepts_the_key_every_family_writes(monkeypatch):
+    """The setup-ci self-test assertion holds each family to the key version setup_ci writes for it."""
+    import selftest_assert
+
+    report = {"caches": {}}
+    for family in selftest_assert.SETUP_FAMILIES["everything"] | {"mise"}:
+        key, _ = setup_ci.make_key(family, "Linux", "X64", "tool", "locks", "")
+        report["caches"][family] = {"hit": "miss", "key": key, "saved": False}
+    out = {
+        "pool": "false",
+        "pool-class": "none",
+        "may-save": "false",
+        "cache-report": json.dumps(report),
+        "tools": json.dumps({t: "1" for t in selftest_assert.SETUP_TOOLS["everything"]}),
+    }
+    for name, value in {
+        "CASE": "everything",
+        "EXPECT": "pass",
+        "OUTCOME": "success",
+        "OUT": json.dumps(out),
+        "EVENT": "pull_request",
+        "RUNNER_OS": "Linux",
+        "RUNNER_ARCH": "X64",
+    }.items():
+        monkeypatch.setenv(name, value)
+    assert selftest_assert.check_setup() == []
