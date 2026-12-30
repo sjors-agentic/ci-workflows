@@ -16,7 +16,7 @@ inputs:
     description: "auto, pr, merge_group or full. auto maps the event. Each mode selects different packages (docs/affected.md)."
     default: auto
   base-ref:
-    description: Commit to compare against. Empty uses the pull request's base commit, or the merge group's base_sha.
+    description: Commit to compare against. Empty uses the pull request's base commit, or the merge group's merge base with its base branch.
     default: ""
   shared-inputs:
     description: Newline globs, anchored at the repository root. A match selects everything in the modes of shared-inputs-on. Empty uses the built-in list (docs/affected.md).
@@ -75,6 +75,17 @@ outputs:
 runs:
   using: composite
   steps:
+    # merge_group.base_sha is the entry ahead in the queue; ciwf.changed_base resolves the diff base instead.
+    - name: affected / queue base
+      id: queue-base
+      if: ${{ github.event_name == 'merge_group' && inputs.base-ref == '' && (inputs.mode == 'pr' || inputs.mode == 'merge_group') }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: |
+        bash "$CIWF_RUN" changed_base queue \
+          || echo "::warning::merge group: no diff base, so this block runs in full"
     - name: affected / select
       id: select
       shell: bash
@@ -84,7 +95,7 @@ runs:
         CIWF_MODE: ${{ inputs.mode }}
         CIWF_BASE_REF: ${{ inputs.base-ref }}
         CIWF_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        CIWF_MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        CIWF_MERGE_GROUP_BASE: ${{ steps.queue-base.outputs.sha }}
         CIWF_SHARED_INPUTS: ${{ inputs.shared-inputs }}
         CIWF_SHARED_INPUTS_ON: ${{ inputs.shared-inputs-on }}
         CIWF_IGNORE: ${{ inputs.ignore }}

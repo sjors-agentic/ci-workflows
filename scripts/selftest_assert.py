@@ -317,8 +317,8 @@ def check_supply(out: dict, exp: dict) -> list[str]:
 def check_merge_group(out: dict) -> list[str]:
     # The live merge queue run: the base commit was found, and nothing errored.
     errs = []
-    if out.get("mode-reason") == "merge_group base commit not found":
-        errs.append("merge_group.base_sha was not in the checkout")
+    if out.get("mode-reason") == "no merge group diff base":
+        errs.append("the merge group diff base was not resolved")
     results = json.loads(out.get("results") or "{}")
     mode, verdict = out.get("mode"), out.get("verdict")
     if mode == "no-op":

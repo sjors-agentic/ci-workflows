@@ -172,8 +172,8 @@ On a pull request and in the merge queue, each shard runs only the cases whose f
 action diffs with git and calls no API:
 
 - a pull request diffs its merge commit against the first parent;
-- a merge group diffs `merge_group.base_sha` against its head, so a group of several pull requests
-  selects the lanes of all of them;
+- a merge group diffs from the [merge_group diff base](plan.md#the-merge_group-diff-base). It
+  selects the lanes of this entry and of the entries ahead;
 - a schedule and a dispatch have no diff and run every lane.
 
 | Workflow | Lanes |

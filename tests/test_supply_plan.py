@@ -53,7 +53,7 @@ def test_merge_group_audits_the_ecosystems_whose_files_changed(changed, running)
 def test_merge_group_without_its_base_commit_scans_in_full():
     p = plan(MG_FILES, event="merge_group", changed=None)
     assert p["full"] and not p["noop"]
-    assert p["why"] == "merge_group base commit not found"
+    assert p["why"] == "no merge group diff base"
 
 
 def test_merge_group_diff_reads_the_base_commit(tmp_path):

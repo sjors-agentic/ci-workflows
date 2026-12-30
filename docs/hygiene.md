@@ -84,7 +84,7 @@ jobs:
 ```
 
 `mode: auto` (the default) is `pr` on `pull_request` and `merge_group`, and `full` on every other event
-(under `ratchet`, a release-please PR too). A `pr` run with no diff to take (a push, or a missing merge-group base) is a
+(under `ratchet`, a release-please PR too). A `pr` run with no diff to take (a push, or no merge-group base) is a
 `full` run, and says so in `mode-reason`.
 
 ## Event rules
@@ -97,8 +97,8 @@ Under `policy: ratchet`:
 | push, `schedule`, `workflow_dispatch`, a release PR (`full`) | Every function, against `.ciwf/complexity-baseline.json`. | Every finding. |
 
 The base is the PR's base (`HEAD^1` of the test merge commit, or the merge base with the PR base for an
-exact-head checkout), or `merge_group.base_sha` in the queue. Each queue entry is tested against a base
-that includes the entries ahead of it, so interactions between PRs are caught there. A check that cannot
+exact-head checkout), or the [merge_group diff base](plan.md#the-merge_group-diff-base) in the queue. That diff includes
+the entries ahead, so a queue run checks their changes and the interactions between the PRs. A check that cannot
 run on the base is an `error`, not a pass.
 
 ### The complexity baseline

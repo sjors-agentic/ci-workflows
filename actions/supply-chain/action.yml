@@ -184,11 +184,22 @@ runs:
         if [ -z "$py" ]; then echo "::error::ci-workflows needs Python 3.11+ or uv on the runner"; exit 1; fi
         { echo "CIWF_PYTHON=$py"; echo "CIWF_SCRIPTS=$CIWF_SCRIPTS"; } >> "$GITHUB_ENV"
 
+    # merge_group.base_sha is the entry ahead in the queue; ciwf.changed_base resolves the diff base instead.
+    - name: supply-chain / queue base
+      id: queue-base
+      if: ${{ github.event_name == 'merge_group' && inputs.mode != 'full' }}
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        PYTHONPATH="$CIWF_SCRIPTS" "$CIWF_PYTHON" -P -m ciwf.changed_base queue \
+          || echo "::warning::merge group: no diff base, so this block runs in full"
     - name: supply-chain / Plan
       id: plan
       env:
         CIWF_EVENT: ${{ github.event_name }}
-        CIWF_MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        CIWF_MERGE_GROUP_BASE: ${{ steps.queue-base.outputs.sha }}
         CIWF_REPO_PRIVATE: ${{ github.event.repository.private }}
         CIWF_LANGUAGES: ${{ inputs.languages }}
         CIWF_MODE: ${{ inputs.mode }}

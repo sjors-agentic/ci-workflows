@@ -210,9 +210,39 @@ workflow (`jobs.<id>.uses`) cannot run a step first. A repository with two or mo
 | Event | Base | Head |
 |---|---|---|
 | `pull_request` | the merge commit's first parent (checked out at depth 2); on an exact-head checkout, the merge base of the PR base and the head | the merge commit; on an exact-head checkout, the PR head |
-| `merge_group` | `merge_group.base_sha`, checked out beside the head | the queue's commit |
+| `merge_group` | the merge base with the base branch ([below](#the-merge_group-diff-base)), checked out beside the head | the queue's commit |
 | `push` | `before`, the same way; none for a new branch (`before` all zeros) or a forced push | the pushed commit |
 | `schedule`, `workflow_dispatch`, others | none | the checked-out commit |
+
+### The merge_group diff base
+
+Every ciwf block that diffs a merge group compares its head with the merge base of that head and the tip
+of `merge_group.base_ref`. The diff holds this entry and every entry ahead of it in the queue.
+
+The payload's `merge_group.base_sha` is not used. It is the entry ahead, and under `HEADGREEN` grouping
+that entry merges on the result of the group behind it. A diff from `base_sha` can then skip an area
+that changes on the base branch without a green run.
+
+The block asks the compare API for the merge base (`ciwf.changed_base queue`, or `gh api` in a
+workflow), so the lookup needs no history in the checkout. It uses the job's token with
+`contents: read`. It gets no merge base when the call fails or the head is already in the base
+branch. The block then never falls back to `base_sha`. The table shows what it does.
+
+| Block | Without a merge base |
+|---|---|
+| plan | no diff: every eligible lane runs, and `base-sha` is empty |
+| changed-files | every file of the head |
+| affected | every package |
+| supply-chain | every resolved auditor |
+| hygiene | a `full` run |
+| secrets-scan | the full history |
+| contracts, bench (`compare: base`) | the job fails |
+| the release certifier | an `unresolved` failure status |
+
+Five blocks diff in the caller's checkout: changed-files, affected, supply-chain, hygiene and
+secrets-scan. For them the merge base must be in the history of `HEAD`, so check out with
+`fetch-depth: 0` in the queue. A shallow checkout can lack that commit, and the block then behaves as
+without a merge base. plan and contracts fetch the commit themselves.
 
 Without a base there is no diff, and every eligible lane runs. A `pull_request_target` run fails
 the plan: its checkout is the base branch, so a diff would describe the wrong commit.
@@ -232,7 +262,7 @@ API and ignores `base`. Without one it uses git only, so the step spends no API 
 | Event | `base` | `ref` | What paths-filter runs |
 |---|---|---|---|
 | `pull_request` | the merge commit's first parent | none: the checked-out merge commit | `git diff base..HEAD`, the pull request's own changes |
-| `merge_group` | `merge_group.base_sha` | the queue's commit | `git diff base..ref` |
+| `merge_group` | the merge base with the base branch | the queue's commit | `git diff base..ref` |
 | `push` | `before` | the pushed commit | `git diff base..ref` |
 
 The base is a commit hash, never a branch name. So paths-filter searches for no merge base and

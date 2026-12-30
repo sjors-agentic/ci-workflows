@@ -53,7 +53,7 @@ its outputs and the step summary.
 |---|---|---|---|
 | `languages` | string | `["rust","python","typescript","go"]` | JSON array of language entries: "rust", "python", "typescript", "go", or objects {"id", "language", "dir", "owns", "root-tests", "collect", "collect-args", "manager"}. |
 | `mode` | string | `auto` | auto, pr, merge_group or full. auto maps the event. Each mode selects different packages (docs/affected.md). |
-| `base-ref` | string | `""` | Commit to compare against. Empty uses the pull request's base commit, or the merge group's base_sha. |
+| `base-ref` | string | `""` | Commit to compare against. Empty uses the pull request's base commit, or the merge group's merge base with its base branch. |
 | `shared-inputs` | string | `""` | Newline globs, anchored at the repository root. A match selects everything in the modes of shared-inputs-on. Empty uses the built-in list (docs/affected.md). |
 | `shared-inputs-on` | string | `["pr","merge_group"]` | JSON array of the modes where a shared-inputs match selects everything. |
 | `ignore` | string | `""` | Newline globs. A match drops a changed path that no package owns. Empty uses the built-in list (docs/affected.md). |

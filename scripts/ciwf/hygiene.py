@@ -217,7 +217,7 @@ def diff_of(event: str, merge_group_base: str = "", pr_base: str = "", local_bas
 
     - pull_request: HEAD^1..HEAD of the test merge commit; `pr_base` is set on an exact-head checkout, whose HEAD is
       the PR head, so the base is the merge base with it.
-    - merge_group: the queue's base_sha..HEAD.
+    - merge_group: `merge_group_base`..HEAD, the queue base (ciwf.changed_base), never the payload's base_sha.
     - local: the merge base of `local_base` (origin/<default>) with the working tree, untracked files included.
     - staged: HEAD (the empty tree before the first commit) against the index."""
     if event == "pull_request" and pr_base:

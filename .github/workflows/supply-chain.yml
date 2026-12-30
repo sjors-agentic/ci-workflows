@@ -12,8 +12,8 @@
 #             `severity` (unless report-only) or on any auditor error. `enforce: false` reports only.
 #
 # Triggers: call it on pull_request, merge_group and nightly. On pull_request an auditor runs when
-# the PR changed its files. On merge_group the planner diffs merge_group.base_sha..head_sha against
-# the ecosystem path table: it audits the ecosystems whose lockfiles, manifests or policy files
+# the PR changed its files. On merge_group the planner diffs from the group's merge base with its base
+# branch against the ecosystem path table: it audits the ecosystems whose lockfiles, manifests or policy files
 # changed (every ecosystem when a workflow changed) and otherwise finishes as a no-op success with
 # verdict `skipped`. A schedule or workflow_dispatch run is a full scan.
 #
@@ -156,7 +156,7 @@ jobs:
     steps:
       # On pull_request the ref is the test merge commit; depth 2 brings both parents, so the
       # planner diffs HEAD^1..HEAD without the 3,000-file API cap. On merge_group the planner diffs
-      # merge_group.base_sha..HEAD: a blob-less full-history clone holds every tree it needs.
+      # from the merge base with the base branch: a blob-less full-history clone holds every tree it needs.
       # >>> snippet exact-head
       # Which commit the job checks out (docs/rc-gate.md#exact-head-checkouts). On pull_request, `ref` is the
       # PR head when exact-head is true, or auto on a release-please branch of this repository (not a fork);

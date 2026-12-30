@@ -23,7 +23,8 @@ jobs:
 ```
 
 Check out the repository first, with a `fetch-depth` of 2 on a pull request and 1 otherwise. On a
-merge group or a push, the action checks out the base commit into a directory it creates (`.ciwf-plan-base.XXXXXX`) and removes at the end. The job needs
+merge group or a push, the action checks out the base commit (in a queue, the
+[merge_group diff base](../../docs/plan.md#the-merge_group-diff-base)) into a directory it creates (`.ciwf-plan-base.XXXXXX`) and removes at the end. The job needs
 `contents: read`, `python3`, `git` and `yq` for a YAML lane file; every GitHub-hosted image has them.
 On a release-please PR, plan.yml checks out the PR head with the full history (`fetch-depth: 0`;
 [exact-head](../../docs/rc-gate.md#exact-head-checkouts)), so its `head-sha` is the PR head. A caller of this action

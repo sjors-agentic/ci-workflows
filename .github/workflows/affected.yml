@@ -28,7 +28,7 @@ on:
         type: string
         default: auto
       base-ref:
-        description: Commit to compare against. Empty uses the pull request's base commit, or the merge group's base_sha.
+        description: Commit to compare against. Empty uses the pull request's base commit, or the merge group's merge base with its base branch.
         type: string
         default: ""
       exact-head:

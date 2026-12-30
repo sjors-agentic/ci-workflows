@@ -221,7 +221,7 @@ def test_two_pull_request_scans_in_one_persistent_workspace(history, tmp_path, c
 
 @needs_tools
 def test_a_merge_group_scans_the_queue_head_range_and_config(history, tmp_path):
-    """No PR head: the part scans the checkout itself, merge_group.base_sha..HEAD, as secrets-scan.yml does."""
+    """No PR head: the part scans the checkout itself, from the queue base to HEAD, as secrets-scan.yml does."""
     ws, c = history
     seen, outputs = _scan(ws, tmp_path, "merge_group", "", "", c["main"])
     assert seen == {"range": f"{c['main']}..HEAD", "head": c["merge"], "config": "main-config"}

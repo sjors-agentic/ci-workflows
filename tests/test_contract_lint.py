@@ -220,7 +220,8 @@ def test_auto_base(monkeypatch):
     assert contracts.auto_base("pull_request", pr, ".")[0] == "b" * 40
     release = {"pull_request": {"base": {"sha": "b" * 40}, "head": {"ref": "release-please--branches--main"}}}
     assert contracts.auto_base("pull_request", release, ".") == ("t" * 40, "the last stable tag")
-    assert contracts.auto_base("merge_group", {"merge_group": {"base_sha": "m" * 40}}, ".")[0] == "m" * 40
+    monkeypatch.setenv("CIWF_MERGE_GROUP_BASE", "m" * 40)
+    assert contracts.auto_base("merge_group", {"merge_group": {"base_sha": "a" * 40}}, ".")[0] == "m" * 40
     assert contracts.auto_base("schedule", {}, ".")[0] == "t" * 40
     assert contracts.auto_base("push", {"before": "p" * 40}, ".")[0] == "p" * 40
     assert contracts.auto_base("push", {"before": cp.ZERO_SHA}, ".")[0] == "t" * 40

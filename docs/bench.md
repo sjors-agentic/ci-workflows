@@ -47,7 +47,8 @@ directory for the run.
 - `compare: base` (default). The job checks the base commit out as a git worktree outside the
   workspace. Cargo then does not take it for part of the head's workspace. The job runs the
   command there, then on the head. Both runs share the runner and the build is cold twice. The base is
-  the pull request's base, the merge group's base, or the push's previous tip. The checkout is a
+  the pull request's base, the [merge_group diff base](plan.md#the-merge_group-diff-base),
+  or the push's previous tip. The checkout is a
   full clone in this mode. If the base commit is absent or its command fails, the job compares
   nothing and the verdict is `empty`.
 - `compare: baseline`. The job restores the baseline that a trusted run saved, then runs the

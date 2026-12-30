@@ -45,7 +45,7 @@ or pass `base-sha`.
 | Event | Base | Head | Comparison |
 |---|---|---|---|
 | `pull_request` | the pull request's base commit | `HEAD`, the merge commit | `base...head` |
-| `merge_group` | the group's `base_sha` | `HEAD` | `base..head` |
+| `merge_group` | the [merge_group diff base](../../docs/plan.md#the-merge_group-diff-base), or all files without one | `HEAD` | `base..head` |
 | `push` | `github.event.before` | `HEAD` | `base..head` |
 | a push that creates its branch | nothing: every file of `head` | `HEAD` | all files |
 | anything else | the parent of `head` | `HEAD` | `base..head` |
