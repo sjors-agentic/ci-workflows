@@ -5,9 +5,6 @@ A repository whose T3 tier is one suite calls it instead of keeping its own `hea
 with several T3 suites keeps its own `heavy.yml`, with one job per suite, and can call this
 workflow from one of those jobs.
 
-While the heavy tier is off, `force: all` on `merge_group` or `push` selects no heavy-tier lane. To force one
-there, name it in a list such as `force: {merge_group: [fuzz]}` ([plan.md](plan.md#which-lanes-run)).
-
 ```yaml
 jobs:
   heavy: # the job id names the gate `heavy / heavy-gate`
@@ -20,6 +17,17 @@ jobs:
       command: task test-heavy SHARD="$SHARD"
       shards: 8
       setup: '{"tools": "task bun", "cache-save": "trusted"}'
+```
+
+A lane file's `force: all` on `merge_group` or `push` does not force a heavy-tier lane. Its tiers and
+`events` still apply, so a `tier: [queue, heavy]` lane runs in the merge queue through `queue`.
+
+To force the job above in the queue, give it a lane (`heavy: {tier: heavy}`). Then name that lane in a list,
+such as `force: {merge_group: [heavy]}`. A list changes `outputs.lanes`, not `outputs.heavy`. So gate the job on
+its lane instead of `outputs.heavy` ([plan.md](plan.md#which-lanes-run)):
+
+```yaml
+    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.lanes).heavy }}
 ```
 
 - `shard` runs `command` once per shard in `working-directory`, with `SHARD=k/n` in the

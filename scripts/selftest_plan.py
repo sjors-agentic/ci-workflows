@@ -157,7 +157,12 @@ FORCE_LANES = json.dumps(
 # Inline lanes for the heavy force scenarios: a path-filtered lane, a heavy-tier lane and a `heavy: true` lane.
 HEAVY_FORCE_LANES = json.dumps(
     {
-        "lanes": {"lint": {"paths": ["src/**"]}, "fuzz": {"tier": "heavy"}, "soak": {"heavy": True}},
+        "lanes": {
+            "lint": {"paths": ["src/**"]},
+            "fuzz": {"tier": "heavy"},
+            "soak": {"heavy": True},
+            "nightly": {"tier": "heavy", "events": ["schedule"]},
+        },
         "force": {"push": "all", "merge_group": "all"},
     }
 )
@@ -728,6 +733,30 @@ SCENARIOS = [
         env={"CIWF_LANES": json.dumps({"lanes": {"contracts": {}}, "force": {"pull_request": "all"}}), "CIWF_CONTRACTS": "none"},
     ),
     Scenario(
+        "force-all-leaves-a-heavy-contracts-lane-to-the-contracts-plan",
+        "merge_group",
+        {"docs/a.md": "# a, changed\n"},
+        {"contracts-required": "[]", "lanes": lanes(contracts=False)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={
+            "CIWF_LANES": json.dumps({"lanes": {"contracts": {"tier": ["queue", "heavy"]}}, "force": {"merge_group": "all"}}),
+            "CIWF_CONTRACTS": "none",
+        },
+    ),
+    Scenario(
+        "force-list-keeps-a-named-heavy-contracts-lane-on",
+        "merge_group",
+        {"docs/a.md": "# a, changed\n"},
+        {"contracts-required": "[]", "lanes": lanes(contracts=True)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={
+            "CIWF_LANES": json.dumps(
+                {"lanes": {"contracts": {"tier": ["queue", "heavy"]}}, "force": {"merge_group": ["contracts"]}}
+            ),
+            "CIWF_CONTRACTS": "none",
+        },
+    ),
+    Scenario(
         "force-null-is-refused",
         "pull_request",
         {"docs/a.md": "# a, changed\n"},
@@ -797,7 +826,7 @@ SCENARIOS = [
         "force-all-on-push-skips-heavy",
         "push",
         {"docs/a.md": "# pushed\n"},
-        {"heavy": "false", "lanes": lanes(lint=True, fuzz=False, soak=False)},
+        {"heavy": "false", "lanes": lanes(lint=True, fuzz=False, soak=False, nightly=False)},
         payload={"before": "@base", "ref": "refs/heads/main"},
         env={"CIWF_LANES": HEAVY_FORCE_LANES},
     ),
@@ -805,15 +834,15 @@ SCENARIOS = [
         "force-all-on-merge_group-skips-heavy",
         "merge_group",
         {"docs/a.md": "# a, changed\n"},
-        {"heavy": "false", "lanes": lanes(lint=True, fuzz=False, soak=False)},
+        {"heavy": "false", "lanes": lanes(lint=True, fuzz=False, soak=False, nightly=False)},
         payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
         env={"CIWF_LANES": HEAVY_FORCE_LANES},
     ),
     Scenario(
-        "force-all-on-rc-tag-keeps-heavy",
+        "force-all-on-rc-tag-leaves-heavy-to-its-events",
         "push",
         {},
-        {"heavy": "true", "lanes": lanes(lint=True, fuzz=True, soak=True), "base-sha": ""},
+        {"heavy": "true", "lanes": lanes(lint=True, fuzz=True, soak=False, nightly=False), "base-sha": ""},
         payload={"ref": "refs/tags/v1.2.0-rc.1", "before": ZERO},
         env={"CIWF_LANES": HEAVY_FORCE_LANES},
     ),
@@ -821,7 +850,7 @@ SCENARIOS = [
         "force-list-on-push-keeps-a-named-heavy-lane",
         "push",
         {"docs/a.md": "# pushed\n"},
-        {"heavy": "false", "lanes": lanes(lint=False, fuzz=True, soak=True)},
+        {"heavy": "false", "lanes": lanes(lint=False, fuzz=True, soak=True, nightly=False)},
         payload={"before": "@base", "ref": "refs/heads/main"},
         env={
             "CIWF_LANES": json.dumps(

@@ -42,7 +42,7 @@ ZERO_SHA = "0" * 40
 # the merge_group entry stays unless the lane file names merge_group itself.
 DEFAULT_FORCE = {"push": "all", "schedule": "all", "workflow_dispatch": "all"}
 DEFAULT_QUEUE_FORCE = {"merge_group": "all"}
-# On these events a lane file's `force: all` names no heavy-tier lane, unless the run is a heavy run.
+# On these events a lane file's `force: all` never forces a heavy-tier lane, on a heavy run either.
 LIGHT_FORCE_ALL_EVENTS = ("merge_group", "push")
 # T3 runs on these events (docs/test-tiers.md). The merge queue runs T2 only, so merge_group is not
 # listed; a caller that lists it restores heavy lanes in the queue.
@@ -198,11 +198,11 @@ def parse_lanes(doc) -> dict[str, Lane]:
 class Forced:
     """The lanes forced on one event. explicit: the lane file names the event under `force`, so the lanes
     run whatever their paths, tiers and events say. An implicit default overrides paths only.
-    light_all: an explicit `all` on a LIGHT_FORCE_ALL_EVENTS event, which leaves heavy-tier lanes out."""
+    left_out: the heavy-tier lanes an explicit `all` on a LIGHT_FORCE_ALL_EVENTS event does not force."""
 
     names: frozenset[str]
     explicit: bool
-    light_all: bool = False
+    left_out: frozenset[str] = frozenset()
 
 
 def parse_force(doc, lanes: dict[str, Lane]) -> dict[str, Forced]:
@@ -219,7 +219,8 @@ def parse_force(doc, lanes: dict[str, Lane]) -> dict[str, Forced]:
             if unknown:
                 raise CiwfError(f"force.{event}: unknown lanes {', '.join(unknown)}")
             light_all = explicit and value == "all" and event in LIGHT_FORCE_ALL_EVENTS
-            out[event] = Forced(frozenset(names), explicit, light_all)
+            left_out = frozenset(n for n in names if lanes[n].heavy) if light_all else frozenset()
+            out[event] = Forced(frozenset(names) - left_out, explicit, left_out)
     return out
 
 
@@ -561,7 +562,7 @@ def contracts_plan(
 class Selection:
     lanes: dict[str, bool]
     why: dict[str, str] = field(default_factory=dict)
-    skipped_by_force: list[str] = field(default_factory=list)  # heavy lanes off because of Forced.light_all
+    skipped_by_force: list[str] = field(default_factory=list)  # Forced.left_out lanes that stay off
 
 
 def select(
@@ -581,16 +582,14 @@ def select(
     that changed only release files; a heavy-tier lane still joins it when the heavy tier is on.
     A lane the lane file's `force` names for this event runs first of all: it overrides paths, tiers,
     events and the release-PR lanes. Only an unchanged nightly still skips a heavy lane. On merge_group
-    and push, `all` leaves heavy-tier lanes to the rules below unless the heavy tier is on; a list that
-    names one forces it. An implicit
+    and push, `all` never forces a heavy-tier lane (Forced.left_out): the rules below select it. A list
+    that names one forces it. An implicit
     force (DEFAULT_FORCE, DEFAULT_QUEUE_FORCE) overrides paths, never tiers or events. A legacy
     `heavy: true` lane keeps the rules from before tiers: release lanes, then force, then event_heavy
     (the event is a heavy event), then paths."""
     sel = Selection({})
     entry = force.get(event, Forced(frozenset(), False))
     forced = set(entry.names)
-    left_out = {n for n in forced if lanes[n].heavy} if entry.light_all and "heavy" not in tiers else set()
-    forced -= left_out
     for name, lane in lanes.items():
         if entry.explicit and name in forced and not (nightly_skip and lane.heavy):
             sel.lanes[name], sel.why[name] = True, f"force.{event} in the lane file"
@@ -623,9 +622,9 @@ def select(
             sel.lanes[name], sel.why[name] = True, "no diff on this event"
         else:
             sel.lanes[name], sel.why[name] = hits[name], "a changed path matches" if hits[name] else "no matching change"
-        if name in left_out and not sel.lanes[name]:
+        if name in entry.left_out and not sel.lanes[name]:
             sel.skipped_by_force.append(name)
-            sel.why[name] = f"force.{event}: all skips heavy lanes; {sel.why[name]}"
+            sel.why[name] = f"force.{event}: all does not force a heavy lane; {sel.why[name]}"
     return sel
 
 
@@ -1007,8 +1006,8 @@ def main() -> int:
     gha.write_outputs(outputs)
     if skipped := [n for n in sel.skipped_by_force if not sel.lanes[n]]:
         print(
-            f"plan: force.{ev.name}: all skips the heavy lanes {', '.join(skipped)}: the heavy tier is off on this "
-            f"run, and heavy lanes run only when it is on; name a lane in force.{ev.name} to force it"
+            f"plan: force.{ev.name}: all does not force heavy lanes, and these stay off: {', '.join(skipped)} "
+            f"(the step summary says why for each); name a lane in force.{ev.name} to force it"
         )
     rows = [
         f"| {name} | {'yes' if on else 'no'} | {lane_class[name]} | {stages[name]} | {sel.why.get(name, '')} |"

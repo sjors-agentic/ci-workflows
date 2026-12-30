@@ -183,11 +183,12 @@ HEAVY_FORCE_LANES = {
     "title": {"events": ["pull_request"], "paths": ["src/**"]},
     "fuzz": {"tier": "heavy"},
     "soak": {"heavy": True},
+    "nightly": {"tier": "heavy", "events": ["schedule"]},
 }
 HEAVY_FORCE_ALL = {"force": {"merge_group": "all", "push": "all"}}
 
 
-def select_forced(doc, event, *, heavy=False):
+def select_forced(doc, event, *, heavy=False, event_heavy=False):
     lanes = plan.parse_lanes({"lanes": HEAVY_FORCE_LANES})
     return plan.select(
         lanes,
@@ -196,6 +197,7 @@ def select_forced(doc, event, *, heavy=False):
         tiers=plan.active_tiers(event, heavy=heavy, merge_queue=True),
         hits={"title": False},
         release_lanes=None,
+        event_heavy=event_heavy,
     )
 
 
@@ -203,10 +205,10 @@ def select_forced(doc, event, *, heavy=False):
 def test_explicit_force_all_skips_heavy_lanes_in_the_queue_and_on_push(event):
     sel = select_forced(HEAVY_FORCE_ALL, event)
     # The other lanes stay forced: their tiers, events and paths do not apply.
-    assert sel.lanes == {"lint": True, "title": True, "fuzz": False, "soak": False}
-    assert sel.skipped_by_force == ["fuzz", "soak"]
-    for name in ("fuzz", "soak"):
-        assert f"force.{event}: all skips heavy lanes" in sel.why[name]
+    assert sel.lanes == {"lint": True, "title": True, "fuzz": False, "soak": False, "nightly": False}
+    assert sel.skipped_by_force == ["fuzz", "soak", "nightly"]
+    for name in sel.skipped_by_force:
+        assert f"force.{event}: all does not force a heavy lane" in sel.why[name]
 
 
 @pytest.mark.parametrize("event", ["merge_group", "push"])
@@ -216,10 +218,14 @@ def test_a_force_list_keeps_the_heavy_lanes_it_names(event):
 
 
 @pytest.mark.parametrize("event", ["merge_group", "push"])
-def test_force_all_keeps_heavy_lanes_on_a_heavy_run(event):
-    """An RC tag push, or an event listed in heavy-events."""
+def test_force_all_leaves_heavy_lanes_to_normal_selection_on_a_heavy_run(event):
+    """An RC tag push: the heavy tier is on, the event is not in heavy-events."""
     sel = select_forced(HEAVY_FORCE_ALL, event, heavy=True)
-    assert (sel.lanes["fuzz"], sel.lanes["soak"], sel.skipped_by_force) == (True, True, [])
+    # The tier lane runs, the schedule-only lane keeps its events, the `heavy: true` lane follows heavy-events.
+    assert (sel.lanes["fuzz"], sel.lanes["nightly"], sel.lanes["soak"]) == (True, False, False)
+    assert sel.skipped_by_force == ["soak", "nightly"]
+    listed = select_forced(HEAVY_FORCE_ALL, event, heavy=True, event_heavy=True)
+    assert (listed.lanes["fuzz"], listed.lanes["nightly"], listed.lanes["soak"]) == (True, False, True)
 
 
 @pytest.mark.parametrize("event", ["schedule", "workflow_dispatch", "pull_request"])
