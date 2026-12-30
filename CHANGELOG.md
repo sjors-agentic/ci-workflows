@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.11.1](https://github.com/sjors-agentic/ci-workflows/compare/v3.11.0...v3.11.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **release:** catch a Cargo.lock that release-please left stale ([#272](https://github.com/sjors-agentic/ci-workflows/issues/272)) ([282224c](https://github.com/sjors-agentic/ci-workflows/commit/282224cb74f0b7c6c2671511804da43e267fbaf0))
+
 ## [3.11.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.10.3...v3.11.0) (2026-12-30)
 
 
