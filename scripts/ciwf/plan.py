@@ -562,7 +562,6 @@ def contracts_plan(
 class Selection:
     lanes: dict[str, bool]
     why: dict[str, str] = field(default_factory=dict)
-    skipped_by_force: list[str] = field(default_factory=list)  # Forced.left_out lanes that stay off
 
 
 def select(
@@ -623,7 +622,6 @@ def select(
         else:
             sel.lanes[name], sel.why[name] = hits[name], "a changed path matches" if hits[name] else "no matching change"
         if name in entry.left_out and not sel.lanes[name]:
-            sel.skipped_by_force.append(name)
             sel.why[name] = f"force.{event}: all does not force a heavy lane; {sel.why[name]}"
     return sel
 
@@ -978,7 +976,9 @@ def main() -> int:
     if "contracts" in lanes and not contracts_forced:
         lane = lanes["contracts"]
         legacy_on = lane.legacy and not nightly_skip
-        if (lane.events is None or ev.name in lane.events) and (legacy_on or tiers.intersection(lane.tiers)):
+        # A legacy heavy lane that `all` left out and select() did not pick: contracts may not turn it on.
+        kept_off = lane.legacy and entry is not None and "contracts" in entry.left_out and not sel.lanes["contracts"]
+        if not kept_off and (lane.events is None or ev.name in lane.events) and (legacy_on or tiers.intersection(lane.tiers)):
             sel.lanes["contracts"] = bool(contracts["required"])
             sel.why["contracts"] = f"required {','.join(contracts['required']) or 'none'}"
 
@@ -1004,7 +1004,9 @@ def main() -> int:
         "run": str(sel.lanes[own_lane]).lower() if own_lane else "",
     }
     gha.write_outputs(outputs)
-    if skipped := [n for n in sel.skipped_by_force if not sel.lanes[n]]:
+    left_out = force[ev.name].left_out if ev.name in force else frozenset()
+    # From the final results: the contracts pass may have changed a lane after select().
+    if skipped := [n for n, on in sel.lanes.items() if n in left_out and not on]:
         print(
             f"plan: force.{ev.name}: all does not force heavy lanes, and these stay off: {', '.join(skipped)} "
             f"(the step summary says why for each); name a lane in force.{ev.name} to force it"

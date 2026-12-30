@@ -206,15 +206,14 @@ def test_explicit_force_all_skips_heavy_lanes_in_the_queue_and_on_push(event):
     sel = select_forced(HEAVY_FORCE_ALL, event)
     # The other lanes stay forced: their tiers, events and paths do not apply.
     assert sel.lanes == {"lint": True, "title": True, "fuzz": False, "soak": False, "nightly": False}
-    assert sel.skipped_by_force == ["fuzz", "soak", "nightly"]
-    for name in sel.skipped_by_force:
+    for name in ("fuzz", "soak", "nightly"):
         assert f"force.{event}: all does not force a heavy lane" in sel.why[name]
 
 
 @pytest.mark.parametrize("event", ["merge_group", "push"])
 def test_a_force_list_keeps_the_heavy_lanes_it_names(event):
     sel = select_forced({"force": {event: ["fuzz", "soak"]}}, event)
-    assert (sel.lanes["fuzz"], sel.lanes["soak"], sel.skipped_by_force) == (True, True, [])
+    assert (sel.lanes["fuzz"], sel.lanes["soak"]) == (True, True)
 
 
 @pytest.mark.parametrize("event", ["merge_group", "push"])
@@ -223,7 +222,6 @@ def test_force_all_leaves_heavy_lanes_to_normal_selection_on_a_heavy_run(event):
     sel = select_forced(HEAVY_FORCE_ALL, event, heavy=True)
     # The tier lane runs, the schedule-only lane keeps its events, the `heavy: true` lane follows heavy-events.
     assert (sel.lanes["fuzz"], sel.lanes["nightly"], sel.lanes["soak"]) == (True, False, False)
-    assert sel.skipped_by_force == ["soak", "nightly"]
     listed = select_forced(HEAVY_FORCE_ALL, event, heavy=True, event_heavy=True)
     assert (listed.lanes["fuzz"], listed.lanes["nightly"], listed.lanes["soak"]) == (True, False, True)
 
@@ -236,7 +234,7 @@ def test_force_all_on_other_events_still_covers_heavy_lanes(event):
 
 def test_the_queue_default_runs_no_heavy_lane():
     sel = select_forced({}, "merge_group")
-    assert (sel.lanes["lint"], sel.lanes["fuzz"], sel.lanes["soak"], sel.skipped_by_force) == (False, False, False, [])
+    assert (sel.lanes["lint"], sel.lanes["fuzz"], sel.lanes["soak"]) == (False, False, False)
 
 
 def test_force_unknown_lane():
