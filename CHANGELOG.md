@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.10.3](https://github.com/sjors-agentic/ci-workflows/compare/v3.10.2...v3.10.3) (2026-12-30)
+
+
+### Bug Fixes
+
+* diff merge groups against the base branch, not the entry ahead ([#258](https://github.com/sjors-agentic/ci-workflows/issues/258)) ([03f637a](https://github.com/sjors-agentic/ci-workflows/commit/03f637a5a6bb112a1df1a8e6a369226320fe81f9))
+* nightly-since one-week max age, no queue-ref cache saves, refreshing go-build cache ([#257](https://github.com/sjors-agentic/ci-workflows/issues/257)) ([cac96db](https://github.com/sjors-agentic/ci-workflows/commit/cac96db3c730430cccbb425fd26e48446cdbe2d1))
+* **plan:** force all on merge_group and push runs no heavy-tier lanes ([#256](https://github.com/sjors-agentic/ci-workflows/issues/256)) ([ff77ed4](https://github.com/sjors-agentic/ci-workflows/commit/ff77ed4fd33d9d4923cb6138c46c66a38454d28b))
+
 ## [3.10.2](https://github.com/sjors-agentic/ci-workflows/compare/v3.10.1...v3.10.2) (2026-12-29)
 
 
