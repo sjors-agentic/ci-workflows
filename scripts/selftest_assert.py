@@ -464,6 +464,13 @@ def check_typecheck_direct() -> int:
     return 1 if failures else 0
 
 
+def key_version(family: str) -> str:
+    """The key version setup_ci writes for a family; read from it so the two never disagree."""
+    from ciwf.setup_ci import GO_BUILD_KEY_VERSION, KEY_VERSION  # the setup-ci legs check out scripts/ciwf
+
+    return GO_BUILD_KEY_VERSION if family == "go-build" else KEY_VERSION
+
+
 def check_setup() -> list[str]:
     """One setup-ci leg, inside its own job: CASE, EXPECT, OUTCOME and OUT (the step outputs)."""
     case, outcome = os.environ["CASE"], os.environ["OUTCOME"]
@@ -483,9 +490,10 @@ def check_setup() -> list[str]:
         errs.append(f"caches on {sorted(on)}, expected {sorted(SETUP_FAMILIES[case] | {'mise'})}")
     for name in SETUP_FAMILIES[case] - {"rust"}:
         key = report["caches"].get(name, {}).get("key", "")
-        prefix = f"ciwf-v1-{name}-{os.environ.get('RUNNER_OS', 'Linux')}-{os.environ.get('RUNNER_ARCH', 'X64')}-"
+        version = key_version(name)
+        prefix = f"{version}-{name}-{os.environ.get('RUNNER_OS', 'Linux')}-{os.environ.get('RUNNER_ARCH', 'X64')}-"
         if not key.startswith(prefix):
-            errs.append(f"{name} key {key!r} does not follow ciwf-v1-<family>-<os>-<arch>-...")
+            errs.append(f"{name} key {key!r} does not follow {version}-<family>-<os>-<arch>-...")
     if not want_save and any(r.get("saved") for r in report.get("caches", {}).values()):
         errs.append(f"a {os.environ.get('EVENT')} run saved a cache: {report}")
     tools = set(json.loads(out.get("tools") or "{}"))

@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -25,7 +26,7 @@ TRUSTED = {"cache_save": "auto", "default_branch": "main", "pool": False, "actor
         ("workflow_dispatch", "refs/heads/main", {"cache_save": "trusted"}, False),
         ("release", "refs/tags/v1.2.3", {"cache_save": "trusted"}, False),
         ("merge_group", "refs/heads/gh-readonly-queue/main/pr-7-abc", {}, False),
-        ("merge_group", "refs/heads/gh-readonly-queue/main/pr-7-abc", {"cache_save": "trusted"}, True),
+        ("merge_group", "refs/heads/gh-readonly-queue/main/pr-7-abc", {"cache_save": "trusted"}, False),
         ("merge_group", "refs/heads/gh-readonly-queue/main/pr-7-abc", {"pool": True}, True),
         ("push", "refs/heads/main", {"cache_save": "never"}, False),
         ("push", "refs/heads/main", {"actor": "dependabot[bot]"}, False),
@@ -45,13 +46,82 @@ def test_pool_class(pool, declared, cpus, want):
 
 
 def test_download_stores_restore_from_the_family_prefix_and_build_caches_never():
-    key, restore = setup_ci.make_key("uv", "Linux", "X64", "t1", "l1", "")
+    key, restore = setup_ci.make_key("uv", "Linux", "X64", "t1", "l1", "", "20261230")
     assert (key, restore) == ("ciwf-v1-uv-Linux-X64-t1-l1", "ciwf-v1-uv-Linux-X64-")
-    assert setup_ci.make_key("go-build", "Linux", "X64", "t1", "l1", "")[1] == ""
+    assert setup_ci.make_key("playwright", "Linux", "X64", "t1", "l1", "", "20261230")[1] == ""
+
+
+def go_build(toolchain, locks, day, cache_key=""):
+    return setup_ci.make_key("go-build", "Linux", "X64", toolchain, locks, cache_key, day)
+
+
+def restored(restore, saved):
+    """The entry actions/cache would pick: the first restore prefix that matches, newest first."""
+    for prefix in restore.splitlines():
+        matches = [k for k in saved if k.startswith(prefix)]
+        if matches:
+            return matches[-1]
+    return ""
+
+
+def test_the_go_build_cache_saves_daily_and_restores_the_latest_earlier_day():
+    saved = [go_build("t1", "l1", "20261228")[0], go_build("t1", "l1", "20261229")[0]]
+    key, restore = go_build("t1", "l1", "20261230")
+    assert key not in saved
+    assert restored(restore, saved) == saved[-1]
+
+
+def test_a_lock_bump_restores_the_same_toolchain_and_a_toolchain_bump_restores_nothing():
+    saved = [go_build("t1", "l1", "20261229")[0]]
+    assert restored(go_build("t1", "l2", "20261230")[1], saved) == saved[0]
+    assert restored(go_build("t2", "l1", "20261230")[1], saved) == ""
+
+
+def test_the_same_lockset_wins_over_a_newer_entry_of_another_lockset():
+    saved = [go_build("t1", "l1", "20261228")[0], go_build("t1", "l2", "20261229")[0]]
+    assert restored(go_build("t1", "l1", "20261230")[1], saved) == saved[0]
+
+
+def test_a_cache_key_keeps_the_go_build_restore_inside_its_namespace():
+    saved = [go_build("t1", "l1", "20261229")[0]]
+    assert restored(go_build("t1", "l1", "20261230", "cold-42")[1], saved) == ""
+
+
+@pytest.mark.parametrize(("own", "other"), [("release", "release-debug"), ("", "release"), ("release", ""), ("", "default")])
+def test_a_go_build_restore_never_crosses_cache_key_namespaces(own, other):
+    saved = [go_build("t1", "l1", "20261229", other)[0]]
+    assert restored(go_build("t1", "l1", "20261230", own)[1], saved) == ""
+
+
+def test_a_cache_key_restores_its_own_earlier_day():
+    saved = [go_build("t1", "l1", "20261229", "release")[0], go_build("t1", "l1", "20261229", "release-debug")[0]]
+    assert restored(go_build("t1", "l1", "20261230", "release")[1], saved) == saved[0]
+
+
+def test_an_undated_go_build_entry_from_before_the_day_stamp_is_never_restored():
+    saved = ["ciwf-v1-go-build-Linux-X64-t1-l1"]
+    assert restored(go_build("t1", "l1", "20261230")[1], saved) == ""
+
+
+def test_keys_stamps_the_go_build_key_with_the_utc_day(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("CIWF_FAMILIES", '{"go": ["."]}')
+    monkeypatch.setenv("CIWF_HOSTED", "true")
+    monkeypatch.setenv("CIWF_OS", "Linux")
+    monkeypatch.setenv("CIWF_ARCH", "X64")
+    monkeypatch.setenv("CIWF_CACHE_KEY", "")
+    monkeypatch.setattr(setup_ci.shutil, "which", lambda name: "/usr/bin/go")
+    monkeypatch.setattr(setup_ci.time, "time", lambda: 1798675199.0)  # 2026-12-30T23:59:59Z
+    setup_ci.keys(lambda cmd, cwd: "out")
+    text = out.read_text(encoding="utf-8")
+    assert re.search(r"^go-build-key=ciwf-v2-go-build-Linux-X64-ns0--\w+-\w+-20261230$", text, re.MULTILINE)
+    assert re.search(r"^go-mod-key=ciwf-v1-go-mod-Linux-X64-\w+-\w+$", text, re.MULTILINE)
 
 
 def test_cache_key_is_the_last_segment_and_starts_a_separate_cache():
-    key, restore = setup_ci.make_key("pnpm", "macOS", "ARM64", "t", "l", "cold-42")
+    key, restore = setup_ci.make_key("pnpm", "macOS", "ARM64", "t", "l", "cold-42", "20261230")
     assert key == "ciwf-v1-pnpm-macOS-ARM64-t-l-cold-42" and restore == ""
 
 
@@ -263,3 +333,31 @@ def test_pool_sccache_env(monkeypatch):
     assert kept == {"SCCACHE_LOCAL_RW_MODE": "READ_ONLY"}
     monkeypatch.setattr(setup_ci.shutil, "which", lambda name: None)
     assert setup_ci.pool_sccache_env(pool=True, rust=True, save=True, environ={}) == {}
+
+
+def test_the_self_test_accepts_the_key_every_family_writes(monkeypatch):
+    """The setup-ci self-test assertion holds each family to the key version setup_ci writes for it."""
+    import selftest_assert
+
+    report = {"caches": {}}
+    for family in selftest_assert.SETUP_FAMILIES["everything"] | {"mise"}:
+        key, _ = setup_ci.make_key(family, "Linux", "X64", "tool", "locks", "")
+        report["caches"][family] = {"hit": "miss", "key": key, "saved": False}
+    out = {
+        "pool": "false",
+        "pool-class": "none",
+        "may-save": "false",
+        "cache-report": json.dumps(report),
+        "tools": json.dumps({t: "1" for t in selftest_assert.SETUP_TOOLS["everything"]}),
+    }
+    for name, value in {
+        "CASE": "everything",
+        "EXPECT": "pass",
+        "OUTCOME": "success",
+        "OUT": json.dumps(out),
+        "EVENT": "pull_request",
+        "RUNNER_OS": "Linux",
+        "RUNNER_ARCH": "X64",
+    }.items():
+        monkeypatch.setenv(name, value)
+    assert selftest_assert.check_setup() == []

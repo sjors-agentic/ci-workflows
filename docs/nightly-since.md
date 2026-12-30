@@ -24,20 +24,23 @@ jobs:
 
 On `schedule`, the job reads the newest successful **scheduled** run of the caller's workflow on
 the default branch: `GET /repos/{owner}/{repo}/actions/workflows/<file>/runs` with
-`event=schedule`, `status=success` and `branch=<default>`.
+`event=schedule`, `status=success` and `branch=<default>`. It also reads its own run
+(`GET /repos/{owner}/{repo}/actions/runs/<run id>`). Ages are measured between run start times, not
+from the clock when the step executes, so a later run's replay reaches the same decision.
 
 | Case | `changed` | `reason` |
 |---|---|---|
-| that run's head commit equals this run's head, and the last run that tested it started less than `max-age-hours` ago | `false` | no commit since the run, and that run's age |
-| the heads are equal, but the last run that tested it started `max-age-hours` ago or more | `true` | that run's age |
+| that run's head commit equals this run's head, and the last run that tested it started less than `max-age-hours` before this run | `false` | no commit since the run, and that run's age |
+| the heads are equal, but the last run that tested it started `max-age-hours` or more before this run | `true` | that run's age |
 | the heads differ | `true` | the number of commits since the run |
 | no successful scheduled run exists yet | `true` | no successful scheduled run yet |
 | a read fails | `true` | the failed read |
 | the event is not `schedule` | `true` | the event, with no read |
 
-- `max-age-hours` (default 20) keeps the full suite running at least once a day. A daily
-  schedule finds the last nightly about 24 hours old, so it runs even on an unchanged branch. A
-  schedule more frequent than daily skips an unchanged head until the window ends. `0` skips every
+- `max-age-hours` (default 168) keeps the full suite running about once a week on an unchanged
+  branch, which catches toolchain drift. A daily schedule skips the unchanged head until the run
+  that tested it is a week old. A schedule that starts a few minutes early at that point runs the
+  suite on the following day. A value of 20 runs a daily nightly every day. `0` skips every
   unchanged head. The reason, in the outputs and the step summary, records why a run skipped.
 - A skipped heavy tier still leaves the nightly successful, and the newest success may be a
   skip. The job replays the rule over the successful runs at the head, oldest first.
@@ -75,7 +78,7 @@ must not stand in for a nightly.
 |---|---|---|---|
 | `workflow` | string | `""` | Workflow file whose scheduled runs count. Empty takes the caller's workflow from github.workflow_ref. |
 | `branch` | string | `""` | Branch whose runs count. Empty is the default branch. |
-| `max-age-hours` | number | `20` | Hours until an unchanged head runs again; 20 runs a daily nightly every day. 0 never reruns it. |
+| `max-age-hours` | number | `168` | Hours until an unchanged head runs again; 168 is once a week. 0 never reruns it. |
 | `always-check` | boolean | `false` | Read the runs on every event, not only on schedule. Self-tests set it. |
 
 #### Outputs

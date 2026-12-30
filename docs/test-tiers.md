@@ -90,10 +90,10 @@ Rules:
   it reads the job's `if:`, so no event can skip the wait.
 - The heavy lane (`tier: heavy`) is `stage: slow`. It runs beside the other slow jobs, not after
   them.
-- Test shards pass `fail-fast-events: '["merge_group"]'` to test.yml. One failed shard already
+- test.yml's `fail-fast-events` defaults to `["merge_group"]`. One failed shard already
   ejects the group, so the other shards stop. The setting covers the whole OS by shard matrix of
-  the call. A caller that needs every OS result keeps it off for that call, or makes one call
-  per OS. OS and version matrices keep running every leg.
+  the call. A caller that needs every OS or version result passes `fail-fast-events: '[]'` for
+  that call.
 - Agents and people waiting on a PR use `gh pr checks --watch --fail-fast`. Each fast job is its
   own check and reports as soon as it ends.
 
@@ -310,7 +310,7 @@ jobs:
 | Caller | When it calls `heavy.yml` |
 |---|---|
 | `ci.yml` | with `if: ${{ !cancelled() && fromJSON(needs.plan.outputs.lanes).heavy }}`, on the `ci:heavy` label, a release-please PR and a dispatch |
-| `nightly.yml` | on the schedule when `nightly-since.yml` found new commits or the last nightly is a day old (`max-age-hours`), and on every dispatch ([README](../README.md#nightly)) |
+| `nightly.yml` | on the schedule when `nightly-since.yml` found new commits or the last nightly is a week old (`max-age-hours`), and on every dispatch ([README](../README.md#nightly)) |
 | `release.yml` | on a release-candidate tag. The publish job `needs: heavy`, so a failed heavy job publishes nothing |
 
 In `ci.yml`, the lane file holds a lane `heavy: {tier: heavy, class: heavy, jobs: <n>}`. With it,
