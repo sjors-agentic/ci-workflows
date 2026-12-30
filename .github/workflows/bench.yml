@@ -802,7 +802,7 @@ jobs:
         id: install-hyperfine
         if: ${{ inputs.runner == 'hyperfine' }}
         continue-on-error: true
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: hyperfine@${{ env.HYPERFINE_VERSION }}
           fallback: none
@@ -891,7 +891,7 @@ jobs:
         id: install-runner-base
         if: ${{ inputs.runner == 'gungraun' && steps.valgrind.outputs.ok == 'true' && steps.base.outputs.ok == 'true' && steps.plan.outputs.base-gungraun-version != '' }}
         continue-on-error: true
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: gungraun-runner@${{ steps.plan.outputs.base-gungraun-version }}
           fallback: none
@@ -912,7 +912,7 @@ jobs:
         # Without Valgrind nothing runs, so a failed install must not fail the gate either.
         if: ${{ inputs.runner == 'gungraun' && steps.valgrind.outputs.ok == 'true' }}
         continue-on-error: true
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: gungraun-runner@${{ steps.plan.outputs.gungraun-version }}
           fallback: none

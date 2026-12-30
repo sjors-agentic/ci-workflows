@@ -161,9 +161,9 @@ runs:
         CARGO_SHEAR_SHA256_ARM64: 51da26427a4b0a488440a3d3627cad2337c2f1b527971afa5f6d53c76558be27
         # Biome pairs with BIOME_VERSION in lint.yml; this action downloads its own copy either way. Bump the
         # version and both sha256 values together.
-        BIOME_VERSION: 2.6.11
-        BIOME_SHA256_X64: c94c3ec02725db5bbeef2904990238f0321e8ba7c6a9f98b94f294719b0d3173
-        BIOME_SHA256_ARM64: d79702c12ec362865d8865a0ab4932797bb337bf3ab71377180bd7a174a0057e
+        BIOME_VERSION: 2.6.12
+        BIOME_SHA256_X64: d28f1c467655b1e1dd0a90e3459d6f954c50a9e9f463838042fd82ddb2dee400
+        BIOME_SHA256_ARM64: 2fa8e850408874cdc01302f49d5951273be076521e4d5e0872ac8d455bf9c703
         # The Python and npm tools' own dependencies resolve as of this date; bump it with any of the versions above.
         UV_EXCLUDE_NEWER: "2026-12-21T00:00:00Z"
         NPM_BEFORE: "2026-12-21T00:00:00Z"
