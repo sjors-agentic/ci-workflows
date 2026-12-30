@@ -293,7 +293,7 @@ Not exercised:
 | `base-sha` | string | `""` | plan's base-sha. Empty resolves it here (the PR base or the merge group's merge base with its base branch, else the last stable tag). |
 | `head-sha` | string | `""` | plan's head-sha. Empty uses the commit the event checks out, the PR head under exact-head. |
 | `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. A non-empty head-sha wins. |
-| `plan-digest` | string | `""` | plan's contracts-plan-digest. A different recomputed digest fails plan-mismatch; `unresolved` (plan had no merge group base) requires every kind present in base..head. |
+| `plan-digest` | string | `""` | plan's contracts-plan-digest. A different recomputed digest fails plan-mismatch; `unresolved` (no merge group base) requires every kind present in base..head. |
 | `lanes-file` | string | `.github/ci-lanes.yml` | The lane file whose contracts section is the manifest. |
 | `exclude` | string | `""` | JSON list of globs no kind reads. Empty uses the manifest, else the defaults (actions/contracts). |
 | `allow-file` | string | `contracts/breaking-allow.yml` | The allow-file for intentional breaks. |

@@ -64,7 +64,7 @@ The action verifies `cel-expr` as `business-rules-ci` describes, with three chec
 | `required` | string | `[]` | JSON list of the kinds required this run (plan's contracts-required). One that did not run fails required-not-run: <kind>. |
 | `base-sha` | string | `auto` | auto: the PR base, the merge group's merge base with its base branch or the commit before a push; the last stable vX.Y.Z tag on a release-please PR, schedule or dispatch. Or a SHA (plan's base-sha). |
 | `head-sha` | string | `""` | The commit the checkout must be at (plan's head-sha). Empty uses HEAD. |
-| `plan-digest` | string | `""` | plan's contracts-plan-digest. A different recomputed digest fails plan-mismatch. Empty skips the check with a notice. |
+| `plan-digest` | string | `""` | plan's contracts-plan-digest. A different recomputed digest fails plan-mismatch. Empty skips the check with a notice; `unresolved` (plan had no merge group base) skips it and requires every kind present in base..head. |
 | `working-directory` | string | `.` | The repository checkout, absolute or relative to the workspace. |
 | `lanes-file` | string | `.github/ci-lanes.yml` | The lane file whose contracts section is the manifest, read at both commits. |
 | `exclude` | string | `""` | JSON list of globs no kind reads. Empty uses the manifest's contracts.exclude, else specs/**, .specify/**, research/**, archive/**, **/fixtures/**, **/node_modules/**. |
