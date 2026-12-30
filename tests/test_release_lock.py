@@ -1,5 +1,5 @@
-"""lint.yml's Cargo.lock check on a release PR: the Lint step's own env and ciwf.lint, run with cargo on a
-synthetic workspace (docs/release-please.md#cargo-workspaces)."""
+"""lint.yml's Cargo.lock check on a release PR: the workflow's steps with their own `if`, env and ciwf.lint
+command, in workflow order, run with cargo on a synthetic workspace (docs/release-please.md#cargo-workspaces)."""
 
 import json
 import os
@@ -10,12 +10,15 @@ from pathlib import Path
 import pytest
 import yaml
 from ciwf import gha, lint
-from gha_expr import render
+from gha_expr import condition, render
 
 WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "lint.yml"
-LINT_ENV = next(
-    s for s in yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["lint"]["steps"] if s.get("id") == "lint"
-)["env"]
+# The steps that check the lock or load a Taskfile, in the order the workflow runs them.
+STEPS = [
+    s
+    for s in yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["lint"]["steps"]
+    if s.get("id") in ("cargo-lock", "clippy", "lint")
+]
 REPO = "owner/repo"
 # A task that resolves the workspace without --locked, which rewrites a stale Cargo.lock.
 UNLOCKING_TASK = ["cargo", "metadata", "--format-version", "1"]
@@ -62,9 +65,11 @@ def run_lint(
     head_ref: str = "release-please--branches--main",
     head_repo: str = REPO,
     blocked: str = "",
+    group: str = "all",
+    listing_unlocks: bool = False,
 ) -> tuple[int, str, dict]:
-    """lint.main() under the env the Lint step renders, with the repository's task as the one lint check.
-    Cargo runs; `task lint` is UNLOCKING_TASK."""
+    """One matrix leg's STEPS, with the repository's task as the one lint check. Cargo runs; `task lint` is
+    UNLOCKING_TASK, and with listing_unlocks so is loading the Taskfile. -> the Lint step's result."""
     github = {
         "github.event_name": event,
         "github.repository": REPO,
@@ -73,28 +78,45 @@ def run_lint(
         "inputs.task-required": False,
         "inputs.enforce": enforce,
         "steps.langs.outputs.languages": '["rust"]',
+        "steps.langs.outputs.rust": "true",
         "steps.parts.outputs.parts": parts,
+        "steps.parts.outputs.v2": str(group != "all").lower(),
         "steps.guard.outputs.blocked": blocked,
+        "inputs.parts": '["lang","typecheck"]' if group != "all" else parts,
+        "matrix.group": group,
     }
     if event == "pull_request":
         github |= {"github.head_ref": head_ref, "github.event.pull_request.head.repo.full_name": head_repo}
-    for key, value in LINT_ENV.items():
-        rendered = render(value, github)
-        monkeypatch.setenv(key, str(rendered).lower() if isinstance(rendered, bool) else str(rendered or ""))
-    out = root / "lint-outputs"
-    out.unlink(missing_ok=True)
-    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", os.devnull)
-    monkeypatch.setattr(lint, "task_listed", lambda task, root, required=False: True)
     monkeypatch.setattr(lint.languages, "list_files", lambda root, excludes: ["Cargo.toml"])
+
+    def task_listed(task, root, required=False):
+        if listing_unlocks:
+            subprocess.run(UNLOCKING_TASK, cwd=root, check=True, capture_output=True)
+        return True
 
     def run(cmd, cwd, **kw):
         return gha.run(UNLOCKING_TASK if cmd == ["task", "lint"] else cmd, cwd=cwd, **{"stdout": os.devnull, **kw})
 
+    monkeypatch.setattr(lint, "task_listed", task_listed)
     monkeypatch.setattr(lint, "run", run)
-    monkeypatch.setattr("sys.argv", ["lint"])
-    rc = lint.main()
-    written = outputs(out)
+    rc, written = 0, {}
+    for step in STEPS:
+        step_id = step["id"]
+        out = root / f"{step_id}-outputs"
+        out.unlink(missing_ok=True)
+        if "if" in step and not condition(step["if"], github):
+            continue
+        with monkeypatch.context() as step_env:
+            for key, value in step["env"].items():
+                rendered = render(value, github)
+                step_env.setenv(key, str(rendered).lower() if isinstance(rendered, bool) else str(rendered or ""))
+            step_env.setenv("GITHUB_OUTPUT", str(out))
+            # The words after `-m ciwf.lint` are the step's argv.
+            step_env.setattr("sys.argv", ["lint", *step["run"].split("-m ciwf.lint")[1].split()])
+            rc = lint.main()
+        written = outputs(out) if out.exists() else {}
+        github |= {f"steps.{step_id}.outputs.{key}": value for key, value in written.items()}
     return rc, written["verdict"], json.loads(written["results"])
 
 
@@ -129,9 +151,35 @@ def test_with_a_v2_part_the_verdict_step_applies_enforce_to_a_stale_lock(workspa
     assert outputs(out)["verdict"] == "fail"
 
 
+@pytest.mark.parametrize(("group", "parts"), [("all", '["lang"]'), ("typecheck", '["typecheck"]')])
+def test_a_task_listing_that_refreshes_the_lock_does_not_hide_that_it_was_stale(workspace, monkeypatch, group, parts):
+    stale = bump_member(workspace)
+    _, verdict, results = run_lint(workspace, monkeypatch, group=group, parts=parts, listing_unlocks=True)
+    assert (verdict, results["cargo-lock"]["status"]) == ("fail", "fail")
+    assert (workspace / "Cargo.lock").read_text(encoding="utf-8") != stale
+
+
 def test_a_current_lock_passes(workspace, monkeypatch):
     rc, verdict, results = run_lint(workspace, monkeypatch)
     assert (rc, verdict, results["cargo-lock"]["status"]) == (0, "pass", "pass")
+
+
+def test_a_current_lock_is_a_pass_when_every_selected_part_is_not_run(workspace, monkeypatch):
+    parts = '["patterns"]'
+    _, verdict, results = run_lint(workspace, monkeypatch, parts=parts)
+    assert list(results) == ["cargo-lock"]
+    out = workspace / "verdict-outputs"
+    for key, value in {
+        "GITHUB_OUTPUT": str(out),
+        "CIWF_LINT_VERDICT": verdict,
+        "CIWF_LINT_RESULTS": json.dumps(results),
+        "CIWF_CHECKS": json.dumps({"patterns": {"status": "not-run"}}),
+        "CIWF_PARTS": parts,
+        "CIWF_ENFORCE": "true",
+    }.items():
+        monkeypatch.setenv(key, value)
+    assert lint.final_verdict() == 0
+    assert outputs(out)["verdict"] == "pass"
 
 
 @pytest.mark.parametrize(
