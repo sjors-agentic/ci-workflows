@@ -57,8 +57,9 @@ lane file or with the outputs.
   `contains(fromJSON(needs.plan.outputs.tiers), 'queue')`.
 
 `force` in the lane file overrides path filters, tiers and `events` for the lanes it names
-([plan.md](plan.md#which-lanes-run)). One rule still applies: a schedule skips a heavy lane when
-the nightly found no new commits. The skip also applies to a `heavy: true` lane.
+([plan.md](plan.md#which-lanes-run)). Two rules still apply. A schedule skips a heavy lane when
+the nightly found no new commits, also a `heavy: true` lane. And `all` on `merge_group` or `push`
+leaves heavy lanes out while the heavy tier is off.
 
 The merge queue runs the full suite of its tiers:
 

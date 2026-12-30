@@ -154,6 +154,15 @@ FORCE_LANES = json.dumps(
 )
 
 
+# Inline lanes for the heavy force scenarios: a path-filtered lane, a heavy-tier lane and a `heavy: true` lane.
+HEAVY_FORCE_LANES = json.dumps(
+    {
+        "lanes": {"lint": {"paths": ["src/**"]}, "fuzz": {"tier": "heavy"}, "soak": {"heavy": True}},
+        "force": {"push": "all", "merge_group": "all"},
+    }
+)
+
+
 # Inline lanes for the glob translations (docs/plan.md#the-lane-file): picomatch, the matcher of
 # dorny/paths-filter, reads these differently from the lane file, so ciwf.plan rewrites them.
 TRANSLATED_GLOB_LANES = json.dumps(
@@ -785,12 +794,40 @@ SCENARIOS = [
         env={"CIWF_BOT_LOGIN": "ciwf-release[bot]", "CIWF_LANES": json.dumps({"lanes": {"lint": {}, "fuzz": {"heavy": True}}})},
     ),
     Scenario(
-        "legacy-heavy-forced-on-push",
+        "force-all-on-push-skips-heavy",
         "push",
         {"docs/a.md": "# pushed\n"},
-        {"heavy": "false", "lanes": json.dumps({"fuzz": True}, separators=(",", ":"))},
+        {"heavy": "false", "lanes": lanes(lint=True, fuzz=False, soak=False)},
         payload={"before": "@base", "ref": "refs/heads/main"},
-        env={"CIWF_LANES": json.dumps({"lanes": {"fuzz": {"heavy": True}}, "force": {"push": "all"}})},
+        env={"CIWF_LANES": HEAVY_FORCE_LANES},
+    ),
+    Scenario(
+        "force-all-on-merge_group-skips-heavy",
+        "merge_group",
+        {"docs/a.md": "# a, changed\n"},
+        {"heavy": "false", "lanes": lanes(lint=True, fuzz=False, soak=False)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_LANES": HEAVY_FORCE_LANES},
+    ),
+    Scenario(
+        "force-all-on-rc-tag-keeps-heavy",
+        "push",
+        {},
+        {"heavy": "true", "lanes": lanes(lint=True, fuzz=True, soak=True), "base-sha": ""},
+        payload={"ref": "refs/tags/v1.2.0-rc.1", "before": ZERO},
+        env={"CIWF_LANES": HEAVY_FORCE_LANES},
+    ),
+    Scenario(
+        "force-list-on-push-keeps-a-named-heavy-lane",
+        "push",
+        {"docs/a.md": "# pushed\n"},
+        {"heavy": "false", "lanes": lanes(lint=False, fuzz=True, soak=True)},
+        payload={"before": "@base", "ref": "refs/heads/main"},
+        env={
+            "CIWF_LANES": json.dumps(
+                {**json.loads(HEAVY_FORCE_LANES), "force": {"push": ["fuzz", "soak"]}},
+            )
+        },
     ),
     Scenario(
         "legacy-heavy-unchanged-nightly-default-force",

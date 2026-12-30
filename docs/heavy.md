@@ -5,6 +5,9 @@ A repository whose T3 tier is one suite calls it instead of keeping its own `hea
 with several T3 suites keeps its own `heavy.yml`, with one job per suite, and can call this
 workflow from one of those jobs.
 
+While the heavy tier is off, `force: all` on `merge_group` or `push` selects no heavy-tier lane. To force one
+there, name it in a list such as `force: {merge_group: [fuzz]}` ([plan.md](plan.md#which-lanes-run)).
+
 ```yaml
 jobs:
   heavy: # the job id names the gate `heavy / heavy-gate`
