@@ -594,7 +594,9 @@ class Judge:
             return Verdict("failure", "unresolved queue membership", "V8")
         release = [m for m in members if self.g.is_release_pr(self.pull(m["pullRequest"]["number"]))]
         if not release:
-            if self.affected(t.base_sha, t.head_sha):
+            # Against the base branch, not base_sha (the entry ahead): under HEADGREEN the entries ahead merge
+            # on this head's verdict, so it covers their changes too.
+            if self.affected(self.g.repo.merge_base(self.g.default_branch, t.head_sha), t.head_sha):
                 return Verdict("failure", "release-owned field changed outside a release PR", "V10")
             return Verdict("success", "ordinary group", "V9")
         if len(members) > 1:

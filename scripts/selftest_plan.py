@@ -1175,6 +1175,8 @@ def run(sc: Scenario) -> list[str]:
             "GITHUB_EVENT_NAME": sc.event,
             "GITHUB_EVENT_PATH": str(event_path),
             "GITHUB_OUTPUT": str(out_path),
+            # actions/plan's queue-base step: the merge group's merge base with its base branch.
+            **({"CIWF_MERGE_GROUP_BASE": base} if sc.event == "merge_group" else {}),
             **sc.env,
         }
         plan_cmd = [sys.executable, "-P", "-m", "ciwf.plan"]

@@ -772,6 +772,20 @@ jobs:
           echo "CIWF_RESULTS=$RUNNER_TEMP/ciwf-bench" >> "$GITHUB_ENV"
           echo "CIWF_BASELINE=$RUNNER_TEMP/ciwf-bench-baseline" >> "$GITHUB_ENV"
 
+      # merge_group.base_sha is the entry ahead in the queue, so its slowdown would not count against this group.
+      - name: Queue base
+        id: queue-base
+        if: ${{ github.event_name == 'merge_group' && inputs.compare == 'base' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event.merge_group.base_ref }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/compare/${BASE_REF#refs/heads/}...$HEAD_SHA" --jq .merge_base_commit.sha)
+          echo "merge group diff base: $sha, the merge base of $BASE_REF and the group's head"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
       - name: Plan
         id: plan
         env:
@@ -784,7 +798,7 @@ jobs:
           CIWF_CACHE: ${{ inputs.cache }}
           CIWF_EVENT: ${{ github.event_name }}
           CIWF_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          CIWF_MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          CIWF_MERGE_GROUP_BASE_SHA: ${{ steps.queue-base.outputs.sha }}
           CIWF_PUSH_BEFORE_SHA: ${{ github.event.before }}
           CIWF_PYTEST_BENCHMARK_VERSION: ${{ env.PYTEST_BENCHMARK_VERSION }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.bench plan

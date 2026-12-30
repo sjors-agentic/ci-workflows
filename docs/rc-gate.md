@@ -214,6 +214,9 @@ The other five blocks, on an exact-head checkout:
 | V11 | queue head | `failure` | `queue the release PR alone` |
 | V12 | queue head | V5-V7 | the release PR's verdict, for a group holding only it |
 
+V9 and V10 compare a queue head with its merge base with the default branch, so they cover the
+entries ahead of it ([merge_group diff base](plan.md#the-merge_group-diff-base)).
+
 The release-owned fields (T2) come from the release-please config: the manifest entry, the
 release type's version file and every `extra-files` entry of the component. A component adds
 more with `release-owned` in the families file.

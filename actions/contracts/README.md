@@ -62,7 +62,7 @@ The action verifies `cel-expr` as `business-rules-ci` describes, with three chec
 |---|---|---|---|
 | `kinds` | string | `auto` | auto: the kinds present at the base or the head, plus required. Or a JSON list of typespec, jsonschema, openapi, proto, jsonrpc, cel. |
 | `required` | string | `[]` | JSON list of the kinds required this run (plan's contracts-required). One that did not run fails required-not-run: <kind>. |
-| `base-sha` | string | `auto` | auto: the PR base, the merge-group base or the commit before a push; the last stable vX.Y.Z tag on a release-please PR, schedule or dispatch. Or a SHA (plan's base-sha). |
+| `base-sha` | string | `auto` | auto: the PR base, the merge group's merge base with its base branch or the commit before a push; the last stable vX.Y.Z tag on a release-please PR, schedule or dispatch. Or a SHA (plan's base-sha). |
 | `head-sha` | string | `""` | The commit the checkout must be at (plan's head-sha). Empty uses HEAD. |
 | `plan-digest` | string | `""` | plan's contracts-plan-digest. A different recomputed digest fails plan-mismatch. Empty skips the check with a notice. |
 | `working-directory` | string | `.` | The repository checkout, absolute or relative to the workspace. |

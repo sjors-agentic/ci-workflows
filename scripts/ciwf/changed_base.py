@@ -4,7 +4,8 @@
 The base is, in order:
 
 1. the `base-sha` input;
-2. the event's base: the pull request's base commit, the merge group's `base_sha`, or a push's `before`;
+2. the event's base: the pull request's base commit, the merge group's queue base (below), or a push's
+   `before`. A merge group without a queue base compares with the empty tree: every file;
 3. for a push that created its branch (`before` is all zeros): the empty tree, so every file of the
    head counts as changed. The pushed commits have no known parent, and the tip's parent would drop
    the changes of every earlier commit in the push;
@@ -13,16 +14,28 @@ The base is, in order:
 
 A head without a parent compares with the empty tree, unless the checkout is shallow: then the
 parent may exist but is missing, and the action fails.
+
+`python -m ciwf.changed_base queue` writes the queue base of a merge group, the diff base of every ciwf
+block on that event: the merge base of the group's head and the tip of `merge_group.base_ref`. The payload's
+`merge_group.base_sha` is the entry ahead in the queue, and under HEADGREEN grouping that entry merges on the
+result of the group behind it, so `base_sha..head` can leave a merged change unchecked. The compare API gives
+the merge base without any history in the checkout; it needs GH_TOKEN with contents: read. `sha` is empty when
+there is no answer, and the block then runs in full. The commit must also be in the history of HEAD, unless
+`--no-history` says the caller fetches it itself.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
+import sys
+import urllib.parse
 from dataclasses import dataclass
 
 from ciwf import gha
 from ciwf.gha import CiwfError
+from ciwf.ghapi import API, Api, ApiError
 
 SHA = "sha"  # a commit to compare with
 EMPTY_TREE = "empty-tree"  # compare with nothing: every file of the head
@@ -47,6 +60,8 @@ def choose(event: str, *, input_base: str, pr_base: str, merge_group_base: str, 
     event_base = {"pull_request": pr_base, "merge_group": merge_group_base, "push": push_before}.get(event, "")
     if not is_unset(event_base):
         return Choice(SHA, event_base)
+    if event == "merge_group":
+        return Choice(EMPTY_TREE)  # never the parent: that is the entry ahead in the queue
     if event == "push" and push_before and is_unset(push_before):
         return Choice(EMPTY_TREE)
     return Choice(PARENT)
@@ -79,6 +94,40 @@ def empty_tree_commit() -> str:
     return done.stdout.strip()
 
 
+def queue_base(api: Api, base_ref: str, head_sha: str) -> str:
+    """The merge base of a merge group's head and the tip of its base branch (module docstring)."""
+    branch = base_ref.removeprefix("refs/heads/")
+    if not branch or not head_sha:
+        raise CiwfError("the event has no merge_group.base_ref and head_sha")
+    try:
+        found = api.get(f"/repos/{{repo}}/compare/{urllib.parse.quote(branch)}...{head_sha}", {"per_page": 1})
+        sha = str(found["merge_base_commit"]["sha"])
+    except (ApiError, KeyError, TypeError) as exc:
+        raise CiwfError(f"no merge base of {branch} and {head_sha[:12]}: {exc}") from exc
+    if sha == head_sha:
+        raise CiwfError(f"{head_sha[:12]} is already in {branch}, so its diff would be empty")
+    return sha
+
+
+def write_queue_base(*, history: bool) -> int:
+    """`changed_base queue`. It never fails the step: an empty `sha` sends the block to its full mode."""
+    try:
+        with open(gha.env("GITHUB_EVENT_PATH"), encoding="utf-8") as f:
+            group = json.load(f).get("merge_group") or {}
+        base_ref = str(group.get("base_ref", ""))
+        api = Api(gha.env("GH_TOKEN"), gha.env("GITHUB_REPOSITORY"), base=gha.env("GITHUB_API_URL") or API)
+        sha = queue_base(api, base_ref, str(group.get("head_sha", "")))
+        if history and git_ok("merge-base", "--is-ancestor", sha, "HEAD") is None:
+            raise CiwfError(f"{sha[:12]} is not in the history of HEAD in this checkout; use fetch-depth: 0")
+    except (CiwfError, OSError, ValueError) as exc:
+        sha = ""
+        gha.annotate("warning", f"merge group: no diff base, so this block runs in full: {exc}")
+    else:
+        print(f"merge group diff base: {sha}, the merge base of {base_ref} and the group's head (every entry ahead)")
+    gha.write_outputs({"sha": sha})
+    return 0
+
+
 def resolve(choice: Choice, head: str) -> str:
     if choice.kind == SHA:
         return choice.sha
@@ -98,6 +147,8 @@ def resolve(choice: Choice, head: str) -> str:
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["queue"]:
+        return write_queue_base(history="--no-history" not in sys.argv[2:])
     if git_ok("rev-parse", "--git-dir") is None:
         raise CiwfError("changed-files needs a checkout; run actions/checkout first")
     choice = choose(

@@ -740,7 +740,9 @@ def resolve_base(ev: Event, cwd: str, base_dir: str) -> tuple[str, str]:
         except subprocess.CalledProcessError as exc:
             raise CiwfError("plan needs the PR merge commit and its first parent (fetch-depth 2)") from exc
     if ev.name == "merge_group":
-        want = (ev.payload.get("merge_group") or {}).get("base_sha", "")
+        # The action resolves it (ciwf.changed_base queue); base_sha is the entry ahead in the queue. Empty
+        # leaves the plan without a diff, so every eligible lane runs.
+        want = gha.env("CIWF_MERGE_GROUP_BASE")
     elif ev.name == "push":
         want = ev.payload.get("before", "")
         if not want or want == ZERO_SHA or ev.payload.get("forced"):

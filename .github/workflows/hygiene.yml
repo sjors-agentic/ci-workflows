@@ -208,7 +208,7 @@ jobs:
       # <<< snippet
       # On pull_request the ref is the test merge commit; depth 2 brings both parents, so the plan
       # diffs HEAD^1..HEAD. An exact-head checkout is the PR head instead, and the plan diffs from its
-      # merge base with the PR base; on merge_group it diffs merge_group.base_sha..HEAD. Both take full
+      # merge base with the PR base; on merge_group from the merge base with the base branch. Both take full
       # history with blobs: the diff rules run the tools on the base's files, and the checkout keeps no
       # credentials to fetch a missing blob later.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

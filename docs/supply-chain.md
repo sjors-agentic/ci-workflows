@@ -36,7 +36,8 @@ jobs:
 - **pull_request:** osv-scanner always runs. An ecosystem auditor runs only when the PR changed
   its files or its language is forced. An exact-head checkout (a release PR, see
   [rc-gate.md](rc-gate.md#exact-head-checkouts)) runs every applicable auditor.
-- **merge_group:** the planner diffs `merge_group.base_sha..head_sha` against the ecosystem path
+- **merge_group:** the planner diffs the [merge_group diff base](plan.md#the-merge_group-diff-base)
+  against the head and reads the ecosystem path
   table ([supply-chain-paths.yml](supply-chain-paths.yml)). When a lockfile, manifest or policy
   file changed, it audits the ecosystems whose files changed. When nothing in the table changed,
   the job finishes as a no-op success: verdict `skipped`, with one summary line. The checkout is

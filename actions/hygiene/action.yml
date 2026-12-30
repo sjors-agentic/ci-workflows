@@ -97,6 +97,17 @@ outputs:
 runs:
   using: composite
   steps:
+    # merge_group.base_sha is the entry ahead in the queue; ciwf.changed_base resolves the diff base instead.
+    - name: hygiene / queue base
+      id: queue-base
+      if: ${{ github.event_name == 'merge_group' && inputs.mode != 'full' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: |
+        bash "$CIWF_RUN" changed_base queue \
+          || echo "::warning::merge group: no diff base, so this block runs in full"
     - name: hygiene / plan
       id: plan
       shell: bash
@@ -112,7 +123,7 @@ runs:
         CIWF_EVENT: ${{ github.event_name }}
         CIWF_FORK: ${{ github.event_name == 'pull_request_target' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
         CIWF_RELEASE_PR: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--') && github.event.pull_request.head.repo.full_name == github.repository }}
-        CIWF_MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        CIWF_MERGE_GROUP_BASE: ${{ steps.queue-base.outputs.sha }}
         CIWF_PR_BASE: ${{ inputs.pr-base }}
       run: PYTHONPATH="$CIWF_SCRIPTS" "${CIWF_PYTHON:-python3}" -P -m ciwf.hygiene plan
 
@@ -233,7 +244,7 @@ runs:
         CIWF_EVENT: ${{ github.event_name }}
         CIWF_FORK: ${{ github.event_name == 'pull_request_target' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
         CIWF_RELEASE_PR: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--') && github.event.pull_request.head.repo.full_name == github.repository }}
-        CIWF_MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        CIWF_MERGE_GROUP_BASE: ${{ steps.queue-base.outputs.sha }}
         CIWF_PR_BASE: ${{ inputs.pr-base }}
         # renovate: datasource=pypi depName=deptry
         DEPTRY_VERSION: 0.25.1

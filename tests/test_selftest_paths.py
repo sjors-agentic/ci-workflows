@@ -869,11 +869,11 @@ def test_the_pr_cache_audit_runs_in_the_gate(gate: str) -> None:
 
 @pytest.mark.parametrize(
     ("event", "want"),
-    [("pull_request", "base="), ("merge_group", ""), ("schedule", "full=true"), ("workflow_dispatch", "full=true")],
+    [("pull_request", "base="), ("merge_group", "base=queue"), ("schedule", "full=true"), ("workflow_dispatch", "full=true")],
 )
 def test_changes_diffs_pull_requests_and_merge_groups_only(tmp_path: Path, event: str, want: str) -> None:
-    """A pull request diffs its merge commit against the first parent; a merge group leaves the base to
-    paths-filter (merge_group.base_sha); every other event runs every lane."""
+    """A pull request diffs its merge commit against the first parent; a merge group diffs from its merge base
+    with the base branch, never merge_group.base_sha (the entry ahead); every other event runs every lane."""
     (step,) = [s for s in _jobs("self-test")["changes"]["steps"] if s.get("id") == "base"]
     for gate in SHARDS.values():
         assert [s for s in _jobs(gate)["changes"]["steps"] if s.get("id") == "base"] == [step]
@@ -883,7 +883,12 @@ def test_changes_diffs_pull_requests_and_merge_groups_only(tmp_path: Path, event
         subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", msg], check=True)
     parent = subprocess.run([*git, "rev-parse", "HEAD^1"], check=True, capture_output=True, text=True).stdout.strip()
     out = tmp_path / "out"
-    env = {**os.environ, "EVENT": event, "GITHUB_OUTPUT": str(out)}
+    gh = tmp_path / "bin" / "gh"
+    gh.parent.mkdir()
+    gh.write_text("#!/usr/bin/env bash\necho queue\n", encoding="utf-8")
+    gh.chmod(0o755)
+    env = {**os.environ, "EVENT": event, "GITHUB_OUTPUT": str(out), "PATH": f"{gh.parent}{os.pathsep}{os.environ['PATH']}"}
+    env |= {"GITHUB_REPOSITORY": "o/r", "BASE_REF": "refs/heads/main", "HEAD_SHA": "head"}
     subprocess.run(["bash", "-c", step["run"]], cwd=tmp_path, env=env, check=True)
     got = out.read_text(encoding="utf-8").strip() if out.exists() else ""
     assert got == (f"base={parent}" if want == "base=" else want)

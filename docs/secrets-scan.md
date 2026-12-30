@@ -5,6 +5,8 @@ licence key. A repository `.gitleaks.toml` applies on its own.
 
 - On `pull_request` and `merge_group` it scans `<base>..HEAD`. Range mode does not cover
   merge-resolution diffs. benchhand-next keeps its own recipe (justfile:225-235), which does.
+- In a merge group, `<base>` is the [merge_group diff base](plan.md#the-merge_group-diff-base).
+  Without it, the scan reads the full history.
 - On other events it scans the full history.
 
 It scans every file, so there is no `languages` input. When it finds a leak, rotate the secret

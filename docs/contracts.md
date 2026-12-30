@@ -182,7 +182,7 @@ mutation can change. Bump oasdiff only after these mutations pass.
 
 - `base-sha` comes from `plan`. Without it, the workflow takes the base from the event:
   - a PR: the PR base;
-  - a merge group: the merge-group base;
+  - a merge group: the [merge_group diff base](plan.md#the-merge_group-diff-base);
   - a push: the commit before the push;
   - a release-please PR, a schedule or a dispatch: the last stable `vX.Y.Z` tag.
 - The action fails when it finds no base, or cannot fetch it. A repository with no stable tag
@@ -290,7 +290,7 @@ Not exercised:
 |---|---|---|---|
 | `kinds` | string | `auto` | auto: the kinds present at the base or the head, plus required. Or a JSON list. |
 | `required` | string | `[]` | plan's contracts-required (JSON list). A required kind that did not run fails required-not-run. |
-| `base-sha` | string | `""` | plan's base-sha. Empty resolves it here (the PR or merge-group base, else the last stable tag). |
+| `base-sha` | string | `""` | plan's base-sha. Empty resolves it here (the PR base or the merge group's merge base with its base branch, else the last stable tag). |
 | `head-sha` | string | `""` | plan's head-sha. Empty uses the commit the event checks out, the PR head under exact-head. |
 | `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. A non-empty head-sha wins. |
 | `plan-digest` | string | `""` | plan's contracts-plan-digest. A different recomputed digest fails plan-mismatch. |

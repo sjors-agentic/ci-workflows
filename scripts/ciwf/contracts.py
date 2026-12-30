@@ -2,7 +2,7 @@
 
 `python -m ciwf.contracts` runs in the caller's checkout at the head commit. It:
 
-1. resolves the base (`base-sha: auto`: the PR or merge-group base, else the last stable tag) and
+1. resolves the base (`base-sha: auto`: the PR base or the queue base, else the last stable tag) and
    fetches it at depth 1; a base it cannot fetch fails the run, never a comparison with itself;
 2. recomputes the contracts plan from the manifest at both commits (ciwf.contracts_plan) and fails
    `plan-mismatch` when the digest differs from plan's `contracts-plan-digest`;
@@ -223,7 +223,8 @@ def auto_base(event: str, payload: dict, cwd: str) -> tuple[str, str]:
     ):
         return str((pr.get("base") or {}).get("sha", "")), "the PR base"
     if event == "merge_group":
-        return str((payload.get("merge_group") or {}).get("base_sha", "")), "the merge-group base"
+        # The action resolves it (ciwf.changed_base queue); base_sha is the entry ahead in the queue.
+        return gha.env("CIWF_MERGE_GROUP_BASE"), "the merge base of the merge group and its base branch"
     if event == "push" and payload.get("before") and payload["before"] != cp.ZERO_SHA and not payload.get("forced"):
         return str(payload["before"]), "the commit before the push"
     return stable_tag(cwd), "the last stable tag"

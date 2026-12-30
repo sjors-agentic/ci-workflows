@@ -23,7 +23,7 @@ inputs:
     description: "JSON list of the kinds required this run (plan's contracts-required). One that did not run fails required-not-run: <kind>."
     default: "[]"
   base-sha:
-    description: "auto: the PR base, the merge-group base or the commit before a push; the last stable vX.Y.Z tag on a release-please PR, schedule or dispatch. Or a SHA (plan's base-sha)."
+    description: "auto: the PR base, the merge group's merge base with its base branch or the commit before a push; the last stable vX.Y.Z tag on a release-please PR, schedule or dispatch. Or a SHA (plan's base-sha)."
     default: auto
   head-sha:
     description: The commit the checkout must be at (plan's head-sha). Empty uses HEAD.
@@ -164,6 +164,17 @@ runs:
         version: 2026.12.12
         install: false
         cache: false
+    # merge_group.base_sha is the entry ahead in the queue; ciwf.changed_base resolves the diff base instead.
+    - name: contracts / queue base
+      id: queue-base
+      if: ${{ github.event_name == 'merge_group' && (inputs.base-sha == '' || inputs.base-sha == 'auto') }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: |
+        bash "$CIWF_RUN" changed_base queue --no-history \
+          || echo "::warning::merge group: no diff base, so this block runs in full"
     - name: contracts / check
       id: run
       shell: bash
@@ -173,6 +184,7 @@ runs:
         CIWF_KINDS: ${{ inputs.kinds }}
         CIWF_REQUIRED: ${{ inputs.required }}
         CIWF_BASE_SHA: ${{ inputs.base-sha }}
+        CIWF_MERGE_GROUP_BASE: ${{ steps.queue-base.outputs.sha }}
         CIWF_HEAD_SHA: ${{ inputs.head-sha }}
         CIWF_PLAN_DIGEST: ${{ inputs.plan-digest }}
         CIWF_LANES_FILE: ${{ inputs.lanes-file }}
