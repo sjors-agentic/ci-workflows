@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.11.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.10.3...v3.11.0) (2026-12-30)
+
+
+### Features
+
+* add release-verified-run.yml, fetching the artifacts the merge queue built for a tagged commit ([#269](https://github.com/sjors-agentic/ci-workflows/issues/269)) ([eb154d6](https://github.com/sjors-agentic/ci-workflows/commit/eb154d6531aa928945423cf655c79f2c02389c25))
+
 ## [3.10.3](https://github.com/sjors-agentic/ci-workflows/compare/v3.10.2...v3.10.3) (2026-12-30)
 
 
