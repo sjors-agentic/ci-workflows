@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.10.3](https://github.com/sjors-agentic/ci-workflows/compare/v3.10.2...v3.10.3) (2026-12-30)
+
+
+### Bug Fixes
+
+* nightly-since one-week max age, no queue-ref cache saves, refreshing go-build cache ([#257](https://github.com/sjors-agentic/ci-workflows/issues/257)) ([cac96db](https://github.com/sjors-agentic/ci-workflows/commit/cac96db3c730430cccbb425fd26e48446cdbe2d1))
+
 ## [3.10.2](https://github.com/sjors-agentic/ci-workflows/compare/v3.10.1...v3.10.2) (2026-12-29)
 
 
