@@ -22,8 +22,10 @@
    - python: `ruff check`, `ruff format --check`, and pyright when it is configured;
    - go: `go vet` and `golangci-lint`.
 
-On a `release-please--*` branch where Rust is selected, `cargo metadata --locked` runs in `root`
-first, with or without a `task` ([release-please.md](release-please.md#cargo-workspaces)).
+On a release-please PR from this repository (a `pull_request` run with head branch
+`release-please--*`, not a fork) where Rust is selected, `cargo metadata --locked` runs in `root`
+first, with or without a `task`. Its result is `cargo-lock` in the verdict, so `enforce` applies
+([release-please.md](release-please.md#cargo-workspaces)).
 
 ## Parts
 

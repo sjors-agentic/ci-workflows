@@ -105,9 +105,11 @@ only the packages in `packages`, so the other members keep their old version the
 Use `cargo-workspace` only when the crates release separately, and list every crate in
 `packages`.
 
-[`lint.yml`](lint.md) checks the result: on a `release-please--*` branch where it lints Rust, it
-runs `cargo metadata --locked` in `root` when `root` holds a `Cargo.lock`, also when a `task`
-replaces the built-in checks. It does not check the locks of nested workspaces.
+[`lint.yml`](lint.md) checks the result: on a release PR from the same repository (`pull_request`,
+not a fork) where it lints Rust, it runs `cargo metadata --locked` in `root` when `root` holds a
+`Cargo.lock`, also when a `task` replaces the built-in checks. A stale lock makes the lint verdict
+`fail`, which fails the job unless `enforce` is false. It does not check the locks of nested
+workspaces.
 
 ## Which callers switch
 

@@ -123,7 +123,25 @@ def plan_checks(cfg: dict, files: list[str], metadata: Callable[[str], dict] = c
     checks = plan_v1_checks(cfg, files, metadata, prek="prek" in parts, lang="lang" in parts)
     if "typecheck" in parts or cfg.get("typecheck_elsewhere"):
         checks = [c for c in checks if c["name"] not in TYPECHECK_MOVES]
-    return checks
+    # First, before a hook or a task can rewrite Cargo.lock.
+    lock = release_lock_check(cfg)
+    return [lock, *checks] if lock else checks
+
+
+def release_pr(event: str, head_ref: str, head_repo: str, repo: str) -> bool:
+    """A release-please PR from this repository, not a fork: the rule of lint.yml's exact-head step."""
+    return event == "pull_request" and head_ref.startswith("release-please--") and head_repo == repo
+
+
+def release_lock_check(cfg: dict) -> dict | None:
+    """release-please is meant to update Cargo.lock with the versions it bumps, and a lint task need
+    not pass --locked, so a stale lock would fail only the release build
+    (docs/release-please.md#cargo-workspaces)."""
+    root = cfg["root"]
+    if not (cfg.get("release_pr") and "rust" in cfg["languages"] and os.path.isfile(os.path.join(root, "Cargo.lock"))):
+        return None
+    cmd = ["cargo", "metadata", "--locked", "--format-version", "1"]
+    return {"name": "cargo-lock", "cmd": cmd, "cwd": root, "stdout": os.devnull}
 
 
 def prek_check(cfg: dict) -> dict | None:
@@ -346,6 +364,9 @@ def main() -> int:
         "root": root,
         "languages": json.loads(gha.env("CIWF_LANGUAGES_RESOLVED", "[]")),
         "event": gha.env("CIWF_EVENT"),
+        "release_pr": release_pr(
+            gha.env("CIWF_EVENT"), gha.env("CIWF_HEAD_REF"), gha.env("CIWF_HEAD_REPO"), gha.env("CIWF_REPO")
+        ),
         "base_sha": gha.env("CIWF_BASE_SHA"),
         "task": task,
         # A blocked Cargo guard runs no repository command, and Task loading a Taskfile is one.
@@ -382,7 +403,7 @@ def main() -> int:
                 cfg["clippy_skip"] = True
         checks = plan_checks(cfg, files)
     for c in checks:
-        rc = run(c["cmd"], cwd=c["cwd"], **({"env": c["env"]} if "env" in c else {}))
+        rc = run(c["cmd"], cwd=c["cwd"], **{k: c[k] for k in ("env", "stdout") if k in c})
         status = "pass" if rc == 0 else ("error" if rc == 127 else "fail")
         # One entry per tool: the worst status over every directory it ran in.
         prev = results.get(c["name"])
