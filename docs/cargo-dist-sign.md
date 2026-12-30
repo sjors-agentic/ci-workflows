@@ -8,8 +8,7 @@ Steps:
 1. Download every `artifacts-*` artifact of the run into `dist/`, the set dist's `announce` job
    uploads to the GitHub Release.
 2. Fail on a prerelease plan unless `allow-prerelease` is true, and fail when the run lacks an
-   artifact that the plan lists. After a failed plan job, dist skips the builds but still runs
-   this job, so this check keeps `announce` from running.
+   artifact that the plan lists.
 3. Sign each file and verify each signature with [actions/sign-minisign](../actions/sign-minisign/README.md) in the
    `environment` that holds the key.
 4. Upload the signatures as `artifacts-minisign`, which `announce` adds to the release.

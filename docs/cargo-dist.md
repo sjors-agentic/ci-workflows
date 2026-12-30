@@ -2,8 +2,8 @@
 
 This page sets up a Rust release on cargo-dist's documented flow, with release-please for the
 version and the changelog. A merged release PR starts dist's release workflow through
-`workflow_dispatch`. The tests run first, as a dist plan job. The GitHub Release, and with it the
-tag, comes last. Two reusable workflows carry the parts dist leaves to the repository:
+`workflow_dispatch`. The tests run beside the builds, as a dist local-artifacts job. The GitHub
+Release, and with it the tag, comes last. Two reusable workflows carry the parts dist leaves to the repository:
 
 | Workflow | Role | Doc |
 |---|---|---|
@@ -16,8 +16,8 @@ The flow, for version `X.Y.Z`:
    and no release, and the PR keeps the label `autorelease: pending`.
 2. On the push of that merge, `cargo-dist-dispatch.yml` dispatches `release.yml` with
    `tag=vX.Y.Z` on the default branch.
-3. dist runs `plan`, then the plan jobs (the test suite), then the builds. A failed test skips
-   every build.
+3. dist runs `plan`, then the builds and the test suite side by side. `host` runs only when all
+   of them passed.
 4. `cargo-dist-sign.yml` runs as a publish job. It fails when the run lacks an artifact that the
    plan lists.
 5. dist's `announce` job creates the tag and the GitHub Release with every artifact and
@@ -35,12 +35,12 @@ cargo-dist-version = "0.34.0"
 ci = "github"
 installers = ["shell", "homebrew"]
 targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
-# release.yml runs only from a dispatch. With "plan", every pull request would run the plan
-# jobs, the whole test suite, as well.
+# release.yml runs only from a dispatch, so a pull request runs no release.
 pr-run-mode = "skip"
 dispatch-releases = true
 github-release = "announce"
-plan-jobs = ["./release-tests"]
+# Not plan-jobs: dist's host and announce jobs ignore a plan job's result.
+local-artifacts-jobs = ["./release-tests"]
 publish-jobs = ["./release-sign"]
 # Without this, dist skips publish jobs for a prerelease and announces it unsigned.
 publish-prereleases = true
@@ -56,9 +56,9 @@ Then run `dist generate` and commit `.github/workflows/release.yml` unedited. Wi
 `allow-dirty`, `dist plan` and `dist generate --check` fail when the file differs from what dist
 generates. Run `dist generate --check` in CI.
 
-dist calls each custom job as `$/.github/workflows/<name>.yml` with `secrets: inherit`. Plan jobs get
-no inputs. Publish and post-announce jobs get `plan`. The three local files below pass only the
-secrets each job needs.
+dist calls each custom job as `$/.github/workflows/<name>.yml` with `secrets: inherit`, and passes
+`plan` to every one but a plan job. The three local files below pass only the secrets each job
+needs.
 
 `release-please-config.json`, on the package dist releases:
 
@@ -68,11 +68,16 @@ secrets each job needs.
 
 ## The custom jobs
 
-`.github/workflows/release-tests.yml` calls the repository's own test workflow:
+`.github/workflows/release-tests.yml` calls the repository's own test workflow, which needs an
+`on.workflow_call` trigger:
 
 ```yaml
 on:
   workflow_call:
+    inputs:
+      plan:
+        type: string
+        required: true
 permissions: {}
 jobs:
   tests:
@@ -145,9 +150,10 @@ default branch:
 
 ## Limits
 
-- dist's generated `host` job checks the result of the build jobs but not of the plan jobs. When a
-  plan job fails, dist skips the builds and still runs `host`. `cargo-dist-sign.yml` then finds no artifacts and
-  fails, so `announce` does not run. Keep a publish job that fails without its inputs.
+- dist's generated `host` job checks the result of the build jobs and the local and global
+  artifacts jobs, but not of the plan jobs. When a plan job fails, dist skips the builds and still
+  runs `host`, skips the publish jobs, and runs `announce`. Run the tests as a
+  local-artifacts job.
 - dist skips a publish job whose plan is a prerelease unless `publish-prereleases = true`, and
   `announce` accepts the skip. `cargo-dist-sign.yml` refuses a prerelease unless
   `allow-prerelease` is true.

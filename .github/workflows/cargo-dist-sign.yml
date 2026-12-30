@@ -10,12 +10,8 @@
 # the GitHub Release it creates. This job downloads those artifacts, signs each one with
 # actions/sign-minisign, verifies every signature against the committed public key, and uploads
 # the signatures as `artifacts-minisign`. So the release goes out with a signature beside each
-# asset, or not at all: a failed publish job stops `announce`.
-#
-# It also closes a gap of dist's generated workflow: `host` does not check the result of
-# plan-jobs, so when the caller's tests fail, the builds are skipped and `host` still runs. This
-# job then finds the planned artifacts missing and fails, so `announce` creates no tag and no
-# release.
+# asset, or not at all: a failed publish job stops `announce`. It fails when an artifact that the
+# plan lists is missing, so a release never ships a partial set.
 name: cargo-dist-sign
 on:
   workflow_call:
