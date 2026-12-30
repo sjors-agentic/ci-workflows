@@ -178,6 +178,65 @@ def test_requires_defaults_to_hosted_and_jobs_per_event():
     assert lanes["t"].job_count("pull_request") == 1
 
 
+HEAVY_FORCE_LANES = {
+    "lint": {"tier": "pr"},
+    "title": {"events": ["pull_request"], "paths": ["src/**"]},
+    "fuzz": {"tier": "heavy"},
+    "soak": {"heavy": True},
+    "nightly": {"tier": "heavy", "events": ["schedule"]},
+}
+HEAVY_FORCE_ALL = {"force": {"merge_group": "all", "push": "all"}}
+
+
+def select_forced(doc, event, *, heavy=False, event_heavy=False):
+    lanes = plan.parse_lanes({"lanes": HEAVY_FORCE_LANES})
+    return plan.select(
+        lanes,
+        plan.parse_force(doc, lanes),
+        event=event,
+        tiers=plan.active_tiers(event, heavy=heavy, merge_queue=True),
+        hits={"title": False},
+        release_lanes=None,
+        event_heavy=event_heavy,
+    )
+
+
+@pytest.mark.parametrize("event", ["merge_group", "push"])
+def test_explicit_force_all_skips_heavy_lanes_in_the_queue_and_on_push(event):
+    sel = select_forced(HEAVY_FORCE_ALL, event)
+    # The other lanes stay forced: their tiers, events and paths do not apply.
+    assert sel.lanes == {"lint": True, "title": True, "fuzz": False, "soak": False, "nightly": False}
+    for name in ("fuzz", "soak", "nightly"):
+        assert f"force.{event}: all does not force a heavy lane" in sel.why[name]
+
+
+@pytest.mark.parametrize("event", ["merge_group", "push"])
+def test_a_force_list_keeps_the_heavy_lanes_it_names(event):
+    sel = select_forced({"force": {event: ["fuzz", "soak"]}}, event)
+    assert (sel.lanes["fuzz"], sel.lanes["soak"]) == (True, True)
+
+
+@pytest.mark.parametrize("event", ["merge_group", "push"])
+def test_force_all_leaves_heavy_lanes_to_normal_selection_on_a_heavy_run(event):
+    """An RC tag push: the heavy tier is on, the event is not in heavy-events."""
+    sel = select_forced(HEAVY_FORCE_ALL, event, heavy=True)
+    # The tier lane runs, the schedule-only lane keeps its events, the `heavy: true` lane follows heavy-events.
+    assert (sel.lanes["fuzz"], sel.lanes["nightly"], sel.lanes["soak"]) == (True, False, False)
+    listed = select_forced(HEAVY_FORCE_ALL, event, heavy=True, event_heavy=True)
+    assert (listed.lanes["fuzz"], listed.lanes["nightly"], listed.lanes["soak"]) == (True, False, True)
+
+
+@pytest.mark.parametrize("event", ["schedule", "workflow_dispatch", "pull_request"])
+def test_force_all_on_other_events_still_covers_heavy_lanes(event):
+    sel = select_forced({"force": {event: "all"}}, event)
+    assert (sel.lanes["fuzz"], sel.lanes["soak"]) == (True, True)
+
+
+def test_the_queue_default_runs_no_heavy_lane():
+    sel = select_forced({}, "merge_group")
+    assert (sel.lanes["lint"], sel.lanes["fuzz"], sel.lanes["soak"]) == (False, False, False)
+
+
 def test_force_unknown_lane():
     lanes = plan.parse_lanes({"lanes": {"a": {}}})
     with pytest.raises(CiwfError, match="unknown lanes b"):

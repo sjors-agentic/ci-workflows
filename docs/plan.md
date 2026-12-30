@@ -365,7 +365,9 @@ this order:
 For each lane, in this order:
 
 1. A lane that the lane file's `force` names for this event runs. Its `events`, tiers and paths
-   do not apply, and neither do the release-PR lanes. `all` names every lane. One case still skips it: a heavy
+   do not apply, and neither do the release-PR lanes. `all` names every lane, except that on `merge_group` and
+   `push` it never forces a heavy-tier lane (`tier: heavy`, a `tier` list with `heavy`, or `heavy: true`). The
+   rules below select that lane, also on an RC tag push. A list that names it (`push: [fuzz]`) forces it. One case still skips it: a heavy
    lane on a schedule whose nightly found no new commits within `max-age-hours` (`nightly-changed: false`).
 2. A lane with `events` that does not list this event is off.
 3. A lane outside this run's tiers is off. `merge-queue: auto` assumes a

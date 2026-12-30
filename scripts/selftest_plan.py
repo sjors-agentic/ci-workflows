@@ -73,6 +73,7 @@ class Scenario:
     main_change: dict[str, str | None] = field(default_factory=dict)  # a commit only on main, after the PR branched
     shallow: bool = False  # the checkout is a depth-1 clone of the PR head, so no merge base exists
     warns_with: str = ""  # a substring of a ::warning:: line plan must print
+    prints: str = ""  # a substring of another line plan must print
 
 
 def pr(ref: str = "feature", author: str = "someone", head_repo: str = "ciwf/fixture", labels: tuple[str, ...] = ()) -> dict:
@@ -150,6 +151,30 @@ FORCE_LANES = json.dumps(
             "title": {"events": ["pull_request"]},
             "rust": {"paths": ["src/**"]},
         }
+    }
+)
+
+
+# Inline lanes for the heavy force scenarios: a path-filtered lane, a heavy-tier lane and a `heavy: true` lane.
+HEAVY_FORCE_LANES = json.dumps(
+    {
+        "lanes": {
+            "lint": {"paths": ["src/**"]},
+            "fuzz": {"tier": "heavy"},
+            "soak": {"heavy": True},
+            "nightly": {"tier": "heavy", "events": ["schedule"]},
+        },
+        "force": {"push": "all", "merge_group": "all"},
+    }
+)
+
+
+# A `heavy: true` contracts lane under `force: all`, with a JSON Schema kind that the queue requires.
+LEGACY_CONTRACTS_LANE_FORCE_ALL = json.dumps(
+    {
+        "lanes": {"contracts": {"heavy": True}},
+        "force": {"merge_group": "all", "push": "all"},
+        "contracts": {"kinds": {"jsonschema": {"paths": ["schemas/**/*.json"]}}},
     }
 )
 
@@ -719,6 +744,31 @@ SCENARIOS = [
         env={"CIWF_LANES": json.dumps({"lanes": {"contracts": {}}, "force": {"pull_request": "all"}}), "CIWF_CONTRACTS": "none"},
     ),
     Scenario(
+        "force-all-leaves-a-heavy-contracts-lane-to-the-contracts-plan",
+        "merge_group",
+        {"docs/a.md": "# a, changed\n"},
+        {"contracts-required": "[]", "lanes": lanes(contracts=False)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={
+            "CIWF_LANES": json.dumps({"lanes": {"contracts": {"tier": ["queue", "heavy"]}}, "force": {"merge_group": "all"}}),
+            "CIWF_CONTRACTS": "none",
+        },
+        prints="force.merge_group: all does not force heavy lanes, and these stay off: contracts",
+    ),
+    Scenario(
+        "force-list-keeps-a-named-heavy-contracts-lane-on",
+        "merge_group",
+        {"docs/a.md": "# a, changed\n"},
+        {"contracts-required": "[]", "lanes": lanes(contracts=True)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={
+            "CIWF_LANES": json.dumps(
+                {"lanes": {"contracts": {"tier": ["queue", "heavy"]}}, "force": {"merge_group": ["contracts"]}}
+            ),
+            "CIWF_CONTRACTS": "none",
+        },
+    ),
+    Scenario(
         "force-null-is-refused",
         "pull_request",
         {"docs/a.md": "# a, changed\n"},
@@ -785,12 +835,40 @@ SCENARIOS = [
         env={"CIWF_BOT_LOGIN": "ciwf-release[bot]", "CIWF_LANES": json.dumps({"lanes": {"lint": {}, "fuzz": {"heavy": True}}})},
     ),
     Scenario(
-        "legacy-heavy-forced-on-push",
+        "force-all-on-push-skips-heavy",
         "push",
         {"docs/a.md": "# pushed\n"},
-        {"heavy": "false", "lanes": json.dumps({"fuzz": True}, separators=(",", ":"))},
+        {"heavy": "false", "lanes": lanes(lint=True, fuzz=False, soak=False, nightly=False)},
         payload={"before": "@base", "ref": "refs/heads/main"},
-        env={"CIWF_LANES": json.dumps({"lanes": {"fuzz": {"heavy": True}}, "force": {"push": "all"}})},
+        env={"CIWF_LANES": HEAVY_FORCE_LANES},
+    ),
+    Scenario(
+        "force-all-on-merge_group-skips-heavy",
+        "merge_group",
+        {"docs/a.md": "# a, changed\n"},
+        {"heavy": "false", "lanes": lanes(lint=True, fuzz=False, soak=False, nightly=False)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_LANES": HEAVY_FORCE_LANES},
+    ),
+    Scenario(
+        "force-all-on-rc-tag-leaves-heavy-to-its-events",
+        "push",
+        {},
+        {"heavy": "true", "lanes": lanes(lint=True, fuzz=True, soak=False, nightly=False), "base-sha": ""},
+        payload={"ref": "refs/tags/v1.2.0-rc.1", "before": ZERO},
+        env={"CIWF_LANES": HEAVY_FORCE_LANES},
+    ),
+    Scenario(
+        "force-list-on-push-keeps-a-named-heavy-lane",
+        "push",
+        {"docs/a.md": "# pushed\n"},
+        {"heavy": "false", "lanes": lanes(lint=False, fuzz=True, soak=True, nightly=False)},
+        payload={"before": "@base", "ref": "refs/heads/main"},
+        env={
+            "CIWF_LANES": json.dumps(
+                {**json.loads(HEAVY_FORCE_LANES), "force": {"push": ["fuzz", "soak"]}},
+            )
+        },
     ),
     Scenario(
         "legacy-heavy-unchanged-nightly-default-force",
@@ -806,6 +884,30 @@ SCENARIOS = [
         {"contracts-required": "[]", "lanes": json.dumps({"contracts": False}, separators=(",", ":"))},
         payload={"before": "@base", "ref": "refs/heads/main"},
         env={"CIWF_LANES": json.dumps({"lanes": {"contracts": {"heavy": True}}}), "CIWF_CONTRACTS": "none"},
+    ),
+    Scenario(
+        "legacy-contract-queue",
+        "merge_group",
+        {"docs/a.md": "# changed\n"},
+        {"heavy": "false", "contracts-required": json.dumps(["jsonschema"]), "lanes": lanes(contracts=False)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_LANES": LEGACY_CONTRACTS_LANE_FORCE_ALL},
+    ),
+    Scenario(
+        "legacy-contract-rc-tag",
+        "push",
+        {},
+        {"heavy": "true", "contracts-required": json.dumps(["jsonschema"]), "lanes": lanes(contracts=False), "base-sha": ""},
+        payload={"ref": "refs/tags/v1.2.0-rc.1", "before": ZERO},
+        env={"CIWF_LANES": LEGACY_CONTRACTS_LANE_FORCE_ALL},
+    ),
+    Scenario(
+        "legacy-contract-queue-named",
+        "merge_group",
+        {"docs/a.md": "# changed\n"},
+        {"heavy": "false", "lanes": lanes(contracts=True)},
+        payload={"merge_group": {"base_sha": "@base", "head_sha": "@head"}},
+        env={"CIWF_LANES": json.dumps({**json.loads(LEGACY_CONTRACTS_LANE_FORCE_ALL), "force": {"merge_group": ["contracts"]}})},
     ),
     Scenario(
         "legacy-heavy-contracts-lane-unchanged-nightly",
@@ -1197,6 +1299,8 @@ def run(sc: Scenario) -> list[str]:
             return [f"{sc.name}: plan failed: {proc.stdout[-800:]}{proc.stderr[-800:]}"]
         if sc.warns_with and not any(ln.startswith("::warning::") and sc.warns_with in ln for ln in proc.stdout.splitlines()):
             return [f"{sc.name}: plan printed no ::warning:: with '{sc.warns_with}': {proc.stdout[-500:]}"]
+        if sc.prints and not any(sc.prints in ln for ln in proc.stdout.splitlines()):
+            return [f"{sc.name}: plan printed no line with '{sc.prints}': {proc.stdout[-500:]}"]
         got = read_outputs(out_path)
         want = {**sc.expect}
         if sc.event in ("push", "merge_group") and "base-sha" not in want:

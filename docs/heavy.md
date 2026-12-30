@@ -19,6 +19,17 @@ jobs:
       setup: '{"tools": "task bun", "cache-save": "trusted"}'
 ```
 
+A lane file's `force: all` on `merge_group` or `push` does not force a heavy-tier lane. Its tiers and
+`events` still apply, so a `tier: [queue, heavy]` lane runs in the merge queue through `queue`.
+
+To force the job above in the queue, give it a lane (`heavy: {tier: heavy}`). Then name that lane in a list,
+such as `force: {merge_group: [heavy]}`. A list changes `outputs.lanes`, not `outputs.heavy`. So gate the job on
+its lane instead of `outputs.heavy` ([plan.md](plan.md#which-lanes-run)):
+
+```yaml
+    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.lanes).heavy }}
+```
+
 - `shard` runs `command` once per shard in `working-directory`, with `SHARD=k/n` in the
   environment. `n` is the matrix size (`strategy.job-total`), so `shards` is the only place to
   change the count. The suite splits its own work by `SHARD`, for example by measured seconds per
