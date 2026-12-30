@@ -5,10 +5,11 @@ default branch and compares its head commit with the run's head commit. It write
 
 - `changed`: `false` only when that run's head equals this run's head, so the heavy tier would
   test the same commit again, and the last run that tested that head started less than `max-age-hours`
-  ago; `true` otherwise. A successful skip counts as a success, so the check replays the rule over
+  before this run started; `true` otherwise. A successful skip counts as a success, so the check replays the rule over
   the successful runs at that head to find the last run that tested it.
-  So a daily nightly runs the full suite every day even on an unchanged branch, and only a schedule
-  more frequent than daily skips. Every read failure is `true` (fail closed to run);
+  So with the default of 168 a daily nightly runs the heavy tier on an unchanged branch about once a week,
+  while the jobs that do not need this check (the audits) run every night. Every read failure is `true`
+  (fail closed to run);
 - `since-sha`: the head of the last successful scheduled run, or empty when there is none;
 - `head-sha`: this run's head;
 - `range`: `<since>..<head>`, or empty;
@@ -23,7 +24,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from itertools import takewhile
 from typing import Any
 
@@ -115,7 +116,7 @@ def evaluate(
     api: Api, *, workflow: str, branch: str, head: str, max_age_hours: float = DEFAULT_MAX_AGE_HOURS, now: datetime
 ) -> Since:
     """The pure part: every API failure becomes changed=true with the error as the reason. max_age_hours 0 turns
-    the age rule off."""
+    the age rule off. `now` is when this run started, the same stamp a later run's replay reads for it."""
     try:
         runs, complete = scheduled_successes(api, workflow, branch)
     except ApiError as exc:
@@ -202,7 +203,10 @@ def main() -> int:
             branch = gha.env("CIWF_BRANCH") or gha.env("CIWF_DEFAULT_BRANCH")
             if not branch:
                 branch = api.get("/repos/{repo}")["default_branch"]
-            s = evaluate(api, workflow=workflow, branch=branch, head=head, max_age_hours=hours, now=datetime.now(UTC))
+            now = started_at(api.get(f"/repos/{{repo}}/actions/runs/{gha.env('GITHUB_RUN_ID')}"))
+            if now is None:
+                raise CiwfError("this run has no readable start time")
+            s = evaluate(api, workflow=workflow, branch=branch, head=head, max_age_hours=hours, now=now)
         except (ApiError, CiwfError) as exc:
             s = Since(True, "", head, f"could not check the last nightly ({exc}); the heavy tier runs", [])
     gha.write_outputs(

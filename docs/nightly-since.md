@@ -24,12 +24,14 @@ jobs:
 
 On `schedule`, the job reads the newest successful **scheduled** run of the caller's workflow on
 the default branch: `GET /repos/{owner}/{repo}/actions/workflows/<file>/runs` with
-`event=schedule`, `status=success` and `branch=<default>`.
+`event=schedule`, `status=success` and `branch=<default>`. It also reads its own run
+(`GET /repos/{owner}/{repo}/actions/runs/<run id>`). Ages are measured between run start times, not
+from the clock when the step executes, so a later run's replay reaches the same decision.
 
 | Case | `changed` | `reason` |
 |---|---|---|
-| that run's head commit equals this run's head, and the last run that tested it started less than `max-age-hours` ago | `false` | no commit since the run, and that run's age |
-| the heads are equal, but the last run that tested it started `max-age-hours` ago or more | `true` | that run's age |
+| that run's head commit equals this run's head, and the last run that tested it started less than `max-age-hours` before this run | `false` | no commit since the run, and that run's age |
+| the heads are equal, but the last run that tested it started `max-age-hours` or more before this run | `true` | that run's age |
 | the heads differ | `true` | the number of commits since the run |
 | no successful scheduled run exists yet | `true` | no successful scheduled run yet |
 | a read fails | `true` | the failed read |

@@ -21,11 +21,14 @@ NOW = datetime(2026, 12, 21, 3, 0, tzinfo=UTC)
 class Runs(Api):
     """Answers the two reads the check makes; `fail` names a path fragment that returns HTTP 500."""
 
-    def __init__(self, runs: list[dict[str, Any]], *, fail: str = "", commits: int = 2) -> None:
+    def __init__(
+        self, runs: list[dict[str, Any]], *, fail: str = "", commits: int = 2, current: dict[str, Any] | None = None
+    ) -> None:
         super().__init__("t", "o/r", sleep=lambda _s: None)
         self.runs = runs
         self.fail = fail
         self.commits = commits
+        self.current = current
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
@@ -41,6 +44,8 @@ class Runs(Api):
             ]
             size, page = p.get("per_page", 30), p.get("page", 1)
             return {"workflow_runs": sorted(hits, key=lambda r: -r["id"])[(page - 1) * size : page * size]}
+        if self.current and path.endswith(f"/actions/runs/{self.current['id']}"):
+            return self.current
         if "/compare/" in path:
             commits = [{"sha": f"{i:040d}", "commit": {"message": f"change {i}\n\nbody"}} for i in range(self.commits)]
             return {"total_commits": self.commits, "commits": commits}
@@ -182,3 +187,41 @@ def test_workflow_file(ref, override, want):
 def test_workflow_file_without_a_ref_is_refused():
     with pytest.raises(CiwfError, match="pass the workflow input"):
         since.workflow_file("", "")
+
+
+@pytest.mark.parametrize(("start_age_minutes", "want"), [(167 * 60 + 59, [False, True]), (168 * 60 + 1, [True, False])])
+def test_two_nights_at_the_weekly_boundary_run_the_heavy_tier_once(tmp_path, monkeypatch, start_age_minutes, want):
+    """The step executes later than its run started; both nights must measure age from the run start."""
+    tested = NOW - timedelta(minutes=start_age_minutes)
+    seventh, eighth = NOW, NOW + timedelta(hours=24)
+    runs = [run(1, HEAD, hours_ago=start_age_minutes / 60)]
+    assert since.started_at(runs[0]) == tested
+    got = []
+    for rid, start in ((2, seventh), (3, eighth)):
+        current = {**run(rid, HEAD), "run_started_at": start.isoformat(), "conclusion": None}
+        api = Runs([*runs], current=current)
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None, executes=start + timedelta(minutes=2)):
+                return executes
+
+        out = tmp_path / f"out{rid}"
+        monkeypatch.setattr(since, "Api", lambda token, repo, api=api: api)
+        for name, value in {
+            "GITHUB_OUTPUT": str(out),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+            "GITHUB_REPOSITORY": "o/r",
+            "GITHUB_EVENT_NAME": "schedule",
+            "GITHUB_SHA": HEAD,
+            "GITHUB_RUN_ID": str(rid),
+            "CIWF_WORKFLOW": "nightly.yml",
+            "CIWF_BRANCH": "main",
+            "CIWF_MAX_AGE_HOURS": "168",
+        }.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr(since, "datetime", Clock)
+        assert since.main() == 0
+        got.append("changed=true" in out.read_text(encoding="utf-8").splitlines())
+        runs.append({**current, "conclusion": "success"})
+    assert got == want

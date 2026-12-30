@@ -141,7 +141,9 @@ cache would therefore save on pull requests.
 [actions/setup-ci](../actions/setup-ci/README.md) keys its Go build cache on the Go version, the
 lockfile hash and the UTC day, so each day saves a fresh entry instead of freezing the first one.
 It restores, in order, the latest earlier day of the same lockfiles and then of the same Go version.
-It never restores across Go versions. This is the one deliberate exception to the rule that a build
+It never restores across Go versions, nor across `cache-key` values: a length-prefixed
+namespace token (`ns<length>-<cache-key>`, `ns0--` by default) precedes the Go version in the key
+and in both restore prefixes. This is the one deliberate exception to the rule that a build
 cache restores only its exact key, for two reasons:
 
 - GOCACHE is content-addressed, and its action IDs include the toolchain and the inputs. A stale

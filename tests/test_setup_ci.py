@@ -87,6 +87,22 @@ def test_a_cache_key_keeps_the_go_build_restore_inside_its_namespace():
     assert restored(go_build("t1", "l1", "20261230", "cold-42")[1], saved) == ""
 
 
+@pytest.mark.parametrize(("own", "other"), [("release", "release-debug"), ("", "release"), ("release", ""), ("", "default")])
+def test_a_go_build_restore_never_crosses_cache_key_namespaces(own, other):
+    saved = [go_build("t1", "l1", "20261229", other)[0]]
+    assert restored(go_build("t1", "l1", "20261230", own)[1], saved) == ""
+
+
+def test_a_cache_key_restores_its_own_earlier_day():
+    saved = [go_build("t1", "l1", "20261229", "release")[0], go_build("t1", "l1", "20261229", "release-debug")[0]]
+    assert restored(go_build("t1", "l1", "20261230", "release")[1], saved) == saved[0]
+
+
+def test_an_undated_go_build_entry_from_before_the_day_stamp_is_never_restored():
+    saved = ["ciwf-v1-go-build-Linux-X64-t1-l1"]
+    assert restored(go_build("t1", "l1", "20261230")[1], saved) == ""
+
+
 def test_keys_stamps_the_go_build_key_with_the_utc_day(tmp_path, monkeypatch):
     out = tmp_path / "out"
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))
@@ -100,7 +116,7 @@ def test_keys_stamps_the_go_build_key_with_the_utc_day(tmp_path, monkeypatch):
     monkeypatch.setattr(setup_ci.time, "time", lambda: 1798675199.0)  # 2026-12-30T23:59:59Z
     setup_ci.keys(lambda cmd, cwd: "out")
     text = out.read_text(encoding="utf-8")
-    assert re.search(r"^go-build-key=ciwf-v1-go-build-Linux-X64-\w+-\w+-20261230$", text, re.MULTILINE)
+    assert re.search(r"^go-build-key=ciwf-v2-go-build-Linux-X64-ns0--\w+-\w+-20261230$", text, re.MULTILINE)
     assert re.search(r"^go-mod-key=ciwf-v1-go-mod-Linux-X64-\w+-\w+$", text, re.MULTILINE)
 
 

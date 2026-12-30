@@ -219,8 +219,8 @@ group's caches are invisible to them).
 
 - `since` calls [nightly-since.yml](docs/nightly-since.md). On a schedule with no commit since the
   last nightly that tested the head, and less than `max-age-hours` (168) after it, plan turns the
-  heavy tier off. A daily schedule therefore runs it every day. Any failure of that check leaves
-  the heavy tier on.
+  heavy tier off. A daily schedule therefore runs the heavy tier on an unchanged head about once
+  a week. Any failure of that check leaves the heavy tier on.
 - `heavy` calls the repository's own `heavy.yml`.
 - The audit and cache-saving jobs do not need `since`, so they run every night.
 

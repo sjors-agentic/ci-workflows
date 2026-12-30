@@ -28,6 +28,7 @@ from ciwf import gha
 from ciwf.gha import CiwfError
 
 KEY_VERSION = "ciwf-v1"
+GO_BUILD_KEY_VERSION = "ciwf-v2"  # v2: day stamp and namespace token; no v1 entry may restore
 MISE_CONFIGS = ("mise.toml", ".mise.toml", "mise/config.toml", ".config/mise.toml", ".config/mise/config.toml")
 # Download stores are content-addressed: a partial restore from an older lockfile is safe.
 DOWNLOAD_STORES = ("uv", "pnpm", "npm", "bun", "go-mod")
@@ -363,12 +364,13 @@ def make_key(family: str, os_name: str, arch: str, toolchain: str, locks: str, c
     go-build is the one build cache with prefix restores: GOCACHE is content-addressed and its action IDs
     cover the toolchain and inputs, so a stale entry is only a miss, and go trims entries unused for 5 days.
     Its key ends in the UTC day, so each day saves a fresh entry. It restores the latest earlier day of the
-    same lockfiles, else of the same toolchain (never another toolchain)."""
+    same lockfiles, else of the same toolchain (never another toolchain). The length-prefixed namespace token
+    before the toolchain keeps each cache-key, and the default, out of every other namespace's prefixes."""
+    if family == "go-build":
+        scope = f"{GO_BUILD_KEY_VERSION}-{family}-{os_name}-{arch}-ns{len(cache_key)}-{cache_key}-{toolchain}-"
+        return f"{scope}{locks}-{day}", f"{scope}{locks}-\n{scope}"
     base = f"{KEY_VERSION}-{family}-{os_name}-{arch}"
     key = f"{base}-{toolchain}-{locks}" + (f"-{cache_key}" if cache_key else "")
-    if family == "go-build":
-        prefixes = [f"{key}-"] + ([] if cache_key else [f"{base}-{toolchain}-"])
-        return f"{key}-{day}", "\n".join(prefixes)
     restore = f"{base}-" if family in DOWNLOAD_STORES and not cache_key else ""
     return key, restore
 

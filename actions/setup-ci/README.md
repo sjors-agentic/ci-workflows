@@ -73,7 +73,8 @@ mise-action gets `cache_save: <may-save>`, and rust-cache gets `save-if: <may-sa
 
 ## Cache keys
 
-Every key is `ciwf-v1-<family>-<runner.os>-<runner.arch>-<toolchain>-<lockfile hash>[-<cache-key>]`:
+Every key but the Go build cache's is
+`ciwf-v1-<family>-<runner.os>-<runner.arch>-<toolchain>-<lockfile hash>[-<cache-key>]`:
 
 | Family | Path | Toolchain hash of | Lockfiles |
 |---|---|---|---|
@@ -89,7 +90,10 @@ Every key is `ciwf-v1-<family>-<runner.os>-<runner.arch>-<toolchain>-<lockfile h
 - The download stores (`uv`, `pnpm`, `npm`, `bun`, `go-mod`) restore from the newest entry with
   the `ciwf-v1-<family>-<os>-<arch>-` prefix after a miss. A content-addressed store can start
   from an older lockfile safely.
-- The Go build cache key ends in the UTC day (`YYYYMMDD`), so the first trusted run of a day can
+- The Go build cache has its own key,
+  `ciwf-v2-go-build-<os>-<arch>-ns<length>-<cache-key>-<toolchain>-<lockfile hash>-<YYYYMMDD>`
+  (`ns0--` without a `cache-key`). The namespace comes before the toolchain, so no restore prefix
+  reaches another `cache-key`. The key ends in the UTC day, so the first trusted run of a day can
   save a fresh entry. After a miss it restores the latest earlier day of the same lockfiles, else of
   the same Go version ([docs/caching.md](../../docs/caching.md#go)).
 - The Playwright browsers have no prefix restore.
