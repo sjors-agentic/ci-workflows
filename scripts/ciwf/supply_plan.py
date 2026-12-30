@@ -257,11 +257,7 @@ def build_plan(
         why = f"full-scan-reason: {inputs['full-scan-reason'].strip()}"
     elif event in ("pull_request", "merge_group"):
         if changed is None:
-            why = (
-                "no test merge commit (HEAD^2) to diff against"
-                if event == "pull_request"
-                else "merge_group base commit not found"
-            )
+            why = "no test merge commit (HEAD^2) to diff against" if event == "pull_request" else "no merge group diff base"
         else:
 
             def full_trigger(p: str) -> bool:

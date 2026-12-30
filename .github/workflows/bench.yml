@@ -244,7 +244,9 @@ jobs:
            }
            if compare == "base":
             sha = base_sha(env["event"], env["pr_base"], env["merge_group_base"], env["push_before"])
-            if not sha and env["event"] != "push":
+            if not sha and env["event"] == "merge_group" and gate:
+             raise CiwfError("gate: true, but there is no merge base of the merge group and its base branch to compare with")
+            if not sha and env["event"] not in ("push", "merge_group"):
              raise CiwfError("compare: base needs a pull_request, merge_group or push event; use compare: baseline")
             out["base-sha"] = sha
            if runner == "gungraun":
@@ -608,7 +610,7 @@ jobs:
             return "The benchmark command failed on the head commit; see the step log."
            if base is None:
             gha.annotate("notice", "bench: no baseline results, so nothing was compared")
-            return "No baseline results: there is no base commit (a first push), the base run failed or its results could not be read, or no baseline is stored yet. Nothing was compared."
+            return "No baseline results: there is no base commit (a first push, or a merge group without a merge base), the base run failed or its results could not be read, or no baseline is stored yet. Nothing was compared."
            if not head:
             gha.annotate("warning", f"bench: {runner} produced no benchmarks")
             return f"The command ran, but {runner} left no results to read."
@@ -768,6 +770,26 @@ jobs:
           echo "CIWF_RESULTS=$RUNNER_TEMP/ciwf-bench" >> "$GITHUB_ENV"
           echo "CIWF_BASELINE=$RUNNER_TEMP/ciwf-bench-baseline" >> "$GITHUB_ENV"
 
+      # merge_group.base_sha is the entry ahead in the queue, so its slowdown would not count against this group.
+      - name: Queue base
+        id: queue-base
+        if: ${{ github.event_name == 'merge_group' && inputs.compare == 'base' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event.merge_group.base_ref }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          # An empty sha is "no merge base": the plan step fails a gated run and runs the head alone otherwise.
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/compare/${BASE_REF#refs/heads/}...$HEAD_SHA" --jq .merge_base_commit.sha) || sha=""
+          if [[ "$sha" =~ ^[0-9a-f]{40}$ ]] && [ "$sha" != "$HEAD_SHA" ]; then
+            echo "merge group diff base: $sha, the merge base of $BASE_REF and the group's head"
+          else
+            echo "::warning::merge group: no merge base of $BASE_REF and the group's head, so there is nothing to compare with"
+            sha=""
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
       - name: Plan
         id: plan
         env:
@@ -780,7 +802,7 @@ jobs:
           CIWF_CACHE: ${{ inputs.cache }}
           CIWF_EVENT: ${{ github.event_name }}
           CIWF_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          CIWF_MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          CIWF_MERGE_GROUP_BASE_SHA: ${{ steps.queue-base.outputs.sha }}
           CIWF_PUSH_BEFORE_SHA: ${{ github.event.before }}
           CIWF_PYTEST_BENCHMARK_VERSION: ${{ env.PYTEST_BENCHMARK_VERSION }}
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.bench plan

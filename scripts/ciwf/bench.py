@@ -122,8 +122,11 @@ def plan(env: dict[str, str]) -> dict[str, str]:
     }
     if compare == "base":
         sha = base_sha(env["event"], env["pr_base"], env["merge_group_base"], env["push_before"])
-        # The first push of a branch has no previous tip: benchmark the head and say there is no baseline.
-        if not sha and env["event"] != "push":
+        # The first push of a branch has no previous tip, and a merge group can lack a merge base: benchmark the
+        # head and say there is no baseline. A gate that cannot compare must not pass.
+        if not sha and env["event"] == "merge_group" and gate:
+            raise CiwfError("gate: true, but there is no merge base of the merge group and its base branch to compare with")
+        if not sha and env["event"] not in ("push", "merge_group"):
             raise CiwfError("compare: base needs a pull_request, merge_group or push event; use compare: baseline")
         out["base-sha"] = sha
     if runner == "gungraun":
@@ -557,7 +560,7 @@ def side_note(runner: str, gate: bool, skipped: bool, base: dict | None, head: d
         return "The benchmark command failed on the head commit; see the step log."
     if base is None:
         gha.annotate("notice", "bench: no baseline results, so nothing was compared")
-        return "No baseline results: there is no base commit (a first push), the base run failed or its results could not be read, or no baseline is stored yet. Nothing was compared."
+        return "No baseline results: there is no base commit (a first push, or a merge group without a merge base), the base run failed or its results could not be read, or no baseline is stored yet. Nothing was compared."
     if not head:
         gha.annotate("warning", f"bench: {runner} produced no benchmarks")
         return f"The command ran, but {runner} left no results to read."

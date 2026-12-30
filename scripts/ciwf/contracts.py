@@ -2,7 +2,7 @@
 
 `python -m ciwf.contracts` runs in the caller's checkout at the head commit. It:
 
-1. resolves the base (`base-sha: auto`: the PR or merge-group base, else the last stable tag) and
+1. resolves the base (`base-sha: auto`: the PR base or the queue base, else the last stable tag) and
    fetches it at depth 1; a base it cannot fetch fails the run, never a comparison with itself;
 2. recomputes the contracts plan from the manifest at both commits (ciwf.contracts_plan) and fails
    `plan-mismatch` when the digest differs from plan's `contracts-plan-digest`;
@@ -223,7 +223,8 @@ def auto_base(event: str, payload: dict, cwd: str) -> tuple[str, str]:
     ):
         return str((pr.get("base") or {}).get("sha", "")), "the PR base"
     if event == "merge_group":
-        return str((payload.get("merge_group") or {}).get("base_sha", "")), "the merge-group base"
+        # The action resolves it (ciwf.changed_base queue); base_sha is the entry ahead in the queue.
+        return gha.env("CIWF_MERGE_GROUP_BASE"), "the merge base of the merge group and its base branch"
     if event == "push" and payload.get("before") and payload["before"] != cp.ZERO_SHA and not payload.get("forced"):
         return str(payload["before"]), "the commit before the push"
     return stable_tag(cwd), "the last stable tag"
@@ -1289,6 +1290,16 @@ def uncovered(plan: cp.Plan, results: dict[str, dict], plan_exclude: list[str]) 
     return out
 
 
+def required_kinds(required: list[str], present: list[str], *, plan_digest: str) -> list[str]:
+    """The kinds that must run. plan marks its digest unresolved when a merge group had no queue base: its
+    required list then came from the head tree only and misses a kind that an entry ahead deleted, so every
+    kind in the recovered base..head inventory (plan's own `present`) is required, as on a resolved merge
+    group. An empty digest (a standalone call) or a real one keeps the given list."""
+    if plan_digest == cp.UNRESOLVED_DIGEST:
+        return sorted(set(required) | set(present), key=cp.KINDS.index)
+    return list(required)
+
+
 def main() -> int:
     inp = Inputs.from_env()
     cwd = os.path.abspath(gha.env("CIWF_WORKDIR") or os.environ.get("GITHUB_WORKSPACE") or os.getcwd())
@@ -1311,7 +1322,9 @@ def main() -> int:
     if inp.exclude is not None:
         plan.exclude = inp.exclude
     problems: list[str] = []
-    if inp.plan_digest and inp.plan_digest != plan.digest:
+    if inp.plan_digest == cp.UNRESOLVED_DIGEST:
+        gha.annotate("notice", "contracts: plan had no merge group base; every kind present in base..head is required")
+    elif inp.plan_digest and inp.plan_digest != plan.digest:
         problems.append(
             f"plan-mismatch: plan digest {inp.plan_digest[:12]}, recomputed {plan.digest[:12]} for {base[:12]}..{head[:12]}"
         )
@@ -1332,12 +1345,13 @@ def main() -> int:
 
     run = Run(inp, cwd, scratch, plan, allow, Tools(scratch))
     run.present = effective_present(run, plan)
+    required = required_kinds(inp.required, plan.present, plan_digest=inp.plan_digest)
     if inp.cel_engine:
         kinds = ["cel"]
     elif inp.kinds is not None:
         kinds = inp.kinds
     else:
-        kinds = sorted(set(run.present) | set(inp.required), key=cp.KINDS.index)
+        kinds = sorted(set(run.present) | set(required), key=cp.KINDS.index)
     results: dict[str, dict] = {}
     if not problems or inp.cel_engine:
         for kind in kinds:
@@ -1362,7 +1376,7 @@ def main() -> int:
             results[kind] = r.as_dict()
     ran = [k for k, r in results.items() if r["status"] != "not run"]
     if not inp.cel_engine:
-        problems += [f"required-not-run: {k}" for k in inp.required if k not in ran]
+        problems += [f"required-not-run: {k}" for k in required if k not in ran]
         if results:
             problems += uncovered(plan, results, plan_exclude)
     verdict = "fail" if problems or any(r["status"] in ("fail", "error") for r in results.values()) else "pass"
@@ -1376,7 +1390,7 @@ def main() -> int:
         {
             "verdict": verdict,
             "results": json.dumps(results, separators=(",", ":")),
-            "required": json.dumps(inp.required),
+            "required": json.dumps(required),
             "ran": json.dumps(ran),
             "cel-engines": json.dumps(run.cel_engines() if cel else []),
             "cel-bundle": run.cel_bundle() if cel else "",

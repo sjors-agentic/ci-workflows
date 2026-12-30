@@ -141,7 +141,6 @@ on:
       - "!scripts/ciwf/candidate.py"
       - "!scripts/ciwf/cargo.py"
       - "!scripts/ciwf/certify.py"
-      - "!scripts/ciwf/changed_base.py"
       - "!scripts/ciwf/changed_list.py"
       - "!scripts/ciwf/checks.py"
       - "!scripts/ciwf/ci_wall.py"
@@ -234,12 +233,15 @@ jobs:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       # A pull request diffs its merge commit against the first parent, the base branch as it merged; the
-      # payload's base.sha may be older. A merge group diffs merge_group.base_sha..head_sha, which
-      # paths-filter reads from the event. Other events have no diff and run every lane.
+      # payload's base.sha may be older. A merge group diffs from its merge base with the base branch, not
+      # merge_group.base_sha (the entry ahead). Other events, or no merge base, run every lane.
       # A release-please branch runs every lane, the macOS lanes included: a release PR checks its exact head.
       - id: base
         env:
           EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event.merge_group.base_ref }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
           HEAD_REF: ${{ github.head_ref }}
         run: |
           set -euo pipefail
@@ -247,7 +249,10 @@ jobs:
             pull_request)
               echo "base=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
               case "$HEAD_REF" in release-please--*) echo "full=true" >> "$GITHUB_OUTPUT" ;; esac ;;
-            merge_group) ;;
+            merge_group)
+              if base=$(gh api "repos/$GITHUB_REPOSITORY/compare/${BASE_REF#refs/heads/}...$HEAD_SHA" --jq .merge_base_commit.sha) && [[ "$base" =~ ^[0-9a-f]{40}$ ]] && [ "$base" != "$HEAD_SHA" ]; then
+                echo "base=$base" >> "$GITHUB_OUTPUT"
+              else echo "full=true" >> "$GITHUB_OUTPUT"; fi ;;
             *) echo "full=true" >> "$GITHUB_OUTPUT" ;;
           esac
       - id: filter
@@ -436,7 +441,6 @@ jobs:
               - "!scripts/ciwf/candidate.py"
               - "!scripts/ciwf/cargo.py"
               - "!scripts/ciwf/certify.py"
-              - "!scripts/ciwf/changed_base.py"
               - "!scripts/ciwf/changed_list.py"
               - "!scripts/ciwf/checks.py"
               - "!scripts/ciwf/ci_wall.py"
@@ -510,8 +514,10 @@ jobs:
               - ".github/workflows/plan.yml"
               - "actions/plan/**"
               - scripts/ciwf/__init__.py
+              - scripts/ciwf/changed_base.py
               - scripts/ciwf/contracts_plan.py
               - scripts/ciwf/gha.py
+              - scripts/ciwf/ghapi.py
               - scripts/ciwf/globs.py
               - scripts/ciwf/plan.py
               - scripts/ciwf/release_pr.py

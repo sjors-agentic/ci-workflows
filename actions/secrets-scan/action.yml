@@ -63,6 +63,18 @@ runs:
         tar -xzf "$file" gitleaks
         echo "$dir" >> "$GITHUB_PATH"
 
+    # merge_group.base_sha is the entry ahead in the queue; ciwf.changed_base resolves the diff base instead.
+    - name: secrets-scan / queue base
+      id: queue-base
+      if: ${{ github.event_name == 'merge_group' && inputs.mode != 'history' }}
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: |
+        bash "$CIWF_RUN" changed_base queue \
+          || echo "::warning::merge group: no diff base, so this block runs in full"
     - name: secrets-scan / gitleaks
       id: scan
       shell: bash
@@ -71,7 +83,7 @@ runs:
         MODE: ${{ inputs.mode }}
         EVENT: ${{ github.event_name }}
         PR_BASE: ${{ github.event.pull_request.base.sha }}
-        MQ_BASE: ${{ github.event.merge_group.base_sha }}
+        MQ_BASE: ${{ steps.queue-base.outputs.sha }}
         CONFIG: ${{ inputs.config }}
         BASELINE: ${{ inputs.baseline }}
         ENFORCE: ${{ inputs.enforce }}
@@ -88,6 +100,14 @@ runs:
         mode="$MODE"
         if [ "$mode" = auto ]; then
           case "$EVENT" in pull_request | merge_group) mode=range ;; *) mode=history ;; esac
+          # A merge group without a queue base scans everything: never a range from the entry ahead.
+          if [ "$EVENT" = merge_group ] && [ -z "$MQ_BASE" ]; then
+            mode=history
+            if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+              echo "::error::no merge group diff base and a shallow checkout, so the history scan would miss commits; use fetch-depth: 0"
+              finish error 0
+            fi
+          fi
         fi
         # gitleaks exits 1 on its own errors too, so findings get a code of their own.
         leaks_rc=42

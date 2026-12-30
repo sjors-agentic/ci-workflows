@@ -7,9 +7,9 @@
 # actions/contracts for every selected kind; when CEL is present, a `cel-engines` matrix runs the
 # supported-profile suite with one cell per engine, so a missing engine shows as a failed job.
 #
-# Each job checks out the caller at head-sha, resolves the base (plan's base-sha; else the PR or
-# merge-group base; else the last stable vX.Y.Z tag, read through the API so private repositories
-# work without persisted credentials), checks the base out into .ciwf-base at depth 1, fetches it
+# Each job checks out the caller at head-sha, resolves the base (plan's base-sha; else the PR base or
+# the merge group's merge base with its base branch; else the last stable vX.Y.Z tag, read through the
+# API so private repositories work without persisted credentials), checks the base out into .ciwf-base at depth 1, fetches it
 # from there and removes the directory. It checks out this repository at job.workflow_sha into
 # .ci-workflows/ (hidden through .git/info/exclude), runs setup-ci with the `setup` JSON (TypeSpec
 # needs the repository's node_modules), then the composite. The callee fails required-not-run
@@ -30,7 +30,7 @@ on:
         type: string
         default: "[]"
       base-sha:
-        description: plan's base-sha. Empty resolves it here (the PR or merge-group base, else the last stable tag).
+        description: plan's base-sha. Empty resolves it here (the PR base or the merge group's merge base with its base branch, else the last stable tag).
         type: string
         default: ""
       head-sha:
@@ -42,7 +42,7 @@ on:
         type: string
         default: auto
       plan-digest:
-        description: plan's contracts-plan-digest. A different recomputed digest fails plan-mismatch.
+        description: plan's contracts-plan-digest. A different recomputed digest fails plan-mismatch; `unresolved` (no merge group base) requires every kind present in base..head.
         type: string
         default: ""
       lanes-file:
@@ -273,7 +273,8 @@ jobs:
           # the PR head, from exact-head or from plan's head-sha: the merge commit's first parent is no longer HEAD^1.
           CHECKOUT_REF: ${{ inputs.head-sha || steps.exact-head.outputs.ref }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          MG_BASE: ${{ github.event.merge_group.base_sha }}
+          MG_BASE_REF: ${{ github.event.merge_group.base_ref }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
           PUSH_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
@@ -289,7 +290,11 @@ jobs:
                   BASE=$(gh api "repos/$GITHUB_REPOSITORY/compare/$PR_BASE...$PR_HEAD_SHA" --jq .merge_base_commit.sha)
                   why="the merge base of the PR base and head"
                 else BASE=$PR_BASE; why="the PR base"; fi ;;
-              merge_group) BASE=$MG_BASE; why="the merge-group base" ;;
+              merge_group)
+                # merge_group.base_sha is the entry ahead in the queue, which can merge on this group's result.
+                BASE=$(gh api "repos/$GITHUB_REPOSITORY/compare/${MG_BASE_REF#refs/heads/}...$MG_HEAD_SHA" --jq .merge_base_commit.sha)
+                [ "$BASE" != "$MG_HEAD_SHA" ] || BASE=""
+                why="the merge base of the merge group and $MG_BASE_REF" ;;
               push)
                 if [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ]; then BASE=$PUSH_BEFORE; why="the commit before the push"; else tag=true; fi ;;
               *) tag=true ;;

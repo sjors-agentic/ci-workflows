@@ -33,6 +33,17 @@ outputs:
 runs:
   using: composite
   steps:
+    # merge_group.base_sha is the entry ahead in the queue; ciwf.changed_base resolves the diff base instead.
+    - name: changed-files / queue base
+      id: queue-base
+      if: ${{ github.event_name == 'merge_group' && inputs.base-sha == '' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: |
+        bash "$CIWF_RUN" changed_base queue \
+          || echo "::warning::merge group: no diff base, so this block runs in full"
     - name: changed-files / base
       id: base
       shell: bash
@@ -41,7 +52,7 @@ runs:
         CIWF_INPUT_BASE: ${{ inputs.base-sha }}
         CIWF_HEAD: ${{ inputs.head-sha }}
         CIWF_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        CIWF_MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        CIWF_MERGE_GROUP_BASE: ${{ steps.queue-base.outputs.sha }}
         CIWF_PUSH_BEFORE: ${{ github.event.before }}
         CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
       run: |

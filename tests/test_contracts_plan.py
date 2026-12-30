@@ -144,3 +144,21 @@ def test_parity_with_plan():
             fires_always=True,
         )["digest"]
         assert mine == theirs, json.dumps(doc)
+
+
+@pytest.mark.parametrize(
+    ("digest", "want"),
+    [
+        # plan had no queue base: its list came from the head tree only, so a kind that an entry ahead
+        # deleted is missing. Every kind plan's recovered base..head inventory holds is required.
+        (cp.UNRESOLVED_DIGEST, ["jsonschema", "proto"]),
+        # A standalone call without a digest keeps its explicit subset, with an unchanged proto present.
+        ("", ["jsonschema"]),
+        # A plan made with a base is cross-checked by its digest; its list stands.
+        ("d" * 64, ["jsonschema"]),
+    ],
+)
+def test_only_an_unresolved_plan_widens_the_required_kinds(digest, want):
+    from ciwf import contracts
+
+    assert contracts.required_kinds(["jsonschema"], ["jsonschema", "proto"], plan_digest=digest) == want

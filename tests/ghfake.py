@@ -179,6 +179,7 @@ class FakeApi(Api):
     def __init__(self, fake: Fake, token: str = "t") -> None:
         super().__init__(token, REPO, sleep=lambda _s: None)
         self.f = fake
+        self.merge_base_override: dict[str, str] = {}  # head -> the merge base /compare answers with
 
     def _guard(self, path: str) -> None:
         for pat in self.f.fail:
@@ -218,7 +219,7 @@ class FakeApi(Api):
                 return {"status": "ahead" if a in f.ancestors[b] else "diverged", "merge_base_commit": {"sha": a}}
             pull = next((x for x in f.pulls.values() if x["head"]["sha"] == b and x["base"]["sha"] == a), None)
             base = pull["base"]["sha"] if pull else a
-            return {"status": "ahead", "merge_base_commit": {"sha": getattr(self, "merge_base_override", {}).get(b, base)}}
+            return {"status": "ahead", "merge_base_commit": {"sha": self.merge_base_override.get(b, base)}}
         if m := re.fullmatch(r"/actions/runs/(\d+)", p):
             if int(m[1]) not in f.runs:
                 raise ApiError("GET", path, 404, "Not Found")

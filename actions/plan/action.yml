@@ -122,9 +122,20 @@ runs:
   steps:
     # A merge group or a push has the head checked out at depth 1. Its base commit comes beside it, into a
     # directory this step creates, so it never replaces a directory the caller's earlier steps own.
+    # merge_group.base_sha is the entry ahead in the queue; ciwf.changed_base resolves the diff base instead.
+    - name: plan / queue base
+      id: queue-base
+      if: ${{ github.event_name == 'merge_group' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CIWF_SCRIPTS: ${{ github.action_path }}/../../scripts
+      run: |
+        PYTHONPATH="$CIWF_SCRIPTS" python3 -P -m ciwf.changed_base queue --no-history \
+          || echo "::warning::merge group: no diff base, so this block runs in full"
     - name: plan / base directory
       id: base
-      if: ${{ github.event_name == 'merge_group' || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && !github.event.forced) }}
+      if: ${{ (github.event_name == 'merge_group' && steps.queue-base.outputs.sha != '') || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && !github.event.forced) }}
       shell: bash
       run: |
         dir="$(mktemp -d "$GITHUB_WORKSPACE/.ciwf-plan-base.XXXXXX")"
@@ -134,7 +145,7 @@ runs:
       if: ${{ steps.base.outputs.dir != '' }}
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
-        ref: ${{ github.event.merge_group.base_sha || github.event.before }}
+        ref: ${{ steps.queue-base.outputs.sha || github.event.before }}
         path: ${{ steps.base.outputs.dir }}
         persist-credentials: false
 
@@ -144,6 +155,7 @@ runs:
       id: render
       shell: bash
       env:
+        CIWF_MERGE_GROUP_BASE: ${{ steps.queue-base.outputs.sha }}
         CIWF_LANES_FILE: ${{ inputs.lanes-file }}
         CIWF_LANES: ${{ inputs.lanes }}
         CIWF_RELEASE_PR_FILES: ${{ inputs.release-pr-files }}
@@ -164,6 +176,7 @@ runs:
       id: plan
       shell: bash
       env:
+        CIWF_MERGE_GROUP_BASE: ${{ steps.queue-base.outputs.sha }}
         CIWF_LANES_FILE: ${{ inputs.lanes-file }}
         CIWF_LANES: ${{ inputs.lanes }}
         CIWF_HEAVY_EVENTS: ${{ inputs.heavy-events }}

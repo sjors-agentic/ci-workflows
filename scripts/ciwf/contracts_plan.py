@@ -166,6 +166,11 @@ def pairs(m: dict[str, dict], excl: list[str], changes: list[Change]) -> list[di
     return out
 
 
+# plan's contracts-plan-digest for a merge group it planned without a queue base: the job resolves its own
+# base and requires every kind that base..head holds (ciwf.contracts.required_kinds).
+UNRESOLVED_DIGEST = "unresolved"
+
+
 def digest(plan_pairs: list[dict]) -> str:
     canonical = json.dumps(sorted(plan_pairs, key=lambda d: json.dumps(d, sort_keys=True)), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()

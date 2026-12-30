@@ -40,7 +40,7 @@ bytes. A name that is not UTF-8 cannot be matched to a package, so the selection
 everything.
 
 `BASE` follows the event, not the mode: the pull request's base commit
-(`github.event.pull_request.base.sha`) or the merge group's `base_sha`. A pull request forced to
+(`github.event.pull_request.base.sha`) or the [merge_group diff base](plan.md#the-merge_group-diff-base). A pull request forced to
 `merge_group` still compares with its own base. It is never `HEAD^1`, because the checkout need not
 be the merge commit. `base-ref` overrides it. A stale pull request base only widens the selection. A
 missing base commit is an error, so the selection falls back to everything (see "Fail closed").
@@ -278,7 +278,7 @@ with Renovate comments.
 |---|---|---|---|
 | `languages` | string | `["rust","python","typescript","go"]` | JSON array of language entries: "rust", "python", "typescript", "go", or objects {"id", "language", "dir", "owns", "root-tests", "collect", "collect-args", "manager"} (actions/affected). The default lists the four languages; list only yours to install fewer tools. |
 | `mode` | string | `auto` | auto, pr, merge_group or full. auto maps the event. Each mode selects different packages (docs/affected.md). |
-| `base-ref` | string | `""` | Commit to compare against. Empty uses the pull request's base commit, or the merge group's base_sha. |
+| `base-ref` | string | `""` | Commit to compare against. Empty uses the pull request's base commit, or the merge group's merge base with its base branch. |
 | `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. |
 | `shared-inputs` | string | `""` | Newline globs, anchored at the repository root. A match selects everything in the modes of shared-inputs-on. Empty uses the built-in list (docs/affected.md). |
 | `shared-inputs-on` | string | `["pr","merge_group"]` | JSON array of the modes where a shared-inputs match selects everything. |

@@ -444,6 +444,39 @@ def test_v10_a_group_changing_a_release_owned_field_without_a_release_pr_fails()
     assert w.verdict(certify.Target("queue", 8, w.base, head)).row == "V10"
 
 
+def test_v10_covers_the_entries_ahead_of_an_ordinary_group():
+    # HEADGREEN: A merges on the result of B's group, so B's verdict must cover A's changes too.
+    w = World()
+    ahead = w.f.commit("feat-a", files(app="2.0.0"))
+    head = w.f.commit("feat-b", files(app="2.0.0"))
+    w.f.pull(8, ahead, w.base, release=False)
+    w.f.pull(9, head, ahead, release=False)
+    w.f.queue = [queue_entry(1, 8, ahead, w.base), queue_entry(2, 9, head, ahead)]
+    w.ro.merge_base_override = {head: w.base}
+    assert w.verdict(certify.Target("queue", 9, ahead, head)).row == "V10"
+
+
+def test_an_ordinary_group_without_a_merge_base_is_unresolved():
+    w = World()
+    head = w.f.commit("feat", files())
+    w.f.pull(8, head, w.base, release=False)
+    w.f.queue = [queue_entry(1, 8, head, w.base)]
+    w.f.fail.add("/compare/")
+    v = w.verdict(certify.Target("queue", 8, w.base, head))
+    assert v.state == "failure" and v.description.startswith("unresolved")
+
+
+def test_an_ordinary_group_whose_head_is_already_merged_is_unresolved():
+    # The merge base is the head itself, so the comparison would be of identical trees.
+    w = World()
+    head = w.f.commit("feat", files())
+    w.f.pull(8, head, w.base, release=False)
+    w.f.queue = [queue_entry(1, 8, head, w.base)]
+    w.ro.merge_base_override = {head: head}
+    v = w.verdict(certify.Target("queue", 8, w.base, head))
+    assert v.state == "failure" and v.description.startswith("unresolved")
+
+
 def test_v11_a_release_pr_grouped_with_others_fails():
     w = World()
     other = w.f.commit("feat", files(extra={"a": "1"}))

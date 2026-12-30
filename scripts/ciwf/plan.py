@@ -30,7 +30,7 @@ import sys
 from dataclasses import dataclass, field
 
 from ciwf import gha
-from ciwf.contracts_plan import Change, diff_changes, matches, tree_files
+from ciwf.contracts_plan import UNRESOLVED_DIGEST, Change, diff_changes, matches, tree_files
 from ciwf.gha import CiwfError
 from ciwf.release_pr import DEFAULT_RELEASE_HEAD_REF, is_release_pr
 
@@ -750,7 +750,9 @@ def resolve_base(ev: Event, cwd: str, base_dir: str) -> tuple[str, str]:
         except subprocess.CalledProcessError as exc:
             raise CiwfError("plan needs the PR merge commit and its first parent (fetch-depth 2)") from exc
     if ev.name == "merge_group":
-        want = (ev.payload.get("merge_group") or {}).get("base_sha", "")
+        # The action resolves it (ciwf.changed_base queue); base_sha is the entry ahead in the queue. Empty
+        # leaves the plan without a diff, so every eligible lane runs.
+        want = gha.env("CIWF_MERGE_GROUP_BASE")
     elif ev.name == "push":
         want = ev.payload.get("before", "")
         if not want or want == ZERO_SHA or ev.payload.get("forced"):
@@ -972,6 +974,10 @@ def main() -> int:
         changes,
         fires_always=hits is None or ev.name == "merge_group" or is_release,
     )
+    # A merge group without a diff base shows the head tree only: a schema that an entry ahead deleted is
+    # invisible. So the contracts job is never skippable then: plan marks its digest unresolved, and the job
+    # resolves its own base and requires every kind its base..head inventory holds.
+    contracts_unknown = ev.name == "merge_group" and not base and contracts_mode != "none"
     contracts_forced = (entry := force.get(ev.name)) is not None and entry.explicit and "contracts" in entry.names
     if "contracts" in lanes and not contracts_forced:
         lane = lanes["contracts"]
@@ -979,8 +985,10 @@ def main() -> int:
         # A legacy heavy lane that `all` left out and select() did not pick: contracts may not turn it on.
         kept_off = lane.legacy and entry is not None and "contracts" in entry.left_out and not sel.lanes["contracts"]
         if not kept_off and (lane.events is None or ev.name in lane.events) and (legacy_on or tiers.intersection(lane.tiers)):
-            sel.lanes["contracts"] = bool(contracts["required"])
-            sel.why["contracts"] = f"required {','.join(contracts['required']) or 'none'}"
+            sel.lanes["contracts"] = contracts_unknown or bool(contracts["required"])
+            sel.why["contracts"] = (
+                "no merge group diff base" if contracts_unknown else f"required {','.join(contracts['required']) or 'none'}"
+            )
 
     lane_class = {name: lane.cls for name, lane in lanes.items()}
     stages = {name: lane.stage for name, lane in lanes.items()}
@@ -999,8 +1007,8 @@ def main() -> int:
         "head-sha": head,
         "contracts-present": json.dumps(contracts["present"]),
         "contracts-required": json.dumps(contracts["required"]),
-        "contracts-skippable": str(contracts["skippable"]).lower(),
-        "contracts-plan-digest": contracts["digest"],
+        "contracts-skippable": str(contracts["skippable"] and not contracts_unknown).lower(),
+        "contracts-plan-digest": UNRESOLVED_DIGEST if contracts_unknown else contracts["digest"],
         "run": str(sel.lanes[own_lane]).lower() if own_lane else "",
     }
     gha.write_outputs(outputs)
