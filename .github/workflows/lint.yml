@@ -1364,6 +1364,18 @@ jobs:
             rustup component add rustfmt clippy
           fi
 
+      # release-please is meant to update Cargo.lock with the versions it bumps. A lint task need
+      # not pass --locked, so a stale lock would pass here and fail the release build
+      # (docs/release-please.md#cargo-workspaces).
+      - name: Check Cargo.lock on a release PR
+        if: ${{ steps.langs.outputs.rust == 'true' && startsWith(github.head_ref, 'release-please--') }}
+        env:
+          ROOT: ${{ inputs.root }}
+        run: |
+          set -euo pipefail
+          cd "$ROOT"
+          [ ! -f Cargo.lock ] || cargo metadata --locked --format-version 1 >/dev/null
+
       # Caches for the checks below. Keys hold the OS, the arch, the tool versions and the lockfile
       # hash; restore-keys fall back to the newest entry of the same tool versions. The matching
       # save steps after Lint run on trusted runs only, under the key computed here.

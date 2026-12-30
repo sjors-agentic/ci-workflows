@@ -1,5 +1,5 @@
 """release-please.yml's dry-run config check, run with bash and jq on synthetic configs
-(docs/release-please.md#immutable-releases)."""
+(docs/release-please.md#immutable-releases, #cargo-workspaces)."""
 
 import json
 import os
@@ -54,3 +54,22 @@ def test_a_draft_without_force_tag_creation_fails_and_names_the_package(tmp_path
     out = check(tmp_path, config)
     assert out.returncode == 1
     assert f"without force-tag-creation: true for: {named}; set both" in out.stdout
+
+
+@pytest.mark.parametrize("plugin", ["cargo-workspace", {"type": "cargo-workspace"}])
+def test_cargo_workspace_with_the_root_package_alone_fails(tmp_path, plugin):
+    out = check(tmp_path, {"plugins": [plugin], "packages": {".": {}}})
+    assert out.returncode == 1
+    assert "uses the cargo-workspace plugin with the single package" in out.stdout
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"plugins": ["cargo-workspace"], "packages": {"crates/a": {}, "crates/b": {}}},
+        {"plugins": ["cargo-workspace"], "packages": {".": {}, "crates/a": {}}},
+        {"plugins": [{"type": "sentence-case"}], "packages": {".": {}}},
+    ],
+)
+def test_cargo_workspace_with_several_packages_and_other_plugins_pass(tmp_path, config):
+    assert check(tmp_path, config).returncode == 0

@@ -22,6 +22,9 @@
    - python: `ruff check`, `ruff format --check`, and pyright when it is configured;
    - go: `go vet` and `golangci-lint`.
 
+On a `release-please--*` branch where Rust is selected, `cargo metadata --locked` runs in `root`
+first, with or without a `task` ([release-please.md](release-please.md#cargo-workspaces)).
+
 ## Parts
 
 `parts` selects what runs. It is a JSON array of `prek`, `lang`, `typecheck`, `config` and the

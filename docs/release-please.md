@@ -94,6 +94,21 @@ Caller rules:
 
 The `v<major>` tag that `release.yml` moves has no release, so immutability doesn't lock it.
 
+## Cargo workspaces
+
+One version for the whole workspace (`packages` holds `.` alone): set `"release-type": "rust"`
+and no `cargo-workspace` plugin. The rust strategy bumps every workspace member and their
+entries in `Cargo.lock`. The plugin replaces that `Cargo.lock` updater with one that knows
+only the packages in `packages`, so the other members keep their old version there and
+`cargo --locked` fails. The `dry-run` config check fails such a config.
+
+Use `cargo-workspace` only when the crates release separately, and list every crate in
+`packages`.
+
+[`lint.yml`](lint.md) checks the result: on a `release-please--*` branch where it lints Rust, it
+runs `cargo metadata --locked` in `root` when `root` holds a `Cargo.lock`, also when a `task`
+replaces the built-in checks. It does not check the locks of nested workspaces.
+
 ## Which callers switch
 
 - **Keep local:** platevault (two phases, provenance in `environment: release`) and
