@@ -40,7 +40,7 @@ env:
   # renovate: datasource=pypi depName=zizmor
   ZIZMOR_VERSION: 1.33.1
   # renovate: datasource=pypi depName=prek
-  PREK_VERSION: 0.6.1
+  PREK_VERSION: 0.6.2
   # renovate: datasource=github-releases depName=koalaman/shellcheck extractVersion=^v(?<version>.+)$
   SHELLCHECK_VERSION: 0.11.0
   ACTIONLINT_VERSION: 1.7.12
