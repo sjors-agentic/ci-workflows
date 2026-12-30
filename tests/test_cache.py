@@ -74,17 +74,17 @@ def test_a_merge_group_saves_only_into_the_pool_host_caches(tmp_path, environmen
     assert values["save"] == save
 
 
-def test_bench_and_hygiene_keep_the_hosted_merge_group_save(tmp_path):
-    """A queue run seeds its own bench baseline for later jobs and reruns; the change to restore-only
-    covers the dependency caches of lint, security, supply-chain and docs-publish."""
+@pytest.mark.parametrize("workflow", ["bench.yml", "hygiene.yml"])
+def test_bench_and_hygiene_save_nothing_from_a_hosted_merge_group(tmp_path, workflow):
+    """No pull request reads a gh-readonly-queue/* cache, and it counts against the repository's quota."""
+    declared = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding="utf-8")).get("env", {})
     values, _ = plan(
-        tmp_path, CIWF_EVENT="merge_group", CIWF_REF="refs/heads/gh-readonly-queue/main/pr-7-abc", CIWF_CACHE_QUEUE_SAVE="true"
+        tmp_path,
+        CIWF_EVENT="merge_group",
+        CIWF_REF="refs/heads/gh-readonly-queue/main/pr-7-abc",
+        **{k: str(v) for k, v in declared.items() if k.startswith("CIWF_")},
     )
-    assert (values["save"], values["hosted"]) == ("true", "true")
-    queue_save = {
-        p.name for p in CACHING if yaml.safe_load(p.read_text(encoding="utf-8")).get("env", {}).get("CIWF_CACHE_QUEUE_SAVE")
-    }
-    assert queue_save == {"bench.yml", "hygiene.yml"}
+    assert (values["save"], values["hosted"]) == ("false", "true")
 
 
 def test_another_self_hosted_runner_with_sccache_uses_the_github_caches(tmp_path):

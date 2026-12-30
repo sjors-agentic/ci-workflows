@@ -59,14 +59,14 @@ The job needs `permissions: contents: read`. The action takes no secrets.
 
 - `push` to the default branch;
 - `schedule`;
-- `merge_group` on the pool, or on a hosted runner with `cache-save: trusted`. GitHub scopes a
-  merge group's cache to its `gh-readonly-queue/*` branch, so no later run reads a hosted save.
+- `merge_group` on the pool. A hosted merge group never saves: GitHub scopes its cache to the
+  `gh-readonly-queue/*` branch, so no later run reads it.
 
 Pull requests, tags, `release`, `workflow_dispatch`, other branches, forks, Dependabot and
 `pull_request_target` never save. No input turns a save on for them.
 
-- `cache-save: auto` (the default) saves on the events above, except a hosted `merge_group`.
-- `cache-save: trusted` also saves on a hosted `merge_group`.
+- `cache-save: auto` (the default) saves on the events above.
+- `cache-save: trusted` is the same as `auto`.
 - `cache-save: never` turns every save off.
 
 mise-action gets `cache_save: <may-save>`, and rust-cache gets `save-if: <may-save>`.
@@ -89,9 +89,12 @@ Every key is `ciwf-v1-<family>-<runner.os>-<runner.arch>-<toolchain>-<lockfile h
 - The download stores (`uv`, `pnpm`, `npm`, `bun`, `go-mod`) restore from the newest entry with
   the `ciwf-v1-<family>-<os>-<arch>-` prefix after a miss. A content-addressed store can start
   from an older lockfile safely.
-- The Go build cache and the Playwright browsers have no prefix restore.
+- The Go build cache key ends in the UTC day (`YYYYMMDD`), so the first trusted run of a day can
+  save a fresh entry. After a miss it restores the latest earlier day of the same lockfiles, else of
+  the same Go version ([docs/caching.md](../../docs/caching.md#go)).
+- The Playwright browsers have no prefix restore.
 - A non-empty `cache-key` turns the prefix restore off, so `cache-key: cold-<run id>` forces
-  every family to miss.
+  every family to miss. The Go build cache still restores earlier days of the same `cache-key`.
 
 ## Go build cache
 

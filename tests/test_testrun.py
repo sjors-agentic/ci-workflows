@@ -7,6 +7,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import pytest
+import yaml
 from ciwf import testrun
 from ciwf.gha import CiwfError
 
@@ -1063,3 +1064,12 @@ def test_real_bun_runs_every_test_for_a_fixture_outside_the_working_directory(tm
     _git(root, "config", "diff.relative", "true")
     _commit_pr(root, {"fixtures/shared.json": '{"v": 2}\n'})
     assert _bun_files_run(root, scratch, monkeypatch, base, "packages/web") == {"tests/a.test.ts", "tests/b.test.ts"}
+
+
+def test_test_yml_fails_fast_in_the_merge_queue_by_default_and_reads_the_callers_list():
+    """The leg strategy reads only the input, so a caller's explicit '[]' runs every leg."""
+    workflow = yaml.safe_load((Path(__file__).parents[1] / ".github/workflows/test.yml").read_text(encoding="utf-8"))
+    declared = workflow[True]["workflow_call"]["inputs"]["fail-fast-events"]["default"]
+    (strategy,) = [j["strategy"] for j in workflow["jobs"].values() if "fail-fast" in j.get("strategy", {})]
+    assert json.loads(declared) == ["merge_group"]
+    assert strategy["fail-fast"] == "${{ contains(fromJSON(inputs.fail-fast-events), github.event_name) }}"

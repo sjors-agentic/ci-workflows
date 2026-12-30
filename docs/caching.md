@@ -6,9 +6,13 @@ workflows takes a `cache` input (boolean, default `true`). `cache: false` disabl
 for that call.
 
 [actions/setup-ci](../actions/setup-ci/README.md) applies the v2 rule (table T4 of the v2
-design) to a caller's own jobs. It agrees with the table below: a hosted merge group saves
-only with `cache-save: trusted`. Pull requests and other merge groups cannot read a merge group's
-cache. Only later jobs and reruns of the same group can.
+design) to a caller's own jobs. It agrees with the table below: a merge group saves only on the
+self-hosted pool. `cache-save: trusted` saves on the same events as `auto`.
+
+## Changed in v3.11.0
+
+Hosted merge groups save no cache. Before v3.11.0, bench, hygiene and setup-ci with
+`cache-save: trusted` saved there.
 
 ## Changed in v3.3.0
 
@@ -31,12 +35,11 @@ The `Cache plan` step (`scripts/snippets/cache-plan.yml`, copied into each workf
 |---|---|---|---|
 | `push`, `schedule` | the default branch | yes | yes |
 | `merge_group` on the pool | the queue branch | yes | yes, into the host caches |
-| `merge_group` on a hosted runner | the queue branch | yes | no (`save` is `false`); yes in bench and hygiene |
+| `merge_group` on a hosted runner | the queue branch | yes | no (`save` is `false`) |
 | `push` | any other branch | yes | no |
 | `pull_request`, `workflow_dispatch` and every other event | any | yes | no |
 
-bench.yml and hygiene.yml set `CIWF_CACHE_QUEUE_SAVE`, so a hosted merge group still saves there.
-A queue run's bench baseline then serves later jobs and reruns of that group. A fork applies the
+A fork applies the
 same table to its own cache namespace. A push to a fork's default branch saves into the fork's
 caches. Neither the upstream repository nor its pull requests read them.
 
@@ -135,6 +138,17 @@ The Go cache uses `actions/cache/restore` and `actions/cache/save`, not setup-go
 The setup-go action saves its cache in its post step on every event, and no input stops that. Its own
 cache would therefore save on pull requests.
 
+[actions/setup-ci](../actions/setup-ci/README.md) keys its Go build cache on the Go version, the
+lockfile hash and the UTC day, so each day saves a fresh entry instead of freezing the first one.
+It restores, in order, the latest earlier day of the same lockfiles and then of the same Go version.
+It never restores across Go versions. This is the one deliberate exception to the rule that a build
+cache restores only its exact key, for two reasons:
+
+- GOCACHE is content-addressed, and its action IDs include the toolchain and the inputs. A stale
+  entry can only miss; it cannot produce a wrong build.
+- Go trims entries unused for 5 days (at most once a day), so a restored cache does not grow without
+  bound.
+
 ## Tool downloads
 
 Every pinned tool download that runs where this repository's scripts are checked out goes through
@@ -199,8 +213,9 @@ the job summary. rust-cache and setup-uv report no partial match, so they show `
 GitHub keeps 10 GB of caches per repository. Above that, it evicts the least recently used
 entries. It also deletes entries that no run read for 7 days. Only trusted runs save, so the
 default branch holds one set of entries per lockfile state. The keys hold no
-commit SHA or timestamp. An unchanged lockfile therefore saves nothing new. The advisory
-databases add one small entry per day. sccache's GitHub backend stores one entry per compiled
+commit SHA or timestamp, so an unchanged lockfile saves nothing new. The exceptions are daily: the
+advisory databases add one small entry per day, and setup-ci's Go build cache one larger entry per
+day with a trusted run, which eviction removes. sccache's GitHub backend stores one entry per compiled
 crate. A large Rust workspace therefore fills the quota fastest.
 
 To see and delete caches:
@@ -211,10 +226,9 @@ gh cache delete -R <owner>/<repo> <key-or-id>
 ```
 
 Delete stale merge-queue entries first (`gh cache list --ref refs/heads/gh-readonly-queue/main/...`):
-nothing outside their group reads them. Hosted merge groups save only in bench and hygiene. On
-the pool, prek, mise and ruby-advisory-db are still GitHub caches. A merge group there still
-writes those small entries. setup-ci with `cache-save: trusted` and a caller's own steps can
-write them as well.
+nothing outside their group reads them. Hosted merge groups save none. On the pool, a merge group
+still writes the GitHub caches the image does not cover: prek, mise, ruby-advisory-db and the bench
+baseline. A caller's own steps can write entries as well.
 
 ## Self-test
 

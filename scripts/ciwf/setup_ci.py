@@ -53,7 +53,7 @@ def may_save(*, cache_save: str, event: str, ref: str, default_branch: str, pool
     if event == "schedule":
         return True
     if event == "merge_group":
-        return pool or cache_save == "trusted"
+        return pool
     return False
 
 
@@ -356,11 +356,19 @@ def output_of(cmd: tuple[str, ...], cwd: str) -> str:
         return ""
 
 
-def make_key(family: str, os_name: str, arch: str, toolchain: str, locks: str, cache_key: str) -> tuple[str, str]:
-    """(key, restore-keys) per §20.2. Only a download store without cache-key gets a restore prefix,
-    which drops the last two segments (toolchain and lockfile hash); cache-key namespaces a separate cache."""
+def make_key(family: str, os_name: str, arch: str, toolchain: str, locks: str, cache_key: str, day: str = "") -> tuple[str, str]:
+    """(key, restore-keys) per §20.2; cache-key namespaces a separate cache. A download store without
+    cache-key gets a restore prefix that drops the toolchain and lockfile hash.
+
+    go-build is the one build cache with prefix restores: GOCACHE is content-addressed and its action IDs
+    cover the toolchain and inputs, so a stale entry is only a miss, and go trims entries unused for 5 days.
+    Its key ends in the UTC day, so each day saves a fresh entry. It restores the latest earlier day of the
+    same lockfiles, else of the same toolchain (never another toolchain)."""
     base = f"{KEY_VERSION}-{family}-{os_name}-{arch}"
     key = f"{base}-{toolchain}-{locks}" + (f"-{cache_key}" if cache_key else "")
+    if family == "go-build":
+        prefixes = [f"{key}-"] + ([] if cache_key else [f"{base}-{toolchain}-"])
+        return f"{key}-{day}", "\n".join(prefixes)
     restore = f"{base}-" if family in DOWNLOAD_STORES and not cache_key else ""
     return key, restore
 
@@ -372,7 +380,9 @@ def keys(run: Callable[[tuple[str, ...], str], str] = output_of) -> int:
         fams = {**fams, "go-mod": fams["go"], "go-build": fams["go"]}
     hosted = gha.env("CIWF_HOSTED") == "true"
     install = gha.env("CIWF_INSTALL", "auto")
-    out: dict[str, str] = {"t": f"{time.time():.3f}"}
+    now = time.time()
+    day = time.strftime("%Y%m%d", time.gmtime(now))
+    out: dict[str, str] = {"t": f"{now:.3f}"}
     for name, fam in FAMILIES.items():
         dirs = fams.get(name)
         out.update({f"{name}-key": "", f"{name}-restore": "", f"{name}-path": ""})
@@ -402,6 +412,7 @@ def keys(run: Callable[[tuple[str, ...], str], str] = output_of) -> int:
             short(versions),
             lock_hash(ws, dirs, fam.locks),
             gha.env("CIWF_CACHE_KEY"),
+            day,
         )
         out.update({f"{name}-key": key, f"{name}-restore": restore, f"{name}-path": path})
     gha.write_outputs(out)

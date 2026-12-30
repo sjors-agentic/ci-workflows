@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from ciwf import since
 from ciwf.gha import CiwfError
 from ciwf.ghapi import Api, ApiError
 
+ROOT = Path(__file__).parents[1]
 HEAD = "h" * 40
 OLD = "o" * 40
 NOW = datetime(2026, 12, 21, 3, 0, tzinfo=UTC)
@@ -74,6 +77,19 @@ def test_an_unchanged_head_runs_once_the_last_nightly_is_max_age_old(hours_ago, 
     assert s.reason.endswith("the heavy tier runs" if changed else "the heavy tier is skipped")
 
 
+@pytest.mark.parametrize(("hours_ago", "head", "changed"), [(26, HEAD, False), (169, HEAD, True), (26, OLD, True)])
+def test_by_default_an_unchanged_head_runs_once_a_week_and_a_new_commit_runs(hours_ago, head, changed):
+    s = evaluate(Runs([run(9, head, hours_ago=hours_ago)]))
+    assert s.changed is changed
+
+
+def test_the_workflow_and_the_script_share_the_one_week_default(monkeypatch):
+    monkeypatch.delenv("CIWF_MAX_AGE_HOURS", raising=False)
+    workflow = yaml.safe_load((ROOT / ".github/workflows/nightly-since.yml").read_text(encoding="utf-8"))
+    declared = workflow[True]["workflow_call"]["inputs"]["max-age-hours"]["default"]
+    assert (declared, since.max_age()) == (168, 168)
+
+
 def test_max_age_zero_skips_every_unchanged_head_and_says_so():
     s = evaluate(Runs([run(9, HEAD, hours_ago=72)]), max_age_hours=0)
     assert not s.changed and "max-age-hours is 0" in s.reason
@@ -81,28 +97,28 @@ def test_max_age_zero_skips_every_unchanged_head_and_says_so():
 
 def test_a_successful_skip_is_not_the_baseline():
     # The run 24 h ago tested HEAD; the one 6 h ago (18 h later, inside the window) skipped and still succeeded.
-    s = evaluate(Runs([run(8, OLD, hours_ago=30), run(9, HEAD, hours_ago=24), run(10, HEAD, hours_ago=6)]))
+    s = evaluate(Runs([run(8, OLD, hours_ago=30), run(9, HEAD, hours_ago=24), run(10, HEAD, hours_ago=6)]), max_age_hours=20)
     assert s.changed and "run that tested it, 9, started 24.0 h ago" in s.reason
 
 
 def test_an_hourly_schedule_replays_which_runs_tested_the_head():
     # Runs 24 h to 1 h ago at HEAD: 24 h ago tested it, then 4 h ago (20 h later); now is 4 h after that.
     runs = [run(100 - h, HEAD, hours_ago=h) for h in range(24, 0, -1)]
-    s = evaluate(Runs(runs))
+    s = evaluate(Runs(runs), max_age_hours=20)
     assert not s.changed and "run that tested it, 96, started 4.0 h ago" in s.reason
 
 
 def test_a_long_half_hourly_streak_reads_back_to_the_first_run():
     # 150 half-hourly successes at HEAD (two pages): the first, 75 h ago, tested it, then every 20 h after.
     runs = [run(1000 - i, HEAD, hours_ago=i / 2) for i in range(1, 151)]
-    s = evaluate(Runs([run(1, OLD, hours_ago=80), *runs]))
+    s = evaluate(Runs([run(1, OLD, hours_ago=80), *runs]), max_age_hours=20)
     assert not s.changed and "started 15.0 h ago" in s.reason
 
 
 def test_a_streak_past_the_last_page_runs(monkeypatch):
     monkeypatch.setattr(since, "MAX_PAGES", 2)
     runs = [run(1000 - i, HEAD, hours_ago=i / 2) for i in range(1, 201)]
-    s = evaluate(Runs(runs))
+    s = evaluate(Runs(runs), max_age_hours=20)
     assert s.changed and "do not reach the first one" in s.reason
 
 

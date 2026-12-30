@@ -32,7 +32,7 @@ from ciwf.gha import CiwfError
 from ciwf.ghapi import Api, ApiError
 
 MAX_LISTED = 50
-DEFAULT_MAX_AGE_HOURS = 20
+DEFAULT_MAX_AGE_HOURS = 168
 # Successful scheduled runs per page, and the pages read per check. More successes at one head run the suite.
 RUN_PAGE = 100
 MAX_PAGES = 10

@@ -220,6 +220,7 @@ runs:
       with:
         path: ${{ steps.keys.outputs.go-build-path }}
         key: ${{ steps.keys.outputs.go-build-key }}
+        restore-keys: ${{ steps.keys.outputs.go-build-restore }}
 
     - name: setup-ci / rust-cache
       id: rust-cache
@@ -348,7 +349,7 @@ runs:
           "npm": {"key": "${{ steps.keys.outputs.npm-key }}", "hit": "${{ steps.restore-npm.outputs.cache-hit }}", "matched": "${{ steps.restore-npm.outputs.cache-matched-key }}", "path": ${{ toJSON(steps.keys.outputs.npm-path) }}, "saved": "${{ steps.save-npm.outcome }}"},
           "bun": {"key": "${{ steps.keys.outputs.bun-key }}", "hit": "${{ steps.restore-bun.outputs.cache-hit }}", "matched": "${{ steps.restore-bun.outputs.cache-matched-key }}", "path": ${{ toJSON(steps.keys.outputs.bun-path) }}, "saved": "${{ steps.save-bun.outcome }}"},
           "go-mod": {"key": "${{ steps.keys.outputs.go-mod-key }}", "hit": "${{ steps.restore-go-mod.outputs.cache-hit }}", "matched": "${{ steps.restore-go-mod.outputs.cache-matched-key }}", "path": ${{ toJSON(steps.keys.outputs.go-mod-path) }}, "saved": "${{ steps.save-go-mod.outcome }}"},
-          "go-build": {"key": "${{ steps.keys.outputs.go-build-key }}", "hit": "${{ steps.restore-go-build.outputs.cache-hit }}", "matched": "", "path": ${{ toJSON(steps.keys.outputs.go-build-path) }}},
+          "go-build": {"key": "${{ steps.keys.outputs.go-build-key }}", "hit": "${{ steps.restore-go-build.outputs.cache-hit }}", "matched": "${{ steps.restore-go-build.outputs.cache-matched-key }}", "path": ${{ toJSON(steps.keys.outputs.go-build-path) }}},
           "rust": {"key": "${{ steps.plan.outputs.rust-cache == 'true' && 'rust-cache' || '' }}", "hit": "${{ steps.rust-cache.outputs.cache-hit }}"},
           "playwright": {"key": "${{ steps.playwright.outputs.key }}", "hit": "${{ steps.restore-playwright.outputs.cache-hit }}", "matched": "", "path": ${{ toJSON(steps.playwright.outputs.path) }}, "saved": "${{ steps.save-playwright.outcome }}"}}
       run: PYTHONPATH="$CIWF_SETUP_LIB" "$CIWF_SETUP_PYTHON" -P -m ciwf.setup_ci report
