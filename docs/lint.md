@@ -22,6 +22,12 @@
    - python: `ruff check`, `ruff format --check`, and pyright when it is configured;
    - go: `go vet` and `golangci-lint`.
 
+On a release-please PR from this repository (a `pull_request` run with head branch
+`release-please--*`, not a fork) where Rust is selected, `cargo metadata --locked` runs in `root`,
+with or without a `task`, in a step of its own before any step loads a Taskfile. Its result is
+`cargo-lock` in the verdict, so `enforce` applies
+([release-please.md](release-please.md#cargo-workspaces)).
+
 ## Parts
 
 `parts` selects what runs. It is a JSON array of `prek`, `lang`, `typecheck`, `config` and the
@@ -75,7 +81,8 @@ Each tool part wraps one standard tool and runs as one step named after it. The 
 only when its part is selected. Each part records `results.<part>` as `{"status", "reason",
 "checks"}`. The status is `pass`, `fail`, `error` (the tool could not start) or `not-run` (nothing to
 check). `not-run` never counts as a pass. A run of only `not-run`
-parts has the verdict `empty`.
+parts has the verdict `empty`. The release PR's `cargo-lock` check counts independently of `parts`:
+with a current lock, such a run is `pass`, not `empty`.
 
 | Part | Tool | Checks | Configuration it reads |
 |---|---|---|---|

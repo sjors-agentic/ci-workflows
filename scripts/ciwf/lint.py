@@ -126,6 +126,27 @@ def plan_checks(cfg: dict, files: list[str], metadata: Callable[[str], dict] = c
     return checks
 
 
+def release_pr(event: str, head_ref: str, head_repo: str, repo: str) -> bool:
+    """A release-please PR from this repository, not a fork: the rule of lint.yml's exact-head step."""
+    return event == "pull_request" and head_ref.startswith("release-please--") and head_repo == repo
+
+
+def release_lock() -> int:
+    """release-please is meant to update Cargo.lock with the versions it bumps, and a lint task need
+    not pass --locked, so a stale lock would fail only the release build
+    (docs/release-please.md#cargo-workspaces).
+
+    lint.yml runs this in a step of its own, before any step that loads a Taskfile: loading one can run
+    repository shell code that rewrites the lock. On a release PR with a Cargo.lock, the `rc` output is
+    the exit code that the Lint step counts as the cargo-lock check."""
+    root = gha.normalize_root(gha.env("CIWF_ROOT", "."))
+    release = release_pr(gha.env("CIWF_EVENT"), gha.env("CIWF_HEAD_REF"), gha.env("CIWF_HEAD_REPO"), gha.env("CIWF_REPO"))
+    if release and os.path.isfile(os.path.join(root, "Cargo.lock")):
+        cmd = ["cargo", "metadata", "--locked", "--format-version", "1"]
+        gha.write_outputs({"rc": str(run(cmd, cwd=root, stdout=os.devnull))})
+    return 0
+
+
 def prek_check(cfg: dict) -> dict | None:
     root = cfg["root"]
     if not os.path.isfile(os.path.join(root, ".pre-commit-config.yaml")):
@@ -311,6 +332,8 @@ def main() -> int:
         out["typecheck-elsewhere"] = str(elsewhere).lower()
         gha.write_outputs(out)
         return 0
+    if sys.argv[1:] == ["release-lock"]:
+        return release_lock()
     if sys.argv[1:] == ["clippy-elsewhere"]:
         # The typecheck leg skips `cargo check` when the lint leg's built-in clippy covers Rust. A
         # listed task replaces that clippy; an unlisted one falls back to it. Run after the
@@ -381,15 +404,22 @@ def main() -> int:
                 results["clippy-features"] = {"status": "error", "cwd": root, "rc": None}
                 cfg["clippy_skip"] = True
         checks = plan_checks(cfg, files)
-    for c in checks:
-        rc = run(c["cmd"], cwd=c["cwd"], **({"env": c["env"]} if "env" in c else {}))
+
+    def record(name: str, cwd: str, rc: int) -> None:
         status = "pass" if rc == 0 else ("error" if rc == 127 else "fail")
         # One entry per tool: the worst status over every directory it ran in.
-        prev = results.get(c["name"])
+        prev = results.get(name)
         if prev is None or RANK[status] > RANK[prev["status"]]:
-            results[c["name"]] = {"status": status, "cwd": c["cwd"], "rc": rc}
+            results[name] = {"status": status, "cwd": cwd, "rc": rc}
         if status != "pass":
-            gha.annotate("error", f"{c['name']} {'failed' if status == 'fail' else 'could not run'} in {c['cwd']} (exit {rc})")
+            gha.annotate("error", f"{name} {'failed' if status == 'fail' else 'could not run'} in {cwd} (exit {rc})")
+
+    # The release-lock step's result, taken before this step listed the repository's tasks.
+    lock_rc = gha.env("CIWF_CARGO_LOCK_RC")
+    if lock_rc and not blocked and not task_error:
+        record("cargo-lock", root, int(lock_rc))
+    for c in checks:
+        record(c["name"], c["cwd"], run(c["cmd"], cwd=c["cwd"], **{k: c[k] for k in ("env", "stdout") if k in c}))
     verdict = outcome(results)
     # With any v2 part on, the verdict step after them decides the exit code.
     v2 = V2_PARTS & set(cfg["parts"]) or cfg["typecheck_elsewhere"]

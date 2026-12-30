@@ -153,6 +153,13 @@ jobs:
             echo "::error::$CONFIG sets draft: true without force-tag-creation: true for: $(echo "$lazy" | paste -sd, -); set both"
             exit 1
           fi
+          # cargo-workspace replaces the rust strategy's Cargo.lock updater with one that knows only
+          # configured components, so with "." alone the other members keep their old version there
+          # (docs/release-please.md#cargo-workspaces).
+          if jq -e 'any(.plugins[]?; . == "cargo-workspace" or .type? == "cargo-workspace") and (.packages | keys) == ["."]' "$CONFIG" >/dev/null; then
+            echo "::error::$CONFIG uses the cargo-workspace plugin with the single package \".\"; remove the plugin"
+            exit 1
+          fi
           echo "release-please config and manifest are valid; dry run: no token minted, no action run"
 
       - name: Resolve the committer identity
