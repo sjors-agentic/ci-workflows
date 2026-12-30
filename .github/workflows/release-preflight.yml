@@ -2,522 +2,69 @@
 # SPDX-License-Identifier: Apache-2.0
 # yamllint disable rule:line-length
 #
-# release-preflight.yml: before a tag exists, run the workflows that tag would start, in their
-# dry-run mode, on the release PR's head, and fail unless every run succeeds (docs/release-preflight.md).
-#
-# A static check cannot see what makes a tag's run fail at startup (a called workflow that asks for
-# a permission its caller does not grant) or at run time. A real dispatch does. Each workflow is
-# dispatched on the head branch with `return_run_details`, so the run polled is the one the dispatch
-# created, and a run on another commit than the PR head fails. GITHUB_TOKEN may start a
-# workflow_dispatch run: that event is exempt from the rule that its events start no workflow.
+# release-preflight.yml: before the tag exists, dispatch the tag's workflow with `dry-run: true` on
+# the release PR's head, and fail unless that run succeeds on that commit (docs/release-preflight.md).
+# GITHUB_TOKEN may start a workflow_dispatch run: that event is exempt from the rule that its events
+# start no workflow.
 name: release-preflight
 
 on:
   workflow_call:
     inputs:
-      workflows:
-        description: 'JSON array of the workflows the tag starts, each `{"workflow": "<file>.yml", "inputs": {...}}` with the dispatch inputs that select its dry run. `{tag}` in an input value is replaced with the tag.'
+      workflow:
+        description: The file name in .github/workflows of the workflow the tag starts. It needs a `dry-run` workflow_dispatch input.
         type: string
         required: true
-      tag:
-        description: The tag the release PR creates. Blank reads it from the release-please manifest at the head, through `tag-format` and `package`.
-        type: string
-        default: ""
-      tag-format:
-        description: The tag of a blank `tag`, with `{version}` for the version of `package` in `.release-please-manifest.json`.
-        type: string
-        default: v{version}
-      package:
-        description: The release-please package path whose version names the tag.
-        type: string
-        default: "."
-      runs-on:
-        description: "A runner label, or JSON (a value that starts with [, { or \" is decoded). A private repository passes vars.CI_RUNNER (docs/plan.md#runners)."
-        type: string
-        default: ubuntu-latest
-      timeout-minutes:
-        description: Job timeout. The runs must finish five minutes before it.
-        type: number
-        default: 180
-    outputs:
-      verdict:
-        description: pass or fail.
-        value: ${{ jobs.preflight.outputs.verdict }}
-      tag:
-        description: The tag the runs were dispatched with.
-        value: ${{ jobs.preflight.outputs.tag }}
 
 permissions: {}
 
 jobs:
   preflight:
     name: preflight
-    runs-on: ${{ (startsWith(inputs.runs-on, '[') || startsWith(inputs.runs-on, '{') || startsWith(inputs.runs-on, '"')) && fromJSON(inputs.runs-on) || inputs.runs-on }}
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
     permissions:
-      actions: write # dispatch the workflows and read their runs
-      contents: read # read the release-please manifest at the head
-    outputs:
-      verdict: ${{ steps.preflight.outputs.verdict }}
-      tag: ${{ steps.preflight.outputs.tag }}
+      actions: write # dispatch the workflow and read its run
     steps:
-      - name: Unpack ciwf scripts
-        run: |
-          set -euo pipefail
-          # >>> embed ciwf preflight
-          CIWF_LIB="$RUNNER_TEMP/ciwf-lib"
-          mkdir -p "$CIWF_LIB/ciwf"
-          : > "$CIWF_LIB/ciwf/__init__.py"
-          cat > "$CIWF_LIB/ciwf/gha.py" <<'CIWF_PY'
-          from __future__ import annotations
-          import contextlib
-          import os
-          import re
-          import subprocess
-          import sys
-          class CiwfError(Exception):
-           """An input or environment problem the caller must fix; printed as ::error:: and exit 1."""
-          def escape(msg: str) -> str:
-           return msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-          def annotate(level: str, msg: str, file: str | None = None, line: int | None = None) -> None:
-           props = ""
-           if file:
-            props = f" file={file}" + (f",line={line}" if line else "")
-           print(f"::{level}{props}::{escape(msg)}", flush=True)
-          def write_outputs(values: dict[str, str]) -> None:
-           """Append to $GITHUB_OUTPUT (multi-line values use a delimiter); print when unset (local runs)."""
-           path = os.environ.get("GITHUB_OUTPUT")
-           lines = []
-           for key, value in values.items():
-            if "\n" in value:
-             lines.append(f"{key}<<CIWF_EOF\n{value}\nCIWF_EOF")
-            else:
-             lines.append(f"{key}={value}")
-           if path:
-            with open(path, "a", encoding="utf-8") as f:
-             f.write("\n".join(lines) + "\n")
-           else:
-            print("\n".join(lines))
-          def write_summary(markdown: str) -> None:
-           path = os.environ.get("GITHUB_STEP_SUMMARY")
-           if path:
-            with open(path, "a", encoding="utf-8") as f:
-             f.write(markdown.rstrip("\n") + "\n")
-          def env(name: str, default: str = "") -> str:
-           return os.environ.get(name, default).strip()
-          def env_raw(name: str, default: str = "") -> str:
-           """The value as set, without `env`'s trimming, for a name that must match exactly (a label)."""
-           return os.environ.get(name, default)
-          def env_bool(name: str, default: bool = False) -> bool:
-           value = env(name, "true" if default else "false").lower()
-           if value not in ("true", "false"):
-            raise CiwfError(f"{name.lower().removeprefix('ciwf_').replace('_', '-')} must be true or false, not '{value}'")
-           return value == "true"
-          def git(*args: str, cwd: str | None = None) -> str:
-           return subprocess.run(["git", *args], check=True, capture_output=True, text=True, cwd=cwd).stdout
-          def normalize_root(root: str) -> str:
-           root = os.path.normpath(root or ".").replace(os.sep, "/")
-           if os.path.isabs(root) or root == ".." or root.startswith("../"):
-            raise CiwfError(f"root must be a directory inside the repository, not '{root}'")
-           return root
-          def to_root(path: str, root: str) -> str | None:
-           """Repository-relative path -> root-relative path, or None when it lies outside the root."""
-           if root == ".":
-            return path
-           prefix = root + "/"
-           return path[len(prefix) :] if path.startswith(prefix) else None
-          def from_root(path: str, root: str) -> str:
-           return path if root == "." else f"{root}/{path}"
-          def tracked_files(root: str, cwd: str | None = None) -> list[str]:
-           """Repository-relative paths git tracks under root, read NUL-delimited so no name is split."""
-           out = git("ls-files", "-z", "--", root, cwd=cwd)
-           return [p for p in out.split("\0") if p]
-          def run_main(main) -> None:
-           try:
-            code = main()
-           except CiwfError as exc:
-            annotate("error", str(exc))
-            sys.exit(1)
-           sys.exit(code or 0)
-          def slug(path: str) -> str:
-           return re.sub(r"[^A-Za-z0-9]+", "-", path).strip("-") or "root"
-          def run(cmd: list[str], *, cwd: str | None = None, stdout: str | None = None, stderr: str | None = None, env=None) -> int:
-           print(f"::group::{' '.join(cmd)}" + (f" (in {cwd})" if cwd else ""), flush=True)
-           with contextlib.ExitStack() as stack:
-            out = stack.enter_context(open(stdout, "w", encoding="utf-8")) if stdout else None
-            err = stack.enter_context(open(stderr, "w", encoding="utf-8")) if stderr else None
-            try:
-             rc = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=err, env=env, check=False).returncode
-            except FileNotFoundError:
-             rc = 127
-           print("::endgroup::", flush=True)
-           print(f"exit {rc}", flush=True)
-           return rc
-          CIWF_PY
-          cat > "$CIWF_LIB/ciwf/ghapi.py" <<'CIWF_PY'
-          from __future__ import annotations
-          import json
-          import time
-          import urllib.error
-          import urllib.parse
-          import urllib.request
-          from collections.abc import Callable, Iterator
-          from typing import Any
-          API = "https://api.github.com"
-          UPLOADS = "https://uploads.github.com"
-          class ApiError(Exception):
-           """A GitHub API call failed; `status` is the HTTP status, or 0 for a transport error."""
-           def __init__(self, method: str, path: str, status: int, message: str) -> None:
-            super().__init__(f"{method} {path}: {status} {message}".strip())
-            self.method = method
-            self.path = path
-            self.status = status
-          class Api:
-           """GitHub API access for one repository. `sleep` and `opener` are injectable for tests."""
-           def __init__(
-               self,
-               token: str,
-               repo: str,
-               *,
-               base: str = API,
-               tries: int = 3,
-               delay: float = 10.0,
-               sleep: Callable[[float], None] = time.sleep,
-               opener: Callable[..., Any] | None = None,
-           ) -> None:
-            self.token = token
-            self.repo = repo
-            self.base = base.rstrip("/")
-            self.tries = tries
-            self.delay = delay
-            self.sleep = sleep
-            self.opener = opener or urllib.request.urlopen
-           def _request(
-               self,
-               method: str,
-               url: str,
-               body: bytes | None = None,
-               accept: str = "application/vnd.github+json",
-               content_type: str = "application/json",
-           ) -> tuple[int, dict[str, str], bytes]:
-            headers = {"Accept": accept, "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "srobroek-ci-workflows"}
-            if self.token:
-             headers["Authorization"] = f"Bearer {self.token}"
-            if body is not None:
-             headers["Content-Type"] = content_type
-            req = urllib.request.Request(url, data=body, method=method, headers=headers)
-            try:
-             with self.opener(req, timeout=60) as resp:
-              return resp.status, dict(resp.headers.items()), resp.read()
-            except urllib.error.HTTPError as exc:
-             text = exc.read().decode("utf-8", "replace")
-             try:
-              msg = json.loads(text).get("message", text)
-             except ValueError:
-              msg = text
-             raise ApiError(method, _short(url), exc.code, str(msg)[:300]) from None
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
-             raise ApiError(method, _short(url), 0, str(exc)) from None
-           def _url(self, path: str, params: dict[str, Any] | None = None) -> str:
-            path = path.replace("{repo}", self.repo)
-            url = path if path.startswith("http") else f"{self.base}{path}"
-            if params:
-             query = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
-             url += ("&" if "?" in url else "?") + query
-            return url
-           def _read(self, method: str, url: str, accept: str = "application/vnd.github+json") -> tuple[dict[str, str], bytes]:
-            last: ApiError | None = None
-            for attempt in range(self.tries):
-             try:
-              _, headers, data = self._request(method, url, accept=accept)
-              return headers, data
-             except ApiError as exc:
-              if exc.status in (404, 410, 422):
-               raise
-              last = exc
-              if attempt + 1 < self.tries:
-               self.sleep(self.delay)
-            if last is None:
-             raise ApiError(method, _short(url), 0, "no attempt was made")
-            raise last
-           def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
-            _, data = self._read("GET", self._url(path, params))
-            return _json(data, path)
-           def get_or_none(self, path: str, params: dict[str, Any] | None = None) -> Any:
-            try:
-             return self.get(path, params)
-            except ApiError as exc:
-             if exc.status == 404:
-              return None
-             raise
-           def raw(self, path: str, params: dict[str, Any] | None = None, accept: str = "application/vnd.github.raw") -> bytes:
-            _, data = self._read("GET", self._url(path, params), accept=accept)
-            return data
-           def paginate(self, path: str, params: dict[str, Any] | None = None, key: str | None = None) -> Iterator[Any]:
-            """Every item of a list endpoint; `key` names the list inside an object response."""
-            params = dict(params or {})
-            params.setdefault("per_page", 100)
-            url: str | None = self._url(path, params)
-            while url:
-             headers, data = self._read("GET", url)
-             page: Any = _json(data, path) or []
-             items = page.get(key, []) if key and isinstance(page, dict) else page
-             yield from items
-             url = _next_link(headers.get("Link") or headers.get("link") or "")
-           def graphql(self, query: str, variables: dict[str, Any]) -> Any:
-            body = json.dumps({"query": query, "variables": variables}).encode()
-            last: ApiError | None = None
-            for attempt in range(self.tries):
-             try:
-              _, _, data = self._request("POST", f"{self.base}/graphql", body)
-              out = _json(data, "/graphql") or {}
-              if out.get("errors"):
-               raise ApiError("POST", "/graphql", 200, json.dumps(out["errors"])[:300])
-              return out["data"]
-             except ApiError as exc:
-              last = exc
-              if attempt + 1 < self.tries:
-               self.sleep(self.delay)
-            if last is None:
-             raise ApiError("POST", "/graphql", 0, "no attempt was made")
-            raise last
-           def send(self, method: str, path: str, payload: Any = None) -> Any:
-            body = json.dumps(payload).encode() if payload is not None else None
-            _, _, data = self._request(method, self._url(path), body)
-            return _json(data, path)
-           def upload(self, url: str, data: bytes, content_type: str = "application/octet-stream") -> Any:
-            _, _, out = self._request("POST", url, data, content_type=content_type)
-            return _json(out, "upload")
-           def download(self, path: str, accept: str = "application/octet-stream") -> bytes:
-            """A binary that the API answers with a redirect (release assets, artifact zips). The
-                  redirect target is pre-signed, so it is fetched without the token."""
-            url = self._url(path)
-            last: ApiError | None = None
-            for attempt in range(self.tries):
-             try:
-              headers = {"Accept": accept, "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "srobroek-ci-workflows"}
-              if self.token:
-               headers["Authorization"] = f"Bearer {self.token}"
-              opener = urllib.request.build_opener(_NoRedirect)
-              try:
-               with opener.open(urllib.request.Request(url, headers=headers), timeout=120) as resp:
-                return resp.read()
-              except urllib.error.HTTPError as exc:
-               if exc.code not in (301, 302, 303, 307, 308):
-                raise
-               location = exc.headers.get("Location", "")
-              with self.opener(
-                  urllib.request.Request(location, headers={"User-Agent": "srobroek-ci-workflows"}), timeout=120
-              ) as resp:
-               return resp.read()
-             except urllib.error.HTTPError as exc:
-              last = ApiError("GET", _short(url), exc.code, exc.reason or "")
-              if exc.code in (404, 410):
-               raise last from None
-             except (urllib.error.URLError, TimeoutError, OSError) as exc:
-              last = ApiError("GET", _short(url), 0, str(exc))
-             if attempt + 1 < self.tries:
-              self.sleep(self.delay)
-            if last is None:
-             raise ApiError("GET", _short(url), 0, "no attempt was made")
-            raise last
-          class _NoRedirect(urllib.request.HTTPRedirectHandler):
-           def redirect_request(self, req, fp, code, msg, headers, newurl):
-            return None
-          def _json(data: bytes, what: str) -> Any:
-           if not data:
-            return None
-           try:
-            return json.loads(data)
-           except ValueError as exc:
-            raise ApiError("GET", what, 0, f"response is not JSON: {exc}") from None
-          def _next_link(link: str) -> str | None:
-           for part in link.split(","):
-            section = part.split(";")
-            if len(section) >= 2 and 'rel="next"' in section[1]:
-             return section[0].strip().strip("<>")
-           return None
-          def _short(url: str) -> str:
-           parsed = urllib.parse.urlparse(url)
-           return parsed.path + (f"?{parsed.query}" if parsed.query else "")
-          CIWF_PY
-          cat > "$CIWF_LIB/ciwf/preflight.py" <<'CIWF_PY'
-          from __future__ import annotations
-          import json
-          import re
-          import time
-          from collections.abc import Callable
-          from dataclasses import dataclass
-          from ciwf import gha
-          from ciwf.gha import CiwfError
-          from ciwf.ghapi import Api, ApiError
-          WORKFLOW_FILE = re.compile(r"[A-Za-z0-9._-]+\.ya?ml")
-          MANIFEST = ".release-please-manifest.json"
-          @dataclass
-          class Run:
-           workflow: str
-           run_id: int = 0
-           url: str = ""
-           conclusion: str = ""  # success, failure, startup_failure, cancelled, timed_out, ... ; "" while not done
-           problem: str = ""  # why the run failed before it could conclude
-          def parse_workflows(text: str) -> list[tuple[str, dict[str, str]]]:
-           """`[{"workflow": "publish.yml", "inputs": {"dry-run": true}}]` -> [(file, {name: string value})]."""
-           try:
-            data = json.loads(text or "")
-           except ValueError as exc:
-            raise CiwfError(f"workflows is not JSON: {exc}") from None
-           if not isinstance(data, list) or not data:
-            raise CiwfError("workflows must be a non-empty JSON array")
-           out = []
-           for item in data:
-            if not isinstance(item, dict) or set(item) - {"workflow", "inputs"}:
-             raise CiwfError(f"each workflows entry is an object with `workflow` and `inputs`, not {json.dumps(item)}")
-            name = item.get("workflow")
-            if not isinstance(name, str) or not WORKFLOW_FILE.fullmatch(name):
-             raise CiwfError(f"workflow must be a file name in .github/workflows, not {json.dumps(name)}")
-            inputs = item.get("inputs") or {}
-            if not isinstance(inputs, dict):
-             raise CiwfError(f"{name}: inputs must be an object")
-            values = {}
-            for key, value in inputs.items():
-             if isinstance(value, bool):
-              values[key] = "true" if value else "false"
-             elif isinstance(value, (str, int, float)):
-              values[key] = str(value)
-             else:
-              raise CiwfError(f"{name}: input {key} must be a string, number or boolean")
-            out.append((name, values))
-           return out
-          def release_tag(api: Api, sha: str, tag: str, tag_format: str, package: str) -> str:
-           """The tag the release PR creates: `tag`, else `tag_format` with the version of `package` in the
-              release-please manifest at `sha`."""
-           if tag:
-            return tag
-           if "{version}" not in tag_format:
-            raise CiwfError(f"tag-format must contain {{version}}, not '{tag_format}'")
-           try:
-            manifest = json.loads(api.raw(f"/repos/{{repo}}/contents/{MANIFEST}", {"ref": sha}))
-           except ApiError as exc:
-            raise CiwfError(f"cannot read {MANIFEST} at {sha}: {exc}; pass tag instead") from None
-           except ValueError as exc:
-            raise CiwfError(f"{MANIFEST} at {sha} is not JSON: {exc}") from None
-           version = manifest.get(package) if isinstance(manifest, dict) else None
-           if not isinstance(version, str) or not version:
-            raise CiwfError(f"{MANIFEST} at {sha} has no version for package '{package}'")
-           return tag_format.replace("{version}", version)
-          def start(api: Api, workflow: str, ref: str, sha: str, inputs: dict[str, str]) -> Run:
-           """Dispatch one workflow on `ref` and check that its run tests `sha`."""
-           run = Run(workflow)
-           body = {"ref": ref, "inputs": inputs, "return_run_details": True}
-           try:
-            out = api.send("POST", f"/repos/{{repo}}/actions/workflows/{workflow}/dispatches", body)
-           except ApiError as exc:
-            run.problem = f"the dispatch failed: {exc}"
-            return run
-           run_id = (out or {}).get("workflow_run_id") if isinstance(out, dict) else None
-           if not isinstance(run_id, int):
-            run.problem = "the dispatch returned no workflow_run_id"
-            return run
-           run.run_id = run_id
-           run.url = str(out.get("html_url") or "")
-           head = api.get(f"/repos/{{repo}}/actions/runs/{run_id}").get("head_sha", "")
-           if head != sha:
-            run.problem = f"the run tests {head}, not the head {sha}: the branch moved, so the newer head's preflight checks it"
-            try:
-             api.send("POST", f"/repos/{{repo}}/actions/runs/{run_id}/cancel")
-            except ApiError as exc:
-             gha.annotate("warning", f"{workflow}: cannot cancel run {run_id}: {exc}")
-           return run
-          def wait(
-              api: Api, runs: list[Run], deadline: float, poll: float, sleep: Callable[[float], None], clock: Callable[[], float]
-          ) -> None:
-           """Poll each started run until it completes or the deadline passes; set its conclusion."""
-           pending = [r for r in runs if r.run_id and not r.problem]
-           while pending:
-            for run in list(pending):
-             data = api.get(f"/repos/{{repo}}/actions/runs/{run.run_id}")
-             run.url = data.get("html_url") or run.url
-             if data.get("status") == "completed":
-              run.conclusion = data.get("conclusion") or "unknown"
-              pending.remove(run)
-            if not pending:
-             return
-            if clock() >= deadline:
-             for run in pending:
-              run.problem = "the run did not finish before the preflight's timeout"
-             return
-            sleep(poll)
-          def summary(runs: list[Run], ref: str, sha: str, tag: str) -> str:
-           lines = [
-               f"### Release preflight: {tag} on {ref} ({sha[:12]})",
-               "",
-               "| Workflow | Run | Result |",
-               "|---|---|---|",
-           ]
-           for run in runs:
-            link = f"[{run.run_id}]({run.url})" if run.url else (str(run.run_id) if run.run_id else "none")
-            lines.append(f"| `{run.workflow}` | {link} | {run.problem or run.conclusion} |")
-           return "\n".join(lines)
-          def main(
-              *, sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic, api: Api | None = None
-          ) -> int:
-           ref, sha = gha.env("CIWF_REF"), gha.env("CIWF_SHA")
-           repo = gha.env("GITHUB_REPOSITORY")
-           if gha.env("CIWF_REF_TYPE") != "branch" or not ref:
-            raise CiwfError(f"the preflight runs on a branch, not the {gha.env('CIWF_REF_TYPE') or 'unknown'} ref '{ref}'")
-           head_repo = gha.env("CIWF_HEAD_REPO")
-           if head_repo and head_repo != repo:
-            raise CiwfError(f"the head is in {head_repo}, not {repo}: a fork's branch cannot be dispatched")
-           workflows = parse_workflows(gha.env_raw("CIWF_WORKFLOWS"))
-           try:
-            timeout = float(gha.env("CIWF_TIMEOUT_MINUTES", "180"))
-           except ValueError as exc:
-            raise CiwfError("timeout-minutes must be a number") from exc
-           api = api or Api(gha.env("GH_TOKEN"), repo)
-           deadline = clock() + max(timeout - 5, 1) * 60
-           tag = release_tag(api, sha, gha.env("CIWF_TAG"), gha.env("CIWF_TAG_FORMAT") or "v{version}", gha.env("CIWF_PACKAGE") or ".")
-           print(f"preflight: {tag} on {ref} at {sha}")
-           runs = []
-           for workflow, inputs in workflows:
-            values = {k: v.replace("{tag}", tag) for k, v in inputs.items()}
-            run = start(api, workflow, ref, sha, values)
-            print(f"{workflow} {json.dumps(values)}: {run.url or run.problem}", flush=True)
-            runs.append(run)
-           wait(api, runs, deadline, float(gha.env("CIWF_POLL_SECONDS", "30")), sleep, clock)
-           gha.write_summary(summary(runs, ref, sha, tag))
-           failed = [r for r in runs if r.problem or r.conclusion != "success"]
-           for run in runs:
-            level = "error" if run in failed else "notice"
-            gha.annotate(level, f"{run.workflow}: {run.problem or run.conclusion} {run.url}".rstrip())
-           gha.write_outputs({"verdict": "fail" if failed else "pass", "tag": tag})
-           return 1 if failed else 0
-          if __name__ == "__main__":
-           gha.run_main(main)
-          CIWF_PY
-          py=""
-          for c in python3 python; do
-            if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then py=$(command -v "$c"); break; fi
-          done
-          if [ -z "$py" ] && command -v uv >/dev/null; then
-            py=$(uv python find '>=3.11' 2>/dev/null || { uv python install 3.12 >/dev/null && uv python find '>=3.11'; })
-          fi
-          if [ -z "$py" ]; then echo "::error::ci-workflows needs Python 3.11+ or uv on the runner"; exit 1; fi
-          echo "CIWF_PYTHON=$py" >> "$GITHUB_ENV"
-          echo "CIWF_LIB=$CIWF_LIB" >> "$GITHUB_ENV"
-          # <<< embed
-
       - name: Dispatch and wait
-        id: preflight
         env:
           GH_TOKEN: ${{ github.token }}
-          CIWF_WORKFLOWS: ${{ inputs.workflows }}
-          CIWF_TAG: ${{ inputs.tag }}
-          CIWF_TAG_FORMAT: ${{ inputs.tag-format }}
-          CIWF_PACKAGE: ${{ inputs.package }}
-          CIWF_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
-          # A pull request runs on its head branch and commit; any other event on its own ref.
-          CIWF_REF: ${{ github.head_ref || github.ref_name }}
-          CIWF_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          CIWF_REF_TYPE: ${{ github.event.pull_request && 'branch' || github.ref_type }}
+          CIWF_WORKFLOW: ${{ inputs.workflow }}
+          CIWF_BRANCH: ${{ github.head_ref }}
+          CIWF_SHA: ${{ github.event.pull_request.head.sha }}
           CIWF_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-        run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.preflight
+          CIWF_DEADLINE_SECONDS: "10500" # five minutes before timeout-minutes, to report the result
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          [[ $CIWF_WORKFLOW =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || fail "workflow must be a file name in .github/workflows, not '$CIWF_WORKFLOW'"
+          [[ -n $CIWF_BRANCH && -n $CIWF_SHA ]] || fail "the preflight runs on a pull request's head branch, not the $GITHUB_REF_TYPE $GITHUB_REF_NAME"
+          [[ $CIWF_HEAD_REPO == "$GITHUB_REPOSITORY" ]] || fail "the head is in $CIWF_HEAD_REPO, not $GITHUB_REPOSITORY: a fork's branch cannot be dispatched"
+          api="repos/$GITHUB_REPOSITORY/actions"
+          out=$(jq -cn --arg ref "$CIWF_BRANCH" '{ref: $ref, inputs: {"dry-run": "true"}, return_run_details: true}' |
+            gh api --method POST "$api/workflows/$CIWF_WORKFLOW/dispatches" --input -) || fail "GitHub refused the dispatch of $CIWF_WORKFLOW on $CIWF_BRANCH"
+          id=$(jq -r '.workflow_run_id | numbers' <<<"$out" 2>/dev/null || true)
+          [[ $id =~ ^[1-9][0-9]*$ ]] || fail "the dispatch of $CIWF_WORKFLOW returned no run id: $out"
+          link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id"
+          echo "$CIWF_WORKFLOW dry run on $CIWF_BRANCH at $CIWF_SHA: $link"
+          errors=0 status="" conclusion=""
+          while :; do
+            if run=$(gh api "$api/runs/$id") && fields=$(jq -er '[.head_sha // "-", .status // "-", .conclusion // "-"] | @tsv' <<<"$run"); then
+              errors=0
+              read -r head status conclusion <<<"$fields"
+              if [[ $head != "$CIWF_SHA" ]]; then
+                gh api --method POST "$api/runs/$id/cancel" >/dev/null || echo "::warning::cannot cancel $link"
+                fail "$link tests $head, not the head $CIWF_SHA: the branch moved, so the newer head's preflight checks it"
+              fi
+            else
+              errors=$((errors + 1))
+              ((errors < 5)) || fail "cannot read $link"
+            fi
+            ((SECONDS < CIWF_DEADLINE_SECONDS)) || fail "$link did not finish before the preflight's deadline"
+            if [[ $status == completed ]]; then
+              [[ $conclusion == success ]] || fail "$link concluded $conclusion"
+              echo "::notice::$CIWF_WORKFLOW dry run succeeded: $link"
+              exit 0
+            fi
+            sleep 30
+          done
