@@ -1290,6 +1290,15 @@ def uncovered(plan: cp.Plan, results: dict[str, dict], plan_exclude: list[str]) 
     return out
 
 
+def required_kinds(required: list[str], present: list[str], *, event: str, plan_digest: str) -> list[str]:
+    """The kinds that must run. A merge group planned without a queue base sends no digest and a required
+    list taken from the head tree alone, which misses a kind that an entry ahead deleted: then every kind
+    in either tree of the recovered base..head inventory is required, as plan requires on a merge group."""
+    if event == "merge_group" and not plan_digest:
+        return sorted(set(required) | set(present), key=cp.KINDS.index)
+    return list(required)
+
+
 def main() -> int:
     inp = Inputs.from_env()
     cwd = os.path.abspath(gha.env("CIWF_WORKDIR") or os.environ.get("GITHUB_WORKSPACE") or os.getcwd())
@@ -1333,12 +1342,13 @@ def main() -> int:
 
     run = Run(inp, cwd, scratch, plan, allow, Tools(scratch))
     run.present = effective_present(run, plan)
+    required = required_kinds(inp.required, run.present, event=event, plan_digest=inp.plan_digest)
     if inp.cel_engine:
         kinds = ["cel"]
     elif inp.kinds is not None:
         kinds = inp.kinds
     else:
-        kinds = sorted(set(run.present) | set(inp.required), key=cp.KINDS.index)
+        kinds = sorted(set(run.present) | set(required), key=cp.KINDS.index)
     results: dict[str, dict] = {}
     if not problems or inp.cel_engine:
         for kind in kinds:
@@ -1363,7 +1373,7 @@ def main() -> int:
             results[kind] = r.as_dict()
     ran = [k for k, r in results.items() if r["status"] != "not run"]
     if not inp.cel_engine:
-        problems += [f"required-not-run: {k}" for k in inp.required if k not in ran]
+        problems += [f"required-not-run: {k}" for k in required if k not in ran]
         if results:
             problems += uncovered(plan, results, plan_exclude)
     verdict = "fail" if problems or any(r["status"] in ("fail", "error") for r in results.values()) else "pass"
@@ -1377,7 +1387,7 @@ def main() -> int:
         {
             "verdict": verdict,
             "results": json.dumps(results, separators=(",", ":")),
-            "required": json.dumps(inp.required),
+            "required": json.dumps(required),
             "ran": json.dumps(ran),
             "cel-engines": json.dumps(run.cel_engines() if cel else []),
             "cel-bundle": run.cel_bundle() if cel else "",

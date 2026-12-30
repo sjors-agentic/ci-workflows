@@ -144,3 +144,20 @@ def test_parity_with_plan():
             fires_always=True,
         )["digest"]
         assert mine == theirs, json.dumps(doc)
+
+
+@pytest.mark.parametrize(
+    ("event", "digest", "want"),
+    [
+        # The planner had no queue base: its list came from the head tree only, so a kind that an entry
+        # ahead deleted is missing. Every kind in either tree is required, as a resolved merge group would.
+        ("merge_group", "", ["jsonschema", "proto"]),
+        # A plan made with a base was cross-checked by its digest: its list stands.
+        ("merge_group", "d" * 64, ["jsonschema"]),
+        ("pull_request", "", ["jsonschema"]),
+    ],
+)
+def test_required_kinds_on_a_merge_group_without_a_plan(event, digest, want):
+    from ciwf import contracts
+
+    assert contracts.required_kinds(["jsonschema"], ["jsonschema", "proto"], event=event, plan_digest=digest) == want
