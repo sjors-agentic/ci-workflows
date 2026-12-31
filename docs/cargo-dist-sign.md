@@ -7,11 +7,15 @@ Steps:
 
 1. Download every `artifacts-*` artifact of the run into `dist/`, the set dist's `announce` job
    uploads to the GitHub Release.
-2. Fail on a prerelease plan unless `allow-prerelease` is true, and fail when the run lacks an
-   artifact that the plan lists.
+2. Fail on a prerelease plan unless `allow-prerelease` is true. Drop the plan's and the builds'
+   `*-dist-manifest.json`, which `announce` drops too. Fail when the run lacks an artifact that
+   the plan lists, or the aggregate `dist-manifest.json` that `host` uploads and `announce`
+   attaches.
 3. Sign each file and verify each signature with [actions/sign-minisign](../actions/sign-minisign/README.md) in the
    `environment` that holds the key.
-4. Upload the signatures as `artifacts-minisign`, which `announce` adds to the release.
+4. Fail when a file in `dist/` has no `.minisig` beside it. The signer skips side files such as
+   `SHA256SUMS` and SBOMs. `announce` would attach such a file unsigned.
+5. Upload the signatures as `artifacts-minisign`, which `announce` adds to the release.
 
 ## Interface
 
