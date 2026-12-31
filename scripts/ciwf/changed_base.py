@@ -1,8 +1,9 @@
 """actions/changed-files: the commit the tool compares the head with (actions/changed-files/README.md).
 
 `python -m ciwf.changed_base` reads the event and the inputs from CIWF_* variables and writes `sha`, the
-commit the tool gets, and `base-sha`, the action's output: `sha`, or empty when `sha` is the empty tree.
-The base is, in order:
+commit the tool gets, and `base-sha`, the action's output: the commit the list is diffed from. That is `sha`,
+except on an event with a pull request, where the tool diffs `base...head` and it is the merge base. It is empty
+when there is no base commit and `sha` is the empty-tree commit written here. The base is, in order:
 
 1. the `base-sha` input;
 2. the event's base: the pull request's base commit, the merge group's queue base (below), or a push's
@@ -49,6 +50,12 @@ class Choice:
     sha: str = ""
 
 
+@dataclass(frozen=True)
+class Base:
+    sha: str  # the commit the tool gets
+    synthetic: bool = False  # the empty-tree commit written here: there is no base commit
+
+
 def is_unset(sha: str) -> bool:
     """Empty, or all zeros: the `before` of a push that created its branch."""
     return not sha.strip("0")
@@ -73,18 +80,14 @@ def git_ok(*args: str) -> str | None:
     return done.stdout.strip() if done.returncode == 0 else None
 
 
-def empty_tree() -> str:
-    return subprocess.run(
-        ["git", "hash-object", "-t", "tree", "--stdin"], input="", capture_output=True, text=True, check=True
-    ).stdout.strip()
-
-
 def empty_tree_commit() -> str:
     """A commit with the empty tree: the tool wants a commit as its base, and `..` then lists every file.
 
     It is unreachable, with a fixed author and date, so the same object is written again each run.
     """
-    tree = empty_tree()
+    tree = subprocess.run(
+        ["git", "hash-object", "-t", "tree", "--stdin"], input="", capture_output=True, text=True, check=True
+    ).stdout.strip()
     fixed = {"GIT_AUTHOR_NAME": "ciwf", "GIT_AUTHOR_EMAIL": "ciwf@invalid", "GIT_AUTHOR_DATE": "1970-01-01T00:00:00Z"}
     fixed |= {k.replace("AUTHOR", "COMMITTER"): v for k, v in fixed.items()}
     done = subprocess.run(
@@ -97,11 +100,6 @@ def empty_tree_commit() -> str:
     if done.returncode != 0:
         raise CiwfError(f"cannot write the empty-tree commit the comparison starts from: {done.stderr.strip()}")
     return done.stdout.strip()
-
-
-def base_sha_output(sha: str) -> str:
-    """Empty for the empty tree: a caller's diff from it would report no deleted file, so it must run in full."""
-    return "" if git_ok("rev-parse", "--verify", "--quiet", f"{sha}^{{tree}}") == empty_tree() else sha
 
 
 def queue_base(api: Api, base_ref: str, head_sha: str) -> str:
@@ -138,22 +136,37 @@ def write_queue_base(*, history: bool) -> int:
     return 0
 
 
-def resolve(choice: Choice, head: str) -> str:
+def no_base() -> Base:
+    return Base(empty_tree_commit(), synthetic=True)
+
+
+def resolve(choice: Choice, head: str) -> Base:
     if choice.kind == SHA:
-        return choice.sha
+        return Base(choice.sha)
     if choice.kind == EMPTY_TREE:
-        return empty_tree_commit()
+        return no_base()
     commit = git_ok("rev-parse", "--verify", "--quiet", f"{head}^{{commit}}")
     if commit is None:
         raise CiwfError(f"head-sha '{head}' is not a commit in this checkout; use fetch-depth: 0")
     parent = git_ok("rev-parse", "--verify", "--quiet", f"{commit}^")
     if parent:
-        return parent
+        return Base(parent)
     if git_ok("rev-parse", "--is-shallow-repository") == "true":
         raise CiwfError(
             f"changed-files cannot find the parent of {head}: the checkout is shallow. Use fetch-depth: 0 or pass base-sha."
         )
-    return empty_tree_commit()
+    return no_base()
+
+
+def base_sha_output(base: Base, head: str, *, pull_request: bool) -> str:
+    """The `base-sha` output. Empty without a base commit: a caller's diff from the empty tree would report no
+    deleted file. With a pull request the tool diffs `base...head`, which starts at the merge base; without one
+    there, the list step fails, and the output is empty."""
+    if base.synthetic:
+        return ""
+    if pull_request:
+        return git_ok("merge-base", base.sha, head) or ""
+    return base.sha
 
 
 def main() -> int:
@@ -168,8 +181,11 @@ def main() -> int:
         merge_group_base=gha.env("CIWF_MERGE_GROUP_BASE"),
         push_before=gha.env("CIWF_PUSH_BEFORE"),
     )
-    sha = resolve(choice, gha.env("CIWF_HEAD", "HEAD"))
-    gha.write_outputs({"sha": sha, "base-sha": base_sha_output(sha)})
+    head = gha.env("CIWF_HEAD", "HEAD")
+    base = resolve(choice, head)
+    # The tool picks `...` when the payload has a pull request, whatever the event is named.
+    pull_request = not is_unset(gha.env("CIWF_PR_BASE"))
+    gha.write_outputs({"sha": base.sha, "base-sha": base_sha_output(base, head, pull_request=pull_request)})
     return 0
 
 

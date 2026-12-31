@@ -30,7 +30,7 @@ outputs:
     description: Number of files in the list.
     value: ${{ steps.merge.outputs.count }}
   base-sha:
-    description: "Commit that the action compared the list with. It can be empty. Treat empty as run in full. See README.md, the base-sha output."
+    description: "Commit that the list compares head with. For a pull request it is the merge base. It can be empty. Treat empty as run in full. See README.md."
     value: ${{ steps.base.outputs.base-sha }}
 
 runs:

@@ -38,8 +38,9 @@ need not be last in its group. Under `HEADGREEN` only the group's last commit mu
 earlier entry's commit can land without a successful run, and its tag run then fails closed.
 
 In a `HEADGREEN` queue ([test-tiers.md](test-tiers.md#merge-queue-settings)), queue the release
-PR alone. Add it to an empty queue, and queue nothing else until it merges. Its
-`merge_group.base_sha` is then the base branch tip, which the build side below compares with.
+PR alone. Add it to an empty queue, and queue nothing else until it merges. The empty queue gives the
+release PR a run on its own commit. It does not protect an ordinary PR that changes the release
+build: [the build side](#build-side-the-merge-group-run) says how every group selects the build.
 
 A tag on a commit that never went through the queue, such as a branch head tagged by hand, has
 no such run either, and its tag run fails closed.
@@ -48,12 +49,21 @@ no such run either, and its tag run fails closed.
 
 The release PR's queue entry does all the build and test work, so a failure blocks the merge and
 nothing is tagged. Put the build in the workflow that reports the queue's required check, as a job
-that the gate needs. Run it only on `merge_group`, and only when the entry changes the released
-version or the build and publish workflows. Compare the version with the manifest at the entry's
-`merge_group.base_sha`, the commit the entry sits on. The base branch before the whole group would
-also select the entries behind the release entry. A change to the release
-build is then verified in the queue before a tag needs it. Make the plan fail, not skip the
-build, when the classification is missing.
+that the gate needs. Run it only on `merge_group`, and only when the change touches the released
+version or the build and publish workflows. The queue then tests a change to the release build before
+a tag needs it. When the plan job has no classification, make it fail. Do not let it skip the
+build.
+
+The base of that classification depends on the grouping strategy:
+
+- **`ALLGREEN`:** compare with the entry's `merge_group.base_sha`, the commit the entry sits on.
+  The base branch before the whole group would also select the entries behind the release entry.
+- **`HEADGREEN`:** every group selects the build from the
+  [queue base](plan.md#the-merge_group-diff-base), for example the
+  [`base-sha` output](../actions/changed-files/README.md#the-base-sha-output). Or force the build
+  on every `merge_group` run. With no known base, build or fail the run. Never skip the
+  build. With `merge_group.base_sha`, a PR that changes the release build can merge behind a head
+  that skipped the build, even when its own build failed.
 
 ```yaml
 on:

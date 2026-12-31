@@ -69,12 +69,12 @@ def diff_base(event: str, pr_base: str, push_before: str) -> str:
         base = changed_base.resolve(choice, "HEAD")
     except CiwfError as exc:
         raise RunError(str(exc)) from exc
-    if base == changed_base.empty_tree_commit():
-        return base  # no history to share: every file is in the change
-    done = subprocess.run(["git", "merge-base", base, "HEAD"], capture_output=True, text=True, check=False)
+    if base.synthetic:
+        return base.sha  # no history to share: every file is in the change
+    done = subprocess.run(["git", "merge-base", base.sha, "HEAD"], capture_output=True, text=True, check=False)
     if done.returncode != 0 or not done.stdout.strip():
         why = " ".join(done.stderr.split()) or "no common ancestor"
-        raise RunError(f"HEAD and the base {base} share no history ({why}), so the change is unknown")
+        raise RunError(f"HEAD and the base {base.sha} share no history ({why}), so the change is unknown")
     return done.stdout.strip()
 
 

@@ -69,53 +69,64 @@ two lists from files the tool writes into `RUNNER_TEMP`.
 
 ## The `base-sha` output
 
-`base-sha` is the commit that the action compared the list with. Use it wherever a later step needs
-a base:
+`base-sha` is the commit that the list compares `head` with. Use it wherever a later step needs a base:
 
 - deleted files
 - a comparison with a release tag
 - a dependency review
 
-Do not compute a second base. On `merge_group`, `github.event.merge_group.base_sha` is the entry
+A two-dot diff from `base-sha` to `head` names the same changes as the list, plus the deletions. Do
+not compute a second base. On `merge_group`, `github.event.merge_group.base_sha` is the entry
 ahead in the queue, not the [queue base](../../docs/plan.md#the-merge_group-diff-base).
 
 | Event, without the `base-sha` input | `base-sha` output |
 |---|---|
-| `pull_request` | the pull request's base commit |
+| `pull_request` | the merge base of the pull request's base commit and `head` |
 | `merge_group` | the queue base |
 | `push` | `github.event.before` |
 | anything else | the parent of `head` |
 
-With the `base-sha` input, the output repeats it. The output is empty when there is no base commit
-to compare with:
+With the `base-sha` input, the output repeats it. On an event with a pull request, it is the merge
+base of the input and `head`.
+
+The output is empty when there is no base commit to compare with:
 
 - a merge group without a queue base
 - a push that creates its branch
 - a `head` without a parent
 
-**Treat an empty `base-sha` as "run in full".** The list then holds every file of
-`head`, but a diff for deleted files has nothing to compare with.
+**Treat an empty `base-sha` as "run in full".** The list then holds every file of `head`. A diff
+for deleted files has nothing to compare with. `any-changed` can also be `false` after a deletion.
+So test `base-sha` first, and run the full check when it is empty.
 
-The list leaves out deleted files. Get them from the same base. Put this step after the checkout
+The list leaves out deleted files. Get them from the same base. Put these steps after the checkout
 and the `changed` step of the first example:
 
 ```yaml
   - id: deleted
+    if: ${{ steps.changed.outputs.base-sha != '' }}
     env:
       BASE: ${{ steps.changed.outputs.base-sha }}
-      EVENT: ${{ github.event_name }}
     run: |
-      if [ -z "$BASE" ]; then
-        echo "full=true" >> "$GITHUB_OUTPUT"  # no base: the jobs that read this run in full
-        exit 0
-      fi
-      range="$BASE..HEAD"
-      if [ "$EVENT" = pull_request ]; then range="$BASE...HEAD"; fi  # the list's comparison (What it compares)
-      git -c core.quotepath=false diff --name-only --no-renames --diff-filter=D "$range" > deleted.txt
+      git diff --name-only -z --no-renames --diff-filter=D "$BASE" HEAD > "$RUNNER_TEMP/deleted"
+      while IFS= read -r -d '' path; do
+        case "$path" in
+          src/*.py) echo "any=true" >> "$GITHUB_OUTPUT" ;;
+        esac
+      done < "$RUNNER_TEMP/deleted"
+  - name: full check
+    if: ${{ steps.changed.outputs.base-sha == '' }}  # no base: whatever any-changed says
+    run: make check
+  - name: check of the change
+    if: >-
+      ${{ steps.changed.outputs.base-sha != '' &&
+          (steps.changed.outputs.any-changed == 'true' || steps.deleted.outputs.any == 'true') }}
+    run: make check-changed
 ```
 
-`--no-renames` keeps the old path of a renamed file in the deleted list. With `head-sha` set, use
-it in place of `HEAD`.
+`make check` and `make check-changed` stand for the repository's own commands. `-z` ends each name
+with a NUL byte and does not quote it. The loop reads a name with quotes or backslashes as it is. `--no-renames` keeps the old path of a renamed file in the deleted list. With
+`head-sha` set, use it in place of `HEAD`.
 
 ## Use the list safely
 
@@ -161,6 +172,6 @@ not open as is.
 | `files` | JSON array of the changed files, relative to the repository root. Deleted files are not in it. |
 | `any-changed` | 'true' when the list has at least one file, otherwise 'false'. |
 | `count` | Number of files in the list. |
-| `base-sha` | Commit that the action compared the list with. It can be empty. Treat empty as run in full. See README.md, the base-sha output. |
+| `base-sha` | Commit that the list compares head with. For a pull request it is the merge base. It can be empty. Treat empty as run in full. See README.md. |
 
 <!-- interface:end -->

@@ -445,7 +445,7 @@ Set these in the default branch's ruleset (`merge_queue` rule parameters):
 | `max_entries_to_merge` | 5 | above 1, so a busy queue merges its passing PRs in batches |
 | `min_entries_to_merge` | 1 | a lone PR never waits for company |
 | `min_entries_to_merge_wait_minutes` | 0 | the queue starts at once |
-| `max_entries_to_build` | `max(1, min(5, floor(16 / p)))`, where p is the peak count of concurrent jobs in one merge-group run. A run with a peak above 16 is over the budget | build concurrency. Each building entry starts a full T2 run, and seven organizations share the pool |
+| `max_entries_to_build` | `max(1, min(5, floor(16 / p)))`, where p is the peak count of concurrent jobs for one queue entry. Count all the workflows that the entry starts. A peak above 16 is over the budget | build concurrency. Each building entry starts a full T2 run, and seven organizations share the pool |
 | `grouping_strategy` | `HEADGREEN` | below |
 | `check_response_timeout_minutes` | about twice the slowest T2 run, and at least 60 in a repository that requires `release/rc-gate` | rc-gate's deadline L2 ([rc-gate.md](rc-gate.md)) |
 
