@@ -197,13 +197,15 @@ the shard's own workflow file, `scripts/selftest_assert.py`, `scripts/selftest_g
 `scripts/selftest_pr_caches.sh`, `CHANGELOG.md` and `.release-please-manifest.json`. So an edit to a
 shard, and every release-please PR, runs the shard in full.
 
-The verdict, `scripts/selftest_gate.py`, judges each job by the lane outputs of `changes`:
+The verdict, `scripts/selftest_gate.py`, judges each job by the lane outputs of `changes`. A gating
+case is one that does not run on hosted macOS. The hosted macOS cases are report-only
+([below](#self-test-path-filters)).
 
-- a case that its lane and its event select must succeed;
-- any other case must be skipped;
+- a gating case that its lane and its event select must succeed;
+- any other gating case must be skipped;
 - `changes` must succeed and report every lane as `true` or `false`.
 
-A selected case that skipped fails the gate, and so does an unselected case that ran. Some cases
+A selected gating case that skipped fails the gate, and so does an unselected one that ran. Some cases
 also name events in their `if`, such as Scorecard on schedule and dispatch. The verdict lists those
 events in `ONLY_ON`. A case that calls a block that refuses forks ends its `if` with
 `!github.event.repository.fork`. The verdict lists it in `UPSTREAM_ONLY` and reads `FORK`, so a
@@ -211,8 +213,8 @@ fork's run expects it skipped.
 
 `self-test-blocks-e.yml` is a block self-test, and its workflow path filter decides
 whether it starts. Inside the run, its `changes` job selects the lanes in the same way.
-`scripts/selftest_blocks_e.py` then checks the lanes that ran, and requires every case of the other
-lanes to be skipped. The `e2e-macos` lane
+`scripts/selftest_blocks_e.py` then checks the lanes that ran. It requires every gating case of the
+other lanes to be skipped. The `e2e-macos` lane
 has no path filter: it is selected by event, as [below](#self-test-path-filters).
 
 `tests/test_selftest_paths.py` guards the selection:

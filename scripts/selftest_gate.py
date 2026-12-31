@@ -106,7 +106,7 @@ def main() -> int:
         print(f"::error::{e}")
     if errs:
         return 1
-    print("every selected case passed and every other case was skipped")
+    print("all gating cases matched their expected results")
     return 0
 
 

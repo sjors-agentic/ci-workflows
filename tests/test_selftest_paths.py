@@ -940,6 +940,12 @@ def _cache_gate_run(tmp_path: Path, **results: str) -> tuple[subprocess.Complete
     return done, summary
 
 
+def test_the_blocks_e_verdict_step_runs_after_a_failed_step() -> None:
+    """A failed artifact download must not skip the verdict, and with it the macOS warning."""
+    (step,) = [s for s in _gate_steps("self-test-blocks-e") if s.get("run") == "python3 scripts/selftest_blocks_e.py"]
+    assert step.get("if") == "${{ always() }}"
+
+
 @pytest.mark.parametrize("macos", ["failure", "cancelled"])
 def test_a_red_setup_ci_macos_leg_only_warns(tmp_path: Path, macos: str) -> None:
     done, summary = _cache_gate_run(tmp_path, setup_ci_macos=macos)
