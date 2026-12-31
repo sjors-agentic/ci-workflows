@@ -11,6 +11,8 @@
 #   js       build script and pack, stamped 0.3.0-rc.2
 #   assert   names, archive contents, stamped versions inside the outputs, final-* copies equal to
 #            build-*, and SHA256SUMS
+#   dist-plan  actions/dist-plan on fixtures/dist-plan: a good plan with a tag and one without, then an unknown
+#            target, a dist-version mismatch, an unknown tag and a stale generated workflow must fail
 #
 # build.yml names a leg build-<kind>-<target>, and one run shares one artifact namespace. This file
 # therefore calls the rust kind once; a second rust call would upload to the same names.
@@ -28,16 +30,21 @@ on:
       - "actions/build-js/**"
       - "actions/build-python/**"
       - "actions/build-rust/**"
+      - "actions/dist-plan/**"
       - "actions/setup-ci/**"
       - "actions/version-stamp/**"
+      - "scripts/ciwf-run"
+      - "scripts/fetch-pinned.sh"
       - "scripts/ciwf/__init__.py"
       - "scripts/ciwf/build.py"
       - "scripts/ciwf/build_matrix.py"
+      - "scripts/ciwf/dist_plan.py"
       - "scripts/ciwf/gha.py"
       - "scripts/ciwf/setup_ci.py"
       - "scripts/ciwf/stamp.py"
       - "scripts/selftest_build.py"
       - "fixtures/build/**"
+      - "fixtures/dist-plan/**"
       - "pyproject.toml"
       - "uv.lock"
       - "mise.toml"
@@ -121,9 +128,117 @@ jobs:
       - name: Assert the artifacts
         run: python3 scripts/selftest_build.py artifacts
 
+  # actions/dist-plan against fixtures/dist-plan: a good plan passes with a tag and without one; an unknown
+  # target, a dist-version other than the fixture's cargo-dist-version, a tag no package carries and a stale
+  # generated workflow each fail.
+  dist-plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      DIST_VERSION: 0.34.0
+      DIST_SHA256: 7fee44ff3ff71ed0064b32d4ec62fee6b58bd37c5887b12a86aedddc5af0c7b5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # dist compares release.yml at the git top level, so each fixture that commits one is its own repository.
+      - name: Make the workflow fixtures repositories
+        run: |
+          git init -q fixtures/dist-plan/app
+          git init -q fixtures/dist-plan/stale-workflow
+      - name: A good plan
+        id: good
+        uses: ./actions/dist-plan # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          dist-version: ${{ env.DIST_VERSION }}
+          dist-sha256: ${{ env.DIST_SHA256 }}
+          tag: v0.4.0
+          working-directory: fixtures/dist-plan/app
+          artifact: dist-plan-good
+      - name: A plan with no tag, as in a merge group
+        id: untagged
+        uses: ./actions/dist-plan # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          dist-version: ${{ env.DIST_VERSION }}
+          dist-sha256: ${{ env.DIST_SHA256 }}
+          working-directory: fixtures/dist-plan/app
+          artifact: dist-plan-untagged
+      - name: An unknown target
+        id: target
+        continue-on-error: true
+        uses: ./actions/dist-plan # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          dist-version: ${{ env.DIST_VERSION }}
+          dist-sha256: ${{ env.DIST_SHA256 }}
+          tag: v0.4.0
+          working-directory: fixtures/dist-plan/bad-target
+          artifact: dist-plan-target
+      - name: A dist-version the workspace does not pin
+        id: mismatch
+        continue-on-error: true
+        uses: ./actions/dist-plan # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          dist-version: 0.33.1
+          dist-sha256: ${{ env.DIST_SHA256 }}
+          tag: v0.4.0
+          working-directory: fixtures/dist-plan/app
+          artifact: dist-plan-mismatch
+      - name: A tag no package carries
+        id: tag
+        continue-on-error: true
+        uses: ./actions/dist-plan # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          dist-version: ${{ env.DIST_VERSION }}
+          dist-sha256: ${{ env.DIST_SHA256 }}
+          tag: v9.9.9
+          working-directory: fixtures/dist-plan/app
+          artifact: dist-plan-tag
+      - name: A stale generated workflow
+        id: stale
+        continue-on-error: true
+        uses: ./actions/dist-plan # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          dist-version: ${{ env.DIST_VERSION }}
+          dist-sha256: ${{ env.DIST_SHA256 }}
+          working-directory: fixtures/dist-plan/stale-workflow
+          artifact: dist-plan-stale
+      - name: Assert the outcomes
+        env:
+          GOOD: ${{ steps.good.outcome }}
+          GOOD_TAG: ${{ steps.good.outputs.tag }}
+          GOOD_ARTIFACTS: ${{ steps.good.outputs.artifacts }}
+          GOOD_ID: ${{ steps.good.outputs.artifact-id }}
+          TARGET: ${{ steps.target.outcome }}
+          MISMATCH: ${{ steps.mismatch.outcome }}
+          TAG: ${{ steps.tag.outcome }}
+          UNTAGGED: ${{ steps.untagged.outcome }}
+          UNTAGGED_TAG: ${{ steps.untagged.outputs.tag }}
+          UNTAGGED_ARTIFACTS: ${{ steps.untagged.outputs.artifacts }}
+          STALE: ${{ steps.stale.outcome }}
+        run: |
+          set -euo pipefail
+          bad=0
+          expect() { if [ "$2" != "$3" ]; then echo "::error::dist-plan $1: $2, expected $3"; bad=1; fi; }
+          expect "good plan" "$GOOD" success
+          expect "good plan tag" "$GOOD_TAG" v0.4.0
+          expect "unknown target" "$TARGET" failure
+          expect "version mismatch" "$MISMATCH" failure
+          expect "unknown tag" "$TAG" failure
+          expect "plan with no tag" "$UNTAGGED" success
+          expect "plan with no tag, tag output" "$UNTAGGED_TAG" ""
+          expect "plan with no tag, artifacts" "$UNTAGGED_ARTIFACTS" "$GOOD_ARTIFACTS"
+          expect "stale generated workflow" "$STALE" failure
+          [[ $GOOD_ID =~ ^[1-9][0-9]*$ ]] || { echo "::error::dist-plan good plan: no artifact id ('$GOOD_ID')"; bad=1; }
+          for a in ciwf-distfix-aarch64-apple-darwin.tar.gz ciwf-distfix-x86_64-unknown-linux-musl.tar.gz ciwf-distfix.rb sha256.sum; do
+            jq -e --arg a "$a" 'index($a) != null' <<<"$GOOD_ARTIFACTS" >/dev/null || { echo "::error::dist-plan good plan: $a not planned"; bad=1; }
+          done
+          exit "$bad"
+
   # The required check. It fails unless every job above succeeded.
   self-test-build:
-    needs: [rust, python, js, assert]
+    needs: [rust, python, js, assert, dist-plan]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -1,0 +1,16 @@
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+ci = "github"
+allow-dirty = ["ci"]
+targets = ["x86_64-unknown-linux-gnu", "sparc-unknown-nonsense"]
+installers = ["homebrew"]
+tap = "sjors-agentic/homebrew-tap"
+unix-archive = ".tar.gz"
+create-release = false
+github-attestations = false
+cargo-auditable = true
+cargo-cyclonedx = false
+precise-builds = true

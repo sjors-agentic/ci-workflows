@@ -58,6 +58,7 @@ Composite actions, for a caller's own job steps ([actions/README.md](actions/REA
 | `actions/validate-config` | yamllint, schema validation of YAML, JSON and TOML config, and the `CARGO_TARGET_DIR` rule | [README](actions/validate-config/README.md) |
 | `actions/version-stamp` | write the release version into the checkout, with no commit | [README](actions/version-stamp/README.md) |
 | `actions/build-rust` | cargo, cross or cargo-dist build of one target, archives and maturin wheels | [README](actions/build-rust/README.md) |
+| `actions/dist-plan` | `dist generate --check` and `dist plan` from a digest-pinned dist, with the plan JSON as an artifact | [README](actions/dist-plan/README.md) |
 | `actions/build-python` | `uv build` of wheels and sdists, with a smoke install | [README](actions/build-python/README.md) |
 | `actions/build-js` | package build and `pnpm pack` | [README](actions/build-js/README.md) |
 | `actions/attest` | SBOM per asset, `SHA256SUMS`, provenance and SBOM attestations | [README](actions/attest/README.md) |

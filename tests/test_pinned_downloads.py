@@ -47,8 +47,14 @@ UTILITIES = (
     "tr",
 )
 
-# Values the runner supplies from inputs: cargo-codspeed's pinned version, and a runner without cargo.
-SWITCHES = {"VERSION": "6.2.0", "HAS_CARGO": "false"}
+# Values the runner supplies from inputs: cargo-codspeed's pinned version, a runner without cargo, and
+# dist-plan's dist-version and dist-sha256, which fetch-pinned.sh checks before it downloads.
+SWITCHES = {
+    "VERSION": "6.2.0",
+    "HAS_CARGO": "false",
+    "CIWF_DIST_VERSION": "0.34.0",
+    "CIWF_DIST_SHA256": "7fee44ff3ff71ed0064b32d4ec62fee6b58bd37c5887b12a86aedddc5af0c7b5",
+}
 
 
 def _step_env(*layers: dict | None) -> dict[str, str]:

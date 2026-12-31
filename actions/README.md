@@ -18,6 +18,7 @@ actions/
 | `build-rust` | cargo, cross or cargo-dist build of one target, archives and maturin wheels | [README](build-rust/README.md) |
 | `build-python` | `uv build` of wheels and sdists, with a smoke install | [README](build-python/README.md) |
 | `build-js` | package build and `pnpm pack` | [README](build-js/README.md) |
+| `dist-plan` | `dist generate --check` and `dist plan` from a digest-pinned dist, with the plan JSON as an artifact | [README](dist-plan/README.md) |
 | `attest` | SBOM per asset, `SHA256SUMS`, provenance and SBOM attestations | [README](attest/README.md) |
 | `release-provenance` | classify a tag, then check its version, ancestry and certified RC | [README](release-provenance/README.md) |
 | `release-publish` | stage, verify and publish the App-authored GitHub release | [README](release-publish/README.md) |

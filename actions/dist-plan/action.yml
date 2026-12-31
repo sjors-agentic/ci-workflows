@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# actions/dist-plan: `dist plan` for a pull request or a merge group, with no secrets and no build (README.md
+# beside this file).
+#
+# Order: check (Linux x64; dist-version equals cargo-dist-version in dist-workspace.toml; the tag, from the
+# tag input or, when path is set, the release-please manifest) -> install (the x86_64-unknown-linux-gnu
+# archive of the GitHub release, checked against dist-sha256 by scripts/fetch-pinned.sh) -> generate check
+# (`dist generate --check`, unless check-generated is false) -> plan (`dist plan --output-format=json`, with
+# --tag when there is one; fails on a plan error) -> upload (the JSON as one artifact). The caller's job
+# needs contents: read and cargo on PATH (ubuntu-latest has it).
+name: dist-plan
+description: Run dist plan and check the generated files with a digest-pinned dist, and upload the plan JSON.
+
+inputs:
+  dist-version:
+    description: The dist release to install, X.Y.Z. It must equal cargo-dist-version in dist-workspace.toml.
+    required: true
+  dist-sha256:
+    description: sha256 of cargo-dist-x86_64-unknown-linux-gnu.tar.xz in that release, 64 lowercase hex digits.
+    required: true
+  tag:
+    description: "The tag to plan. Empty, with path empty too: plan the whole workspace with no --tag."
+    default: ""
+  path:
+    description: "A .release-please-manifest.json key. Set, with tag empty: plan v + that entry."
+    default: ""
+  check-generated:
+    description: "Run dist generate --check. Only false skips the step; dist plan makes the same check itself."
+    default: "true"
+  working-directory:
+    description: Directory of dist-workspace.toml and the cargo workspace, relative to the repository root.
+    default: .
+  artifact:
+    description: Name of the uploaded artifact that holds dist-plan.json.
+    default: dist-plan
+
+outputs:
+  tag:
+    description: The tag that was asked for. Empty when the whole workspace was planned.
+    value: ${{ steps.check.outputs.tag }}
+  artifacts:
+    description: JSON list of the artifact names dist plans.
+    value: ${{ steps.plan.outputs.artifacts }}
+  artifact-id:
+    description: The id of the uploaded plan artifact.
+    value: ${{ steps.upload.outputs.artifact-id }}
+
+runs:
+  using: composite
+  steps:
+    - name: dist-plan / check
+      id: check
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CIWF_RUNNER_OS: ${{ runner.os }}
+        CIWF_RUNNER_ARCH: ${{ runner.arch }}
+        CIWF_DIST_VERSION: ${{ inputs.dist-version }}
+        CIWF_DIST_SHA256: ${{ inputs.dist-sha256 }}
+        CIWF_TAG: ${{ inputs.tag }}
+        CIWF_PATH: ${{ inputs.path }}
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" dist_plan check
+
+    - name: dist-plan / install
+      shell: bash
+      env:
+        CIWF_DIST_VERSION: ${{ inputs.dist-version }}
+        CIWF_DIST_SHA256: ${{ inputs.dist-sha256 }}
+        CIWF_SCRIPTS: ${{ github.action_path }}/../../scripts
+      run: | # zizmor: ignore[github-env] fixed path $RUNNER_TEMP/ciwf-dist-plan/bin holding the checksummed dist release; no caller input reaches it
+        set -euo pipefail
+        dir="$RUNNER_TEMP/ciwf-dist-plan"
+        mkdir -p "$dir/bin"
+        archive=cargo-dist-x86_64-unknown-linux-gnu.tar.xz
+        "$CIWF_SCRIPTS/fetch-pinned.sh" "https://github.com/axodotdev/cargo-dist/releases/download/v${CIWF_DIST_VERSION}/$archive" "$CIWF_DIST_SHA256" "$dir/$archive"
+        tar -xJf "$dir/$archive" -C "$dir/bin" --strip-components=1 cargo-dist-x86_64-unknown-linux-gnu/dist
+        echo "$dir/bin" >> "$GITHUB_PATH"
+
+    - name: dist-plan / generate check
+      if: ${{ inputs.check-generated != 'false' }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" dist_plan generate_check
+
+    - name: dist-plan / plan
+      id: plan
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CIWF_TAG: ${{ steps.check.outputs.tag }}
+        CIWF_PLAN_FILE: ${{ runner.temp }}/ciwf-dist-plan/out/dist-plan.json
+        CIWF_RUN: ${{ github.action_path }}/../../scripts/ciwf-run
+      run: bash "$CIWF_RUN" dist_plan plan
+
+    - name: dist-plan / upload
+      id: upload
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ runner.temp }}/ciwf-dist-plan/out/dist-plan.json
+        if-no-files-found: error
+        retention-days: 3
