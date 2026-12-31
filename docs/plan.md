@@ -231,7 +231,7 @@ branch. The block then never falls back to `base_sha`. The table shows what it d
 | Block | Without a merge base |
 |---|---|
 | plan | no diff: every eligible lane runs, `base-sha` is empty, and contracts are never skippable |
-| changed-files | every file of the head |
+| changed-files | every file of the head, with an empty `base-sha` output |
 | affected | every package |
 | supply-chain | every resolved auditor |
 | hygiene | a `full` run |

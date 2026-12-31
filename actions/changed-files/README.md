@@ -67,6 +67,56 @@ file that exists in `head` and differs from `base`. That includes a file whose t
 as a symlink replaced by a regular file. The tool reports a type change apart, so the action merges
 two lists from files the tool writes into `RUNNER_TEMP`.
 
+## The `base-sha` output
+
+`base-sha` is the commit that the action compared the list with. Use it wherever a later step needs
+a base:
+
+- deleted files
+- a comparison with a release tag
+- a dependency review
+
+Do not compute a second base. On `merge_group`, `github.event.merge_group.base_sha` is the entry
+ahead in the queue, not the [queue base](../../docs/plan.md#the-merge_group-diff-base).
+
+| Event, without the `base-sha` input | `base-sha` output |
+|---|---|
+| `pull_request` | the pull request's base commit |
+| `merge_group` | the queue base |
+| `push` | `github.event.before` |
+| anything else | the parent of `head` |
+
+With the `base-sha` input, the output repeats it. The output is empty when there is no base commit
+to compare with:
+
+- a merge group without a queue base
+- a push that creates its branch
+- a `head` without a parent
+
+**Treat an empty `base-sha` as "run in full".** The list then holds every file of
+`head`, but a diff for deleted files has nothing to compare with.
+
+The list leaves out deleted files. Get them from the same base. Put this step after the checkout
+and the `changed` step of the first example:
+
+```yaml
+  - id: deleted
+    env:
+      BASE: ${{ steps.changed.outputs.base-sha }}
+      EVENT: ${{ github.event_name }}
+    run: |
+      if [ -z "$BASE" ]; then
+        echo "full=true" >> "$GITHUB_OUTPUT"  # no base: the jobs that read this run in full
+        exit 0
+      fi
+      range="$BASE..HEAD"
+      if [ "$EVENT" = pull_request ]; then range="$BASE...HEAD"; fi  # the list's comparison (What it compares)
+      git -c core.quotepath=false diff --name-only --no-renames --diff-filter=D "$range" > deleted.txt
+```
+
+`--no-renames` keeps the old path of a renamed file in the deleted list. With `head-sha` set, use
+it in place of `HEAD`.
+
 ## Use the list safely
 
 In March 2025 an attacker moved the tags of `tj-actions/changed-files` to a commit that dumped
@@ -111,5 +161,6 @@ not open as is.
 | `files` | JSON array of the changed files, relative to the repository root. Deleted files are not in it. |
 | `any-changed` | 'true' when the list has at least one file, otherwise 'false'. |
 | `count` | Number of files in the list. |
+| `base-sha` | Commit that the action compared the list with. It can be empty. Treat empty as run in full. See README.md, the base-sha output. |
 
 <!-- interface:end -->

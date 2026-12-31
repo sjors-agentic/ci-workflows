@@ -29,6 +29,9 @@ outputs:
   count:
     description: Number of files in the list.
     value: ${{ steps.merge.outputs.count }}
+  base-sha:
+    description: "Commit that the action compared the list with. It can be empty. Treat empty as run in full. See README.md, the base-sha output."
+    value: ${{ steps.base.outputs.base-sha }}
 
 runs:
   using: composite

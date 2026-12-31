@@ -30,13 +30,16 @@ the entry's checks pass, GitHub merges that temporary branch into the base branc
 The base branch then points at the commit that the `merge_group` run tested: its `head_sha`.
 release-please tags that commit.
 
-Set the queue's grouping strategy to `ALLGREEN`: each entry's own commit must pass the required
-checks
+Under the grouping strategy `ALLGREEN`, each entry's own commit must pass the required checks
 ([merge queue rule parameters](https://docs.github.com/en/rest/repos/rules#create-a-repository-ruleset)).
 A group of several entries then has one `merge_group` run per entry, each with that entry's
 commit as `head_sha`, and the base branch takes every one of those commits. A release entry
 need not be last in its group. Under `HEADGREEN` only the group's last commit must pass, so an
 earlier entry's commit can land without a successful run, and its tag run then fails closed.
+
+In a `HEADGREEN` queue ([test-tiers.md](test-tiers.md#merge-queue-settings)), queue the release
+PR alone. Add it to an empty queue, and queue nothing else until it merges. Its
+`merge_group.base_sha` is then the base branch tip, which the build side below compares with.
 
 A tag on a commit that never went through the queue, such as a branch head tagged by hand, has
 no such run either, and its tag run fails closed.

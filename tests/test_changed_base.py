@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 
 import pytest
 from ciwf import changed_base
@@ -91,6 +92,38 @@ def test_unknown_head_fails(git_repo):
     commits(git_repo, "a")
     with pytest.raises(CiwfError, match="not a commit"):
         resolve(Choice(PARENT), "nosuchref")
+
+
+@pytest.mark.parametrize(
+    ("event", "env", "base"),
+    [
+        ("pull_request", {"CIWF_PR_BASE": "first"}, "first"),
+        ("push", {"CIWF_PUSH_BEFORE": "first"}, "first"),
+        ("push", {"CIWF_PUSH_BEFORE": "second", "CIWF_INPUT_BASE": "first"}, "first"),
+        ("workflow_dispatch", {}, "second"),
+        ("workflow_dispatch", {"CIWF_HEAD": "first"}, None),
+        ("push", {"CIWF_PUSH_BEFORE": ZERO}, None),
+        ("merge_group", {}, None),
+    ],
+)
+def test_main_writes_base_sha_only_for_a_real_base_commit(git_repo, tmp_path_factory, monkeypatch, event, env, base):
+    """`base-sha` names the commit the list is computed against; it is empty when that is the empty tree."""
+    shas = dict(zip(("first", "second", "third"), commits(git_repo, "a", "b", "c"), strict=True))
+    for name in ("CIWF_INPUT_BASE", "CIWF_PR_BASE", "CIWF_MERGE_GROUP_BASE", "CIWF_PUSH_BEFORE", "CIWF_HEAD"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CIWF_EVENT_NAME", event)
+    for name, value in env.items():
+        monkeypatch.setenv(name, shas.get(value, value))
+    out = tmp_path_factory.mktemp("out") / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setattr(sys, "argv", ["changed_base"])
+    assert changed_base.main() == 0
+    outputs = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
+    assert outputs["base-sha"] == ("" if base is None else shas[base])
+    if base is None:
+        assert changed(git_repo, outputs["sha"], shas.get(env.get("CIWF_HEAD"), "HEAD"))[0] == "a"
+    else:
+        assert outputs["sha"] == outputs["base-sha"]
 
 
 def test_main_requires_a_checkout(tmp_path, monkeypatch):
