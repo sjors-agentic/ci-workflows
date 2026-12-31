@@ -16,12 +16,14 @@ from dataclasses import asdict, dataclass
 
 from ciwf import ecosystems, gha, languages
 
+# A quoted `uses` value, read to its closing quote so that a space inside it cannot hide an `@ref`.
+_QUOTED = r""""(?:\\.|[^"\\])*"|'(?:''|[^'])*'"""
 # A `uses` key, bare or quoted, as a mapping key or the first key of a sequence item.
-_USES = re.compile(r"""^\s*(?:-\s+)?(?P<q>["']?)uses(?P=q)\s*:\s*(?P<ref>[^\s#,}\]]+)""")
+_USES = re.compile(r"""^\s*(?:-\s+)?(?P<q>["']?)uses(?P=q)\s*:\s*(?P<ref>""" + _QUOTED + r"""|[^\s#,}\]]+)""")
 # A `uses` key with no value on its line, or with a block scalar: `uses:` / `uses: >-`.
 _EMPTY_USES = re.compile(r"""^\s*(?:-\s+)?(?P<q>["']?)uses(?P=q)\s*:\s*(?:[|>][-+0-9]*)?\s*$""")
 # A `uses` key inside a flow mapping: `- {uses: actions/checkout@v4, with: {...}}`.
-_FLOW_USES = re.compile(r"""[{,]\s*(?P<q>["']?)uses(?P=q)\s*:\s*(?P<ref>[^\s,}#]+)""")
+_FLOW_USES = re.compile(r"""[{,]\s*(?P<q>["']?)uses(?P=q)\s*:\s*(?P<ref>""" + _QUOTED + r"""|[^\s,}#]+)""")
 # A flow-mapping `uses` key whose value continues on the next line: `- {name: x, uses:`.
 _FLOW_EMPTY_USES = re.compile(r"""[{,]\s*(?P<q>["']?)uses(?P=q)\s*:\s*$""")
 # A key (or sequence item) whose value starts a block scalar: `run: |`, `- >-`, `script: |2`.
@@ -130,13 +132,14 @@ def check_uses(path: str, text: str) -> list[Issue]:
 
 
 def _check_ref(path: str, no: int, ref: str) -> Issue | None:
-    if ref.startswith("./") or EXPRESSION in ref:
-        return None
+    # Before the expression exemption: `$/x@${{ ... }}` carries the `@ref` that `$/` refuses.
     if ref.startswith("$/"):
         if "@" not in ref:
             return None
         message = f"{ref}: a `$/` reference takes no `@ref`; it always resolves to the running commit"
         return Issue(path, no, ref, "unpinned", message)
+    if ref.startswith("./") or EXPRESSION in ref:
+        return None
     if ref.startswith("docker://"):
         if _DIGEST.search(ref):
             return None

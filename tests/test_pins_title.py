@@ -21,6 +21,8 @@ DIGEST = "sha256:" + "a" * 64
         ("      - uses: $/.github/actions/a", False),
         ('      - uses: "$/.github/actions/a"', False),
         ("      - uses: $/x@v1", True),
+        ('      - uses: "$/.github/actions/build tools"', False),
+        ("      - {name: a, uses: '$/.github/actions/build tools'}", False),
     ],
 )
 def test_uses_pins(line, flagged):
@@ -36,6 +38,26 @@ def test_uses_pins_refuse_a_ref_suffix_on_a_self_repository_reference():
             f"$/.github/actions/a@{SHA}: a `$/` reference takes no `@ref`; it always resolves to the running commit",
         )
     ]
+
+
+def test_uses_pins_refuse_an_expression_ref_suffix_on_a_self_repository_reference():
+    issues = pins.check_uses("w.yml", "    uses: $/.github/workflows/build.yml@${{ github.sha }}")
+    assert [i.status for i in issues] == ["unpinned"]
+    assert issues[0].message.endswith("a `$/` reference takes no `@ref`; it always resolves to the running commit")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '      - uses: "$/.github/actions/build tools@v1"',
+        "      - uses: '$/.github/actions/build tools@v1'",
+        '      - {name: a, uses: "$/.github/actions/build tools@v1"}',
+        "      - {uses: '$/.github/actions/build tools@v1', with: {a: b}}",
+    ],
+)
+def test_uses_pins_read_a_whole_quoted_value_that_holds_a_space(line):
+    issues = pins.check_uses("w.yml", line)
+    assert [(i.ref, i.status) for i in issues] == [("$/.github/actions/build tools@v1", "unpinned")]
 
 
 def test_uses_pins_read_quoted_keys_and_skip_shell_text():
