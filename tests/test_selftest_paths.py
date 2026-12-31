@@ -472,7 +472,10 @@ def _cases(gate: str) -> dict[str, tuple[str, tuple[str, ...] | None]]:
     if gate == "self-test-blocks-e":
         out = {}
         for name, job in _jobs(gate).items():
-            if name in ("changes", MACOS_SINCE, gate):
+            if name in ("changes", MACOS_SINCE, "macos-select", gate):
+                continue
+            if name == "e-desktop-macos":
+                out[name] = (BLOCKS_E_MACOS_LANE, None)
                 continue
             if job.get("uses", "").startswith("./.github/workflows/ci-gate.yml"):
                 # ci-gate judges every job in its needs against its plan, so a ci-gate case cannot need
@@ -581,17 +584,18 @@ def test_the_gate_needs_every_job_directly(gate: str) -> None:
 @pytest.mark.parametrize("gate", SELECTING)
 def test_every_case_needs_changes_and_names_a_filtered_lane(gate: str) -> None:
     jobs = _jobs(gate)
-    for name in _cases(gate):
+    filtered = _filtered_lanes(gate)
+    for name, (lane, _) in _cases(gate).items():
+        if lane not in filtered:
+            continue
         needs = jobs[name]["needs"]
         if jobs[name].get("uses", "").startswith("./.github/workflows/ci-gate.yml"):
             continue
         assert "changes" in ([needs] if isinstance(needs, str) else needs), f"{name} reads needs.changes"
-    lanes = _lanes(gate)
-    filtered = _filtered_lanes(gate)
     assert sorted(_filters(gate)) == sorted([*filtered, "shared"])
     changes = jobs["changes"]
-    assert changes.get("needs") == (MACOS_SINCE if MACOS_SINCE in jobs else None) and "if" not in changes
-    assert changes["outputs"] == {lane: _OUTPUT.format(lane=lane) if lane in filtered else _MACOS_OUTPUT for lane in lanes}
+    assert "needs" not in changes and "if" not in changes
+    assert changes["outputs"] == {lane: _OUTPUT.format(lane=lane) for lane in filtered}
     step = _filter_step(gate)
     assert step["with"]["token"] == "", "without a token paths-filter diffs with git and calls no API"
     assert step["if"] == "${{ steps.base.outputs.full != 'true' }}"
@@ -686,15 +690,26 @@ def test_shared_inputs_select_every_lane(gate: str) -> None:
         assert all(_starts_lane(gate, lane, changed) for lane in _filtered_lanes(gate)), changed
 
 
-# The block self-tests with a hosted macOS job: their `changes` job selects the jobs by event, and the gate
-# expects them skipped unless selected.
+# The block self-tests with a hosted macOS job: a `macos` step selects the jobs by event, and the gate expects
+# them skipped unless selected.
 BLOCK_MACOS_JOBS = {
     "sign": ["minisign-macos", "macos", "macos-download"],
     "homebrew": ["tap-test"],
 }
 BLOCK_LINUX_JOB = {"sign": "policy", "homebrew": "render"}
 MACOS_BLOCKS = [*BLOCK_MACOS_JOBS, "blocks-e"]
+# The job with the `macos` step, and the output it gives.
+MACOS_SELECTOR = {
+    "sign": ("changes", "macos"),
+    "homebrew": ("changes", "macos"),
+    "blocks-e": ("macos-select", BLOCKS_E_MACOS_LANE),
+}
 RELEASE_HEAD = "release-please--branches--main--components--x"
+BASE_REPO, FORK_REPO = "o/r", "fork/r"
+
+
+def _macos_jobs(block: str) -> list[str]:
+    return ["e-desktop-macos"] if block == "blocks-e" else BLOCK_MACOS_JOBS[block]
 
 
 def evaluate_since(runs: list[dict], max_age_hours: float):
@@ -702,43 +717,93 @@ def evaluate_since(runs: list[dict], max_age_hours: float):
     return evaluate_against(Runs(runs), max_age_hours=max_age_hours)
 
 
-def _select_macos(block: str, tmp_path: Path, event: str, head_ref: str, changed: str) -> str:
-    """The `macos` step of a block's `changes` job: the lane value it writes."""
-    (step,) = [s for s in _jobs(f"self-test-{block}")["changes"]["steps"] if s.get("id") == "macos"]
+def _select_macos(
+    block: str,
+    tmp_path: Path,
+    event: str,
+    head_ref: str,
+    changed: str,
+    *,
+    probe: str = "success",
+    head_repo: str = BASE_REPO,
+) -> str:
+    """The `macos` step of a block: the lane value it writes."""
+    selector, _ = MACOS_SELECTOR[block]
+    (step,) = [s for s in _jobs(f"self-test-{block}")[selector]["steps"] if s.get("id") == "macos"]
     out = tmp_path / "selected"
     out.unlink(missing_ok=True)
-    ctx = {"github.event_name": event, "github.head_ref": head_ref, f"needs.{MACOS_SINCE}.outputs.changed": changed}
+    pull_request = event == "pull_request"
+    ctx = {
+        "github.event_name": event,
+        "github.head_ref": head_ref,
+        "github.event.pull_request.head.repo.full_name": head_repo if pull_request else None,
+        "github.repository": BASE_REPO,
+        f"needs.{MACOS_SINCE}.result": probe,
+        f"needs.{MACOS_SINCE}.outputs.changed": changed,
+    }
     env = {**os.environ, **{k: str(render(v, ctx) or "") for k, v in step["env"].items()}, "GITHUB_OUTPUT": str(out)}
     subprocess.run(["bash", "-c", step["run"]], env=env, check=True)
     return out.read_text(encoding="utf-8").strip().removeprefix("run=")
 
 
-def _block_gate_passes(block: str, lane: str, macos: str, linux: str = "success") -> bool:
+def _run_verdict(step: dict, needs: dict, ctx: dict[str, str]) -> bool:
+    """A gate's verdict step, its env rendered from `ctx` and NEEDS given as `needs`."""
+    env = {k: str(render(v, ctx) or "") for k, v in step["env"].items() if k not in ("NEEDS", "LANES", "MACOS_LANES")}
+    env["NEEDS"] = json.dumps(needs)
+    if "LANES" in step["env"]:
+        lanes = dict.fromkeys(_filtered_lanes("self-test-blocks-e"), "false")
+        env["LANES"] = json.dumps(lanes)
+        env["MACOS_LANES"] = json.dumps({BLOCKS_E_MACOS_LANE: ctx[f"needs.macos-select.outputs.{BLOCKS_E_MACOS_LANE}"]})
+    done = subprocess.run(["bash", "-c", step["run"]], cwd=REPO, env={**os.environ, **env}, capture_output=True, check=False)
+    return done.returncode == 0
+
+
+def _block_gate_passes(block: str, event: str, lane: str, macos: str, *, linux: str = "success", probe: str = "success") -> bool:
     """The inline verdict of a sign or homebrew gate, with the macOS jobs ending `macos`."""
     gate = f"self-test-{block}"
     (step,) = [s for s in _gate_steps(gate) if s.get("name") == "Every selected job succeeded"]
     needs = {name: {"result": "success"} for name in _jobs(gate)[gate]["needs"]}
     needs |= {name: {"result": macos} for name in BLOCK_MACOS_JOBS[block]}
     needs[BLOCK_LINUX_JOB[block]] = {"result": linux}
-    env = {**os.environ, "NEEDS": json.dumps(needs), "MACOS": lane}
-    return subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, check=False).returncode == 0
+    needs[MACOS_SINCE] = {"result": probe}
+    return _run_verdict(step, needs, {"github.event_name": event, "needs.changes.outputs.macos": lane})
 
 
-def _blocks_e_gate_passes(lane: str, macos: str) -> bool:
-    """The blocks-e verdict's lane selection and its hosted macOS case."""
-    from selftest_blocks_e import check_cases, check_lanes
+def _blocks_e_gate_passes(event: str, lane: str, macos: str, *, probe: str = "success") -> bool:
+    """The blocks-e verdict script, with every case but the hosted macOS one in a lane that did not run."""
+    gate = "self-test-blocks-e"
+    (step,) = [s for s in _gate_steps(gate) if s.get("run") == "python3 scripts/selftest_blocks_e.py"]
+    needs = {name: {"result": "skipped", "outputs": {}} for name in _jobs(gate)[gate]["needs"]}
+    needs |= {name: {"result": "success"} for name in ("changes", "macos-select")}
+    needs[MACOS_SINCE] = {"result": probe}
+    needs["e-desktop-macos"] = {"result": macos, "outputs": {"failed": "true"}}
+    ctx = {"github.event_name": event, f"needs.macos-select.outputs.{BLOCKS_E_MACOS_LANE}": lane}
+    # The step's other expressions feed the lanes that did not run.
+    ctx |= {"runner.temp": "/nonexistent"}
+    step = {**step, "env": {k: v for k, v in step["env"].items() if k != "HEAVY_LABEL"}}
+    return _run_verdict(step, needs, ctx)
 
-    (step,) = [s for s in _gate_steps("self-test-blocks-e") if s.get("run") == "python3 scripts/selftest_blocks_e.py"]
-    lane_of = {job: name for job, name in json.loads(step["env"]["LANE_OF"]).items() if name == BLOCKS_E_MACOS_LANE}
-    needs = {name: {"result": "success"} for name in (MACOS_SINCE, "changes")}
-    needs |= {job: {"result": macos, "outputs": {"failed": "true"}} for job in lane_of}
-    on, problems = check_lanes(needs, {BLOCKS_E_MACOS_LANE: lane}, lane_of)
-    selected = {job for job, name in lane_of.items() if name in on}
-    return not problems and not check_cases(needs, "schedule", selected, on)
+
+def _gate_passes(block: str, event: str, lane: str, macos: str, *, probe: str = "success") -> bool:
+    if block == "blocks-e":
+        return _blocks_e_gate_passes(event, lane, macos, probe=probe)
+    return _block_gate_passes(block, event, lane, macos, probe=probe)
 
 
-def _gate_passes(block: str, lane: str, macos: str) -> bool:
-    return _blocks_e_gate_passes(lane, macos) if block == "blocks-e" else _block_gate_passes(block, lane, macos)
+def _ancestors(jobs: dict, name: str) -> set[str]:
+    needs = jobs[name].get("needs", [])
+    direct = {needs} if isinstance(needs, str) else set(needs)
+    return direct.union(*(_ancestors(jobs, n) for n in direct))
+
+
+def _job_starts(jobs: dict, name: str, results: dict[str, str], ctx: dict[str, str]) -> bool:
+    """Whether GitHub starts `name`. An `if` without a status function also needs every job up the needs chain
+    to have succeeded."""
+    cond = jobs[name].get("if")
+    has_status = re.search(r"\b(always|cancelled|success|failure)\(\)", str(cond))
+    if not has_status and any(results.get(a, "success") != "success" for a in _ancestors(jobs, name)):
+        return False
+    return condition(cond, ctx)
 
 
 @pytest.mark.parametrize("block", MACOS_BLOCKS)
@@ -748,45 +813,66 @@ def test_the_macos_jobs_follow_the_selection(block: str) -> None:
     since = jobs[MACOS_SINCE]
     assert since["uses"] == "./.github/workflows/nightly-since.yml" and "if" not in since
     assert since["with"] == {"max-age-hours": 0}, "an unchanged head never runs them again"
-    lane, output = (BLOCKS_E_MACOS_LANE,) * 2 if block == "blocks-e" else ("macos",) * 2
-    names = ["e-desktop-macos"] if block == "blocks-e" else BLOCK_MACOS_JOBS[block]
-    assert jobs["changes"]["needs"] == MACOS_SINCE
-    assert jobs["changes"]["outputs"][output] == _MACOS_OUTPUT
-    for name in names:
+    selector, lane = MACOS_SELECTOR[block]
+    assert jobs[selector]["needs"] == MACOS_SINCE
+    assert jobs[selector]["outputs"][lane] == _MACOS_OUTPUT
+    for name in _macos_jobs(block):
         for value in ("true", "false", ""):
-            assert condition(jobs[name]["if"], {f"needs.changes.outputs.{lane}": value}) is (value == "true"), name
+            ctx = {f"needs.{selector}.outputs.{lane}": value, "needs.macos.result": "success"}
+            assert condition(jobs[name]["if"], ctx) is (value == "true"), name
     assert sorted(jobs[gate]["needs"]) == sorted(set(jobs) - {gate}), "the gate judges every job directly"
 
 
 @pytest.mark.parametrize("block", MACOS_BLOCKS)
+def test_a_failed_nightly_since_check_still_runs_the_macos_jobs(block: str) -> None:
+    gate = f"self-test-{block}"
+    jobs = _jobs(gate)
+    selector, lane = MACOS_SELECTOR[block]
+    results = {MACOS_SINCE: "failure"}
+    assert _job_starts(jobs, selector, results, {})
+    ctx = {f"needs.{selector}.outputs.{lane}": "true", "needs.macos.result": "success"}
+    for name in _macos_jobs(block):
+        assert _job_starts(jobs, name, results, ctx), name
+    if block == "sign":
+        assert not _job_starts(jobs, "macos-download", results, ctx | {"needs.macos.result": "failure"})
+    # No other case hangs on the check.
+    others = set(jobs) - {gate, selector, MACOS_SINCE, *_macos_jobs(block)}
+    assert not sorted(n for n in others if MACOS_SINCE in _ancestors(jobs, n))
+
+
+@pytest.mark.parametrize("block", MACOS_BLOCKS)
 @pytest.mark.parametrize(
-    ("event", "head_ref", "changed", "selected"),
+    ("event", "head_ref", "head_repo", "probe", "changed", "selected"),
     [
-        ("pull_request", "feat/x", "true", "false"),
-        ("pull_request", RELEASE_HEAD, "true", "true"),
-        ("schedule", "", "true", "true"),
-        ("schedule", "", "false", "false"),
-        ("schedule", "", "", "true"),  # no answer from nightly-since
-        ("workflow_dispatch", "", "true", "true"),
+        ("pull_request", "feat/x", BASE_REPO, "success", "true", "false"),
+        ("pull_request", RELEASE_HEAD, BASE_REPO, "success", "true", "true"),
+        ("pull_request", RELEASE_HEAD, FORK_REPO, "success", "true", "false"),
+        ("schedule", "", "", "success", "true", "true"),
+        ("schedule", "", "", "success", "false", "false"),
+        ("schedule", "", "", "success", "", "true"),  # a successful check with no answer
+        ("schedule", "", "", "failure", "", "true"),  # a failed check
+        ("schedule", "", "", "failure", "false", "true"),  # a check that failed after it answered
+        ("workflow_dispatch", "", "", "success", "true", "true"),
     ],
 )
 def test_the_macos_selection_and_its_verdict(
-    tmp_path: Path, block: str, event: str, head_ref: str, changed: str, selected: str
+    tmp_path: Path, block: str, event: str, head_ref: str, head_repo: str, probe: str, changed: str, selected: str
 ) -> None:
-    """The gate accepts a macOS job only as the selection says: success when selected, skipped when not."""
-    lane = _select_macos(block, tmp_path, event, head_ref, changed)
+    """The gate accepts a macOS job only as the selection says: success when selected, skipped when not. A failed
+    check fails it whatever the macOS jobs did."""
+    lane = _select_macos(block, tmp_path, event, head_ref, changed, probe=probe, head_repo=head_repo)
     assert lane == selected
     ran, idle = ("success", "skipped") if selected == "true" else ("skipped", "success")
-    assert _gate_passes(block, lane, ran)
-    assert not _gate_passes(block, lane, idle)
-    assert not _gate_passes(block, lane, "failure")
+    assert _gate_passes(block, event, lane, ran, probe=probe) is (probe == "success")
+    assert not _gate_passes(block, event, lane, idle, probe=probe)
+    assert not _gate_passes(block, event, lane, "failure", probe=probe)
 
 
 @pytest.mark.parametrize("block", BLOCK_MACOS_JOBS)
 def test_a_pull_request_with_a_failed_linux_job_fails_the_gate(tmp_path: Path, block: str) -> None:
     lane = _select_macos(block, tmp_path, "pull_request", "feat/x", "true")
-    assert _block_gate_passes(block, lane, "skipped")
-    assert not _block_gate_passes(block, lane, "skipped", linux="failure")
+    assert _block_gate_passes(block, "pull_request", lane, "skipped")
+    assert not _block_gate_passes(block, "pull_request", lane, "skipped", linux="failure")
 
 
 @pytest.mark.parametrize("block", MACOS_BLOCKS)
@@ -795,11 +881,18 @@ def test_a_second_schedule_at_the_same_head_skips_the_macos_jobs(tmp_path: Path,
     max_age = _jobs(f"self-test-{block}")[MACOS_SINCE]["with"]["max-age-hours"]
     first = evaluate_since([nightly(1, OLD, hours_ago=200)], max_age)
     lane = _select_macos(block, tmp_path, "schedule", "", str(first.changed).lower())
-    assert lane == "true" and _gate_passes(block, lane, "success")
+    assert lane == "true" and _gate_passes(block, "schedule", lane, "success")
     # The first nightly passed, so it is the last successful one, more than a week before the second.
     second = evaluate_since([nightly(2, HEAD, hours_ago=200), nightly(1, OLD, hours_ago=400)], max_age)
     lane = _select_macos(block, tmp_path, "schedule", "", str(second.changed).lower())
-    assert lane == "false" and _gate_passes(block, lane, "skipped")
+    assert lane == "false" and _gate_passes(block, "schedule", lane, "skipped")
+
+
+# blocks-e fails safe: a file nothing lists starts the workflow.
+@pytest.mark.parametrize("changed", ["scripts/ciwf/new_module.py", "actions/new-block/action.yml", "brand-new-root-file.toml"])
+def test_an_unlisted_path_starts_blocks_e(changed: str) -> None:
+    assert not (REPO / changed).exists()
+    assert _starts("blocks-e", changed)
 
 
 @pytest.mark.parametrize(

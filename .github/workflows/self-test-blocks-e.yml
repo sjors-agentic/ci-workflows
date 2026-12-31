@@ -21,8 +21,8 @@ on:
   pull_request:
     # Fail-safe path filter (docs/README.md#self-test-path-filters): every path starts this workflow except the
     # known non-inputs listed below, so a new file runs it. A release PR (CHANGELOG.md and the manifest
-    # change) starts it too. The full matrix runs nightly and on dispatch. No check requires a block self-test, so the
-    # merge queue does not run it. tests/test_selftest_paths.py keeps every file the block uses out of this list.
+    # change) starts it too. The full matrix runs on dispatch, and nightly except the
+    # macOS case on an unchanged head. No check requires a block self-test, so the merge queue does not run it. tests/test_selftest_paths.py keeps every file the block uses out of this list.
     paths:
       - "**"
       - "!.github/CODEOWNERS"
@@ -223,12 +223,46 @@ jobs:
       # An unchanged head never runs the macOS jobs again.
       max-age-hours: 0
 
+  # The hosted macOS case's lane (docs/README.md#self-test-path-filters). A job of its own, so a failed
+  # nightly-since skips none of the other cases: success() looks at the whole needs chain.
+  macos-select:
+    needs: macos-since
+    # A failed check still selects: the macOS case runs, and the gate fails on the check.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      e2e-macos: ${{ steps.macos.outputs.run }}
+    steps:
+      # The hosted macOS jobs: a release-please PR (this repository's release candidate), a dispatch, and a
+      # schedule unless nightly-since succeeds and reports the head unchanged. Every other pull request skips them.
+      - id: macos
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+          PROBE: ${{ needs.macos-since.result }}
+          CHANGED: ${{ needs.macos-since.outputs.changed }}
+        run: |
+          set -euo pipefail
+          run=false
+          case "$EVENT" in
+            pull_request)
+              # A fork branch named release-please--* is no release PR.
+              if [[ "$HEAD_REF" == release-please--* && "$HEAD_REPO" == "$REPO" ]]; then run=true; fi ;;
+            # Only a check that succeeded and answered false leaves the head unchanged.
+            schedule) [[ "$PROBE" == success && "$CHANGED" == false ]] || run=true ;;
+            *) run=true ;;
+          esac
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   # Case selection (docs/README.md#self-test-selection): a pull request and a merge group run the lanes
   # whose files changed, from one dorny/paths-filter filter per lane; a schedule and a dispatch run every
-  # lane. The e2e-macos lane is selected by event instead (the `macos` step), not by a filter.
+  # lane. The e2e-macos lane is selected by event instead (the macos-select job), not by a filter.
   # tests/test_selftest_paths.py keeps each filter covering every file its cases use.
   changes:
-    needs: macos-since
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -236,7 +270,6 @@ jobs:
     outputs:
       test: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.test }}
       e2e: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.e2e }}
-      e2e-macos: ${{ steps.macos.outputs.run }}
       plan: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.plan }}
       since: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.since }}
       test-report: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.test-report }}
@@ -369,22 +402,6 @@ jobs:
               - scripts/ciwf/gha.py
               - scripts/ciwf/testreport.py
               - "fixtures/test-report/**"
-      # The hosted macOS jobs: a release-please PR (this repository's release candidate), a dispatch, and a
-      # schedule unless nightly-since reports the head unchanged. Every other pull request skips them.
-      - id: macos
-        env:
-          EVENT: ${{ github.event_name }}
-          HEAD_REF: ${{ github.head_ref }}
-          CHANGED: ${{ needs.macos-since.outputs.changed }}
-        run: |
-          set -euo pipefail
-          run=false
-          case "$EVENT" in
-            pull_request) case "$HEAD_REF" in release-please--*) run=true ;; esac ;;
-            schedule) [ "$CHANGED" = false ] || run=true ;;
-            *) run=true ;;
-          esac
-          echo "run=$run" >> "$GITHUB_OUTPUT"
 
   # --- test.yml: every runner passing and failing, odd shard counts, no tests, timeout, skip.
   t-rust:
@@ -989,8 +1006,8 @@ jobs:
       dry-run: true
 
   e-desktop-macos:
-    needs: changes
-    if: ${{ needs.changes.outputs.e2e-macos == 'true' }}
+    needs: macos-select
+    if: ${{ !cancelled() && needs.macos-select.outputs.e2e-macos == 'true' }}
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -1252,7 +1269,7 @@ jobs:
   # The gate. It waits for every case and checks the lanes that ran with scripts/selftest_blocks_e.py: a case
   # of a lane that did not run must be skipped.
   self-test-blocks-e:
-    needs: [macos-since, changes, t-rust, t-rust-fail, g-rust-fail, g-fail-fast, assert-fail-fast, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, g-timeout, t-skipped, gate-planner, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, gate-title-pass, gate-title-fail, gate-heavy-pass, gate-heavy-missing, gate-heavy-release, st-fast, stage-gate-green, st-slow, stage-required-green, st-fast-red, stage-gate-red, st-slow-red, stage-required-red, g-stage-fast, g-stage-gate, g-stage-slow, g-stage-required, gate-action-pass, gate-action-fail, build-e2e-cli, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-action, plan-events, since-live, since-missing, since-event, tr-fixture, tr-report]
+    needs: [macos-since, macos-select, changes, t-rust, t-rust-fail, g-rust-fail, g-fail-fast, assert-fail-fast, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, g-timeout, t-skipped, gate-planner, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, gate-title-pass, gate-title-fail, gate-heavy-pass, gate-heavy-missing, gate-heavy-release, st-fast, stage-gate-green, st-slow, stage-required-green, st-fast-red, stage-gate-red, st-slow-red, stage-required-red, g-stage-fast, g-stage-gate, g-stage-slow, g-stage-required, gate-action-pass, gate-action-fail, build-e2e-cli, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-action, plan-events, since-live, since-missing, since-event, tr-fixture, tr-report]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1271,6 +1288,7 @@ jobs:
       - env:
           NEEDS: ${{ toJSON(needs) }}
           LANES: ${{ toJSON(needs.changes.outputs) }}
+          MACOS_LANES: ${{ toJSON(needs.macos-select.outputs) }}
           EVENT: ${{ github.event_name }}
           HEAVY_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:heavy') }}
           ARTIFACTS: ${{ runner.temp }}/st

@@ -150,7 +150,7 @@ jobs:
       online: false
   cask-macos:
     needs: since
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' && needs.since.outputs.changed != 'false') }}
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' && (needs.since.result != 'success' || needs.since.outputs.changed != 'false')) }}
     uses: sjors-agentic/ci-workflows/.github/workflows/homebrew-tap-test.yml@<sha> # vX.Y.Z
     permissions:
       contents: read
@@ -159,7 +159,7 @@ jobs:
 ```
 
 A dispatch always runs the macOS job. A schedule skips it only when
-[nightly-since](nightly-since.md) answers `changed: false`: with `max-age-hours: 0`, an unchanged
+[nightly-since](nightly-since.md) succeeds and answers `changed: false`: with `max-age-hours: 0`, an unchanged
 head never runs again. The release workflow calls the macOS job without the `if`. It needs
 `contents: read` only.
 

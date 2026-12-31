@@ -27,8 +27,8 @@ name: self-test-sign
 on:
   pull_request:
     # Best-effort path filter (docs/README.md#self-test-path-filters): only this block's files, or a release PR
-    # (CHANGELOG.md and the manifest change), run it. The full matrix runs nightly and on
-    # dispatch. No check requires a block self-test, so the merge queue does not run it
+    # (CHANGELOG.md and the manifest change), run it. The full matrix runs on dispatch, and nightly
+    # except the macOS jobs on an unchanged head. No check requires a block self-test, so the merge queue does not run it
     # (docs/README.md#self-test-path-filters). tests/test_selftest_paths.py keeps this list covering everything the block uses.
     paths:
       - ".github/workflows/nightly-since.yml"
@@ -76,6 +76,8 @@ jobs:
 
   changes:
     needs: macos-since
+    # A failed check still selects: the macOS jobs run, and the gate fails on the check.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -83,18 +85,24 @@ jobs:
       macos: ${{ steps.macos.outputs.run }}
     steps:
       # The hosted macOS jobs: a release-please PR (this repository's release candidate), a dispatch, and a
-      # schedule unless nightly-since reports the head unchanged. Every other pull request skips them.
+      # schedule unless nightly-since succeeds and reports the head unchanged. Every other pull request skips them.
       - id: macos
         env:
           EVENT: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+          PROBE: ${{ needs.macos-since.result }}
           CHANGED: ${{ needs.macos-since.outputs.changed }}
         run: |
           set -euo pipefail
           run=false
           case "$EVENT" in
-            pull_request) case "$HEAD_REF" in release-please--*) run=true ;; esac ;;
-            schedule) [ "$CHANGED" = false ] || run=true ;;
+            pull_request)
+              # A fork branch named release-please--* is no release PR.
+              if [[ "$HEAD_REF" == release-please--* && "$HEAD_REPO" == "$REPO" ]]; then run=true; fi ;;
+            # Only a check that succeeded and answered false leaves the head unchanged.
+            schedule) [[ "$PROBE" == success && "$CHANGED" == false ]] || run=true ;;
             *) run=true ;;
           esac
           echo "run=$run" >> "$GITHUB_OUTPUT"
@@ -214,7 +222,7 @@ jobs:
   # The macOS leg of minisign, with the same steps: the Darwin archive of the minisign installer.
   minisign-macos:
     needs: changes
-    if: ${{ needs.changes.outputs.macos == 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
     name: minisign (${{ matrix.name }})
     runs-on: macos-latest
     timeout-minutes: 15
@@ -358,7 +366,7 @@ jobs:
 
   macos:
     needs: changes
-    if: ${{ needs.changes.outputs.macos == 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 15
     permissions:
@@ -514,7 +522,7 @@ jobs:
   # What upload-artifact stores must still verify: download the tarball, extract it and check the binary.
   macos-download:
     needs: [changes, macos]
-    if: ${{ needs.changes.outputs.macos == 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' && needs.macos.result == 'success' }}
     runs-on: macos-latest
     timeout-minutes: 5
     permissions:

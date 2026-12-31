@@ -4,9 +4,10 @@ Checks every case job's result, the test.yml `failed` output, the gate verdicts,
 outputs for this event, and the JUnit artifacts of the sharded cases: together the shards of a
 case must run every test exactly once, and each shard must run at least one.
 
-LANES (toJSON(needs.changes.outputs)) and LANE_OF (case job -> lane) select the cases
-(docs/README.md#self-test-selection): a lane that did not run must have every case skipped, and its
-checks are left out. `changes` must succeed and report each lane as 'true' or 'false'.
+LANES (toJSON(needs.changes.outputs)), MACOS_LANES (toJSON(needs.macos-select.outputs)) and LANE_OF
+(case job -> lane) select the cases (docs/README.md#self-test-selection): a lane that did not run must
+have every case skipped, and its checks are left out. The SELECTORS jobs must succeed, and every lane
+must be reported as 'true' or 'false'.
 """
 
 from __future__ import annotations
@@ -55,7 +56,7 @@ RED = [
     "e-service",
 ]
 # The jobs that select the cases; they are no case themselves.
-SELECTORS = ("macos-since", "changes")
+SELECTORS = ("macos-since", "macos-select", "changes")
 # Real failures for the gate, on workflow_dispatch only. GitHub ends a job that passes
 # timeout-minutes as cancelled or failure; either must fail the gate.
 DISPATCH_ONLY = {
@@ -143,7 +144,7 @@ def check_lanes(needs: dict, lanes: dict, lane_of: dict) -> tuple[set[str], list
 def main() -> int:
     try:
         needs = json.loads(os.environ["NEEDS"])
-        lanes = json.loads(os.environ["LANES"])
+        lanes = json.loads(os.environ["LANES"]) | json.loads(os.environ["MACOS_LANES"])
         lane_of = json.loads(os.environ["LANE_OF"])
     except (KeyError, json.JSONDecodeError) as e:
         print(f"::error::selftest_blocks_e: bad input: {e}")

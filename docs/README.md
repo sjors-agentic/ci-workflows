@@ -222,7 +222,7 @@ has no path filter: it is selected by event, as [below](#self-test-path-filters)
 - it checks that each assertion step runs with exactly the cases it asserts;
 - it runs the verdict on synthetic job results.
 
-A missed file still skips a case. The nightly run selects every lane, so it is the backstop for
+A missed file still skips a case. The nightly run selects every path-filtered lane, so it is the backstop for
 every case that runs on a schedule. Two cases of `self-test-supply` run only on their own event,
 `supply-merge-group-live` and `supply-dep-review`.
 
@@ -278,19 +278,21 @@ hosted macOS job of a block self-test.
 | `self-test-homebrew.yml` | `tap-test` | `macos` |
 | `self-test-blocks-e.yml` | `e-desktop-macos` | `e2e-macos` |
 
-The `macos` step of each `changes` job selects these jobs by event, not by changed files:
+A `macos` step selects these jobs by event, not by changed files. It is in the `changes` job of sign
+and homebrew, and in the `macos-select` job of blocks-e:
 
 | Event | macOS jobs |
 | --- | --- |
-| a `release-please--*` pull request | run |
-| any other pull request | skipped |
+| a `release-please--*` pull request from this repository | run |
+| any other pull request, a fork's `release-please--*` branch included | skipped |
 | `workflow_dispatch` | run |
 | `schedule`, head changed since the last successful scheduled run | run |
 | `schedule`, head unchanged | skipped |
+| `schedule`, the `macos-since` job failed | run, and the gate fails |
 
 The `macos-since` job calls [nightly-since](nightly-since.md) with `max-age-hours: 0`, so an
-unchanged head never runs them again. They skip on a schedule only when its answer is `changed:
-false`. Each gate requires the jobs to succeed when selected and to be skipped otherwise. The
+unchanged head never runs them again. They skip on a schedule only when that job succeeds and answers
+`changed: false`. Each gate requires the jobs to succeed when selected and to be skipped otherwise. The
 Windows legs (`self-test-build` rust on Windows, the `npm-windows` leg of `self-test-cache`) start on
 their block's files only, and take under a minute.
 
