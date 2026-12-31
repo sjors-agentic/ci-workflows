@@ -158,7 +158,7 @@ def app_tokens() -> list[tuple[str, dict]]:
 
 def test_every_app_token_covers_this_repository_only():
     tokens = app_tokens()
-    assert len(tokens) >= 4  # dispatch, the tag job's two, the docs' cleanup
+    assert len(tokens) >= 3  # dispatch, the tag job, the docs' cleanup
     for name, with_ in tokens:
         assert with_.get("repositories") == "${{ github.event.repository.name }}", name
 
@@ -248,7 +248,11 @@ def test_the_docs_split_the_tag_ruleset_into_app_creation_and_immutable_without_
 
 
 def test_the_tag_job_accepts_the_docs_immutable_ruleset_and_not_the_creation_one_alone(tmp_path):
-    as_read = [r | {"id": i, "current_user_can_bypass": "never"} for i, r in enumerate(docs_rulesets(), 1)]
+    # As the release App reads them: no bypass_actors, and GitHub's own verdict on whether the App may bypass.
+    as_read = [
+        {k: v for k, v in r.items() if k != "bypass_actors"} | {"id": i, "current_user_can_bypass": "never"}
+        for i, r in enumerate(docs_rulesets(), 1)
+    ]
     tags = [r for r in as_read if r["target"] == "tag"]
     creation = next(r for r in tags if r["rules"] == [{"type": "creation"}]) | {"current_user_can_bypass": "always"}
     immutable = next(r for r in tags if r is not creation and r["rules"] != [{"type": "creation"}])
@@ -272,3 +276,8 @@ def test_the_evidence_docs_name_the_default_the_opt_in_and_what_is_proved():
         assert "first attempt" in text, doc.name
         assert "events: merge_group workflow_dispatch" in text, doc.name
         assert "not the shipped bytes" in text, doc.name
+
+
+def test_the_recipe_s_tag_job_checks_the_rulesets_against_the_committed_pins():
+    tag = doc_workflow("release-publish.yml")["jobs"]["tag"]
+    assert tag["with"]["ruleset-pins"] == ".github/release-tag-rulesets.json"

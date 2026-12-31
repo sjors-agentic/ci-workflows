@@ -12,16 +12,23 @@ Steps:
 
 1. Bind the tag to the run. The run must be a publishing dispatch on `release-verify/<tag>`.
    dist's plan must name the dispatched tag as a stable version. Anything else creates no tag.
-2. Mint a read-only App token with Administration: read, for this repository only.
-3. Require an immutable tag. The job reads the repository's tag rulesets. It counts an active
-   ruleset only when it surely covers the tag, excludes nothing and has an empty bypass list.
-   The token must not be able to bypass it either. Together the counted rulesets must forbid
-   update and deletion. Anything else creates no tag. The setup in
-   [cargo-dist.md](cargo-dist.md) creates that ruleset.
-4. Mint the release App's token in `environment`, from the variable `RELEASE_APP_CLIENT_ID` and
-   the secret `RELEASE_APP_PRIVATE_KEY`, for this repository only.
+2. Mint the release App's token in `environment`, from the variable `RELEASE_APP_CLIENT_ID` and
+   the secret `RELEASE_APP_PRIVATE_KEY`. It covers this repository only and has Contents: write.
+3. Require an immutable tag, with that same token. It reads the repository's tag rulesets, which
+   needs only Metadata: read. An installation token always has that. A ruleset counts only when
+   it is active, surely covers the tag and excludes nothing. GitHub must also report
+   `current_user_can_bypass: never` for the App. Together the counted rulesets must forbid
+   update and deletion. Anything else creates no tag.
+4. With `ruleset-pins`, each counted ruleset must also match its pinned id and `updated_at`. The
+   pin file is read at the release commit. Every edit of a ruleset changes its `updated_at`, so
+   an edit made after the admin's check stops the release.
 5. Create the tag at `github.sha`, the release commit. A lightweight tag already at that commit
    counts, so a rerun passes. A tag at another commit, or an annotated tag, fails.
+
+GitHub shows a ruleset's `bypass_actors` only to a caller that can edit the ruleset, so the App
+cannot see them. Without pins, the check shows only that the App itself cannot move or delete
+the tag. The pins carry an admin's check that no other actor can bypass the ruleset.
+[cargo-dist.md](cargo-dist.md) gives the admin's commands.
 
 The App's tag starts tag-push workflows before `announce` uploads the assets. Start a workflow
 that needs them from a post-announce job instead.
@@ -37,6 +44,7 @@ that needs them from a post-announce job instead.
 |---|---|---|---|
 | `plan` | string | required | dist's plan, as dist passes it to every publish job. |
 | `environment` | string | `release-app` | Environment that holds the release App's RELEASE_APP_CLIENT_ID variable and RELEASE_APP_PRIVATE_KEY secret. Its deployment rule must admit release-verify/v*. |
+| `ruleset-pins` | string | `""` | JSON file in this repository, read at the release commit, that pins the immutable tag rulesets. Empty checks only that the App cannot bypass them. |
 
 #### Outputs
 

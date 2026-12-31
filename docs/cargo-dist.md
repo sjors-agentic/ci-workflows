@@ -127,9 +127,26 @@ until both pass.
    gh api -X POST repos/OWNER/REPO/rulesets --input tag-immutable.json
    ```
 
-   The release App needs Contents: write and Administration: read on the repository. The tag job
-   reads the rulesets with a read-only App token before it creates a tag. It creates no tag unless
-   an active ruleset without a bypass forbids moving and deleting it.
+   The release App needs Contents: write on the repository. Before the tag job creates a tag, it
+   reads the rulesets with the same token. It creates no tag unless an active ruleset forbids
+   moving and deleting it, and GitHub reports that the App cannot bypass that ruleset.
+
+7. Pin the immutable ruleset. GitHub shows `bypass_actors` only to a caller that can edit the
+   ruleset, so the App cannot check them. A repository admin checks them and records the result.
+   This command fails unless the ruleset is active with an empty bypass list:
+
+   ```sh
+   id=$(gh api repos/OWNER/REPO/rulesets --jq '.[] | select(.name == "release-tag-immutable") | .id')
+   gh api "repos/OWNER/REPO/rulesets/$id" --jq '
+     if .enforcement == "active" and .bypass_actors == [] then
+       {repo: "OWNER/REPO", rulesets: {(.id | tostring): {name, updated_at}}}
+     else error("not active, or a bypass actor is listed") end' > .github/release-tag-rulesets.json
+   ```
+
+   Commit `.github/release-tag-rulesets.json` through a reviewed pull request, and review a
+   change to it like a change to the ruleset. Every edit of the ruleset changes its `updated_at`.
+   The next release then stops until an admin pins it again. Without the pin file, the tag job
+   shows only that the App itself cannot move a tag.
 
 The environment policies trust `release-verify/v*`, so the ruleset and the empty namespace come
 first. Without the ruleset, anyone with write access could push such a branch with edited
@@ -316,6 +333,7 @@ jobs:
     uses: sjors-agentic/ci-workflows/.github/workflows/cargo-dist-tag.yml@<40-hex> # vX.Y.Z
     with:
       plan: ${{ inputs.plan }}
+      ruleset-pins: .github/release-tag-rulesets.json
 ```
 
 crates.io trusted publishing matches the calling workflow, `release.yml`. So the trust entry
@@ -449,7 +467,7 @@ The reusable workflows ask for narrow job tokens:
 - dispatch: `contents: read`, `pull-requests: read` and `actions: write`;
 - evidence: `actions: read`;
 - signer: `contents: read`;
-- tag: none; one release App token reads the rulesets, and another creates the tag.
+- tag: none; one release App token with Contents: write reads the rulesets and creates the tag.
 
 The generated `release.yml` sets `contents: write` at its root. `github-custom-job-permissions`
 sets the custom jobs' tokens only. The plan, build, host and announce jobs keep dist's defaults.

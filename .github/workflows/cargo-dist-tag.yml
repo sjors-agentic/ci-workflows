@@ -10,12 +10,14 @@
 # tag-push workflow. Run this after every other publish step instead: it creates the plan's tag at `github.sha`,
 # the release commit, and `announce` then attaches the GitHub Release to that existing tag. It runs only on a
 # publishing dispatch of that tag on `release-verify/<tag>`, for a stable version, and an existing tag counts only
-# when it already points at that commit. Before it mints the tag token, it requires active tag rulesets with no
-# bypass that forbid updating and deleting the tag. The App's tag starts tag-push workflows before `announce` uploads the
-# assets, so the caller starts asset consumers after announce, not on the tag push.
+# when it already points at that commit. Before it creates the tag, it requires active tag rulesets that forbid
+# updating and deleting the tag and that GitHub reports the App cannot bypass. With `ruleset-pins`, those rulesets
+# must also match pins an admin committed after checking that their bypass lists are empty; without it, the check
+# shows only that the App itself cannot move the tag. The App's tag starts tag-push workflows before `announce`
+# uploads the assets, so the caller starts asset consumers after announce, not on the tag push.
 #
 # The job runs in `environment` and reads the release App from it: the variable RELEASE_APP_CLIENT_ID and the
-# secret RELEASE_APP_PRIVATE_KEY. The App needs Contents: write and Administration: read.
+# secret RELEASE_APP_PRIVATE_KEY. The App needs Contents: write.
 name: cargo-dist-tag
 
 on:
@@ -29,6 +31,10 @@ on:
         description: Environment that holds the release App's RELEASE_APP_CLIENT_ID variable and RELEASE_APP_PRIVATE_KEY secret. Its deployment rule must admit release-verify/v*.
         type: string
         default: release-app
+      ruleset-pins:
+        description: JSON file in this repository, read at the release commit, that pins the immutable tag rulesets. Empty checks only that the App cannot bypass them.
+        type: string
+        default: ""
     outputs:
       tag:
         description: The tag that points at the release commit.
@@ -43,6 +49,13 @@ jobs:
     timeout-minutes: 5
     environment: ${{ inputs.environment }}
     permissions: {}
+    env:
+      # A GitHub timestamp as one instant, as a jq function that yields nothing for anything else: the same edit
+      # can read as 16:02:31.669Z or as 20:02:31.669+04:00.
+      CIWF_INSTANT: >-
+        def instant: (strings | capture("^(?<s>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?<f>[.][0-9]+)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")) as $c
+        | (if $c.z == "Z" then 0 else (($c.z[1:3] | tonumber) * 3600 + ($c.z[4:6] | tonumber) * 60) * (if $c.z[0:1] == "+" then 1 else -1 end) end) as $offset
+        | ((($c.s + "Z") | fromdateiso8601) - $offset | tostring) + (($c.f // "") | sub("0+$"; "") | if . == "." then "" else . end);
     outputs:
       tag: ${{ steps.bind.outputs.tag }}
     steps:
@@ -65,29 +78,44 @@ jobs:
           [[ $GITHUB_REF == "$want" ]] || fail "$tag is created only from $want, not from $GITHUB_REF"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-      # The App may create `v*` tags, so the tag it creates must be one nobody can move or delete afterwards.
-      - name: Mint the ruleset reading token
-        id: reader
+      - name: Mint the release App token
+        id: token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           repositories: ${{ github.event.repository.name }}
-          permission-administration: read
+          permission-contents: write
 
-      # Counts only active tag rulesets that surely cover the tag, exclude nothing, show an empty bypass list and
-      # do not let the reader bypass them. Together they must forbid update and deletion. Modelled on slopvac's
-      # release_ruleset.py check, without its pin file.
+      # The App may create `v*` tags, so the tag it creates must be one it cannot move or delete afterwards. GitHub
+      # shows a ruleset's bypass_actors only to a caller that can edit it, so the App reads GitHub's verdict for
+      # itself instead: current_user_can_bypass. A ruleset counts when it is active, surely covers the tag, excludes
+      # nothing and reports `never`. Together the counted rulesets must forbid update and deletion. With
+      # `ruleset-pins`, each counted ruleset must also match the id and updated_at an admin pinned after seeing its
+      # bypass list empty. Reading rulesets needs Metadata: read, which every installation token has. Modelled on
+      # slopvac's release_ruleset.py check.
       - name: Require an immutable release tag
         env:
-          GH_TOKEN: ${{ steps.reader.outputs.token }}
+          GH_TOKEN: ${{ steps.token.outputs.token }}
           CIWF_TAG: ${{ steps.bind.outputs.tag }}
+          CIWF_PINS: ${{ inputs.ruleset-pins }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$*"; exit 1; }
           ref="refs/tags/$CIWF_TAG"
+          pins=null
+          if [[ -n $CIWF_PINS ]]; then
+            [[ $CIWF_PINS =~ ^[A-Za-z0-9_.][A-Za-z0-9._/-]*\.json$ && $CIWF_PINS != *..* ]] ||
+              fail "ruleset-pins must be a .json path in this repository, not '$CIWF_PINS'"
+            pins=$(gh api "repos/$GITHUB_REPOSITORY/contents/$CIWF_PINS?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw') ||
+              fail "cannot read $CIWF_PINS at $GITHUB_SHA; create no tag"
+            jq -e --arg repo "$GITHUB_REPOSITORY" "$CIWF_INSTANT"'
+              type == "object" and .repo == $repo and (.rulesets | type) == "object" and (.rulesets | length) > 0
+              and all(.rulesets[]; [.updated_at | instant] | length == 1)' <<<"$pins" > /dev/null 2>&1 ||
+              fail "$CIWF_PINS pins no ruleset of $GITHUB_REPOSITORY by id and updated_at; create no tag"
+          fi
           list=$(gh api "repos/$GITHUB_REPOSITORY/rulesets?targets=tag&per_page=100") ||
-            fail "cannot list the tag rulesets; the release App needs Administration: read; create no tag"
+            fail "cannot list the tag rulesets; create no tag"
           jq -e 'type == "array" and length < 100 and all(.[]; (.id | type) == "number")' <<<"$list" > /dev/null 2>&1 ||
             fail "the tag ruleset list is not one whole page of rulesets; create no tag"
           enforced='[]'
@@ -101,24 +129,30 @@ jobs:
               and ((.conditions.ref_name.exclude // []) | length == 0)' <<<"$rs" > /dev/null || continue
             rules=$(jq -c '[.rules[]?.type | select(IN("update", "deletion"))] | unique' <<<"$rs")
             [[ $rules != '[]' ]] || continue
-            if jq -e '(.bypass_actors | type) == "array" and (.bypass_actors | length) == 0 and .current_user_can_bypass == "never"' <<<"$rs" > /dev/null; then
-              enforced=$(jq -c --argjson r "$rules" '. + $r | unique' <<<"$enforced")
-            else
-              notes+=("ruleset $id has a bypass, or hides its bypass list")
+            if ! jq -e '.current_user_can_bypass == "never"' <<<"$rs" > /dev/null; then
+              notes+=("the release App may bypass ruleset $id ($(jq -r '.current_user_can_bypass // "not reported"' <<<"$rs"))")
+              continue
             fi
+            # An admin token sees bypass_actors; the App's does not, and the pins vouch for it instead.
+            if ! jq -e '(.bypass_actors // []) == []' <<<"$rs" > /dev/null; then
+              notes+=("ruleset $id lists a bypass actor")
+              continue
+            fi
+            if [[ $pins != null ]] && ! jq -e -n --argjson rs "$rs" --argjson pins "$pins" "$CIWF_INSTANT"'
+              [$pins.rulesets[$rs.id | tostring].updated_at | instant] as $pinned
+              | $pinned | length == 1 and . == [$rs.updated_at | instant]' > /dev/null 2>&1; then
+              notes+=("ruleset $id does not match its pin in $CIWF_PINS (updated_at $(jq -r '.updated_at // "none"' <<<"$rs"))")
+              continue
+            fi
+            enforced=$(jq -c --argjson r "$rules" '. + $r | unique' <<<"$enforced")
           done
           jq -e 'contains(["update", "deletion"])' <<<"$enforced" > /dev/null ||
-            fail "no active tag ruleset without a bypass forbids both update and deletion of $ref (${notes[*]:-none counted}); create no tag"
-          echo "$ref is immutable once created"
-
-      - name: Mint the release App token
-        id: token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
+            fail "no active tag ruleset that the release App cannot bypass forbids both update and deletion of $ref (${notes[*]:-none counted}); create no tag"
+          if [[ $pins == null ]]; then
+            echo "::notice::the release App cannot move or delete $ref. With no pin file, this does not show that no other actor can; see docs/cargo-dist.md"
+          else
+            echo "$ref is immutable: its rulesets match the pins in $CIWF_PINS"
+          fi
 
       # A rerun after a later failure finds the tag it created; a tag at another commit stops the release.
       - name: Create the tag at the release commit
