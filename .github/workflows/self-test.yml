@@ -268,7 +268,7 @@ jobs:
           key: ciwf-npm-renovate-${{ runner.os }}-${{ runner.arch }}-${{ env.RENOVATE_VERSION }}
           restore-keys: ciwf-npm-renovate-${{ runner.os }}-${{ runner.arch }}-
       - name: renovate-config-validator
-        run: npx --yes --prefer-offline --package "renovate@$RENOVATE_VERSION" -- renovate-config-validator --strict renovate.json renovate/default.json renovate/ci-workflows.json
+        run: npx --yes --prefer-offline --package "renovate@$RENOVATE_VERSION" -- renovate-config-validator --strict renovate.json renovate/default.json renovate/ci-workflows.json renovate/cargo-dist.json
       - name: renovate preset rules
         run: npx --yes --prefer-offline --package "renovate@$RENOVATE_VERSION" -- node scripts/renovate_rules_check.mjs
         env:

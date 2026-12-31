@@ -303,9 +303,13 @@ No ruleset requires them.
 - `"github>sjors-agentic/ci-workflows//renovate/default"` sets weekly updates, automerge for minor and
   patch updates at 1.0 or later once CI passes (production dependencies included), automerge for
   digest, pin and lock file maintenance updates, and dashboard approval for majors and 0.x minors.
-  It also includes the preset below.
+  It also includes the two presets below.
 - `"github>sjors-agentic/ci-workflows//renovate/ci-workflows"` bumps the ci-workflows pins at any
   time, with no release-age wait, and automerges minor, patch and digest updates.
+- `"github>sjors-agentic/ci-workflows//renovate/cargo-dist"` bumps `cargo-dist-version` in
+  `dist-workspace.toml` or `Cargo.toml`. It waits 7 days, adds the `cargo-dist` label and opens a
+  separate PR that never automerges. Run `dist generate` (or the repository's generator script) and
+  commit the output in that PR. Majors and 0.x minors wait for dashboard approval.
 
 The ci-workflows pins are a fast lane. They are our own releases, already reviewed in this repository
 and gated by its self-test, so Renovate offers a release as soon as it is out. They get their own

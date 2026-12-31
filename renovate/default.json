@@ -4,7 +4,8 @@
   "extends": [
     "config:recommended",
     "helpers:pinGitHubActionDigests",
-    "github>sjors-agentic/ci-workflows//renovate/ci-workflows"
+    "github>sjors-agentic/ci-workflows//renovate/ci-workflows",
+    "github>sjors-agentic/ci-workflows//renovate/cargo-dist"
   ],
   "timezone": "Asia/Dubai",
   "schedule": ["before 6am on Monday"],
@@ -35,8 +36,8 @@
       "labels": ["dependencies", "deps:routine"]
     },
     {
-      "description": "One PR per manager for stable minor and patch updates. Only versions at 1.0 or later: a group takes its automerge and approval policy from all its members, so 0.x updates (which differ in policy) stay out and get their own PR. The ci-workflows pins are excluded: they keep their own fast-lane group from ci-workflows.json. matchCurrentVersion regexes match currentVersion, lockedVersion or currentValue, so the pattern tolerates a v prefix and range operators.",
-      "matchPackageNames": ["!sjors-agentic/ci-workflows"],
+      "description": "One PR per manager for stable minor and patch updates. Only versions at 1.0 or later: a group takes its automerge and approval policy from all its members, so 0.x updates (which differ in policy) stay out and get their own PR. The ci-workflows pins are excluded: they keep their own fast-lane group from ci-workflows.json. cargo-dist is excluded: cargo-dist.json keeps it in its own PR. matchCurrentVersion regexes match currentVersion, lockedVersion or currentValue, so the pattern tolerates a v prefix and range operators.",
+      "matchPackageNames": ["!sjors-agentic/ci-workflows", "!axodotdev/cargo-dist"],
       "matchUpdateTypes": ["minor", "patch"],
       "matchCurrentVersion": "!/^[^0-9]*0(\\.|$)/",
       "groupName": "{{manager}} minor and patch"
@@ -57,7 +58,8 @@
       "groupName": "github actions"
     },
     {
-      "description": "Automerge minor and patch updates at 1.0 or later, once CI passes. A 0.x minor is treated as a major below, and a 0.x patch is neither grouped nor automerged.",
+      "description": "Automerge minor and patch updates at 1.0 or later, once CI passes. A 0.x minor is treated as a major below, and a 0.x patch is neither grouped nor automerged. cargo-dist never automerges (cargo-dist.json).",
+      "matchPackageNames": ["!axodotdev/cargo-dist"],
       "matchUpdateTypes": ["minor", "patch"],
       "matchCurrentVersion": "!/^[^0-9]*0(\\.|$)/",
       "automerge": true

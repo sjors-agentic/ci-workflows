@@ -65,7 +65,7 @@ tasks:
   renovate:
     desc: Validate the Renovate files, then run the preset's package rules through Renovate's own evaluator.
     cmds:
-      - npx --yes --package renovate@{{.renovate_version}} -- renovate-config-validator --strict renovate.json renovate/default.json renovate/ci-workflows.json
+      - npx --yes --package renovate@{{.renovate_version}} -- renovate-config-validator --strict renovate.json renovate/default.json renovate/ci-workflows.json renovate/cargo-dist.json
       - LOG_LEVEL=fatal RENOVATE_VERSION={{.renovate_version}} npx --yes --package renovate@{{.renovate_version}} -- node scripts/renovate_rules_check.mjs
 
   presets:

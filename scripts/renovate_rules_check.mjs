@@ -195,8 +195,27 @@ const NPM_GROUP = "npm minor and patch";
 const ACTIONS_GROUP = "github actions";
 const GOMOD_GROUP = "gomod minor and patch";
 
+const cargoDist = (type, from, to) =>
+  dep("custom.regex", "github-releases", "semver-coerced", "axodotdev/cargo-dist", type, from, to);
+const CARGO_DIST_FIELDS = { addLabels: ["cargo-dist"], minimumReleaseAge: "7 days" };
+
 // expect: one entry per resulting PR branch, in order of first upgrade.
+// fields: values every evaluated upgrade of the case must carry.
 const cases = [
+  { name: "cargo-dist 0.x minor waits for approval and never automerges",
+    upgrades: [cargoDist("minor", "0.34.0", "0.35.0")], fields: CARGO_DIST_FIELDS,
+    expect: [{ labels: MAJOR, automerge: false, approval: true, group: null, size: 1 }] },
+  { name: "cargo-dist 0.x patch does not automerge",
+    upgrades: [cargoDist("patch", "0.34.0", "0.34.1")], fields: CARGO_DIST_FIELDS,
+    expect: [{ labels: ROUTINE, automerge: false, approval: false, group: null, size: 1 }] },
+  { name: "cargo-dist stable minor and patch neither automerge nor group",
+    upgrades: [cargoDist("minor", "1.0.0", "1.1.0"), dep("custom.regex", "pypi", "pep440", "ast-grep-cli", "patch", "1.0.0", "1.0.1")],
+    expect: [
+      { labels: ROUTINE, automerge: false, approval: false, group: null, size: 1 },
+      { labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 },
+    ] },
+  { name: "cargo-dist major waits for approval", upgrades: [cargoDist("major", "1.1.0", "2.0.0")], fields: CARGO_DIST_FIELDS,
+    expect: [{ labels: MAJOR, automerge: false, approval: true, group: null, size: 1 }] },
   { name: "stable minor (npm)", upgrades: [npm("lodash", "minor", "4.1.0", "4.2.0")],
     expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
   { name: "stable patch (npm)", upgrades: [npm("lodash", "patch", "4.1.0", "4.1.1")],
@@ -513,6 +532,13 @@ for (const c of all) {
   if (c.lane && got.length !== undefined && typeof got !== "string") {
     const seen = c.upgrades.map((_, i) => laneOf(laneUpgrades[i]));
     if (!eq(seen, c.lane)) lane = `lane ${JSON.stringify(seen)} expected ${JSON.stringify(c.lane)}`;
+  }
+  for (const [key, want] of Object.entries(c.fields ?? {})) {
+    for (const u of laneUpgrades) {
+      // addLabels accumulates over the two applyPackageRules passes; Renovate dedupes it on the PR.
+      const got = Array.isArray(want) ? [...new Set(u[key])] : u[key];
+      if (!eq(got, want)) lane ||= `${key} ${JSON.stringify(got)} expected ${JSON.stringify(want)}`;
+    }
   }
   const ok = eq(noBranch(got), c.expect) && !lane;
   if (!ok) failed++;
