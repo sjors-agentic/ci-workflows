@@ -58,6 +58,7 @@ Composite actions, for a caller's own job steps ([actions/README.md](actions/REA
 | `actions/validate-config` | yamllint, schema validation of YAML, JSON and TOML config, and the `CARGO_TARGET_DIR` rule | [README](actions/validate-config/README.md) |
 | `actions/version-stamp` | write the release version into the checkout, with no commit | [README](actions/version-stamp/README.md) |
 | `actions/build-rust` | cargo, cross or cargo-dist build of one target, archives and maturin wheels | [README](actions/build-rust/README.md) |
+| `actions/dist-plan` | `dist plan` for a release PR's tag, from a digest-pinned dist, with the plan JSON as an artifact | [README](actions/dist-plan/README.md) |
 | `actions/build-python` | `uv build` of wheels and sdists, with a smoke install | [README](actions/build-python/README.md) |
 | `actions/build-js` | package build and `pnpm pack` | [README](actions/build-js/README.md) |
 | `actions/attest` | SBOM per asset, `SHA256SUMS`, provenance and SBOM attestations | [README](actions/attest/README.md) |
@@ -81,6 +82,9 @@ Composite actions, for a caller's own job steps ([actions/README.md](actions/REA
 The publish actions run in a job of the caller's release workflow, never in a reusable workflow
 of this repository. [docs/publish.md](docs/publish.md) has one caller job per registry and the
 rules that keep a trusted publisher's binding.
+
+To release a Rust CLI to GitHub, Homebrew and crates.io with dist as the build tool, follow
+[docs/recipes/rust-cli-release.md](docs/recipes/rust-cli-release.md).
 
 lint, security, supply-chain, docs-publish and codeql cache their dependencies and tools. Every
 run restores. Only default-branch `push` or `schedule` runs save, and a `merge_group` run saves
