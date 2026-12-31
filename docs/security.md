@@ -11,7 +11,8 @@ files it reads, and each has its own input switch:
 | checkov 3.4.14 | `terraform` resolves | `checkov` | any failed check |
 | OpenSSF Scorecard CLI 5.7.0 | a public repository on `schedule` or `workflow_dispatch` | `scorecard` | never: report-only |
 
-- **Pin check:** every `uses:` must name a full commit SHA (or `docker://...@sha256:`). Every
+- **Pin check:** every `uses:` must name a full commit SHA (or `docker://...@sha256:`). A local
+  path (`./...`) and GitHub's self-repository reference (`$/...`, with no `@ref`) need no pin. Every
   Dockerfile `FROM` must end in `@sha256:`, after stage names and `scratch` are set aside. A base
   image that still holds an unresolved build argument counts as unverified, and unverified fails.
 - **Trivy** reads Dockerfiles, Kubernetes manifests and Helm charts. **Checkov** reads
