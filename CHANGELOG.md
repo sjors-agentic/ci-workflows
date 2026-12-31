@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.13.1](https://github.com/sjors-agentic/ci-workflows/compare/v3.13.0...v3.13.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pins:** accept GitHub's $/ self-repository reference, as dist's generated release.yml uses ([#288](https://github.com/sjors-agentic/ci-workflows/issues/288)) ([fb0c259](https://github.com/sjors-agentic/ci-workflows/commit/fb0c259ab380c0b5e3d6285adb072aa0d1604952))
+
 ## [3.13.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.12.0...v3.13.0) (2026-12-31)
 
 
