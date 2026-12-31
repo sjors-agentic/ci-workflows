@@ -29,6 +29,9 @@ outputs:
   count:
     description: Number of files in the list.
     value: ${{ steps.merge.outputs.count }}
+  base-sha:
+    description: "Commit that the list compares head with. For a pull request it is the merge base. It can be empty. Treat empty as run in full. See README.md."
+    value: ${{ steps.base.outputs.base-sha }}
 
 runs:
   using: composite

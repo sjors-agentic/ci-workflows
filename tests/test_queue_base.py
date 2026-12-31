@@ -23,6 +23,7 @@ import pytest
 import yaml
 from ciwf import affected, bench, changed_base, contracts, hygiene, plan, supply_plan
 from ciwf.gha import CiwfError
+from gha_expr import condition, render
 from ghfake import Fake, FakeApi
 from test_bench import inputs as bench_inputs
 
@@ -201,14 +202,19 @@ def test_a_depth_1_checkout_resolves_the_sha_but_has_no_history_to_diff(queue, m
 # --- cumulative coverage and fail-closed, per consumer ---------------------------------------------
 
 
-def changed_files(queue: Queue) -> list[str]:
+def changed_files_base(queue: Queue) -> dict[str, str]:
+    """The outputs of actions/changed-files' base step on this merge group."""
     queue.set_base("changed-files", "base")
     for key, value in {"CIWF_EVENT_NAME": "merge_group", "CIWF_HEAD": "HEAD"}.items():
         queue.monkeypatch.setenv(key, value)
     out = queue.output()
     queue.monkeypatch.setattr(sys, "argv", ["changed_base"])
     assert changed_base.main() == 0
-    return queue.repo.git("diff", "--name-only", f"{queue.outputs(out)['sha']}..HEAD").split()
+    return queue.outputs(out)
+
+
+def changed_files(queue: Queue) -> list[str]:
+    return queue.repo.git("diff", "--name-only", f"{changed_files_base(queue)['sha']}..HEAD").split()
 
 
 def test_changed_files_covers_the_entry_ahead(queue):
@@ -219,6 +225,12 @@ def test_changed_files_covers_the_entry_ahead(queue):
 def test_changed_files_lists_every_file_without_a_queue_base(queue, how):
     break_queue_base(queue, how)
     assert changed_files(queue) == ["notes.md", "smoke.txt", "uv.lock"]
+
+
+@pytest.mark.parametrize("how", ["api-error", "head-merged"])
+def test_changed_files_base_sha_output_is_empty_without_a_queue_base(queue, how):
+    break_queue_base(queue, how)
+    assert changed_files_base(queue)["base-sha"] == ""
 
 
 def planned(queue: Queue, lanes: dict = LANES) -> dict[str, str]:
@@ -507,6 +519,29 @@ def compare_api(queue, monkeypatch):
     yield
     server.shutdown()
     server.server_close()
+
+
+def test_changed_files_base_sha_output_is_the_base_the_list_is_given(queue, compare_api):
+    """actions/changed-files' steps up to the list tool, run as the runner runs them, then its public output."""
+    directory = REPO_ROOT / "actions" / "changed-files"
+    action = yaml.safe_load((directory / "action.yml").read_text(encoding="utf-8"))
+    context = queue.event_values()
+    context = {key.strip("${} "): value for key, value in context.items()}
+    context |= {"github.action_path": str(directory), "inputs.base-sha": "", "inputs.head-sha": "HEAD"}
+    path = f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"
+    steps = action["runs"]["steps"]
+    listing = next(number for number, step in enumerate(steps) if "uses" in step)
+    for step in steps[:listing]:
+        if not condition(step.get("if"), context):
+            continue
+        out = queue.output(step["id"])
+        env = {name: str(render(value, context) or "") for name, value in step.get("env", {}).items()}
+        env = {**os.environ, **env, "PATH": path, "RUNNER_TEMP": str(queue.scratch), "GITHUB_OUTPUT": str(out)}
+        subprocess.run(["bash", "-e", "-c", step["run"]], cwd=queue.repo.path, env=env, check=True)
+        context |= {f"steps.{step['id']}.outputs.{name}": value for name, value in queue.outputs(out).items()}
+    base = render(action["outputs"]["base-sha"]["value"], context)
+    assert base == render(steps[listing]["with"]["base_sha"], context) == queue.main
+    assert "uv.lock" in queue.repo.git("diff", "--name-only", base, "HEAD").split()  # the entry ahead's change
 
 
 @pytest.mark.parametrize(("action", "patterns", "cone"), packaged_checkouts())

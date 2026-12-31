@@ -445,22 +445,57 @@ Set these in the default branch's ruleset (`merge_queue` rule parameters):
 | `max_entries_to_merge` | 5 | above 1, so a busy queue merges its passing PRs in batches |
 | `min_entries_to_merge` | 1 | a lone PR never waits for company |
 | `min_entries_to_merge_wait_minutes` | 0 | the queue starts at once |
-| `max_entries_to_build` | `max(1, min(5, floor(16 / n)))`, where n is the job count of one merge-group run. A run above 16 jobs is over the budget | build concurrency. Each building entry starts a full T2 run, and seven organizations share the pool |
-| `grouping_strategy` | `ALLGREEN` | below |
+| `max_entries_to_build` | `max(1, min(5, floor(16 / p)))`, where p is the peak count of concurrent jobs for one queue entry. Count all the workflows that the entry starts. A peak above 16 is over the budget | build concurrency. Each building entry starts a full T2 run, and seven organizations share the pool |
+| `grouping_strategy` | `HEADGREEN` | below |
 | `check_response_timeout_minutes` | about twice the slowest T2 run, and at least 60 in a repository that requires `release/rc-gate` | rc-gate's deadline L2 ([rc-gate.md](rc-gate.md)) |
 
 `grouping_strategy` decides which commits must pass.
 
-- **`ALLGREEN`:** the merge commit of each PR in a group must pass every required check. Every
-  commit on the default branch then has a green T2 result, which keeps bisecting simple. A
-  failure removes that PR and rebuilds the entries behind it.
 - **`HEADGREEN`:** only the commit at the head of the group must pass. Earlier PRs of the group
   merge on the head's result, even when their own commit failed or never finished. Groups merge
   sooner and a flaky failure ejects less, but the default branch can hold commits whose own T2
   run never passed.
+- **`ALLGREEN`:** the merge commit of each PR in a group must pass every required check. Every
+  commit on the default branch then has a green T2 result, which keeps bisecting simple. A
+  failure removes that PR and rebuilds the entries behind it.
 
-Choose `HEADGREEN` only for a repository whose T2 run is near the budget and whose flakes eject
-PRs often. Record that choice in `docs/engineering.md`.
+Use `HEADGREEN`. NixOS moved the nixpkgs queue to it
+([NixOS/org 83bfc4b](https://github.com/NixOS/org/commit/83bfc4bff8d8460d6cb01853254ed0983829d504)).
+The head's run must then check everything that the group merges. Meet this checklist before the
+switch. Record the choice in `docs/engineering.md`.
+
+- [ ] **Every diff-based decision on `merge_group` covers the whole group.** A decision is safe in
+  either case:
+  - The event forces it, so it runs in full.
+  - It diffs from the [queue base](plan.md#the-merge_group-diff-base), as `plan.yml` and
+    `actions/changed-files` do.
+
+  A step with its own diff reads the
+  [`base-sha` output](../actions/changed-files/README.md#the-base-sha-output). Examples are a step
+  for deleted files, a release-tag comparison and a dependency review.
+- [ ] **No other base gates a required job on `merge_group`.** Look for these:
+  - `merge_group.base_sha`
+  - `HEAD^1`
+  - `dorny/paths-filter` with its default base
+
+  Under `HEADGREEN` each of them can miss the change of an entry ahead. The gate then passes
+  without a check of that change.
+- [ ] **Release evidence has a fallback.** An entry that is not the head of its group can lack a
+  successful `merge_group` run on its own commit.
+  - [release-verified-run.yml](release-verified-run.md) needs that run on the exact SHA. Queue the
+    release PR alone. Add it to an empty queue, and queue nothing else until it merges.
+  - A repository can have its own release candidate (RC) gate. That gate can accept a dispatched
+    CI run (`workflow_dispatch`) on the exact SHA. `release-verified-run.yml` does not accept one.
+- [ ] **`max_entries_to_build` follows peak parallelism**, as in the table.
+- [ ] **You have a rollback JSON.** Save it before the change. One call then restores the old rules:
+
+  ```sh
+  gh api repos/OWNER/REPO/rulesets/ID --jq '{name, target, enforcement, bypass_actors, conditions, rules}' > rollback.json
+  gh api --method PUT repos/OWNER/REPO/rulesets/ID --input rollback.json  # the rollback
+  ```
+
+Keep `ALLGREEN` when a repository cannot meet the checklist. Keep it too when each commit of the
+default branch needs a green T2 result.
 
 A release-please PR must sit in the queue alone (`release/rc-gate` V11), so batching never mixes
 a release with other changes.
