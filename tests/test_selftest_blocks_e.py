@@ -34,7 +34,8 @@ def test_a_release_pr_needs_the_pr_head_on_both_sides():
 
 
 def results(**by_job: str) -> dict:
-    return {"changes": {"result": "success"}, **{job.replace("_", "-"): {"result": r} for job, r in by_job.items()}}
+    selectors = {job: {"result": "success"} for job in selftest_blocks_e.SELECTORS}
+    return {**selectors, **{job.replace("_", "-"): {"result": r} for job, r in by_job.items()}}
 
 
 def test_a_lane_that_did_not_run_must_skip_its_cases():
@@ -63,18 +64,11 @@ def test_only_the_lanes_that_ran_are_checked():
     assert not [p for p in problems if p.startswith(("t-", "plan-", "since-"))]
 
 
-def test_a_hosted_macos_case_must_skip_on_a_pull_request_and_run_elsewhere():
-    selected, on = {"e-desktop-macos"}, {"e2e-macos"}
-
-    def problems(event: str, result: str) -> list[str]:
-        needs = {"e-desktop-macos": {"result": result, "outputs": {"failed": "true"}}}
-        return selftest_blocks_e.check_cases(needs, event, selected, on)
-
-    assert problems("pull_request", "skipped") == []
-    assert problems("pull_request", "success") == ["e-desktop-macos: result success, expected skipped on pull_request"]
-    for event in ("schedule", "workflow_dispatch"):
-        assert problems(event, "success") == []
-        assert problems(event, "skipped")
+def test_a_failed_macos_since_job_is_rejected():
+    needs = {**results(t_rust="success", plan_live="success", plan_action="success", tr_report="success")}
+    lanes = {"test": "true", "plan": "true", "test-report": "true"}
+    needs["macos-since"] = {"result": "failure"}
+    assert selftest_blocks_e.check_lanes(needs, lanes, LANE_OF)[1]
 
 
 def test_the_since_event_case_reads_on_a_schedule_only():

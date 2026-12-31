@@ -8,7 +8,7 @@
 # `self-test-homebrew` is the gate job.
 #
 #   tap-test   brew style, brew audit --online, install and uninstall of the fixture formula, on hosted macOS,
-#              nightly and on dispatch, never on a pull request (the Linux call is homebrew-tap-test-linux in self-test.yml, which the required check waits for)
+#              on a release PR, on dispatch, and nightly when the head changed (the Linux call is homebrew-tap-test-linux in self-test.yml, which the required check waits for)
 #   render     a formula and a cask from templates, and a cargo-dist formula, against a fixture
 #              SHA256SUMS with tag v1.2.3, compared byte for byte with fixtures/homebrew/expected;
 #              then a candidate tag, a missing asset, a wrong digest and empty inputs must fail
@@ -24,6 +24,7 @@ on:
     # (docs/README.md#self-test-path-filters). tests/test_selftest_paths.py keeps this list covering everything the block uses.
     paths:
       - ".github/workflows/homebrew-tap-test.yml"
+      - ".github/workflows/nightly-since.yml"
       - ".github/workflows/self-test-homebrew.yml"
       - "actions/publish-homebrew/**"
       - "scripts/ciwf-run"
@@ -41,6 +42,7 @@ on:
       - "scripts/ciwf/jsonpath.py"
       - "scripts/ciwf/publish.py"
       - "scripts/ciwf/registry.py"
+      - "scripts/ciwf/since.py"
       - "scripts/ciwf/t2.py"
       - "fixtures/homebrew/**"
       - "CHANGELOG.md"
@@ -56,55 +58,45 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Case selection (docs/README.md#self-test-selection): tap-test runs on a hosted macOS runner, so it runs
-  # on a schedule or a dispatch, never on a pull request. render runs whenever the workflow does.
-  changes:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+  # Case selection (docs/README.md#self-test-selection): `changes` decides whether the hosted macOS jobs run.
+  # The Linux jobs run whenever the workflow does.
+  macos-since:
+    uses: ./.github/workflows/nightly-since.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
+      actions: read
+    with:
+      # An unchanged head never runs the macOS jobs again.
+      max-age-hours: 0
+
+  changes:
+    needs: macos-since
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
     outputs:
-      macos: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.macos }}
+      macos: ${{ steps.macos.outputs.run }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      # A pull request diffs its merge commit against the first parent, the base branch as it merged. A
-      # release-please branch and any other event select the lane: a release PR checks its exact head.
-      - id: base
+      # The hosted macOS jobs: a release-please PR (this repository's release candidate), a dispatch, and a
+      # schedule unless nightly-since reports the head unchanged. Every other pull request skips them.
+      - id: macos
         env:
           EVENT: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
+          CHANGED: ${{ needs.macos-since.outputs.changed }}
         run: |
           set -euo pipefail
+          run=false
           case "$EVENT" in
-            pull_request)
-              echo "base=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
-              case "$HEAD_REF" in release-please--*) echo "full=true" >> "$GITHUB_OUTPUT" ;; esac ;;
-            *) echo "full=true" >> "$GITHUB_OUTPUT" ;;
+            pull_request) case "$HEAD_REF" in release-please--*) run=true ;; esac ;;
+            schedule) [ "$CHANGED" = false ] || run=true ;;
+            *) run=true ;;
           esac
-      - id: filter
-        if: ${{ steps.base.outputs.full != 'true' }}
-        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        with:
-          # No token: paths-filter diffs with git and calls no API.
-          token: ""
-          base: ${{ steps.base.outputs.base }}
-          filters: |
-            macos:
-              - ".github/workflows/homebrew-tap-test.yml"
-              - ".github/workflows/self-test-homebrew.yml"
-              - scripts/ciwf/__init__.py
-              - scripts/ciwf/gha.py
-              - scripts/ciwf/homebrew_tap.py
-              - "fixtures/homebrew/tap/**"
-              - CHANGELOG.md
-              - ".release-please-manifest.json"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
 
   tap-test:
     needs: changes
-    if: ${{ needs.changes.outputs.macos == 'true' && github.event_name != 'pull_request' }}
+    if: ${{ needs.changes.outputs.macos == 'true' }}
     permissions:
       contents: read
     uses: ./.github/workflows/homebrew-tap-test.yml # zizmor: ignore[self-repository]
@@ -240,10 +232,9 @@ jobs:
             [ "$outcome" = failure ] || { echo "::error::step $id should have failed, it was $outcome"; exit 1; }
           done
 
-  # It fails unless every job above succeeded; tap-test must be skipped on a pull request, and when `changes`
-  # found no macOS file.
+  # It fails unless every job above succeeded; tap-test must be skipped when `changes` did not select it.
   self-test-homebrew:
-    needs: [changes, tap-test, render]
+    needs: [macos-since, changes, tap-test, render]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -253,11 +244,10 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           MACOS: ${{ needs.changes.outputs.macos }}
-          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           case "$MACOS" in true|false) ;; *) echo "::error::changes reported macos '$MACOS', expected true or false"; exit 1 ;; esac
-          echo "$NEEDS" | jq -e --arg macos "$MACOS" --arg event "$EVENT" '
-            to_entries | all(.[]; .value.result == (if .key == "tap-test" and ($macos != "true" or $event == "pull_request") then "skipped" else "success" end))
-          ' >/dev/null || { echo "::error::a self-test-homebrew job did not succeed, or tap-test ran on a pull request or without a macOS file changed; see the jobs above"; exit 1; }
+          echo "$NEEDS" | jq -e --arg macos "$MACOS" '
+            to_entries | all(.[]; .value.result == (if .key == "tap-test" and $macos != "true" then "skipped" else "success" end))
+          ' >/dev/null || { echo "::error::a self-test-homebrew job did not succeed, or tap-test ran when changes did not select it; see the jobs above"; exit 1; }

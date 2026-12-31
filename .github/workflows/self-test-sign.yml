@@ -31,6 +31,7 @@ on:
     # dispatch. No check requires a block self-test, so the merge queue does not run it
     # (docs/README.md#self-test-path-filters). tests/test_selftest_paths.py keeps this list covering everything the block uses.
     paths:
+      - ".github/workflows/nightly-since.yml"
       - ".github/workflows/self-test-sign.yml"
       - "actions/sign-macos/**"
       - "actions/sign-minisign/**"
@@ -39,9 +40,11 @@ on:
       - "scripts/ciwf/__init__.py"
       - "scripts/ciwf/families.py"
       - "scripts/ciwf/gha.py"
+      - "scripts/ciwf/ghapi.py"
       - "scripts/ciwf/globs.py"
       - "scripts/ciwf/sign.py"
       - "scripts/ciwf/sign_macos.py"
+      - "scripts/ciwf/since.py"
       - "scripts/selftest_sign.py"
       - "fixtures/sign/**"
       - "CHANGELOG.md"
@@ -60,57 +63,41 @@ env:
   CIWF_FAMILIES: fixtures/sign/release-families.yml
 
 jobs:
-  # Case selection (docs/README.md#self-test-selection): the macOS jobs run on a schedule or a dispatch,
-  # never on a pull request. The Linux jobs run whenever the workflow does.
-  changes:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+  # Case selection (docs/README.md#self-test-selection): `changes` decides whether the hosted macOS jobs run.
+  # The Linux jobs run whenever the workflow does.
+  macos-since:
+    uses: ./.github/workflows/nightly-since.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
+      actions: read
+    with:
+      # An unchanged head never runs the macOS jobs again.
+      max-age-hours: 0
+
+  changes:
+    needs: macos-since
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
     outputs:
-      macos: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.macos }}
+      macos: ${{ steps.macos.outputs.run }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      # A pull request diffs its merge commit against the first parent, the base branch as it merged. A
-      # release-please branch and any other event select the lane: a release PR checks its exact head.
-      - id: base
+      # The hosted macOS jobs: a release-please PR (this repository's release candidate), a dispatch, and a
+      # schedule unless nightly-since reports the head unchanged. Every other pull request skips them.
+      - id: macos
         env:
           EVENT: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
+          CHANGED: ${{ needs.macos-since.outputs.changed }}
         run: |
           set -euo pipefail
+          run=false
           case "$EVENT" in
-            pull_request)
-              echo "base=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
-              case "$HEAD_REF" in release-please--*) echo "full=true" >> "$GITHUB_OUTPUT" ;; esac ;;
-            *) echo "full=true" >> "$GITHUB_OUTPUT" ;;
+            pull_request) case "$HEAD_REF" in release-please--*) run=true ;; esac ;;
+            schedule) [ "$CHANGED" = false ] || run=true ;;
+            *) run=true ;;
           esac
-      - id: filter
-        if: ${{ steps.base.outputs.full != 'true' }}
-        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        with:
-          # No token: paths-filter diffs with git and calls no API.
-          token: ""
-          base: ${{ steps.base.outputs.base }}
-          filters: |
-            macos:
-              - ".github/workflows/self-test-sign.yml"
-              - "actions/sign-macos/**"
-              - "actions/sign-minisign/**"
-              - scripts/ciwf-run
-              - scripts/ciwf/__init__.py
-              - scripts/ciwf/families.py
-              - scripts/ciwf/gha.py
-              - scripts/ciwf/globs.py
-              - scripts/ciwf/sign.py
-              - scripts/ciwf/sign_macos.py
-              - scripts/selftest_sign.py
-              - "fixtures/sign/**"
-              - CHANGELOG.md
-              - ".release-please-manifest.json"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
 
   minisign:
     name: minisign (${{ matrix.name }})
@@ -227,7 +214,7 @@ jobs:
   # The macOS leg of minisign, with the same steps: the Darwin archive of the minisign installer.
   minisign-macos:
     needs: changes
-    if: ${{ needs.changes.outputs.macos == 'true' && github.event_name != 'pull_request' }}
+    if: ${{ needs.changes.outputs.macos == 'true' }}
     name: minisign (${{ matrix.name }})
     runs-on: macos-latest
     timeout-minutes: 15
@@ -371,7 +358,7 @@ jobs:
 
   macos:
     needs: changes
-    if: ${{ needs.changes.outputs.macos == 'true' && github.event_name != 'pull_request' }}
+    if: ${{ needs.changes.outputs.macos == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 15
     permissions:
@@ -527,7 +514,7 @@ jobs:
   # What upload-artifact stores must still verify: download the tarball, extract it and check the binary.
   macos-download:
     needs: [changes, macos]
-    if: ${{ needs.changes.outputs.macos == 'true' && github.event_name != 'pull_request' }}
+    if: ${{ needs.changes.outputs.macos == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 5
     permissions:
@@ -548,10 +535,9 @@ jobs:
           codesign --verify --strict --verbose=2 uploaded/hello
           python3 scripts/selftest_sign.py macos uploaded/hello "ciwf self-test signer"
 
-  # It fails unless every job above succeeded; the macOS jobs must be skipped on a pull request, and when
-  # `changes` found no macOS file.
+  # It fails unless every job above succeeded; the macOS jobs must be skipped when `changes` did not select them.
   self-test-sign:
-    needs: [changes, minisign, minisign-macos, fixture, policy, macos, macos-download]
+    needs: [macos-since, changes, minisign, minisign-macos, fixture, policy, macos, macos-download]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -561,11 +547,10 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           MACOS: ${{ needs.changes.outputs.macos }}
-          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           case "$MACOS" in true|false) ;; *) echo "::error::changes reported macos '$MACOS', expected true or false"; exit 1 ;; esac
-          echo "$NEEDS" | jq -e --arg macos "$MACOS" --arg event "$EVENT" '
-            to_entries | all(.[]; .value.result == (if (.key | IN("minisign-macos", "macos", "macos-download")) and ($macos != "true" or $event == "pull_request") then "skipped" else "success" end))
-          ' >/dev/null || { echo "::error::a self-test-sign job did not succeed, or a macOS job ran on a pull request or without a macOS file changed; see the jobs above"; exit 1; }
+          echo "$NEEDS" | jq -e --arg macos "$MACOS" '
+            to_entries | all(.[]; .value.result == (if (.key | IN("minisign-macos", "macos", "macos-download")) and $macos != "true" then "skipped" else "success" end))
+          ' >/dev/null || { echo "::error::a self-test-sign job did not succeed, or a macOS job ran when changes did not select it; see the jobs above"; exit 1; }

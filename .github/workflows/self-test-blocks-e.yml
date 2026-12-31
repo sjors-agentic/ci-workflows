@@ -214,10 +214,21 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  macos-since:
+    uses: ./.github/workflows/nightly-since.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+      actions: read
+    with:
+      # An unchanged head never runs the macOS jobs again.
+      max-age-hours: 0
+
   # Case selection (docs/README.md#self-test-selection): a pull request and a merge group run the lanes
   # whose files changed, from one dorny/paths-filter filter per lane; a schedule and a dispatch run every
-  # lane. tests/test_selftest_paths.py keeps each filter covering every file its cases use.
+  # lane. The e2e-macos lane is selected by event instead (the `macos` step), not by a filter.
+  # tests/test_selftest_paths.py keeps each filter covering every file its cases use.
   changes:
+    needs: macos-since
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -225,7 +236,7 @@ jobs:
     outputs:
       test: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.test }}
       e2e: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.e2e }}
-      e2e-macos: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.e2e-macos }}
+      e2e-macos: ${{ steps.macos.outputs.run }}
       plan: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.plan }}
       since: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.since }}
       test-report: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.test-report }}
@@ -330,12 +341,6 @@ jobs:
               - pnpm-lock.yaml
               - pyproject.toml
               - uv.lock
-            # The macOS refusal of e2e-desktop (actions/e2e-desktop, `runner.os == 'macOS'`), run on a hosted
-            # macOS runner: nightly and on dispatch, never on a pull request.
-            e2e-macos:
-              - *shared
-              - ".github/workflows/e2e.yml"
-              - "actions/e2e-desktop/**"
             plan:
               - *shared
               - ".github/workflows/plan.yml"
@@ -364,6 +369,22 @@ jobs:
               - scripts/ciwf/gha.py
               - scripts/ciwf/testreport.py
               - "fixtures/test-report/**"
+      # The hosted macOS jobs: a release-please PR (this repository's release candidate), a dispatch, and a
+      # schedule unless nightly-since reports the head unchanged. Every other pull request skips them.
+      - id: macos
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          CHANGED: ${{ needs.macos-since.outputs.changed }}
+        run: |
+          set -euo pipefail
+          run=false
+          case "$EVENT" in
+            pull_request) case "$HEAD_REF" in release-please--*) run=true ;; esac ;;
+            schedule) [ "$CHANGED" = false ] || run=true ;;
+            *) run=true ;;
+          esac
+          echo "run=$run" >> "$GITHUB_OUTPUT"
 
   # --- test.yml: every runner passing and failing, odd shard counts, no tests, timeout, skip.
   t-rust:
@@ -969,7 +990,7 @@ jobs:
 
   e-desktop-macos:
     needs: changes
-    if: ${{ needs.changes.outputs.e2e-macos == 'true' && github.event_name != 'pull_request' }}
+    if: ${{ needs.changes.outputs.e2e-macos == 'true' }}
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
@@ -1231,7 +1252,7 @@ jobs:
   # The gate. It waits for every case and checks the lanes that ran with scripts/selftest_blocks_e.py: a case
   # of a lane that did not run must be skipped.
   self-test-blocks-e:
-    needs: [changes, t-rust, t-rust-fail, g-rust-fail, g-fail-fast, assert-fail-fast, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, g-timeout, t-skipped, gate-planner, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, gate-title-pass, gate-title-fail, gate-heavy-pass, gate-heavy-missing, gate-heavy-release, st-fast, stage-gate-green, st-slow, stage-required-green, st-fast-red, stage-gate-red, st-slow-red, stage-required-red, g-stage-fast, g-stage-gate, g-stage-slow, g-stage-required, gate-action-pass, gate-action-fail, build-e2e-cli, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-action, plan-events, since-live, since-missing, since-event, tr-fixture, tr-report]
+    needs: [macos-since, changes, t-rust, t-rust-fail, g-rust-fail, g-fail-fast, assert-fail-fast, t-python, t-python-fail, t-python-empty, t-vitest, t-vitest-fail, t-bun, t-bun-fail, t-go, t-go-fail, g-timeout, t-skipped, gate-planner, gate-rust, gate-rust-fail, gate-timeout, gate-skipped, gate-title-pass, gate-title-fail, gate-heavy-pass, gate-heavy-missing, gate-heavy-release, st-fast, stage-gate-green, st-slow, stage-required-green, st-fast-red, stage-gate-red, st-slow-red, stage-required-red, g-stage-fast, g-stage-gate, g-stage-slow, g-stage-required, gate-action-pass, gate-action-fail, build-e2e-cli, e-cli-wheel, e-cli-wheel-bad, e-cli-archive, e-web, e-web-firefox, e-web-bad, e-web-pool-os, e-web-unlisted-os, e-desktop-macos, e-service, plan-live, plan-consumer, plan-action, plan-events, since-live, since-missing, since-event, tr-fixture, tr-report]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

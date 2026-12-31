@@ -116,7 +116,8 @@ cask tap checks the file on Linux and leaves the artifact to macOS:
 | nightly when changed, the release and `workflow_dispatch` | `macos-latest` | the defaults | `brew style`, `brew audit --online --cask <name>`, install and uninstall |
 
 The job names each cask on the command line. Keep it so: `brew audit --tap` and `--changed` skip
-macOS-only casks on Linux.
+macOS-only casks on Linux. CI here has not run the first row on a macOS-only cask: `brew style` plus
+the offline audit on Ubuntu is untested for one. Try it on your tap before you require it.
 
 The second row needs macOS:
 
@@ -135,6 +136,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+    with:
+      max-age-hours: 0
   cask-linux:
     if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push' }}
     uses: sjors-agentic/ci-workflows/.github/workflows/homebrew-tap-test.yml@<sha> # vX.Y.Z
@@ -147,7 +150,7 @@ jobs:
       online: false
   cask-macos:
     needs: since
-    if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.since.outputs.changed == 'true' }}
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' && needs.since.outputs.changed != 'false') }}
     uses: sjors-agentic/ci-workflows/.github/workflows/homebrew-tap-test.yml@<sha> # vX.Y.Z
     permissions:
       contents: read
@@ -155,8 +158,9 @@ jobs:
       kind: cask
 ```
 
-[nightly-since](nightly-since.md) answers `changed: true` on every event but `schedule`, so a
-dispatch always runs. The release workflow calls the macOS job without the `if`. It needs
+A dispatch always runs the macOS job. A schedule skips it only when
+[nightly-since](nightly-since.md) answers `changed: false`: with `max-age-hours: 0`, an unchanged
+head never runs again. The release workflow calls the macOS job without the `if`. It needs
 `contents: read` only.
 
 ### Self-test
@@ -164,8 +168,8 @@ dispatch always runs. The release workflow calls the macOS job without the `if`.
 `homebrew-tap-test-linux` in `self-test.yml` calls the workflow with `runs-on: '"ubuntu-latest"'`
 (the JSON form) on `fixtures/homebrew/tap`, in the lane `homebrew`. It is in the core shard. The required check
 `self-test` waits for it when a file it uses changes, on a pull request and in the merge queue.
-The macOS case, `tap-test` in `self-test-homebrew.yml`, runs nightly and on dispatch, not on a pull
-request. It is a block self-test, and no required check waits for one
+The macOS case, `tap-test` in `self-test-homebrew.yml`, runs on a release-please PR, on dispatch, and
+nightly when the head changed. It is a block self-test, and no required check waits for one
 ([self-test path filters](README.md#self-test-path-filters)).
 
 <!-- interface:begin -->

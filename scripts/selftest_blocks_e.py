@@ -54,8 +54,8 @@ RED = [
     "e-desktop-macos",
     "e-service",
 ]
-# Hosted macOS cases: their `if` skips them on a pull request, a release PR included.
-OFF_PULL_REQUEST = ["e-desktop-macos"]
+# The jobs that select the cases; they are no case themselves.
+SELECTORS = ("macos-since", "changes")
 # Real failures for the gate, on workflow_dispatch only. GitHub ends a job that passes
 # timeout-minutes as cancelled or failure; either must fail the gate.
 DISPATCH_ONLY = {
@@ -124,13 +124,14 @@ def check_shards(artifacts: Path) -> list[str]:
 def check_lanes(needs: dict, lanes: dict, lane_of: dict) -> tuple[set[str], list[str]]:
     """The lanes that ran, and the problems with the selection itself."""
     problems = []
-    if needs.get("changes", {}).get("result") != "success":
-        problems.append(f"changes: result {needs.get('changes', {}).get('result', 'missing')}, expected success")
+    for job in SELECTORS:
+        if needs.get(job, {}).get("result") != "success":
+            problems.append(f"{job}: result {needs.get(job, {}).get('result', 'missing')}, expected success")
     for lane in sorted(set(lane_of.values())):
         if lanes.get(lane) not in ("true", "false"):
             problems.append(f"lane {lane}: {lanes.get(lane)!r} from changes, expected 'true' or 'false'")
     on = {lane for lane in lane_of.values() if lanes.get(lane) == "true"}
-    for job in sorted(set(needs) - {"changes"} - set(lane_of)):
+    for job in sorted(set(needs) - set(SELECTORS) - set(lane_of)):
         problems.append(f"{job}: in needs but in no lane")
     for job, lane in sorted(lane_of.items()):
         got = needs.get(job, {}).get("result", "missing")
@@ -166,11 +167,6 @@ def check_cases(needs: dict, event: str, selected: set[str], on: set[str]) -> li
     def failed(job: str) -> str | None:
         return needs.get(job, {}).get("outputs", {}).get("failed")
 
-    if event == "pull_request":
-        for job in OFF_PULL_REQUEST:
-            if result(job) != "skipped":
-                problems.append(f"{job}: result {result(job)}, expected skipped on pull_request")
-        selected = selected - set(OFF_PULL_REQUEST)
     for job in (j for j in PASS if j in selected):
         if result(job) != "success":
             problems.append(f"{job}: result {result(job)}, expected success")
