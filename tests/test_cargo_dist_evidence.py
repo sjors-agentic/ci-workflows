@@ -189,6 +189,19 @@ def test_a_publishing_dispatch_on_its_release_verify_branch_is_bound(tmp_path):
         pytest.param({"CIWF_PLAN": "not json"}, id="plan-malformed"),
         pytest.param({"CIWF_PLAN": ""}, id="plan-empty"),
         pytest.param({"CIWF_EVENT": "push"}, id="push-event"),
+        pytest.param(
+            {
+                "CIWF_PLAN": json.dumps({"announcement_tag": "v1.2.3-rc.1", "announcement_is_prerelease": True}),
+                "CIWF_DISPATCH_TAG": "v1.2.3-rc.1",
+                "GITHUB_REF": "refs/heads/release-verify/v1.2.3-rc.1",
+            },
+            id="prerelease-before-any-publisher",
+        ),
+        pytest.param({"CIWF_PLAN": json.dumps({"announcement_tag": TAG})}, id="plan-without-prerelease-flag"),
+        pytest.param(
+            {"CIWF_PLAN": json.dumps({"announcement_tag": TAG, "announcement_is_prerelease": "false"})},
+            id="prerelease-flag-a-string",
+        ),
     ],
 )
 def test_a_publishing_run_off_its_release_verify_branch_fails(tmp_path, env):

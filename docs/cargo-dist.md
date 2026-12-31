@@ -5,13 +5,14 @@ version and the changelog. The repository commits the `release.yml` that dist ge
 Only dist's config keys and custom-job slots extend it. A merged release PR starts it through
 `workflow_dispatch` on a branch made for that one commit. The release runs no tests: an evidence
 job proves that CI passed on that exact commit. The GitHub Release, and with it the tag, comes
-last. Three reusable workflows carry the parts dist leaves to the repository:
+last. Four reusable workflows carry the parts dist leaves to the repository:
 
 | Workflow | Role | Doc |
 |---|---|---|
 | `cargo-dist-dispatch.yml` | after a release PR's merge to a stable version, create `release-verify/<tag>` at the merge commit and dispatch `release.yml` on it | [doc](cargo-dist-dispatch.md) |
 | `cargo-dist-evidence.yml` | a dist local-artifacts job: pass only when a CI run at the release commit succeeded, and bind a publishing run to its tag | [doc](cargo-dist-evidence.md) |
 | `cargo-dist-sign.yml` | a dist publish job: minisign signature for every release asset, uploaded as `artifacts-minisign` | [doc](cargo-dist-sign.md) |
+| `cargo-dist-tag.yml` | the last step of the publish job: create the tag at the release commit with the release App | [doc](cargo-dist-tag.md) |
 
 The flow, for version `X.Y.Z`:
 
@@ -24,8 +25,9 @@ The flow, for version `X.Y.Z`:
 3. The release runs `plan`, then the builds and the evidence job side by side. The evidence job
    needs a successful CI run of `ci.yml` at that commit. The release run must be on
    `release-verify/vX.Y.Z`, with that tag in the plan. `host` runs only when all of them passed.
-4. `cargo-dist-sign.yml` and the crates.io job run as publish jobs.
-5. dist's `announce` job creates the tag and the GitHub Release with every artifact and
+4. One publish job runs three steps in order. It signs every asset, then publishes the crate, then
+   creates the tag `vX.Y.Z` at the release commit with the release App.
+5. dist's `announce` job creates the GitHub Release on that tag, with every artifact and
    signature.
 6. Post-announce jobs relabel the release PR `autorelease: tagged`, so release-please opens the
    next one, and delete `release-verify/vX.Y.Z`.
@@ -44,8 +46,11 @@ Create these before the first release, in this order:
    calls it `release`) admits `release-verify/v*` in its deployment branch policy.
 3. The `release-app` environment, which holds the release App's `RELEASE_APP_CLIENT_ID`
    variable and `RELEASE_APP_PRIVATE_KEY` secret, admits `release-verify/v*` as well as the
-   default branch. The dispatch job runs in it on the default branch, and the branch cleanup
-   after announce runs in it on `release-verify/vX.Y.Z`.
+   default branch. The dispatch job runs in it on the default branch. The tag job and the branch
+   cleanup run in it on `release-verify/vX.Y.Z`.
+4. A tag ruleset on `refs/tags/v*` that restricts creation, update and deletion, with the release
+   App as its only bypass actor. Do not add the GitHub Actions app: then any workflow could create
+   a release tag.
 
 The ruleset comes first, because the two environment policies trust `release-verify/v*`.
 Without the ruleset, anyone with write access could push such a branch with edited workflows.
@@ -72,15 +77,15 @@ github-release = "announce"
 # The release tests nothing: this job proves that CI passed on the exact commit. No plan-jobs: host
 # ignores a failed plan job, and it would skip this one.
 local-artifacts-jobs = ["./release-evidence"]
-publish-jobs = ["./release-sign", "./release-crates"]
+# One publish job, in order: sign, publish the crate, create the tag with the release App.
+publish-jobs = ["./release-publish"]
 # Without this, dist skips publish jobs for a prerelease and announces it unsigned.
 publish-prereleases = true
 post-announce-jobs = ["./release-after"]
 
 [dist.github-custom-job-permissions]
 "release-evidence" = { actions = "read" }
-"release-sign" = { contents = "read" }
-"release-crates" = { contents = "read", id-token = "write" }
+"release-publish" = { contents = "read", id-token = "write" }
 "release-after" = { contents = "read", pull-requests = "write" }
 
 # Every action of dist 0.34.0's template, pinned by commit. dist uses a moving tag for any action
@@ -152,7 +157,18 @@ The job runs on every publishing run and on a `dry-run` dispatch. dist skips it 
 request. On a dry run it checks the CI run and binds no tag. Add no plan job. A failed plan job
 skips this one, and `host` accepts a skipped local-artifacts job.
 
-### Signing: `.github/workflows/release-sign.yml`
+### Publishing: `.github/workflows/release-publish.yml`
+
+One publish job holds three steps, in order. Nothing reaches crates.io unsigned, and the tag comes
+last. Separate `publish-jobs` entries would run side by side and wait for nothing.
+
+1. `sign` runs [`cargo-dist-sign.yml`](cargo-dist-sign.md). It signs every release asset,
+   including the aggregate `dist-manifest.json` that `announce` attaches. It fails when any file
+   it hands to `announce` has no signature. The key comes from the signing environment alone, so
+   the caller passes no secret.
+2. `crates` publishes the plan's tag with [`publish-crates`](../publish.md#cratesio).
+3. `tag` runs [`cargo-dist-tag.yml`](cargo-dist-tag.md). It creates the tag at the release commit
+   with the release App. `announce` then attaches the GitHub Release to that tag.
 
 ```yaml
 on:
@@ -170,31 +186,9 @@ jobs:
     with:
       plan: ${{ inputs.plan }}
       public-key: keys/release.pub
-    secrets:
-      minisign-secret-key: ${{ secrets.MINISIGN_SECRET_KEY }}
-```
 
-It signs every release asset, the aggregate `dist-manifest.json` that `announce` attaches
-included, and fails when any file it hands to `announce` has no signature.
-
-### crates.io: `.github/workflows/release-crates.yml`
-
-crates.io trusted publishing matches the calling workflow, `release.yml`. So the trust entry
-names `release.yml` and the environment `crates`. The job checks out the release commit,
-`github.sha`. It publishes the plan's tag with [`publish-crates`](../publish.md#cratesio), which
-reads the component from `.github/release-families.yml`.
-
-
-```yaml
-on:
-  workflow_call:
-    inputs:
-      plan:
-        type: string
-        required: true
-permissions: {}
-jobs:
   crates:
+    needs: sign
     runs-on: ubuntu-latest # trusted publishing needs a hosted runner
     timeout-minutes: 15
     environment: crates
@@ -215,11 +209,22 @@ jobs:
       - uses: sjors-agentic/ci-workflows/actions/publish-crates@<40-hex> # vX.Y.Z
         with:
           tag: ${{ steps.tag.outputs.tag }}
+
+  tag:
+    needs: [sign, crates]
+    permissions: {}
+    uses: sjors-agentic/ci-workflows/.github/workflows/cargo-dist-tag.yml@<40-hex> # vX.Y.Z
+    with:
+      plan: ${{ inputs.plan }}
 ```
 
-dist runs publish jobs side by side, so the crate can reach crates.io while the signer still
-runs. If an unsigned release must never reach the registry, make this a second job of
-`release-sign.yml` with `needs: sign` instead of its own `publish-jobs` entry.
+crates.io trusted publishing matches the calling workflow, `release.yml`. So the trust entry
+names `release.yml` and the environment `crates`. The `crates` job checks out the release commit,
+`github.sha`. `publish-crates` reads the component from `.github/release-families.yml`.
+
+The App's tag starts tag-push workflows at once, before `announce` uploads the assets. Start a
+workflow that needs the assets from a post-announce job. Do not also run it on the tag push, or
+it runs twice.
 
 For `cargo binstall`, add the archive layout dist uses to the bin crate's `Cargo.toml`:
 
@@ -311,7 +316,8 @@ The reusable workflows ask for narrow job tokens:
 
 - dispatch: `contents: read`, `pull-requests: read` and `actions: write`;
 - evidence: `actions: read`;
-- signer: `contents: read`.
+- signer: `contents: read`;
+- tag: none; the release App's token creates the tag.
 
 The generated `release.yml` sets `contents: write` at its root. `github-custom-job-permissions`
 sets the custom jobs' tokens only. The plan, build, host and announce jobs keep dist's defaults.
@@ -320,18 +326,16 @@ The plan job writes the dispatch's `tag` input into a `run:` line before any cus
 ## Limits
 
 - The generated plan and build jobs install dist by piping dist's installer script to a shell.
-  They check no digest, and they run before the evidence job. dist 0.34.0 has no setting for a
-  digest-verified install. The generated file stays unedited. The `github-action-commits`
-  table pins the actions, not dist itself. `actions/dist-plan` installs a digest-pinned dist in
-  CI, but the release workflow does not use it.
-- dist skips a publish job whose plan is a prerelease unless `publish-prereleases = true`, and
-  `announce` accepts the skip. `cargo-dist-sign.yml` refuses a prerelease unless
-  `allow-prerelease` is true. The evidence job refuses a tag that differs from the
-  `release-verify` branch, and the ruleset lets only the dispatcher create one, for a stable
-  version.
-- `announce` creates the tag with `GITHUB_TOKEN`. A tag ruleset that restricts who creates `v*`
-  tags needs the GitHub Actions app as a bypass actor, or the release fails at `announce`. A tag
-  created by `GITHUB_TOKEN` starts no tag-push workflow; dispatch those from a post-announce job.
+  They check no digest, and they run before the evidence job. The installer URL names the dist
+  version. dist 0.34.0 has no setting for a digest-verified install, and the generated file
+  stays unedited. This is an upstream follow-up for dist. `actions/dist-plan` installs a
+  digest-pinned dist in CI, but the release workflow does not use it.
+- `publish-prereleases = true` lets every publish job act on a prerelease, and dist skips a
+  publish job for a prerelease without it. So the evidence job refuses a prerelease plan before
+  `host` and every publisher. The signer and the tag job refuse one too. The evidence job also
+  refuses a tag that differs from its `release-verify` branch.
+- `announce` creates the tag with `GITHUB_TOKEN` only when the tag does not exist yet. With the
+  tag job, the tag exists, and the `v*` tag ruleset needs no bypass for GitHub Actions.
 - With `github-release = "announce"`, dist's own Homebrew publish job pushes the formula before
   the release exists (dist's config reference describes the window). A formula that reaches users
   through a pull request on the tap, merged after the release, has no such window.

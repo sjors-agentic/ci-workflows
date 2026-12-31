@@ -9,8 +9,8 @@
 # on an accepted event, completed with success at exactly `github.sha`, in this repository and not a fork. It
 # checks out nothing, holds no secret, downloads nothing and runs no test. dist's `host` waits for it, and fails
 # the release when it fails. On a publishing run it also binds the run to its tag: dist's plan must name the tag
-# that was dispatched, and the run must be on `release-verify/<tag>`, the branch cargo-dist-dispatch.yml creates
-# at the release PR's merge commit.
+# that was dispatched, as a stable version, and the run must be on `release-verify/<tag>`, the branch
+# cargo-dist-dispatch.yml creates at the release PR's merge commit.
 #
 # When dist runs it: whenever dist runs local-artifacts jobs, so on every publishing run and on a `dry-run`
 # dispatch, and never on a pull request with `pr-run-mode = "plan"`. dist's `host` accepts a skipped
@@ -68,6 +68,10 @@ jobs:
           tag=$(jq -er '.announcement_tag | strings' <<<"$CIWF_PLAN" 2>/dev/null) ||
             fail "dist's plan names no announcement_tag; publish nothing"
           [[ $tag == "$CIWF_DISPATCH_TAG" ]] || fail "dist's plan names $tag, but the dispatch asked for $CIWF_DISPATCH_TAG; publish nothing"
+          # This runs before `host` and every publisher: `publish-prereleases = true` lets every publish job act on a
+          # prerelease, and the signer's own refusal would come too late for a registry or a tap.
+          prerelease=$(jq -r '.announcement_is_prerelease | if type == "boolean" then . else "unknown" end' <<<"$CIWF_PLAN")
+          [[ $prerelease == false ]] || fail "dist's plan marks $tag as a prerelease ($prerelease); this recipe publishes stable versions only; publish nothing"
           want="refs/heads/release-verify/$tag"
           [[ $GITHUB_REF == "$want" ]] ||
             fail "$tag publishes only from $want, which cargo-dist-dispatch.yml creates at the release PR's merge commit, not from $GITHUB_REF; publish nothing"

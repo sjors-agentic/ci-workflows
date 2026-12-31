@@ -274,25 +274,12 @@ jobs:
           name: artifacts-dist-manifest
           path: dist-manifest.json
 
-  custom-release-sign:
+  custom-release-publish:
     needs:
       - plan
       - host
     if: ${{ !fromJson(needs.plan.outputs.val).announcement_is_prerelease || fromJson(needs.plan.outputs.val).publish_prereleases }}
-    uses: $/.github/workflows/release-sign.yml
-    with:
-      plan: ${{ needs.plan.outputs.val }}
-    secrets: inherit
-    # publish jobs get escalated permissions
-    permissions:
-      "contents": "read"
-
-  custom-release-crates:
-    needs:
-      - plan
-      - host
-    if: ${{ !fromJson(needs.plan.outputs.val).announcement_is_prerelease || fromJson(needs.plan.outputs.val).publish_prereleases }}
-    uses: $/.github/workflows/release-crates.yml
+    uses: $/.github/workflows/release-publish.yml
     with:
       plan: ${{ needs.plan.outputs.val }}
     secrets: inherit
@@ -306,12 +293,11 @@ jobs:
     needs:
       - plan
       - host
-      - custom-release-sign
-      - custom-release-crates
+      - custom-release-publish
     # use "always() && ..." to allow us to wait for all publish jobs while
     # still allowing individual publish jobs to skip themselves (for prereleases).
     # "host" however must run to completion, no skipping allowed!
-    if: ${{ always() && needs.host.result == 'success' && (needs.custom-release-sign.result == 'skipped' || needs.custom-release-sign.result == 'success') && (needs.custom-release-crates.result == 'skipped' || needs.custom-release-crates.result == 'success') }}
+    if: ${{ always() && needs.host.result == 'success' && (needs.custom-release-publish.result == 'skipped' || needs.custom-release-publish.result == 'success') }}
     runs-on: "ubuntu-22.04"
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,92 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# cargo-dist-tag.yml: create a cargo-dist release's tag with the release App, as the last step of the caller's
+# publish job (docs/cargo-dist-tag.md).
+#
+# dist's `announce` creates the tag with GITHUB_TOKEN when the tag does not exist. A tag ruleset that lets only the
+# release App create `v*` tags then fails the release at `announce`, and a tag pushed by GITHUB_TOKEN starts no
+# tag-push workflow. Run this after every other publish step instead: it creates the plan's tag at `github.sha`,
+# the release commit, and `announce` then attaches the GitHub Release to that existing tag. It runs only on a
+# publishing dispatch of that tag on `release-verify/<tag>`, for a stable version, and an existing tag counts only
+# when it already points at that commit. The App's tag starts tag-push workflows before `announce` uploads the
+# assets, so the caller starts asset consumers after announce, not on the tag push.
+#
+# The job runs in `environment` and reads the release App from it: the variable RELEASE_APP_CLIENT_ID and the
+# secret RELEASE_APP_PRIVATE_KEY.
+name: cargo-dist-tag
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        description: dist's plan, as dist passes it to every publish job.
+        type: string
+        required: true
+      environment:
+        description: Environment that holds the release App's RELEASE_APP_CLIENT_ID variable and RELEASE_APP_PRIVATE_KEY secret. Its deployment rule must admit release-verify/v*.
+        type: string
+        default: release-app
+    outputs:
+      tag:
+        description: The tag that points at the release commit.
+        value: ${{ jobs.tag.outputs.tag }}
+
+permissions: {}
+
+jobs:
+  tag:
+    name: tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ${{ inputs.environment }}
+    permissions: {}
+    outputs:
+      tag: ${{ steps.bind.outputs.tag }}
+    steps:
+      - name: Bind the tag to the run
+        id: bind
+        env:
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_DISPATCH_TAG: ${{ github.event.inputs.tag }}
+          CIWF_PLAN: ${{ inputs.plan }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          [[ $CIWF_EVENT == workflow_dispatch && -n $CIWF_DISPATCH_TAG && $CIWF_DISPATCH_TAG != dry-run ]] ||
+            fail "only a publishing dispatch of dist's release workflow creates a tag, not this $CIWF_EVENT run (tag '${CIWF_DISPATCH_TAG}')"
+          tag=$(jq -er '.announcement_tag | strings' <<<"$CIWF_PLAN" 2>/dev/null) || fail "dist's plan names no announcement_tag; create no tag"
+          [[ $tag == "$CIWF_DISPATCH_TAG" ]] || fail "dist's plan names $tag, but the dispatch asked for $CIWF_DISPATCH_TAG; create no tag"
+          prerelease=$(jq -r '.announcement_is_prerelease | if type == "boolean" then . else "unknown" end' <<<"$CIWF_PLAN")
+          [[ $prerelease == false ]] || fail "dist's plan marks $tag as a prerelease ($prerelease); create no tag"
+          want="refs/heads/release-verify/$tag"
+          [[ $GITHUB_REF == "$want" ]] || fail "$tag is created only from $want, not from $GITHUB_REF"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Mint the release App token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      # A rerun after a later failure finds the tag it created; a tag at another commit stops the release.
+      - name: Create the tag at the release commit
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          CIWF_TAG: ${{ steps.bind.outputs.tag }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          if created=$(gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$CIWF_TAG" -f sha="$GITHUB_SHA" 2>&1); then
+            echo "created $CIWF_TAG at $GITHUB_SHA"
+            exit 0
+          fi
+          at=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$CIWF_TAG" |
+            jq -er --arg ref "refs/tags/$CIWF_TAG" 'select(.ref == $ref and .object.type == "commit") | .object.sha') ||
+            fail "cannot create $CIWF_TAG at $GITHUB_SHA, and no lightweight tag $CIWF_TAG exists: $created"
+          [[ $at == "$GITHUB_SHA" ]] || fail "$CIWF_TAG already points at $at, not at the release commit $GITHUB_SHA; publish nothing more"
+          echo "$CIWF_TAG already points at $GITHUB_SHA"

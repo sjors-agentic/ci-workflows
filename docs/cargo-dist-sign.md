@@ -5,17 +5,22 @@ setup and the rest of the flow are in [cargo-dist.md](cargo-dist.md).
 
 Steps:
 
-1. Download every `artifacts-*` artifact of the run into `dist/`, the set dist's `announce` job
-   uploads to the GitHub Release.
-2. Fail on a prerelease plan unless `allow-prerelease` is true. Drop the plan's and the builds'
-   `*-dist-manifest.json`, which `announce` drops too. Fail when the run lacks an artifact that
-   the plan lists, or the aggregate `dist-manifest.json` that `host` uploads and `announce`
-   attaches.
-3. Sign each file and verify each signature with [actions/sign-minisign](../actions/sign-minisign/README.md) in the
-   `environment` that holds the key.
-4. Fail when a file in `dist/` has no `.minisig` beside it. The signer skips side files such as
-   `SHA256SUMS` and SBOMs. `announce` would attach such a file unsigned.
-5. Upload the signatures as `artifacts-minisign`, which `announce` adds to the release.
+1. Download every `artifacts-*` artifact of the run into a fresh directory under `runner.temp`,
+   the set dist's `announce` job uploads to the GitHub Release. A file of the caller's checkout
+   cannot stand in for a missing download.
+2. Validate dist's plan and write its artifact list in one checked command. A malformed plan, a
+   plan with no artifact, or an `announcement_is_prerelease` that is not a boolean fails. Fail
+   on a prerelease plan unless `allow-prerelease` is true.
+3. Drop the plan's and the builds' `*-dist-manifest.json`, which `announce` drops too. Fail when
+   the run lacks a listed artifact, or the aggregate `dist-manifest.json` that `host` uploads and
+   `announce` attaches.
+4. Sign each file and verify each signature with [actions/sign-minisign](../actions/sign-minisign/README.md).
+   The key comes only from `environment`'s secrets `MINISIGN_SECRET_KEY` and, for an encrypted
+   key, `MINISIGN_PASSWORD`. The caller passes no secret, so a repository-level key is never
+   used.
+5. Fail when a file in the directory has no `.minisig` beside it. The signer skips side files
+   such as `SHA256SUMS` and SBOMs. `announce` would attach such a file unsigned.
+6. Upload the signatures as `artifacts-minisign`, which `announce` adds to the release.
 
 ## Interface
 
@@ -29,14 +34,11 @@ Steps:
 | `plan` | string | required | dist's plan, as dist passes it to every publish job. |
 | `public-key` | string | required | Path of the committed minisign public key. Every signature is verified against it. |
 | `trusted-comment` | string | `""` | One-line trusted comment written into each signature. Empty keeps minisign's default (timestamp and file name). |
-| `environment` | string | `signing` | Environment that holds the signing secrets. Give it a deployment rule for the default branch. |
+| `environment` | string | `signing` | Holds MINISIGN_SECRET_KEY and, for an encrypted key, MINISIGN_PASSWORD. The key comes from it alone. Its deployment rule admits release-verify/v*. |
 | `allow-prerelease` | boolean | `false` | true signs a prerelease too. Set `publish-prereleases = true` in the dist config either way: otherwise dist skips this job for a prerelease and announces it unsigned. |
 
 #### Secrets
 
-| Secret | Required | Description |
-|---|---|---|
-| `minisign-secret-key` | yes | The text of the minisign secret key file. |
-| `minisign-password` | no | Password of the secret key. Leave it empty for an unencrypted key. |
+None. Never pass `secrets: inherit`.
 
 <!-- interface:end -->

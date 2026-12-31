@@ -13,15 +13,15 @@ github-release = "announce"
 # The release tests nothing: this job proves that CI passed on the exact commit. No plan-jobs: host
 # ignores a failed plan job, and it would skip this one.
 local-artifacts-jobs = ["./release-evidence"]
-publish-jobs = ["./release-sign", "./release-crates"]
+# One publish job, in order: sign, publish the crate, create the tag with the release App.
+publish-jobs = ["./release-publish"]
 # Without this, dist skips publish jobs for a prerelease and announces it unsigned.
 publish-prereleases = true
 post-announce-jobs = ["./release-after"]
 
 [dist.github-custom-job-permissions]
 "release-evidence" = { actions = "read" }
-"release-sign" = { contents = "read" }
-"release-crates" = { contents = "read", id-token = "write" }
+"release-publish" = { contents = "read", id-token = "write" }
 "release-after" = { contents = "read", pull-requests = "write" }
 
 # Every action of dist 0.34.0's template, pinned by commit. dist uses a moving tag for any action

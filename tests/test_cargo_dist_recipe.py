@@ -83,3 +83,25 @@ def test_the_recipe_has_no_plan_job_and_host_waits_for_the_evidence():
 def test_no_release_job_runs_the_test_suite(job):
     steps = yaml.safe_load(GENERATED.read_text(encoding="utf-8"))["jobs"][job].get("steps", [])
     assert not any("cargo test" in s.get("run", "") or "nextest" in s.get("run", "") for s in steps)
+
+
+def doc_workflow(name: str) -> dict:
+    """The YAML block that follows the docs' heading for `.github/workflows/<name>`."""
+    text = DOC.read_text(encoding="utf-8")
+    start = text.index(f"`.github/workflows/{name}`")
+    block = re.search(r"```yaml\n(.*?)```", text[start:], re.DOTALL)
+    assert block, name
+    return yaml.safe_load(block.group(1))
+
+
+def test_one_publish_job_signs_then_publishes_the_crate_then_creates_the_tag():
+    assert recipe_config()["dist"]["publish-jobs"] == ["./release-publish"]
+    jobs = doc_workflow("release-publish.yml")["jobs"]
+    assert jobs["sign"]["uses"].startswith("sjors-agentic/ci-workflows/.github/workflows/cargo-dist-sign.yml@")
+    assert "secrets" not in jobs["sign"]
+    assert jobs["crates"]["needs"] == "sign"
+    assert jobs["tag"]["uses"].startswith("sjors-agentic/ci-workflows/.github/workflows/cargo-dist-tag.yml@")
+    assert jobs["tag"]["needs"] == ["sign", "crates"]
+    # A caller job's token caps its called jobs: crates needs id-token, the tag job none.
+    perms = recipe_config()["dist"]["github-custom-job-permissions"]["release-publish"]
+    assert perms == {"contents": "read", "id-token": "write"}
