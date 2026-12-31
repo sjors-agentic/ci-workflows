@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.13.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.12.0...v3.13.0) (2026-12-31)
+
+
+### Features
+
+* **dist-plan:** an action that runs dist plan and checks the generated workflow, for pull requests and merge groups ([#285](https://github.com/sjors-agentic/ci-workflows/issues/285)) ([09e68f3](https://github.com/sjors-agentic/ci-workflows/commit/09e68f37b854341c1016164cf9f9afb68ed49c0d))
+
 ## [3.12.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.11.0...v3.12.0) (2026-12-31)
 
 
