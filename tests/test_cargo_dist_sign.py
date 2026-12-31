@@ -65,12 +65,15 @@ def require(tmp_path: Path, files: list[str], plan_text: str, **kwargs) -> tuple
     return run(tmp_path, "Require every planned artifact", files, env, **kwargs)
 
 
+SIGNED = "${{ runner.temp }}/cargo-dist-sign-signatures"
+
+
 def test_every_step_uses_one_fresh_directory_under_runner_temp():
     assert step("Download the release artifacts")["with"]["path"] == DIR
     assert step("Require every planned artifact")["env"]["CIWF_DIR"] == DIR
     assert step("Sign and verify")["with"]["dir"] == DIR
-    assert step("Require a signature beside every release asset")["env"]["CIWF_DIR"] == DIR
-    assert step("Upload the signatures for announce")["with"]["path"] == f"{DIR}/*.minisig"
+    assert step("Keep only the signatures this job verified")["env"]["CIWF_DIR"] == DIR
+    assert step("Upload the signatures for announce")["with"]["path"] == f"{SIGNED}/*.minisig"
     for s in steps():
         assert "dist/" not in s.get("run", ""), s.get("name")
 
@@ -130,35 +133,113 @@ def test_a_prerelease_plan_fails_unless_allowed(tmp_path):
     assert run(tmp_path / "b", "Require every planned artifact", files, env)[0] == 0
 
 
-def test_every_release_asset_and_the_aggregate_manifest_carry_a_signature(tmp_path):
-    files = [ARCHIVE, f"{ARCHIVE}.minisig", "dist-manifest.json", "dist-manifest.json.minisig"]
-    assert run(tmp_path, "Require a signature beside every release asset", files)[0] == 0
+def keep(tmp_path: Path, files: list[str], signatures: object) -> tuple[int, list[str], str]:
+    """(exit code, the signatures copied for upload, stdout) of the step that keeps the verified signatures."""
+    out = tmp_path / "temp" / "cargo-dist-sign-signatures"
+    env = {"CIWF_SIGNATURES": signatures if isinstance(signatures, str) else json.dumps(signatures), "CIWF_OUT": str(out)}
+    code, _, stdout = run(tmp_path, "Keep only the signatures this job verified", files, env)
+    return code, sorted(p.name for p in out.iterdir()) if out.is_dir() else [], stdout
+
+
+SBOM = "app.cdx.json"
+COMPLETE = [ARCHIVE, f"{ARCHIVE}.minisig", SBOM, f"{SBOM}.minisig", "dist-manifest.json", "dist-manifest.json.minisig"]
+VERIFIED = [f"{ARCHIVE}.minisig", f"{SBOM}.minisig", "dist-manifest.json.minisig"]
+
+
+def test_the_signatures_this_job_verified_are_the_ones_uploaded(tmp_path):
+    assert keep(tmp_path, COMPLETE, VERIFIED)[:2] == (0, sorted(VERIFIED))
 
 
 @pytest.mark.parametrize(
-    "files",
+    ("files", "signatures"),
     [
-        pytest.param([ARCHIVE, f"{ARCHIVE}.minisig", "dist-manifest.json"], id="unsigned-aggregate-manifest"),
-        pytest.param(
-            [ARCHIVE, f"{ARCHIVE}.minisig", "dist-manifest.json", "dist-manifest.json.minisig", "SHA256SUMS"],
-            id="side-file-the-signer-skips",
-        ),
-        pytest.param(
-            [ARCHIVE, f"{ARCHIVE}.minisig", "app.cdx.json", "dist-manifest.json", "dist-manifest.json.minisig"],
-            id="sbom-the-signer-skips",
-        ),
-        pytest.param([f"{ARCHIVE}.minisig", "dist-manifest.json.minisig"], id="signatures-only"),
+        pytest.param(COMPLETE, [f"{ARCHIVE}.minisig", "dist-manifest.json.minisig"], id="an-asset-the-signer-left-out"),
+        pytest.param(COMPLETE + ["SHA256SUMS"], VERIFIED, id="unsigned-checksums"),
+        pytest.param(COMPLETE, VERIFIED + ["extra.minisig"], id="a-signature-of-no-file"),
+        pytest.param(COMPLETE + ["stray.minisig"], VERIFIED, id="a-signature-not-from-this-job"),
+        pytest.param(COMPLETE + ["orphan.minisig"], VERIFIED + ["orphan.minisig"], id="a-verified-signature-of-no-asset"),
+        pytest.param([ARCHIVE, f"{ARCHIVE}.minisig"], [f"{ARCHIVE}.minisig"], id="no-aggregate-manifest"),
+        pytest.param(COMPLETE, "", id="no-output"),
+        pytest.param(COMPLETE, "not json", id="output-malformed"),
+        pytest.param(COMPLETE, {"a": 1}, id="output-an-object"),
+        pytest.param(COMPLETE, ["../x.minisig"], id="output-a-path"),
     ],
 )
-def test_a_release_asset_without_a_signature_stops_the_upload(tmp_path, files):
-    code, _, stdout = run(tmp_path, "Require a signature beside every release asset", files)
-    assert code == 1 and "::error::release asset" in stdout
+def test_anything_but_one_verified_signature_per_asset_uploads_nothing(tmp_path, files, signatures):
+    code, kept, stdout = keep(tmp_path, files, signatures)
+    assert (code, kept) == (1, []) and "::error::" in stdout
 
 
-def test_the_check_runs_after_signing_and_before_the_upload():
+def test_a_build_artifact_with_a_signature_sidecar_stops_the_release(tmp_path):
+    # announce downloads the build artifacts too, so a stale sidecar there could replace this job's signature.
+    files = [ARCHIVE, SBOM, f"{SBOM}.minisig", "dist-manifest.json"]
+    code, _, stdout = require(tmp_path, files, plan())
+    assert code == 1 and f"{SBOM}.minisig arrived with the build artifacts" in stdout
+
+
+def test_the_signer_signs_side_files_too():
+    assert step("Sign and verify")["with"]["all-files"] == "true"
+
+
+def test_the_signatures_are_kept_after_signing_and_before_the_upload():
     names = [s.get("name") for s in steps()]
-    sign, check = names.index("Sign and verify"), names.index("Require a signature beside every release asset")
+    sign, check = names.index("Sign and verify"), names.index("Keep only the signatures this job verified")
     assert sign < check < names.index("Upload the signatures for announce")
+    assert step("Keep only the signatures this job verified")["env"]["CIWF_SIGNATURES"] == "${{ steps.sign.outputs.signatures }}"
+    assert step("Sign and verify")["id"] == "sign"
+
+
+def git_checkout(work: Path) -> None:
+    work.mkdir(parents=True, exist_ok=True)
+    for args in (["init", "-q"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "t"]):
+        subprocess.run(["git", *args], cwd=work, check=True, capture_output=True)
+
+
+def reserve(tmp_path: Path, setup) -> tuple[int, str]:
+    work = tmp_path / "checkout"
+    git_checkout(work)
+    setup(work)
+    subprocess.run(["git", "add", "-A"], cwd=work, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "--no-verify", "-m", "c"], cwd=work, check=True, capture_output=True)
+    step_ = step("Reserve announce's artifacts directory")
+    done = subprocess.run(
+        ["bash", "-c", step_["run"]], cwd=work, env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, check=False
+    )
+    return done.returncode, done.stdout
+
+
+def tracked_notes(work: Path) -> None:
+    (work / "artifacts").mkdir()
+    (work / "artifacts" / "notes.txt").write_text("unsigned")
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        pytest.param(tracked_notes, id="tracked-artifacts-notes-txt"),
+        pytest.param(lambda w: (w / "artifacts").write_text("x"), id="a-file"),
+        pytest.param(lambda w: (w / "artifacts").symlink_to("/tmp"), id="a-symlink"),
+        pytest.param(lambda w: (w / "artifacts").symlink_to("missing"), id="a-dangling-symlink"),
+        pytest.param(lambda w: (w / "artifacts").mkdir(), id="an-empty-directory"),
+    ],
+)
+def test_a_checkout_that_holds_artifacts_stops_the_release(tmp_path, setup):
+    code, stdout = reserve(tmp_path, setup)
+    assert code == 1 and "::error::" in stdout and "artifacts" in stdout
+
+
+def test_a_checkout_without_artifacts_passes(tmp_path):
+    assert reserve(tmp_path, lambda w: (w / "README.md").write_text("x"))[0] == 0
+
+
+def test_the_artifacts_check_runs_on_the_release_checkout_before_any_signature_is_uploaded():
+    names = [s.get("name") for s in steps()]
+    first = next(
+        i
+        for i, s in enumerate(steps())
+        if s.get("uses", "").startswith("actions/checkout@") and "with" in s and "repository" not in s["with"]
+    )
+    assert first < names.index("Reserve announce's artifacts directory") < names.index("Upload the signatures for announce")
 
 
 def test_the_key_comes_only_from_the_signing_environment():

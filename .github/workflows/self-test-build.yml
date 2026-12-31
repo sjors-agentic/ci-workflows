@@ -151,6 +151,7 @@ jobs:
           git init -q fixtures/dist-plan/app
           git init -q fixtures/dist-plan/stale-workflow
           git init -q fixtures/dist-plan/recipe
+          git init -q fixtures/dist-plan/all-actions
       - name: A good plan
         id: good
         uses: ./actions/dist-plan # zizmor: ignore[self-repository] (this job tests this commit's actions)
@@ -210,6 +211,16 @@ jobs:
           dist-sha256: ${{ env.DIST_SHA256 }}
           working-directory: fixtures/dist-plan/recipe
           artifact: dist-plan-recipe
+      # Every dist feature that uses an action, pinned by no table: tests/test_cargo_dist_recipe.py reads dist's
+      # default action tags from this generated release.yml.
+      - name: Every action dist can use
+        id: all-actions
+        uses: ./actions/dist-plan # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          dist-version: ${{ env.DIST_VERSION }}
+          dist-sha256: ${{ env.DIST_SHA256 }}
+          working-directory: fixtures/dist-plan/all-actions
+          artifact: dist-plan-all-actions
       - name: A stale generated workflow
         id: stale
         continue-on-error: true
@@ -233,6 +244,7 @@ jobs:
           UNTAGGED_ARTIFACTS: ${{ steps.untagged.outputs.artifacts }}
           STALE: ${{ steps.stale.outcome }}
           RECIPE: ${{ steps.recipe.outcome }}
+          ALL_ACTIONS: ${{ steps.all-actions.outcome }}
         run: |
           set -euo pipefail
           bad=0
@@ -247,6 +259,7 @@ jobs:
           expect "plan with no tag, artifacts" "$UNTAGGED_ARTIFACTS" "$GOOD_ARTIFACTS"
           expect "stale generated workflow" "$STALE" failure
           expect "documented recipe" "$RECIPE" success
+          expect "every action dist can use" "$ALL_ACTIONS" success
           [[ $GOOD_ID =~ ^[1-9][0-9]*$ ]] || { echo "::error::dist-plan good plan: no artifact id ('$GOOD_ID')"; bad=1; }
           for a in ciwf-distfix-aarch64-apple-darwin.tar.gz ciwf-distfix-x86_64-unknown-linux-musl.tar.gz ciwf-distfix.rb sha256.sum; do
             jq -e --arg a "$a" 'index($a) != null' <<<"$GOOD_ARTIFACTS" >/dev/null || { echo "::error::dist-plan good plan: $a not planned"; bad=1; }

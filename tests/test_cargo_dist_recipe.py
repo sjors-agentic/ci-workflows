@@ -13,17 +13,7 @@ REPO = Path(__file__).resolve().parent.parent
 RECIPE = REPO / "fixtures" / "dist-plan" / "recipe"
 GENERATED = RECIPE / ".github" / "workflows" / "release.yml"
 DOC = REPO / "docs" / "cargo-dist.md"
-# dist 0.34.0's default_action_versions (cargo-dist/src/backend/ci/github.rs): every action its template can
-# emit. An action the table leaves out is used at the moving tag beside it.
-DIST_ACTIONS = {
-    "actions/checkout": "v6",
-    "actions/upload-artifact": "v7",
-    "actions/download-artifact": "v8",
-    "actions/attest": "v4",
-    "swatinem/rust-cache": "v2",
-    "actions/setup-node": "v6",
-    "azure/login": "v2",
-}
+ALL_ACTIONS = REPO / "fixtures" / "dist-plan" / "all-actions"
 PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$")
 LOCAL = re.compile(r"^[.$]/\.github/workflows/[A-Za-z0-9_.-]+\.yml$")
 
@@ -43,22 +33,35 @@ def recipe_config() -> dict:
     return tomllib.loads((RECIPE / "dist-workspace.toml").read_text(encoding="utf-8"))
 
 
+def dist_default_actions() -> dict[str, str]:
+    """{action: major tag} that dist 0.34.0 uses for an action no table pins. fixtures/dist-plan/all-actions turns on
+    every feature whose jobs use an action (homebrew and npm publishing, attestations, build caching, Azure Windows
+    signing) and pins none, and self-test-build's dist-plan job checks that dist generates its release.yml."""
+    found: dict[str, str] = {}
+    for ref in uses(ALL_ACTIONS / ".github" / "workflows" / "release.yml"):
+        name, _, tag = ref.partition("@")
+        assert re.fullmatch(r"v[0-9]+", tag), ref
+        assert found.setdefault(name, tag) == tag, ref
+    return found
+
+
 def test_the_generated_release_workflow_pins_every_action_by_commit():
     assert unpinned(GENERATED) == []
 
 
-def test_the_check_flags_a_workflow_generated_without_the_table():
-    # fixtures/dist-plan/app sets no github-action-commits, so dist wrote moving tags.
-    assert "actions/checkout@v6" in unpinned(REPO / "fixtures" / "dist-plan" / "app" / ".github" / "workflows" / "release.yml")
+def test_the_all_actions_fixture_pins_nothing():
+    config = tomllib.loads((ALL_ACTIONS / "dist-workspace.toml").read_text(encoding="utf-8"))
+    assert "github-action-commits" not in config["dist"]
 
 
 def test_the_table_pins_every_action_dist_can_emit():
+    defaults = dist_default_actions()
     table = recipe_config()["dist"]["github-action-commits"]
-    assert set(table) == set(DIST_ACTIONS)
+    assert set(table) == set(defaults)
     for action, value in table.items():
         sha, _, comment = value.partition(" # ")
         assert re.fullmatch(r"[0-9a-f]{40}", sha), action
-        assert comment.startswith(DIST_ACTIONS[action] + "."), f"{action} leaves dist's {DIST_ACTIONS[action]} line"
+        assert comment.startswith(defaults[action] + "."), f"{action} leaves dist's {defaults[action]} line"
 
 
 def test_the_docs_show_the_fixture_s_dist_workspace_toml():
@@ -105,3 +108,25 @@ def test_one_publish_job_signs_then_publishes_the_crate_then_creates_the_tag():
     # A caller job's token caps its called jobs: crates needs id-token, the tag job none.
     perms = recipe_config()["dist"]["github-custom-job-permissions"]["release-publish"]
     assert perms == {"contents": "read", "id-token": "write"}
+
+
+# binstall's pkg-fmt for each of dist's unix-archive values (dist's config reference, `unix-archive`).
+PKG_FMT = {".tar.gz": "tgz", ".tar.xz": "txz", ".tar.zstd": "tzstd", ".tar.zst": "tzstd", ".zip": "zip"}
+
+
+def test_the_binstall_metadata_names_the_archive_the_recipe_publishes():
+    archive = recipe_config()["dist"].get("unix-archive")
+    assert archive in PKG_FMT, "set unix-archive explicitly: binstall's pkg-fmt must name it"
+    blocks = re.findall(r"```toml\n(\[package\.metadata\.binstall\].*?)```", DOC.read_text(encoding="utf-8"), re.DOTALL)
+    assert len(blocks) == 1
+    assert tomllib.loads(blocks[0])["package"]["metadata"]["binstall"]["pkg-fmt"] == PKG_FMT[archive]
+
+
+def test_the_setup_empties_the_release_verify_namespace_after_the_ruleset_and_before_any_environment():
+    text = DOC.read_text(encoding="utf-8")
+    setup = text[text.index("## Repository setup") : text.index("## dist config")]
+    ruleset = setup.index("refs/heads/release-verify/v*")
+    enumerate_ = setup.index("git/matching-refs/heads/release-verify/")
+    stop = setup.index("Stop", enumerate_)
+    environment = setup.index("admits `release-verify/v*`")
+    assert ruleset < enumerate_ < stop < environment

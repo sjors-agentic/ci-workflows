@@ -38,24 +38,69 @@ plan that refuses the version. The `release-verify` branch holds the release at 
 
 ## Repository setup, ruleset first
 
-Create these before the first release, in this order:
+Run these steps before the first release, in this order. In the commands, `OWNER/REPO` names the
+repository. `APP_ID` is the release App's numeric id. Steps 2 and 3 are hard stops. Change no environment
+until both pass.
 
-1. A branch ruleset on `refs/heads/release-verify/v*` that restricts creation, update and
-   deletion and blocks non-fast-forward pushes, with the release App as its only bypass actor.
-2. The environment that holds the signing key (`cargo-dist-sign.yml`'s `environment`; slopvac
+1. Create a branch ruleset on `refs/heads/release-verify/v*`. It restricts creation, update and
+   deletion, blocks non-fast-forward pushes, and has the release App as its only bypass actor.
+   Save this as `ruleset.json` and post it:
+
+   ```json
+   {
+     "name": "release-verify",
+     "target": "branch",
+     "enforcement": "active",
+     "conditions": {"ref_name": {"include": ["refs/heads/release-verify/v*"], "exclude": []}},
+     "rules": [{"type": "creation"}, {"type": "update"}, {"type": "deletion"}, {"type": "non_fast_forward"}],
+     "bypass_actors": [{"actor_id": APP_ID, "actor_type": "Integration", "bypass_mode": "always"}]
+   }
+   ```
+
+   ```sh
+   gh api -X POST repos/OWNER/REPO/rulesets --input ruleset.json
+   ```
+
+2. Check that the ruleset is active on the namespace. This must print
+   `["creation","deletion","non_fast_forward","update"]`:
+
+   ```sh
+   gh api repos/OWNER/REPO/rules/branches/release-verify/v0.0.0 --jq '[.[].type] | unique'
+   ```
+
+3. Check that no branch exists in the namespace. A branch made before the ruleset keeps whatever
+   workflows it was pushed with. This must print nothing:
+
+   ```sh
+   gh api --paginate repos/OWNER/REPO/git/matching-refs/heads/release-verify/ --jq '.[].ref'
+   ```
+
+   Stop if it prints a ref. Only the App may delete one now. To remove the refs, disable the
+   ruleset, delete each ref, enable the ruleset, and run steps 2 and 3 again. No environment
+   admits the namespace yet, so a branch pushed meanwhile gains nothing, and step 3 finds it.
+
+   ```sh
+   gh api repos/OWNER/REPO/rulesets --jq '.[] | select(.name == "release-verify") | .id'
+   gh api -X PUT repos/OWNER/REPO/rulesets/RULESET_ID -f enforcement=disabled
+   gh api -X DELETE repos/OWNER/REPO/git/refs/heads/release-verify/NAME
+   gh api -X PUT repos/OWNER/REPO/rulesets/RULESET_ID -f enforcement=active
+   ```
+
+4. The environment that holds the signing key (`cargo-dist-sign.yml`'s `environment`; slopvac
    calls it `release`) admits `release-verify/v*` in its deployment branch policy.
-3. The `release-app` environment, which holds the release App's `RELEASE_APP_CLIENT_ID`
+5. The `release-app` environment, which holds the release App's `RELEASE_APP_CLIENT_ID`
    variable and `RELEASE_APP_PRIVATE_KEY` secret, admits `release-verify/v*` as well as the
    default branch. The dispatch job runs in it on the default branch. The tag job and the branch
    cleanup run in it on `release-verify/vX.Y.Z`.
-4. A tag ruleset on `refs/tags/v*` that restricts creation, update and deletion, with the release
+6. A tag ruleset on `refs/tags/v*` that restricts creation, update and deletion, with the release
    App as its only bypass actor. Do not add the GitHub Actions app: then any workflow could create
    a release tag.
 
-The ruleset comes first, because the two environment policies trust `release-verify/v*`.
-Without the ruleset, anyone with write access could push such a branch with edited workflows.
-A dispatch of `release.yml` on it would run those workflows with the signing key. Any other environment a release
-job uses, such as `crates`, needs the same branch policy.
+The environment policies trust `release-verify/v*`, so the ruleset and the empty namespace come
+first. Without the ruleset, anyone with write access could push such a branch with edited
+workflows. A dispatch of `release.yml` on it would run those workflows with the signing key. Any
+other environment a release job uses, such as `crates`, needs the same branch policy, after
+step 3.
 
 ## dist config
 
@@ -70,6 +115,8 @@ cargo-dist-version = "0.34.0"
 ci = "github"
 installers = ["shell", "homebrew"]
 targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
+# dist defaults to .tar.xz; the binstall metadata in docs/cargo-dist.md names .tar.gz.
+unix-archive = ".tar.gz"
 # On a pull request, release.yml runs `dist plan` and nothing else.
 pr-run-mode = "plan"
 dispatch-releases = true
@@ -163,9 +210,10 @@ One publish job holds three steps, in order. Nothing reaches crates.io unsigned,
 last. Separate `publish-jobs` entries would run side by side and wait for nothing.
 
 1. `sign` runs [`cargo-dist-sign.yml`](cargo-dist-sign.md). It signs every release asset,
-   including the aggregate `dist-manifest.json` that `announce` attaches. It fails when any file
-   it hands to `announce` has no signature. The key comes from the signing environment alone, so
-   the caller passes no secret.
+   SBOMs, checksums and the aggregate `dist-manifest.json` included, and uploads only the
+   signatures it verified. It fails when the repository tracks `artifacts`, the directory
+   `announce` fills and attaches. The key comes from the signing environment alone, so the caller
+   passes no secret.
 2. `crates` publishes the plan's tag with [`publish-crates`](../publish.md#cratesio).
 3. `tag` runs [`cargo-dist-tag.yml`](cargo-dist-tag.md). It creates the tag at the release commit
    with the release App. `announce` then attaches the GitHub Release to that tag.

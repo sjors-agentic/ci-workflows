@@ -5,22 +5,30 @@ setup and the rest of the flow are in [cargo-dist.md](cargo-dist.md).
 
 Steps:
 
-1. Download every `artifacts-*` artifact of the run into a fresh directory under `runner.temp`,
+1. Fail when the release commit holds `artifacts` as a file, a directory or a symlink.
+   The announce job checks out the same commit and downloads the release assets into
+   `artifacts/`. It attaches every file there, so a tracked file would ship unsigned.
+2. Download every `artifacts-*` artifact of the run into a fresh directory under `runner.temp`,
    the set dist's `announce` job uploads to the GitHub Release. A file of the caller's checkout
    cannot stand in for a missing download.
-2. Validate dist's plan and write its artifact list in one checked command. A malformed plan, a
+3. Validate dist's plan and write its artifact list in one checked command. A malformed plan, a
    plan with no artifact, or an `announcement_is_prerelease` that is not a boolean fails. Fail
    on a prerelease plan unless `allow-prerelease` is true.
-3. Drop the plan's and the builds' `*-dist-manifest.json`, which `announce` drops too. Fail when
+4. Fail when a build artifact brings a `.minisig`. `announce` downloads the build artifacts too,
+   so that file could replace this job's signature on the release.
+5. Drop the plan's and the builds' `*-dist-manifest.json`, which `announce` drops too. Fail when
    the run lacks a listed artifact, or the aggregate `dist-manifest.json` that `host` uploads and
    `announce` attaches.
-4. Sign each file and verify each signature with [actions/sign-minisign](../actions/sign-minisign/README.md).
-   The key comes only from `environment`'s secrets `MINISIGN_SECRET_KEY` and, for an encrypted
-   key, `MINISIGN_PASSWORD`. The caller passes no secret, so a repository-level key is never
-   used.
-5. Fail when a file in the directory has no `.minisig` beside it. The signer skips side files
-   such as `SHA256SUMS` and SBOMs. `announce` would attach such a file unsigned.
-6. Upload the signatures as `artifacts-minisign`, which `announce` adds to the release.
+6. Sign each file and verify each signature with [actions/sign-minisign](../actions/sign-minisign/README.md)
+   and `all-files: true`, so SBOMs and checksums are signed too. The key comes only from
+   `environment`'s secrets `MINISIGN_SECRET_KEY` and, for an encrypted key,
+   `MINISIGN_PASSWORD`. The caller passes no secret, so a repository-level key is never used.
+7. Keep the signatures the composite reports as written and verified. Each file in the
+   directory must have exactly one, and no other `.minisig` may be there. Anything else fails.
+8. Upload only those signatures as `artifacts-minisign`, which `announce` adds to the release.
+
+When an earlier attempt of the run already uploaded `artifacts-minisign`, a rerun of this job
+downloads those signatures and fails at step 4.
 
 ## Interface
 

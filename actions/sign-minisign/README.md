@@ -46,7 +46,8 @@ On macOS, run `astral-sh/setup-uv` or `setup-ci` first.
 6. `sign and verify` signs each file that `files` selects and then verifies every signature
    against `public-key`. A mismatch fails the step and nothing is uploaded. Signature, SBOM and
    checksum files (`*.minisig`, `*.sig`, `*.spdx.json`, `*.cdx.json`, `SHA256SUMS`,
-   `BUILD-SHA256SUMS`) are never signed.
+   `BUILD-SHA256SUMS`) are not signed. With `all-files: true`, they are, and only `*.minisig`
+   files are left out, for a caller that publishes every file of `dir`.
 7. `delete the key` removes the key directory, also when an earlier step failed.
 8. `upload` stores `dir` as `upload-artifact` for 3 days, with the signatures and without
    `BUILD-SHA256SUMS`, as `build.yml`'s finalize step does.
@@ -68,7 +69,8 @@ Not exercised: Windows runners. The pinned Windows archive and its sha256 are in
 | Input | Type | Default | Description |
 |---|---|---|---|
 | `dir` | string | `dist` | Directory holding the files to sign. Signatures are written beside them. |
-| `files` | string | `*` | Space-separated globs inside dir. Signature, SBOM and checksum files are excluded. |
+| `files` | string | `*` | Space-separated globs inside dir. Signature, SBOM and checksum files are excluded unless all-files is true. |
+| `all-files` | string | `false` | true also signs the SBOM, checksum and other side files that the globs match. Signatures are never signed. |
 | `public-key` | string | required | Path of the committed minisign public key. Every signature is verified against it. |
 | `trusted-comment` | string | `""` | One-line trusted comment written into each signature. Empty keeps minisign's default (timestamp and file name). |
 | `secret-key` | string | `""` | The text of the minisign secret key file, from secret MINISIGN_SECRET_KEY of environment signing. Never printed. |

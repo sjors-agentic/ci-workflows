@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 import shutil
 import stat
@@ -14,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from ciwf import sign, sign_macos
 from ciwf.gha import CiwfError
 
@@ -90,6 +92,47 @@ def make_dist(
 
 def test_collect_skips_side_files(tmp_path):
     assert sign.collect(make_dist(tmp_path), "*") == ["app.tar.gz", "app.zip"]
+
+
+def test_collect_all_files_takes_the_side_files_but_never_a_signature(tmp_path):
+    names = ("app.tar.gz", "app.tar.gz.minisig", "SHA256SUMS", "a.spdx.json", "a.cdx.json", "x.sig")
+    assert sign.collect(make_dist(tmp_path, names), "*", all_files=True) == [
+        "SHA256SUMS",
+        "a.cdx.json",
+        "a.spdx.json",
+        "app.tar.gz",
+        "x.sig",
+    ]
+
+
+def test_the_composite_passes_all_files_to_the_sign_step_and_keeps_the_default():
+    action = yaml.safe_load((REPO_ROOT / "actions" / "sign-minisign" / "action.yml").read_text(encoding="utf-8"))
+    assert action["inputs"]["all-files"]["default"] == "false"
+    sign_step = next(s for s in action["runs"]["steps"] if s.get("id") == "sign")
+    assert sign_step["env"]["CIWF_ALL_FILES"] == "${{ inputs.all-files }}"
+
+
+@pytest.mark.parametrize(("value", "signed"), [("true", ["SBOM.cdx.json", "app.tar.gz"]), ("false", ["app.tar.gz"])])
+def test_cmd_minisign_signs_what_all_files_selects(tmp_path, monkeypatch, value, signed):
+    d = make_dist(tmp_path, ("app.tar.gz", "SBOM.cdx.json", "SBOM.cdx.json.minisig"))
+    seen: list[list[str]] = []
+    monkeypatch.setattr(sign, "sign_and_verify", lambda *a, **k: seen.append(a[5]) or [f + ".minisig" for f in a[5]])
+    for k, v in {"CIWF_DIR": d, "CIWF_ALL_FILES": value, "CIWF_PUBLIC_KEY": "k.pub", "CIWF_MINISIGN": "minisign"}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    assert sign.cmd_minisign() == 0
+    assert seen == [signed]
+    assert json.loads((tmp_path / "out").read_text().split("signatures=", 1)[1].splitlines()[0]) == [
+        f + ".minisig" for f in signed
+    ]
+
+
+def test_cmd_minisign_refuses_an_all_files_that_is_not_a_boolean(tmp_path, monkeypatch):
+    monkeypatch.setenv("CIWF_DIR", make_dist(tmp_path, ("app.tar.gz",)))
+    monkeypatch.setenv("CIWF_ALL_FILES", "yes")
+    with pytest.raises(CiwfError, match="all-files must be true or false"):
+        sign.cmd_minisign()
 
 
 def test_collect_takes_several_globs(tmp_path):

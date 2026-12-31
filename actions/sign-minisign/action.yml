@@ -17,8 +17,11 @@ inputs:
     description: Directory holding the files to sign. Signatures are written beside them.
     default: dist
   files:
-    description: Space-separated globs inside dir. Signature, SBOM and checksum files are excluded.
+    description: Space-separated globs inside dir. Signature, SBOM and checksum files are excluded unless all-files is true.
     default: "*"
+  all-files:
+    description: "true also signs the SBOM, checksum and other side files that the globs match. Signatures are never signed."
+    default: "false"
   public-key:
     description: Path of the committed minisign public key. Every signature is verified against it.
     required: true
@@ -122,6 +125,7 @@ runs:
       env:
         CIWF_DIR: ${{ inputs.dir }}
         CIWF_FILES: ${{ inputs.files }}
+        CIWF_ALL_FILES: ${{ inputs.all-files }}
         CIWF_PUBLIC_KEY: ${{ inputs.public-key }}
         CIWF_TRUSTED_COMMENT: ${{ inputs.trusted-comment }}
         CIWF_PASSWORD: ${{ inputs.password }}

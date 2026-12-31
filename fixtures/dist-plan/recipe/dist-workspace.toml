@@ -6,6 +6,8 @@ cargo-dist-version = "0.34.0"
 ci = "github"
 installers = ["shell", "homebrew"]
 targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
+# dist defaults to .tar.xz; the binstall metadata in docs/cargo-dist.md names .tar.gz.
+unix-archive = ".tar.gz"
 # On a pull request, release.yml runs `dist plan` and nothing else.
 pr-run-mode = "plan"
 dispatch-releases = true
