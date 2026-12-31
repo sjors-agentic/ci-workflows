@@ -4,11 +4,11 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "cargo-dist-version under [dist] (dist-workspace.toml) or [workspace.metadata.dist] (Cargo.toml). The first pattern runs from that table header to the pin, skipping only lines that do not open another table (RE2 has no lookahead, hence the character classes). The second captures the version from the pin line, so Renovate rewrites that line alone: with one table-wide pattern, an update fails when the same version appears earlier in the table.",
+      "description": "cargo-dist-version under [dist] (dist-workspace.toml) or [workspace.metadata.dist] (Cargo.toml). The first pattern runs from that table header to the pin, skipping every line that is not a table header, so a value line that starts with a bracket does not end the table. RE2 has no lookahead, so the pattern spells out each way a line can fail to be a header. The second captures the version from the pin line, so Renovate rewrites that line alone: with one table-wide pattern, an update fails when the same version appears earlier in the table.",
       "managerFilePatterns": ["/(^|/)dist-workspace\\.toml$/", "/(^|/)Cargo\\.toml$/"],
       "matchStringsStrategy": "recursive",
       "matchStrings": [
-        "(?:^|\\n)[ \\t]*\\[(?:dist|workspace\\.metadata\\.dist)\\][^\\n]*\\n(?:[ \\t]*(?:[^ \\t\\[\\n][^\\n]*)?\\n)*?[ \\t]*cargo-dist-version[ \\t]*=[^\\n]*",
+        "(?:^|\\n)[ \\t]*\\[[ \\t]*(?:dist|workspace[ \\t]*\\.[ \\t]*metadata[ \\t]*\\.[ \\t]*dist)[ \\t]*\\][^\\n]*\\n(?:[ \\t]*(?:[^ \\t\\[\\n][^\\n]*|\\[(?:\\r?|[^A-Za-z0-9_.\"' \\t\\-\\r\\n\\[][^\\n]*|[A-Za-z0-9_.\"' \\t\\-]+(?:\\r?|[^A-Za-z0-9_.\"' \\t\\-\\r\\n\\]][^\\n]*|\\][ \\t\\r]*[^ \\t\\r#\\n][^\\n]*))|\\[\\[(?:\\r?|[^A-Za-z0-9_.\"' \\t\\-\\r\\n][^\\n]*|[A-Za-z0-9_.\"' \\t\\-]+(?:\\r?|[^A-Za-z0-9_.\"' \\t\\-\\r\\n\\]][^\\n]*|\\](?:\\r?|[^\\]\\r\\n][^\\n]*|\\][ \\t\\r]*[^ \\t\\r#\\n][^\\n]*))))?\\n)*?[ \\t]*cargo-dist-version[ \\t]*=[^\\n]*",
         "(?:^|\\n)[ \\t]*cargo-dist-version[ \\t]*=[ \\t]*\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
       ],
       "datasourceTemplate": "github-releases",

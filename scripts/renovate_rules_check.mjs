@@ -195,10 +195,15 @@ const NPM_GROUP = "npm minor and patch";
 const ACTIONS_GROUP = "github actions";
 const GOMOD_GROUP = "gomod minor and patch";
 
-// depType marks the custom manager's dependency in renovate/cargo-dist.json.
+// The cargo-dist cases use what the custom manager emits from a real dist-workspace.toml, so the
+// rules are checked against its depType rather than a copy of it.
+const cargoDistPreset = readJson(path.join(repo, "renovate", "cargo-dist.json"));
+const { extractPackageFile } = await load("modules/manager/custom/regex/index.js");
+const distWorkspace = readFileSync(path.join(repo, "tests", "data", "slopvac-dist-workspace.toml"), "utf8");
+const [pinned] = (await extractPackageFile(distWorkspace, "dist-workspace.toml", cargoDistPreset.customManagers[0])).deps;
 const cargoDist = (type, from, to, extra) =>
-  dep("custom.regex", "github-releases", "semver-coerced", "axodotdev/cargo-dist", type, from, to, { depType: "cargo-dist", ...extra });
-const CARGO_DIST_NOTES = JSON.parse(readFileSync(path.join(repo, "renovate", "cargo-dist.json"), "utf8")).packageRules[0].prBodyNotes;
+  dep("custom.regex", pinned.datasource, "semver-coerced", pinned.depName, type, from, to, { depType: pinned.depType, ...extra });
+const CARGO_DIST_NOTES = cargoDistPreset.packageRules[0].prBodyNotes;
 const CARGO_DIST_FIELDS = { addLabels: ["cargo-dist"], minimumReleaseAge: "7 days", prBodyNotes: CARGO_DIST_NOTES };
 // renovate/cargo-dist.json on its own, which sets no labels of its own besides addLabels.
 const standalone = mergeChildConfig(getConfig(), await expand(path.join(repo, "renovate", "cargo-dist.json")));

@@ -2,6 +2,7 @@
 
 import json
 import re
+from itertools import product
 from pathlib import Path
 
 import pytest
@@ -114,3 +115,61 @@ def test_only_the_dist_config_files_are_read(path, managed):
 def test_only_a_full_release_tag_yields_a_version_without_v(tag, version):
     m = re.search(manager()["extractVersionTemplate"].replace("(?<", "(?P<"), tag)
     assert (m["version"] if m else None) == version
+
+
+PIN = 'cargo-dist-version = "0.34.0"\n'
+
+
+@pytest.mark.parametrize(
+    "header",
+    ["[ dist ]", "[\tdist\t]", "[ workspace.metadata.dist ]", "[workspace . metadata . dist] # release"],
+)
+def test_whitespace_inside_the_dist_header_is_accepted(header):
+    assert matches(f"{header}\n{PIN}") == ["0.34.0"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        'install-success-msg = """\n[OK] Installed\n"""\n',
+        'install-success-msg = """\n[1/2] done\n[[x]] y\n"""\n',
+        'matrix = [\n[1, 2],\n["a"], ["b"],\n[\n["c"]]\n]\n',
+        'matrix = [\r\n[\r\n  "a",\r\n],\r\n]\r\n',
+    ],
+)
+def test_a_value_line_that_starts_with_a_bracket_does_not_end_the_table(value):
+    assert matches(f"[dist]\n{value}{PIN}") == ["0.34.0"]
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "[package]",
+        "  [ package.metadata.example ]  # note",
+        "[[bin]]",
+        "[[ bin ]] # note",
+        "[dist.github-action-commits]",
+        '[target."x86_64-unknown-linux-gnu".dist]',
+        "[profile.'dist']\r",
+    ],
+)
+def test_the_next_table_header_ends_the_table(header):
+    assert matches(f'[dist]\nci = "github"\n{header}\n{PIN}') == []
+
+
+# A table header line: the only line that may end the dist table.
+_NAME = r"""[A-Za-z0-9_."' \t-]+"""
+HEADER = re.compile(rf"[ \t]*(?:\[{_NAME}\]|\[\[{_NAME}\]\])[ \t]*(?:#.*)?\r?")
+
+
+def test_exactly_the_header_lines_end_the_table():
+    """Every line of up to six of these characters, with LF and CRLF endings."""
+    table = manager()["matchStrings"][0].replace("(?<", "(?P<")
+    wrong = []
+    for length in range(7):
+        for chars in product('[]a- #,"', repeat=length):
+            for line in ("".join(chars), "".join(chars) + "\r"):
+                stops = re.search(table, f"[dist]\n{line}\n{PIN}") is None
+                if stops != bool(HEADER.fullmatch(line)):
+                    wrong.append(line)
+    assert wrong[:10] == []
