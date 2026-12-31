@@ -6,7 +6,9 @@
 # `local-artifacts-jobs` entry (docs/cargo-dist-evidence.md).
 #
 # A release tests nothing. This job reads the runs of the caller's CI workflow and passes only when one of them,
-# on an accepted event, completed with success at exactly `github.sha`, in this repository and not a fork. It
+# on an accepted event and in its first attempt, completed with success at exactly `github.sha`, in this
+# repository and not a fork, and it reads that run again before it passes. The evidence is for the source commit:
+# dist builds the release again, so it does not prove the shipped bytes. It
 # checks out nothing, holds no secret, downloads nothing and runs no test. dist's `host` waits for it, and fails
 # the release when it fails. On a publishing run it also binds the run to its tag: dist's plan must name the tag
 # that was dispatched, as a stable version, and the run must be on `release-verify/<tag>`, the branch
@@ -26,13 +28,13 @@ on:
         type: string
         required: true
       workflow:
-        description: The file name in .github/workflows of the CI workflow whose successful run at the release commit is the evidence, for example ci.yml.
+        description: The CI workflow's file name in .github/workflows, for example ci.yml. Its successful run at the release commit is the evidence.
         type: string
         required: true
       events:
-        description: Space-separated events whose run of that workflow counts, from merge_group, workflow_dispatch and push. Each must run the full suite on the commit itself.
+        description: Space-separated events whose run counts, from merge_group, workflow_dispatch and push. Each must run the full suite. The last two are weaker.
         type: string
-        default: merge_group workflow_dispatch
+        default: merge_group
     outputs:
       run-id:
         description: The id of the CI run that is the evidence.
@@ -47,6 +49,12 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read # list the runs of the CI workflow
+    env:
+      # The run that counts, as a jq filter on a run object; the lookup and the recheck both apply it. A rerun
+      # could pass a flaky suite, so only a first attempt counts, as in release-verified-run.yml.
+      CIWF_EVIDENCE_RUN: >-
+        select((.event | IN($events[])) and .status == "completed" and .conclusion == "success" and .run_attempt == 1
+        and .head_sha == $sha and .repository.full_name == $repo and .head_repository.full_name == $repo)
     outputs:
       run-id: ${{ steps.find.outputs.run-id }}
     steps:
@@ -92,7 +100,7 @@ jobs:
           events=$(jq -cn --arg e "$CIWF_EVENTS" '$e | split(" ") | map(select(length > 0))')
           jq -e 'length > 0 and all(.[]; IN("merge_group", "workflow_dispatch", "push"))' <<<"$events" > /dev/null ||
             fail "events must name merge_group, workflow_dispatch or push, separated by spaces, not '$CIWF_EVENTS'"
-          wanted="successful run of $CIWF_WORKFLOW in $GITHUB_REPOSITORY on $(jq -r 'join(" or ")' <<<"$events") at $CIWF_SHA"
+          wanted="successful first-attempt run of $CIWF_WORKFLOW in $GITHUB_REPOSITORY on $(jq -r 'join(" or ")' <<<"$events") at $CIWF_SHA"
           url="repos/$GITHUB_REPOSITORY/actions/workflows/$CIWF_WORKFLOW/runs?head_sha=$CIWF_SHA&status=success&per_page=100"
           runs=$(gh api "$url") || fail "cannot list the runs of $CIWF_WORKFLOW to find a $wanted; publish nothing"
           # Exactly one JSON object with a runs list and a count. A blank answer gives jq no input and would count
@@ -104,12 +112,14 @@ jobs:
           jq -e '.total_count == (.workflow_runs | length)' <<<"$runs" > /dev/null ||
             fail "the runs of $CIWF_WORKFLOW at $CIWF_SHA do not fit one page; publish nothing"
           # The query filters already; this filter judges each run again, so a filter the API ignores cannot widen it.
-          id=$(jq -r --arg sha "$CIWF_SHA" --arg repo "$GITHUB_REPOSITORY" --argjson events "$events" '
-            [.workflow_runs[] | select(.event | IN($events[]))
-              | select(.status == "completed" and .conclusion == "success" and .head_sha == $sha
-                and .repository.full_name == $repo and .head_repository.full_name == $repo) | .id]
-            | max // empty' <<<"$runs")
+          id=$(jq -r --arg sha "$CIWF_SHA" --arg repo "$GITHUB_REPOSITORY" --argjson events "$events" \
+            "[.workflow_runs[] | $CIWF_EVIDENCE_RUN | .id] | max // empty" <<<"$runs")
           [[ $id =~ ^[1-9][0-9]*$ ]] || fail "found no $wanted; publish nothing"
+          # The verdict comes from the run as it is now: a rerun started since the list was read makes it no evidence.
+          now=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id") || fail "cannot read run $id again; publish nothing"
+          jq -e --arg sha "$CIWF_SHA" --arg repo "$GITHUB_REPOSITORY" --argjson events "$events" \
+            "$CIWF_EVIDENCE_RUN | .id == $id" <<<"$now" > /dev/null 2>&1 ||
+            fail "run $id is no longer a $wanted; publish nothing"
           echo "run-id=$id" >> "$GITHUB_OUTPUT"
           run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id"
           echo "::notice::the evidence for $CIWF_SHA is $run"

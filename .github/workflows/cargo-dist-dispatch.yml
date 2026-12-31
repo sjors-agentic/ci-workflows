@@ -119,9 +119,16 @@ jobs:
           fail() { echo "::error::$*"; exit 1; }
           [[ $CIWF_SHA =~ ^[0-9a-f]{40}$ ]] || fail "the pushed commit must be a full SHA, not '$CIWF_SHA'"
           url="repos/$GITHUB_REPOSITORY/commits/$CIWF_SHA/pulls?per_page=100"
-          pulls=$(gh api "$url") || fail "cannot list the pull requests of $CIWF_SHA; $CIWF_TAG is not released"
-          jq -e -s 'length == 1 and (.[0] | type == "array")' <<<"$pulls" > /dev/null 2>&1 ||
-            fail "the answer of gh api '$url' is not one pull request list; $CIWF_TAG is not released"
+          # Right after the push GitHub can list no pull request for the merge commit yet. Only an empty list is
+          # asked again, at most five times in all; any other answer is judged at once, and the step fails closed.
+          for attempt in 1 2 3 4 5; do
+            pulls=$(gh api "$url") || fail "cannot list the pull requests of $CIWF_SHA; $CIWF_TAG is not released"
+            jq -e -s 'length == 1 and (.[0] | type == "array")' <<<"$pulls" > /dev/null 2>&1 ||
+              fail "the answer of gh api '$url' is not one pull request list; $CIWF_TAG is not released"
+            [[ $(jq -r 'length' <<<"$pulls") -eq 0 && $attempt -lt 5 ]] || break
+            echo "no pull request lists $CIWF_SHA yet (ask $attempt of 5); asking again"
+            sleep 5
+          done
           numbers=$(jq -c --arg sha "$CIWF_SHA" --arg repo "$GITHUB_REPOSITORY" --arg base "$CIWF_BASE" --arg head "$CIWF_HEAD" '
             [.[] | select(.merged_at != null and .merge_commit_sha == $sha
               and .base.ref == $base and .base.repo.full_name == $repo

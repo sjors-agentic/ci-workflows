@@ -27,7 +27,7 @@ on:
         type: string
         required: true
       trusted-comment:
-        description: One-line trusted comment written into each signature. Empty keeps minisign's default (timestamp and file name).
+        description: One-line trusted comment written into each signature. Empty writes the plan's tag, so each signature names the version it signs.
         type: string
         default: ""
       environment:
@@ -86,6 +86,7 @@ jobs:
       # `*-dist-manifest.json` are not release assets; announce deletes them as well. The aggregate
       # dist-manifest.json that `host` uploads is one: announce attaches it, so it is signed too.
       - name: Require every planned artifact
+        id: plan
         env:
           PLAN: ${{ inputs.plan }}
           ALLOW_PRERELEASE: ${{ inputs.allow-prerelease }}
@@ -103,6 +104,9 @@ jobs:
             | if length == 0 then error("no artifacts") else . end
             | .[] | if type != "string" or (test("^[A-Za-z0-9][A-Za-z0-9._+-]*$") | not) then error("an artifact is not a file name") else . end
           ' <<<"$PLAN" > "$planned" 2>/dev/null || fail "dist's plan is malformed or lists no artifact; sign nothing"
+          tag=$(jq -er '.announcement_tag | strings | select(test("^[A-Za-z0-9][A-Za-z0-9._+-]*$"))' <<<"$PLAN" 2>/dev/null) ||
+            fail "dist's plan names no one-line announcement_tag; sign nothing"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           if [ "$(jq -r '.announcement_is_prerelease' <<<"$PLAN")" = true ] && [ "$ALLOW_PRERELEASE" != true ]; then
             fail "$(jq -r '.announcement_tag' <<<"$PLAN") is a prerelease; set allow-prerelease to sign it"
           fi
@@ -133,7 +137,7 @@ jobs:
           # announce attaches every file, so the SBOMs and checksums the composite skips by default are signed too.
           all-files: "true"
           public-key: ${{ inputs.public-key }}
-          trusted-comment: ${{ inputs.trusted-comment }}
+          trusted-comment: ${{ inputs.trusted-comment || steps.plan.outputs.tag }}
           secret-key: ${{ secrets.MINISIGN_SECRET_KEY }}
           password: ${{ secrets.MINISIGN_PASSWORD }}
 

@@ -10,11 +10,12 @@
 # tag-push workflow. Run this after every other publish step instead: it creates the plan's tag at `github.sha`,
 # the release commit, and `announce` then attaches the GitHub Release to that existing tag. It runs only on a
 # publishing dispatch of that tag on `release-verify/<tag>`, for a stable version, and an existing tag counts only
-# when it already points at that commit. The App's tag starts tag-push workflows before `announce` uploads the
+# when it already points at that commit. Before it mints the tag token, it requires active tag rulesets with no
+# bypass that forbid updating and deleting the tag. The App's tag starts tag-push workflows before `announce` uploads the
 # assets, so the caller starts asset consumers after announce, not on the tag push.
 #
 # The job runs in `environment` and reads the release App from it: the variable RELEASE_APP_CLIENT_ID and the
-# secret RELEASE_APP_PRIVATE_KEY.
+# secret RELEASE_APP_PRIVATE_KEY. The App needs Contents: write and Administration: read.
 name: cargo-dist-tag
 
 on:
@@ -63,6 +64,52 @@ jobs:
           want="refs/heads/release-verify/$tag"
           [[ $GITHUB_REF == "$want" ]] || fail "$tag is created only from $want, not from $GITHUB_REF"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # The App may create `v*` tags, so the tag it creates must be one nobody can move or delete afterwards.
+      - name: Mint the ruleset reading token
+        id: reader
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-administration: read
+
+      # Counts only active tag rulesets that surely cover the tag, exclude nothing, show an empty bypass list and
+      # do not let the reader bypass them. Together they must forbid update and deletion. Modelled on slopvac's
+      # release_ruleset.py check, without its pin file.
+      - name: Require an immutable release tag
+        env:
+          GH_TOKEN: ${{ steps.reader.outputs.token }}
+          CIWF_TAG: ${{ steps.bind.outputs.tag }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          ref="refs/tags/$CIWF_TAG"
+          list=$(gh api "repos/$GITHUB_REPOSITORY/rulesets?targets=tag&per_page=100") ||
+            fail "cannot list the tag rulesets; the release App needs Administration: read; create no tag"
+          jq -e 'type == "array" and length < 100 and all(.[]; (.id | type) == "number")' <<<"$list" > /dev/null 2>&1 ||
+            fail "the tag ruleset list is not one whole page of rulesets; create no tag"
+          enforced='[]'
+          notes=()
+          for id in $(jq -r '.[].id' <<<"$list"); do
+            rs=$(gh api "repos/$GITHUB_REPOSITORY/rulesets/$id") || fail "cannot read ruleset $id; create no tag"
+            jq -e 'type == "object"' <<<"$rs" > /dev/null 2>&1 || fail "ruleset $id is not an object; create no tag"
+            jq -e --arg ref "$ref" '
+              .target == "tag" and .enforcement == "active"
+              and ((.conditions.ref_name.include // []) | any(IN("~ALL", "refs/tags/*", "refs/tags/v*", $ref)))
+              and ((.conditions.ref_name.exclude // []) | length == 0)' <<<"$rs" > /dev/null || continue
+            rules=$(jq -c '[.rules[]?.type | select(IN("update", "deletion"))] | unique' <<<"$rs")
+            [[ $rules != '[]' ]] || continue
+            if jq -e '(.bypass_actors | type) == "array" and (.bypass_actors | length) == 0 and .current_user_can_bypass == "never"' <<<"$rs" > /dev/null; then
+              enforced=$(jq -c --argjson r "$rules" '. + $r | unique' <<<"$enforced")
+            else
+              notes+=("ruleset $id has a bypass, or hides its bypass list")
+            fi
+          done
+          jq -e 'contains(["update", "deletion"])' <<<"$enforced" > /dev/null ||
+            fail "no active tag ruleset without a bypass forbids both update and deletion of $ref (${notes[*]:-none counted}); create no tag"
+          echo "$ref is immutable once created"
 
       - name: Mint the release App token
         id: token

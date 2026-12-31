@@ -11,7 +11,9 @@ Steps:
    branch, a prerelease version or an unchanged version dispatches nothing.
 2. Require exactly one merged pull request whose merge commit is the pushed commit, from
    `release-branch` into the default branch, labelled `autorelease: pending`. Anything else,
-   including a read error, fails, so a hand edit of the version releases nothing.
+   including a read error, fails, so a hand edit of the version releases nothing. Right after
+   the push, GitHub may list no pull request for the commit yet. An empty list is asked again
+   up to five times in all, 5 seconds apart. Any other answer is judged at once.
 3. Mint the release App's token in `environment`, from the variable `RELEASE_APP_CLIENT_ID` and
    the secret `RELEASE_APP_PRIVATE_KEY`, and create `release-verify/<tag>` at the pushed commit.
    A branch already at that commit is reused; one at another commit fails.
@@ -19,6 +21,10 @@ Steps:
 
 The job needs `contents: read`, `pull-requests: read` and `actions: write`, and creates no tag.
 The caller deletes the branch after announce.
+
+Call it from a workflow of its own, on push to the default branch, with no concurrency group. In
+a shared group, a later push replaces the merge commit's pending run, and nothing is released.
+[cargo-dist.md](cargo-dist.md) has the caller.
 
 ## Interface
 

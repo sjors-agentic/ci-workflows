@@ -32,11 +32,23 @@ while args:
     elif path is None:
         path = a
 key = f"{method} {path}"
+seen = open(f"{d}/calls").read().splitlines().count(key) if os.path.exists(f"{d}/calls") else 0
 open(f"{d}/calls", "a").write(key + "\\n")
 reply = json.load(open(f"{d}/replies")).get(key)
+if isinstance(reply, dict) and "__sequence__" in reply:  # one answer per call, the last one repeated
+    reply = reply["__sequence__"][min(seen, len(reply["__sequence__"]) - 1)]
+if isinstance(reply, dict) and "__fail__" in reply:  # gh's error line, as gh prints it for an HTTP error
+    print(reply["__fail__"], file=sys.stderr)
+    sys.exit(1)
 if reply is None:
     sys.exit(1)
 print(reply if isinstance(reply, str) else json.dumps(reply))
+"""
+
+
+# Logs `sleep N` as a call and returns at once.
+FAKE_SLEEP = """#!/usr/bin/env bash
+echo "sleep $*" >> "$FAKE_GH/calls"
 """
 
 
@@ -62,6 +74,8 @@ def execute(tmp_path: Path, name: str, replies: dict, env: dict, cwd: Path | Non
     (tmp_path / "bin").mkdir(parents=True, exist_ok=True)
     (tmp_path / "bin" / "gh").write_text(FAKE_GH, encoding="utf-8")
     (tmp_path / "bin" / "gh").chmod(0o755)
+    (tmp_path / "bin" / "sleep").write_text(FAKE_SLEEP, encoding="utf-8")
+    (tmp_path / "bin" / "sleep").chmod(0o755)
     (tmp_path / "replies").write_text(json.dumps(replies))
     output = tmp_path / "output"
     output.write_text("")
@@ -107,7 +121,6 @@ def test_a_custom_release_branch(tmp_path):
 @pytest.mark.parametrize(
     "reply",
     [
-        pytest.param([], id="no-pr-a-manual-version-edit"),
         pytest.param([pull(merged_at=None)], id="open-pr"),
         pytest.param([pull(merge_commit_sha="b" * 40)], id="merge-commit-is-another"),
         pytest.param([pull(head={"ref": "feature", "repo": {"full_name": "o/r"}})], id="not-the-release-branch"),
@@ -129,6 +142,27 @@ def test_anything_but_one_merged_release_pr_dispatches_nothing(tmp_path, reply):
     code, calls, output, stdout = find_pr(tmp_path, reply)
     assert (code, calls, output) == (1, [PULLS], "")
     assert f"{TAG} is not released" in stdout
+
+
+def test_a_commit_without_a_pull_request_yet_is_asked_again_and_then_released(tmp_path):
+    code, calls, output, _ = find_pr(tmp_path, {"__sequence__": [[], [], [pull()]]})
+    assert (code, output) == (0, "number=41\n")
+    assert calls == [PULLS, "sleep 5", PULLS, "sleep 5", PULLS]
+
+
+def test_a_commit_that_never_gets_a_pull_request_dispatches_nothing_after_five_asks(tmp_path):
+    # A manual version edit on the default branch has no release PR at all.
+    code, calls, output, stdout = find_pr(tmp_path, [])
+    assert (code, output) == (1, "")
+    assert calls == [PULLS, "sleep 5"] * 4 + [PULLS]
+    assert f"{TAG} is not released" in stdout
+
+
+def test_only_an_empty_answer_is_asked_again(tmp_path):
+    code, calls, _, _ = find_pr(tmp_path, {"__sequence__": [[pull(labels=[])], [pull()]]})
+    assert (code, calls) == (1, [PULLS])
+    code, calls, _, _ = find_pr(tmp_path / "b", {"__sequence__": [None, [pull()]]})
+    assert (code, calls) == (1, [PULLS])
 
 
 def test_a_short_sha_fails_before_any_lookup(tmp_path):

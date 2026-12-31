@@ -48,7 +48,8 @@ def run(
     (tmp_path / "work" / "dist").mkdir(parents=True)
     for f in checkout:
         (tmp_path / "work" / "dist" / f).write_text(f)
-    values = {"PATH": "/usr/bin:/bin", "RUNNER_TEMP": str(tmp_path / "temp"), "CIWF_DIR": str(download)} | (env or {})
+    values = {"PATH": "/usr/bin:/bin", "RUNNER_TEMP": str(tmp_path / "temp"), "CIWF_DIR": str(download)}
+    values |= {"GITHUB_OUTPUT": str(tmp_path / "output")} | (env or {})
     done = subprocess.run(
         ["bash", "-c", step(name)["run"]],
         cwd=tmp_path / "work",
@@ -82,6 +83,20 @@ def test_the_aggregate_manifest_stays_to_be_signed_and_the_granular_ones_go(tmp_
     files = [ARCHIVE, "dist-manifest.json", "plan-dist-manifest.json", "x86_64-unknown-linux-gnu-dist-manifest.json"]
     code, left, _ = require(tmp_path, files, plan())
     assert (code, left) == (0, [ARCHIVE, "dist-manifest.json"])
+
+
+def test_each_signature_names_the_tag_unless_the_caller_sets_a_comment(tmp_path):
+    assert require(tmp_path, [ARCHIVE, "dist-manifest.json"], plan())[0] == 0
+    assert (tmp_path / "output").read_text() == "tag=v1.2.3\n"
+    assert step("Require every planned artifact")["id"] == "plan"
+    comment = step("Sign and verify")["with"]["trusted-comment"]
+    assert comment == "${{ inputs.trusted-comment || steps.plan.outputs.tag }}"
+
+
+@pytest.mark.parametrize("tag", [None, 7, "", "v1.2.3\nx"])
+def test_a_plan_without_a_one_line_tag_fails(tmp_path, tag):
+    code, _, stdout = require(tmp_path, [ARCHIVE, "dist-manifest.json"], plan(announcement_tag=tag))
+    assert code == 1 and "::error::dist's plan" in stdout
 
 
 def test_a_run_without_the_aggregate_manifest_fails(tmp_path):

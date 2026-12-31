@@ -12,9 +12,15 @@ Steps:
 
 1. Bind the tag to the run. The run must be a publishing dispatch on `release-verify/<tag>`.
    dist's plan must name the dispatched tag as a stable version. Anything else creates no tag.
-2. Mint the release App's token in `environment`, from the variable `RELEASE_APP_CLIENT_ID` and
-   the secret `RELEASE_APP_PRIVATE_KEY`.
-3. Create the tag at `github.sha`, the release commit. A lightweight tag already at that commit
+2. Mint a read-only App token with Administration: read, for this repository only.
+3. Require an immutable tag. The job reads the repository's tag rulesets. It counts an active
+   ruleset only when it surely covers the tag, excludes nothing and has an empty bypass list.
+   The token must not be able to bypass it either. Together the counted rulesets must forbid
+   update and deletion. Anything else creates no tag. The setup in
+   [cargo-dist.md](cargo-dist.md) creates that ruleset.
+4. Mint the release App's token in `environment`, from the variable `RELEASE_APP_CLIENT_ID` and
+   the secret `RELEASE_APP_PRIVATE_KEY`, for this repository only.
+5. Create the tag at `github.sha`, the release commit. A lightweight tag already at that commit
    counts, so a rerun passes. A tag at another commit, or an annotated tag, fails.
 
 The App's tag starts tag-push workflows before `announce` uploads the assets. Start a workflow

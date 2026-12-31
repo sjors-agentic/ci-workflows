@@ -92,9 +92,44 @@ until both pass.
    variable and `RELEASE_APP_PRIVATE_KEY` secret, admits `release-verify/v*` as well as the
    default branch. The dispatch job runs in it on the default branch. The tag job and the branch
    cleanup run in it on `release-verify/vX.Y.Z`.
-6. A tag ruleset on `refs/tags/v*` that restricts creation, update and deletion, with the release
-   App as its only bypass actor. Do not add the GitHub Actions app: then any workflow could create
-   a release tag.
+6. Two tag rulesets on `refs/tags/v*`. The first restricts creation only, with the release App as
+   its only bypass actor. Do not add the GitHub Actions app: then any workflow could create a
+   release tag. Save it as `tag-creation.json`:
+
+   ```json
+   {
+     "name": "release-tag-creation",
+     "target": "tag",
+     "enforcement": "active",
+     "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},
+     "rules": [{"type": "creation"}],
+     "bypass_actors": [{"actor_id": APP_ID, "actor_type": "Integration", "bypass_mode": "always"}]
+   }
+   ```
+
+   The second makes a created tag immutable. It restricts update and deletion, blocks
+   non-fast-forward pushes, and has no bypass actor, not even the App. Save it as
+   `tag-immutable.json`:
+
+   ```json
+   {
+     "name": "release-tag-immutable",
+     "target": "tag",
+     "enforcement": "active",
+     "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},
+     "rules": [{"type": "update"}, {"type": "deletion"}, {"type": "non_fast_forward"}],
+     "bypass_actors": []
+   }
+   ```
+
+   ```sh
+   gh api -X POST repos/OWNER/REPO/rulesets --input tag-creation.json
+   gh api -X POST repos/OWNER/REPO/rulesets --input tag-immutable.json
+   ```
+
+   The release App needs Contents: write and Administration: read on the repository. The tag job
+   reads the rulesets with a read-only App token before it creates a tag. It creates no tag unless
+   an active ruleset without a bypass forbids moving and deleting it.
 
 The environment policies trust `release-verify/v*`, so the ruleset and the empty namespace come
 first. Without the ruleset, anyone with write access could push such a branch with edited
@@ -178,9 +213,26 @@ every one but a plan job. The local files below pass only the secrets each job n
 
 ### Evidence: `.github/workflows/release-evidence.yml`
 
-The release runs no tests. This job proves that CI tested the commit. A successful `merge_group`
-run of `ci.yml` at the commit counts. Under HEADGREEN, a queue entry behind the head may have no
-run of its own, so a successful `workflow_dispatch` run counts too.
+The release runs no tests. This job proves that CI tested the commit. By default only a
+successful first attempt of a `merge_group` run of `ci.yml` at the commit counts. A
+rerun could pass a flaky suite, so a successful rerun counts for nothing. The job reads the run
+again just before it passes.
+
+The evidence covers the source commit, not the shipped bytes. dist builds the release archives
+again, from that commit, in the release run.
+
+Under HEADGREEN, a release-please commit merged inside a batch may have no `merge_group` run of
+its own. Such a repository opts in to `workflow_dispatch` runs with
+`events: merge_group workflow_dispatch`, as benchhand #1692 does. That evidence is weaker. Anyone
+with write access can dispatch `ci.yml`, and dispatch inputs can narrow the suite. Opt in only
+when `ci.yml` has no input that skips tests.
+
+The stronger mode ships the bytes CI tested. Set `build-local-artifacts = false`, and hand over
+the queue's archives with [`release-verified-run.yml`](release-verified-run.md). That workflow
+fetches the one artifact that a first-attempt `merge_group` run built for the commit. slopvac
+#1887 is the worked example. It also checks each archive against its `.sha256` file and dist's
+manifest. This mode is not the default, because every `merge_group` run then builds the dist
+archives too.
 
 ```yaml
 on:
@@ -303,6 +355,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read
       pull-requests: write
     steps:
       - env:
@@ -328,26 +381,57 @@ jobs:
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
           permission-contents: write
+      # Only the branch of the plan's tag, and only while it points at the released commit. A branch
+      # already gone counts as deleted, so a rerun after a lost DELETE response passes.
       - env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
-          BRANCH: ${{ github.ref_name }}
+          PLAN: ${{ inputs.plan }}
+          RELEASE_REF: ${{ github.ref }}
+          RELEASE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          case "$BRANCH" in release-verify/v*) ;; *) echo "::error::$BRANCH is not a release-verify branch"; exit 1 ;; esac
-          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH"
+          fail() { echo "::error::$*"; exit 1; }
+          tag=$(jq -er '.announcement_tag | strings' <<<"$PLAN" 2>/dev/null) || fail "dist's plan names no tag"
+          branch="release-verify/$tag"
+          [ "$RELEASE_REF" = "refs/heads/$branch" ] || fail "this run released $tag from $RELEASE_REF, not from $branch"
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/$branch") || fail "cannot read $branch"
+          at=$(jq -r --arg ref "refs/heads/$branch" '.[] | select(.ref == $ref) | .object.sha' <<<"$refs") ||
+            fail "cannot read $branch"
+          if [ -z "$at" ]; then
+            echo "$branch is already deleted"
+            exit 0
+          fi
+          [ "$at" = "$RELEASE_SHA" ] || fail "$branch points at $at, not at the released commit $RELEASE_SHA"
+          if ! out=$(gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$branch" 2>&1); then
+            grep -qE 'HTTP (404|422)' <<<"$out" || fail "cannot delete $branch: $out"
+            echo "$branch is already deleted"
+          fi
 ```
 
 Post-announce jobs run only after `announce` succeeded. A release that fails earlier leaves the
 branch at its commit. A rerun of that run reuses it, and so does a new dispatch of the same
 commit. To release another commit as that version, delete the branch with the App first.
 
-### Dispatch
+### Dispatch: `.github/workflows/release-dispatch.yml`
 
-The dispatch job goes in the workflow that runs release-please, which already runs on push to the
-default branch. It reads the App from its `release-app` environment, so it takes no secrets:
+The dispatch job goes in a workflow of its own, on push to the default branch, with no
+concurrency group. The workflow that runs release-please usually sets a group. In that group, a later
+push replaces the merge commit's pending run, even with `cancel-in-progress: false`. The later
+run then finds no version change, and nothing is released. slopvac's `release-stable.yml` (lines
+5-9) gives the same reason. Runs of two pushes do not race: only the merge commit's push creates
+the branch.
+
+The job reads the App from its `release-app` environment, so it takes no secrets:
 
 ```yaml
+name: Release dispatch
+on:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
   dispatch:
     permissions:
       contents: read
@@ -365,7 +449,7 @@ The reusable workflows ask for narrow job tokens:
 - dispatch: `contents: read`, `pull-requests: read` and `actions: write`;
 - evidence: `actions: read`;
 - signer: `contents: read`;
-- tag: none; the release App's token creates the tag.
+- tag: none; one release App token reads the rulesets, and another creates the tag.
 
 The generated `release.yml` sets `contents: write` at its root. `github-custom-job-permissions`
 sets the custom jobs' tokens only. The plan, build, host and announce jobs keep dist's defaults.

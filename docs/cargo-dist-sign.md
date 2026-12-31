@@ -23,6 +23,8 @@ Steps:
    and `all-files: true`, so SBOMs and checksums are signed too. The key comes only from
    `environment`'s secrets `MINISIGN_SECRET_KEY` and, for an encrypted key,
    `MINISIGN_PASSWORD`. The caller passes no secret, so a repository-level key is never used.
+   Each signature's trusted comment is the plan's tag unless `trusted-comment` is set, so a
+   signature names the version it signs.
 7. Keep the signatures the composite reports as written and verified. Each file in the
    directory must have exactly one, and no other `.minisig` may be there. Anything else fails.
 8. Upload only those signatures as `artifacts-minisign`, which `announce` adds to the release.
@@ -41,7 +43,7 @@ downloads those signatures and fails at step 4.
 |---|---|---|---|
 | `plan` | string | required | dist's plan, as dist passes it to every publish job. |
 | `public-key` | string | required | Path of the committed minisign public key. Every signature is verified against it. |
-| `trusted-comment` | string | `""` | One-line trusted comment written into each signature. Empty keeps minisign's default (timestamp and file name). |
+| `trusted-comment` | string | `""` | One-line trusted comment written into each signature. Empty writes the plan's tag, so each signature names the version it signs. |
 | `environment` | string | `signing` | Holds MINISIGN_SECRET_KEY and, for an encrypted key, MINISIGN_PASSWORD. The key comes from it alone. Its deployment rule admits release-verify/v*. |
 | `allow-prerelease` | boolean | `false` | true signs a prerelease too. Set `publish-prereleases = true` in the dist config either way: otherwise dist skips this job for a prerelease and announces it unsigned. |
 

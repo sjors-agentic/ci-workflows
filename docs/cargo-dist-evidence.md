@@ -11,9 +11,28 @@ Steps:
    `release-verify/<tag>`. A dry run or a pull request run publishes nothing, binds no tag and
    says so in the log. Any other event fails.
 2. Find the CI run of this commit. The job lists the runs of `workflow` at `github.sha`. One of
-   them must be on one of `events`, at exactly that commit, and completed with success. It
-   must be a run of this repository, not of a fork. Any other answer fails, and so does an
-   answer that is not one whole runs list.
+   them must be on one of `events`, at exactly that commit, and completed with success in its
+   first attempt. It must be a run of this repository, not of a fork. Any other answer fails,
+   and so does an answer that is not one whole runs list.
+3. Read that run again and judge it with the same filter before the job passes. A rerun started
+   since the list was read makes it no evidence.
+
+## What counts
+
+By default only a `merge_group` run counts. A rerun counts for nothing, since it could pass a
+flaky suite. This is the rule [release-verified-run.yml](release-verified-run.md) applies.
+
+Under HEADGREEN, a release-please commit merged inside a batch may have no `merge_group` run of
+its own. Such a repository passes `events: merge_group workflow_dispatch`, as benchhand #1692
+does. That evidence is weaker. Anyone with write access can dispatch the CI workflow. Dispatch
+inputs can also narrow the suite, so a partial run would pass.
+
+Opt in only when the CI workflow has no input that skips tests. The `push` event is an opt-in
+too, for a workflow that runs the full suite on push.
+
+The evidence proves that CI passed on the source commit, not the shipped bytes. The release run
+builds the archives again from that commit. [cargo-dist.md](cargo-dist.md) describes the stronger mode that
+ships the archives CI tested.
 
 The job has `actions: read` and nothing else. It checks out nothing, holds no secret, downloads
 nothing and runs no test. It has no job-level `if`.
@@ -33,8 +52,8 @@ nothing and runs no test. It has no job-level `if`.
 | Input | Type | Default | Description |
 |---|---|---|---|
 | `plan` | string | required | dist's plan, as dist passes it to every local-artifacts job. |
-| `workflow` | string | required | The file name in .github/workflows of the CI workflow whose successful run at the release commit is the evidence, for example ci.yml. |
-| `events` | string | `merge_group workflow_dispatch` | Space-separated events whose run of that workflow counts, from merge_group, workflow_dispatch and push. Each must run the full suite on the commit itself. |
+| `workflow` | string | required | The CI workflow's file name in .github/workflows, for example ci.yml. Its successful run at the release commit is the evidence. |
+| `events` | string | `merge_group` | Space-separated events whose run counts, from merge_group, workflow_dispatch and push. Each must run the full suite. The last two are weaker. |
 
 #### Outputs
 

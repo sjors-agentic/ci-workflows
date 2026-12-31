@@ -60,15 +60,28 @@ def execute(tmp_path: Path, name: str, replies: dict, env: dict) -> tuple[int, l
     values = {"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "FAKE_GH": str(tmp_path), "GITHUB_REPOSITORY": "o/r"}
     values |= {"GITHUB_SERVER_URL": "https://github.com", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
     values |= {"GITHUB_OUTPUT": str(tmp_path / "output"), "GITHUB_SHA": SHA}
-    values |= env
+    values |= job().get("env", {}) | env
     done = subprocess.run(["bash", "-c", step(name)["run"]], env=values, capture_output=True, text=True, check=False)
     calls = tmp_path / "calls"
     return done.returncode, calls.read_text().splitlines() if calls.exists() else [], done.stdout
 
 
-def find(tmp_path: Path, reply: object, env: dict | None = None) -> tuple[int, list[str], str]:
-    values = {"CIWF_WORKFLOW": "ci.yml", "CIWF_EVENTS": "merge_group workflow_dispatch", "CIWF_SHA": SHA}
-    return execute(tmp_path, "Find the CI run of this commit", {RUNS: reply}, values | (env or {}))
+DEFAULT_EVENTS = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))[True]["workflow_call"]["inputs"]["events"]["default"]
+HEADGREEN = {"CIWF_EVENTS": "merge_group workflow_dispatch"}
+
+
+def run_path(run_id: int) -> str:
+    return f"repos/o/r/actions/runs/{run_id}"
+
+
+def find(tmp_path: Path, reply: object, env: dict | None = None, recheck: dict | None = None) -> tuple[int, list[str], str]:
+    """Step "Find the CI run of this commit" under the workflow's default events unless `env` names others. The
+    recheck of a run reads it as the list showed it, unless `recheck` maps its path to another answer."""
+    listed = reply.get("workflow_runs") if isinstance(reply, dict) else None
+    replies = {run_path(r["id"]): r for r in listed if isinstance(r, dict) and "id" in r} if isinstance(listed, list) else {}
+    replies |= (recheck or {}) | {RUNS: reply}
+    values = {"CIWF_WORKFLOW": "ci.yml", "CIWF_EVENTS": DEFAULT_EVENTS, "CIWF_SHA": SHA}
+    return execute(tmp_path, "Find the CI run of this commit", replies, values | (env or {}))
 
 
 def bind(tmp_path: Path, **env: str) -> tuple[int, list[str], str]:
@@ -86,15 +99,25 @@ def test_the_job_reads_runs_only_and_tests_nothing():
     assert "secrets." not in text and "secrets:" not in text
 
 
+def test_the_default_evidence_is_a_merge_group_run_only():
+    assert DEFAULT_EVENTS == "merge_group"
+
+
 def test_the_fixture_run_is_the_evidence(tmp_path):
     code, calls, stdout = find(tmp_path, fixture_runs())
-    assert (code, calls) == (0, [RUNS])
+    assert (code, calls) == (0, [RUNS, run_path(9)])
     assert (tmp_path / "output").read_text() == "run-id=9\n"
     assert "https://github.com/o/r/actions/runs/9" in stdout
 
 
-def test_a_workflow_dispatch_run_counts_under_headgreen(tmp_path):
-    assert find(tmp_path, runs_with(event="workflow_dispatch"))[:2] == (0, [RUNS])
+def test_a_workflow_dispatch_run_is_refused_under_the_default_events(tmp_path):
+    code, calls, stdout = find(tmp_path, runs_with(event="workflow_dispatch"))
+    assert (code, calls) == (1, [RUNS])
+    assert f"::error::found no successful first-attempt run of ci.yml in o/r on merge_group at {SHA}" in stdout
+
+
+def test_a_workflow_dispatch_run_counts_only_when_headgreen_opts_in(tmp_path):
+    assert find(tmp_path, runs_with(event="workflow_dispatch"), HEADGREEN)[:2] == (0, [RUNS, run_path(9)])
 
 
 def test_the_newest_of_several_matching_runs_is_named(tmp_path):
@@ -102,8 +125,39 @@ def test_the_newest_of_several_matching_runs_is_named(tmp_path):
     second = copy.deepcopy(runs["workflow_runs"][0]) | {"id": 12, "event": "workflow_dispatch"}
     runs["workflow_runs"].append(second)
     runs["total_count"] = 2
-    code, _, stdout = find(tmp_path, runs)
-    assert code == 0 and "actions/runs/12" in stdout
+    code, calls, stdout = find(tmp_path, runs, HEADGREEN)
+    assert code == 0 and "actions/runs/12" in stdout and calls == [RUNS, run_path(12)]
+
+
+def test_a_rerun_that_succeeded_is_not_evidence(tmp_path):
+    code, calls, stdout = find(tmp_path, runs_with(run_attempt=2))
+    assert (code, calls) == (1, [RUNS])
+    assert "::error::found no successful first-attempt run" in stdout
+
+
+def test_a_first_attempt_is_named_beside_a_newer_rerun(tmp_path):
+    runs = fixture_runs()
+    runs["workflow_runs"].append(copy.deepcopy(runs["workflow_runs"][0]) | {"id": 12, "run_attempt": 3})
+    runs["total_count"] = 2
+    code, calls, _ = find(tmp_path, runs)
+    assert (code, calls) == (0, [RUNS, run_path(9)])
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        pytest.param(runs_with(run_attempt=2)["workflow_runs"][0], id="rerun-since-the-lookup"),
+        pytest.param(runs_with(conclusion="failure")["workflow_runs"][0], id="failed-since-the-lookup"),
+        pytest.param(runs_with(head_sha="b" * 40)["workflow_runs"][0], id="other-commit"),
+        pytest.param(runs_with(id=10)["workflow_runs"][0], id="another-run"),
+        pytest.param(None, id="api-error"),
+        pytest.param("not json", id="not-json"),
+    ],
+)
+def test_the_run_is_judged_again_before_the_verdict(tmp_path, now):
+    code, calls, stdout = find(tmp_path, fixture_runs(), recheck={run_path(9): now})
+    assert (code, calls) == (1, [RUNS, run_path(9)])
+    assert "::error::" in stdout and not (tmp_path / "output").exists()
 
 
 @pytest.mark.parametrize(
@@ -123,7 +177,7 @@ def test_the_newest_of_several_matching_runs_is_named(tmp_path):
 def test_a_run_that_is_not_evidence_fails_closed(tmp_path, changes):
     code, calls, stdout = find(tmp_path, runs_with(**changes))
     assert (code, calls) == (1, [RUNS])
-    assert f"::error::found no successful run of ci.yml in o/r on merge_group or workflow_dispatch at {SHA}" in stdout
+    assert f"::error::found no successful first-attempt run of ci.yml in o/r on merge_group at {SHA}" in stdout
 
 
 @pytest.mark.parametrize(
@@ -143,7 +197,7 @@ def test_a_run_that_is_not_evidence_fails_closed(tmp_path, changes):
     ],
 )
 def test_a_malformed_empty_or_partial_answer_fails_closed(tmp_path, reply):
-    code, calls, stdout = find(tmp_path, reply)
+    code, calls, stdout = find(tmp_path, reply, HEADGREEN)
     assert (code, calls) == (1, [RUNS])
     assert "::error::" in stdout
 

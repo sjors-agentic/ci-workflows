@@ -57,9 +57,119 @@ def test_the_app_token_creates_the_tag_and_github_token_holds_nothing():
     assert job()["environment"] == "${{ inputs.environment }}"
     token = step("Mint the release App token")["with"]
     assert {k for k in token if k.startswith("permission-")} == {"permission-contents"}
+    assert token["repositories"] == "${{ github.event.repository.name }}"
     assert step("Create the tag at the release commit")["env"]["GH_TOKEN"] == "${{ steps.token.outputs.token }}"
     names = [s.get("name") for s in job()["steps"]]
     assert names.index("Bind the tag to the run") < names.index("Mint the release App token")
+
+
+def test_the_rulesets_are_read_with_a_read_only_token_before_the_tag_token_exists():
+    reader = step("Mint the ruleset reading token")["with"]
+    assert {k: v for k, v in reader.items() if k.startswith("permission-")} == {"permission-administration": "read"}
+    assert reader["repositories"] == "${{ github.event.repository.name }}"
+    assert step("Require an immutable release tag")["env"]["GH_TOKEN"] == "${{ steps.reader.outputs.token }}"
+    names = [s.get("name") for s in job()["steps"]]
+    order = ["Bind the tag to the run", "Mint the ruleset reading token", "Require an immutable release tag"]
+    assert [names.index(n) for n in order] == sorted(names.index(n) for n in order)
+    assert names.index("Require an immutable release tag") < names.index("Mint the release App token")
+
+
+LIST = "GET repos/o/r/rulesets?targets=tag&per_page=100"
+
+
+def ruleset(rid: int = 7, **changes) -> dict:
+    """The immutable ruleset the docs set up, as an Administration:read token reads it, with `changes` applied."""
+    base = {
+        "id": rid,
+        "target": "tag",
+        "enforcement": "active",
+        "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},
+        "rules": [{"type": "update"}, {"type": "deletion"}, {"type": "non_fast_forward"}],
+        "bypass_actors": [],
+        "current_user_can_bypass": "never",
+    }
+    return base | changes
+
+
+CREATION = ruleset(
+    8,
+    rules=[{"type": "creation"}],
+    bypass_actors=[{"actor_id": 42, "actor_type": "Integration", "bypass_mode": "always"}],
+    current_user_can_bypass="always",
+)
+
+
+def protect(tmp_path: Path, *rulesets: dict, listed: object = None) -> tuple[int, list[str], str, str]:
+    replies = {LIST: listed if listed is not None else [{"id": r["id"]} for r in rulesets]}
+    replies |= {f"GET repos/o/r/rulesets/{r['id']}": r for r in rulesets}
+    return execute(tmp_path, "Require an immutable release tag", replies, {"CIWF_TAG": TAG})
+
+
+def test_an_active_immutable_ruleset_without_a_bypass_lets_the_tag_be_created(tmp_path):
+    code, calls, _, _ = protect(tmp_path, CREATION, ruleset())
+    assert (code, calls) == (0, [LIST, "GET repos/o/r/rulesets/8", "GET repos/o/r/rulesets/7"])
+
+
+def test_update_and_deletion_may_come_from_two_rulesets(tmp_path):
+    first = ruleset(7, rules=[{"type": "update"}])
+    second = ruleset(9, rules=[{"type": "deletion"}], conditions={"ref_name": {"include": ["~ALL"], "exclude": []}})
+    assert protect(tmp_path, first, second)[0] == 0
+
+
+@pytest.mark.parametrize(
+    "rulesets",
+    [
+        pytest.param([], id="no-ruleset"),
+        pytest.param([CREATION], id="creation-only"),
+        pytest.param(
+            [ruleset(bypass_actors=[{"actor_id": 42, "actor_type": "Integration", "bypass_mode": "always"}])],
+            id="a-bypass-actor",
+        ),
+        pytest.param([ruleset(current_user_can_bypass="always")], id="the-reader-may-bypass"),
+        pytest.param([ruleset(bypass_actors=None)], id="bypass-list-hidden"),
+        pytest.param([{k: v for k, v in ruleset().items() if k != "bypass_actors"}], id="bypass-list-absent"),
+        pytest.param([ruleset(rules=[{"type": "deletion"}, {"type": "non_fast_forward"}])], id="update-not-forbidden"),
+        pytest.param([ruleset(rules=[{"type": "update"}])], id="deletion-not-forbidden"),
+        pytest.param([ruleset(enforcement="evaluate")], id="evaluate-only"),
+        pytest.param([ruleset(enforcement="disabled")], id="disabled"),
+        pytest.param([ruleset(target="branch")], id="a-branch-ruleset"),
+        pytest.param([ruleset(conditions={"ref_name": {"include": ["refs/tags/rc/*"], "exclude": []}})], id="other-tags"),
+        pytest.param(
+            [ruleset(conditions={"ref_name": {"include": ["refs/tags/v*"], "exclude": ["refs/tags/v1*"]}})],
+            id="an-exclude",
+        ),
+        pytest.param(
+            [ruleset(conditions={"ref_name": {"include": ["refs/tags/v[0-9]*"], "exclude": []}})],
+            id="a-pattern-not-surely-covering",
+        ),
+    ],
+)
+def test_a_tag_that_could_move_or_vanish_is_not_created(tmp_path, rulesets):
+    code, calls, _, stdout = protect(tmp_path, *rulesets)
+    assert code == 1 and "::error::" in stdout
+    assert not any(c.startswith("POST") for c in calls)
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        pytest.param("not json", id="not-json"),
+        pytest.param({"id": 7}, id="an-object"),
+        pytest.param([{"id": "7"}], id="id-a-string"),
+        pytest.param([{"id": 7}] * 100, id="a-full-page"),
+    ],
+)
+def test_an_unreadable_ruleset_list_fails(tmp_path, listed):
+    code, _, _, stdout = protect(tmp_path, ruleset(), listed=listed)
+    assert code == 1 and "::error::" in stdout
+
+
+def test_an_unreadable_ruleset_fails(tmp_path):
+    replies = {LIST: [{"id": 7}], "GET repos/o/r/rulesets/7": "not json"}
+    code, _, _, stdout = execute(tmp_path, "Require an immutable release tag", replies, {"CIWF_TAG": TAG})
+    assert code == 1 and "::error::" in stdout
+    code, _, _, stdout = execute(tmp_path / "b", "Require an immutable release tag", {LIST: [{"id": 7}]}, {"CIWF_TAG": TAG})
+    assert code == 1 and "::error::" in stdout
 
 
 def test_a_publishing_run_on_its_release_verify_branch_names_its_tag(tmp_path):
