@@ -1,0 +1,16 @@
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+ci = "github"
+pr-run-mode = "plan"
+targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"]
+installers = ["homebrew"]
+tap = "sjors-agentic/homebrew-tap"
+unix-archive = ".tar.gz"
+create-release = false
+github-attestations = false
+cargo-auditable = true
+cargo-cyclonedx = false
+precise-builds = true
