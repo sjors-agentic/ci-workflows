@@ -75,7 +75,8 @@ two lists from files the tool writes into `RUNNER_TEMP`.
 - a comparison with a release tag
 - a dependency review
 
-A two-dot diff from `base-sha` to `head` names the same changes as the list, plus the deletions. Do
+Before the `files` filter, a two-dot diff from `base-sha` to `head` names the same changes as the
+list, plus the deletions. Do
 not compute a second base. On `merge_group`, `github.event.merge_group.base_sha` is the entry
 ahead in the queue, not the [queue base](../../docs/plan.md#the-merge_group-diff-base).
 
@@ -105,11 +106,15 @@ and the `changed` step of the first example:
 ```yaml
   - id: deleted
     if: ${{ steps.changed.outputs.base-sha != '' }}
+    shell: bash  # read -d is not in sh, the default in a container job
     env:
       BASE: ${{ steps.changed.outputs.base-sha }}
     run: |
       git diff --name-only -z --no-renames --diff-filter=D "$BASE" HEAD > "$RUNNER_TEMP/deleted"
       while IFS= read -r -d '' path; do
+        case "${path##*/}" in
+          test_*.py) continue ;;  # the !src/**/test_*.py of the files input
+        esac
         case "$path" in
           src/*.py) echo "any=true" >> "$GITHUB_OUTPUT" ;;
         esac
