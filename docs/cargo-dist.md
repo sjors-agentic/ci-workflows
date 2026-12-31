@@ -1,64 +1,109 @@
 # cargo-dist releases
 
 This page sets up a Rust release on cargo-dist's documented flow, with release-please for the
-version and the changelog. A merged release PR starts dist's release workflow through
-`workflow_dispatch`. The tests run beside the builds, as a dist local-artifacts job. The GitHub
-Release, and with it the tag, comes last. Two reusable workflows carry the parts dist leaves to the repository:
+version and the changelog. The repository commits the `release.yml` that dist generates, unedited.
+Only dist's config keys and custom-job slots extend it. A merged release PR starts it through
+`workflow_dispatch` on a branch made for that one commit. The release runs no tests: an evidence
+job proves that CI passed on that exact commit. The GitHub Release, and with it the tag, comes
+last. Three reusable workflows carry the parts dist leaves to the repository:
 
 | Workflow | Role | Doc |
 |---|---|---|
-| `cargo-dist-dispatch.yml` | after a merge that moves the version to a stable one, dispatch dist's `release.yml` with the tag | [doc](cargo-dist-dispatch.md) |
+| `cargo-dist-dispatch.yml` | after a release PR's merge to a stable version, create `release-verify/<tag>` at the merge commit and dispatch `release.yml` on it | [doc](cargo-dist-dispatch.md) |
+| `cargo-dist-evidence.yml` | a dist local-artifacts job: pass only when a CI run at the release commit succeeded, and bind a publishing run to its tag | [doc](cargo-dist-evidence.md) |
 | `cargo-dist-sign.yml` | a dist publish job: minisign signature for every release asset, uploaded as `artifacts-minisign` | [doc](cargo-dist-sign.md) |
 
 The flow, for version `X.Y.Z`:
 
 1. release-please keeps the release PR. With `skip-github-release: true` its merge creates no tag
    and no release, and the PR keeps the label `autorelease: pending`.
-2. On the push of that merge, `cargo-dist-dispatch.yml` dispatches `release.yml` with
-   `tag=vX.Y.Z` on the default branch.
-3. dist runs `plan`, then the builds and the test suite side by side. `host` runs only when all
-   of them passed.
-4. `cargo-dist-sign.yml` runs as a publish job. It fails when the run lacks an artifact that the
-   plan lists.
+2. On the push of that merge, `cargo-dist-dispatch.yml` runs. The pushed commit must move the
+   version to `X.Y.Z` and be the merge commit of exactly one merged release PR. It creates
+   `release-verify/vX.Y.Z` at that commit with the release App's token and dispatches
+   `release.yml` on it with `tag=vX.Y.Z`.
+3. The release runs `plan`, then the builds and the evidence job side by side. The evidence job
+   needs a successful CI run of `ci.yml` at that commit. The release run must be on
+   `release-verify/vX.Y.Z`, with that tag in the plan. `host` runs only when all of them passed.
+4. `cargo-dist-sign.yml` and the crates.io job run as publish jobs.
 5. dist's `announce` job creates the tag and the GitHub Release with every artifact and
    signature.
-6. A post-announce job relabels the release PR `autorelease: tagged`. release-please opens a new
-   release PR only after that.
+6. Post-announce jobs relabel the release PR `autorelease: tagged`, so release-please opens the
+   next one, and delete `release-verify/vX.Y.Z`.
+
+The default branch keeps moving after the merge, and dist releases the head of the branch it is
+dispatched on. A dispatch on the default branch could therefore release a later commit, or meet a
+plan that refuses the version. The `release-verify` branch holds the release at the merge commit.
+
+## Repository setup, ruleset first
+
+Create these before the first release, in this order:
+
+1. A branch ruleset on `refs/heads/release-verify/v*` that restricts creation, update and
+   deletion and blocks non-fast-forward pushes, with the release App as its only bypass actor.
+2. The environment that holds the signing key (`cargo-dist-sign.yml`'s `environment`; slopvac
+   calls it `release`) admits `release-verify/v*` in its deployment branch policy.
+3. The `release-app` environment, which holds the release App's `RELEASE_APP_CLIENT_ID`
+   variable and `RELEASE_APP_PRIVATE_KEY` secret, admits `release-verify/v*` as well as the
+   default branch. The dispatch job runs in it on the default branch, and the branch cleanup
+   after announce runs in it on `release-verify/vX.Y.Z`.
+
+The ruleset comes first, because the two environment policies trust `release-verify/v*`.
+Without the ruleset, anyone with write access could push such a branch with edited workflows.
+A dispatch of `release.yml` on it would run those workflows with the signing key. Any other environment a release
+job uses, such as `crates`, needs the same branch policy.
 
 ## dist config
 
-`dist-workspace.toml`:
+`dist-workspace.toml`, also kept as `fixtures/dist-plan/recipe/dist-workspace.toml`:
 
 ```toml
+[workspace]
+members = ["cargo:."]
+
 [dist]
 cargo-dist-version = "0.34.0"
 ci = "github"
 installers = ["shell", "homebrew"]
 targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
-# release.yml runs only from a dispatch, so a pull request runs no release.
-pr-run-mode = "skip"
+# On a pull request, release.yml runs `dist plan` and nothing else.
+pr-run-mode = "plan"
 dispatch-releases = true
 github-release = "announce"
-# Not plan-jobs: dist's host and announce jobs ignore a plan job's result.
-local-artifacts-jobs = ["./release-tests"]
-publish-jobs = ["./release-sign"]
+# The release tests nothing: this job proves that CI passed on the exact commit. No plan-jobs: host
+# ignores a failed plan job, and it would skip this one.
+local-artifacts-jobs = ["./release-evidence"]
+publish-jobs = ["./release-sign", "./release-crates"]
 # Without this, dist skips publish jobs for a prerelease and announces it unsigned.
 publish-prereleases = true
-post-announce-jobs = ["./release-tagged"]
+post-announce-jobs = ["./release-after"]
 
 [dist.github-custom-job-permissions]
-"release-tests" = { contents = "read" }
+"release-evidence" = { actions = "read" }
 "release-sign" = { contents = "read" }
-"release-tagged" = { contents = "read", pull-requests = "write" }
+"release-crates" = { contents = "read", id-token = "write" }
+"release-after" = { contents = "read", pull-requests = "write" }
+
+# Every action of dist 0.34.0's template, pinned by commit. dist uses a moving tag for any action
+# this table leaves out.
+[dist.github-action-commits]
+"actions/checkout" = "d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0"
+"actions/upload-artifact" = "cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2"
+"actions/download-artifact" = "9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2"
+"actions/attest" = "1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2"
+"swatinem/rust-cache" = "d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3"
+"actions/setup-node" = "249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0"
+"azure/login" = "514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2"
 ```
+
+The `github-action-commits` table names every action in dist 0.34.0's
+`default_action_versions`, at the release line dist expects. A dist bump can add an action:
+check the generated file for an `@v` reference after each bump.
 
 Then run `dist generate` and commit `.github/workflows/release.yml` unedited. Without
 `allow-dirty`, `dist plan` and `dist generate --check` fail when the file differs from what dist
-generates. Run `dist generate --check` in CI.
-
-dist calls each custom job as `$/.github/workflows/<name>.yml` with `secrets: inherit`, and passes
-`plan` to every one but a plan job. The three local files below pass only the secrets each job
-needs.
+generates. ci-workflows keeps this config and its generated `release.yml` as a fixture. Its
+self-test runs `dist generate --check` on them. `tests/test_cargo_dist_recipe.py` fails when the
+generated file uses an action by tag.
 
 `release-please-config.json`, on the package dist releases:
 
@@ -66,10 +111,24 @@ needs.
 "skip-github-release": true
 ```
 
+## dist plan on every pull request
+
+Run [`actions/dist-plan`](../actions/dist-plan/README.md) in the repository's CI on
+`pull_request` and `merge_group`, and make the CI aggregate check require it. It runs
+`dist generate --check` and `dist plan` from a digest-pinned dist. `pr-run-mode = "plan"` also
+runs the plan in `release.yml` on pull requests, but not in a merge group. Keep the CI job until
+[axodotdev/cargo-dist#2631](https://github.com/axodotdev/cargo-dist/pull/2631) ships.
+
 ## The custom jobs
 
-`.github/workflows/release-tests.yml` calls the repository's own test workflow, which needs an
-`on.workflow_call` trigger:
+dist calls each custom job as a local workflow with `secrets: inherit`, and passes `plan` to
+every one but a plan job. The local files below pass only the secrets each job needs.
+
+### Evidence: `.github/workflows/release-evidence.yml`
+
+The release runs no tests. This job proves that CI tested the commit. A successful `merge_group`
+run of `ci.yml` at the commit counts. Under HEADGREEN, a queue entry behind the head may have no
+run of its own, so a successful `workflow_dispatch` run counts too.
 
 ```yaml
 on:
@@ -80,13 +139,20 @@ on:
         required: true
 permissions: {}
 jobs:
-  tests:
+  evidence:
     permissions:
-      contents: read
-    uses: ./.github/workflows/test.yml
+      actions: read
+    uses: sjors-agentic/ci-workflows/.github/workflows/cargo-dist-evidence.yml@<40-hex> # vX.Y.Z
+    with:
+      plan: ${{ inputs.plan }}
+      workflow: ci.yml
 ```
 
-`.github/workflows/release-sign.yml`:
+The job runs on every publishing run and on a `dry-run` dispatch. dist skips it on a pull
+request. On a dry run it checks the CI run and binds no tag. Add no plan job. A failed plan job
+skips this one, and `host` accepts a skipped local-artifacts job.
+
+### Signing: `.github/workflows/release-sign.yml`
 
 ```yaml
 on:
@@ -108,8 +174,68 @@ jobs:
       minisign-secret-key: ${{ secrets.MINISIGN_SECRET_KEY }}
 ```
 
-release-please refuses to open a new release PR while a merged one is still
-`autorelease: pending`. `.github/workflows/release-tagged.yml` relabels it:
+It signs every release asset, the aggregate `dist-manifest.json` that `announce` attaches
+included, and fails when any file it hands to `announce` has no signature.
+
+### crates.io: `.github/workflows/release-crates.yml`
+
+crates.io trusted publishing matches the calling workflow, `release.yml`. So the trust entry
+names `release.yml` and the environment `crates`. The job checks out the release commit,
+`github.sha`. It publishes the plan's tag with [`publish-crates`](../publish.md#cratesio), which
+reads the component from `.github/release-families.yml`.
+
+
+```yaml
+on:
+  workflow_call:
+    inputs:
+      plan:
+        type: string
+        required: true
+permissions: {}
+jobs:
+  crates:
+    runs-on: ubuntu-latest # trusted publishing needs a hosted runner
+    timeout-minutes: 15
+    environment: crates
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - id: tag
+        env:
+          PLAN: ${{ inputs.plan }}
+        run: echo "tag=$(jq -er '.announcement_tag' <<<"$PLAN")" >> "$GITHUB_OUTPUT"
+      - uses: sjors-agentic/ci-workflows/actions/publish-crates@<40-hex> # vX.Y.Z
+        with:
+          tag: ${{ steps.tag.outputs.tag }}
+```
+
+dist runs publish jobs side by side, so the crate can reach crates.io while the signer still
+runs. If an unsigned release must never reach the registry, make this a second job of
+`release-sign.yml` with `needs: sign` instead of its own `publish-jobs` entry.
+
+For `cargo binstall`, add the archive layout dist uses to the bin crate's `Cargo.toml`:
+
+```toml
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-suffix }"
+bin-dir = "{ name }-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+```
+
+### After announce: `.github/workflows/release-after.yml`
+
+While a merged release PR is still `autorelease: pending`, release-please opens no new one. The
+`tagged` job relabels the PR whose merge commit was released. The `cleanup` job deletes
+`release-verify/vX.Y.Z` with the release App, the one bypass actor of the ruleset. The two are
+separate jobs, so a failed relabel still deletes the branch.
 
 ```yaml
 on:
@@ -122,45 +248,90 @@ permissions: {}
 jobs:
   tagged:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       pull-requests: write
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: release-please--branches--main
+          SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          prs="$(gh pr list --repo "$GITHUB_REPOSITORY" --state merged --head "$BRANCH" \
-            --label 'autorelease: pending' --json number --jq '.[].number')"
-          test "$(printf '%s\n' "$prs" | grep -c .)" -eq 1
-          gh pr edit "$prs" --repo "$GITHUB_REPOSITORY" \
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" --jq '[.[]
+            | select(.merged_at != null and .merge_commit_sha == env.SHA
+              and any(.labels[]; .name == "autorelease: pending")) | .number]
+            | if length == 1 then .[0] else error("not one release PR") end')"
+          gh pr edit "$pr" --repo "$GITHUB_REPOSITORY" \
             --remove-label 'autorelease: pending' --add-label 'autorelease: tagged'
+
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release-app
+    permissions: {}
+    steps:
+      - id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          case "$BRANCH" in release-verify/v*) ;; *) echo "::error::$BRANCH is not a release-verify branch"; exit 1 ;; esac
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH"
 ```
 
+Post-announce jobs run only after `announce` succeeded. A release that fails earlier leaves the
+branch at its commit. A rerun of that run reuses it, and so does a new dispatch of the same
+commit. To release another commit as that version, delete the branch with the App first.
+
+### Dispatch
+
 The dispatch job goes in the workflow that runs release-please, which already runs on push to the
-default branch:
+default branch. It reads the App from its `release-app` environment, so it takes no secrets:
 
 ```yaml
   dispatch:
     permissions:
       contents: read
+      pull-requests: read
       actions: write
     uses: sjors-agentic/ci-workflows/.github/workflows/cargo-dist-dispatch.yml@<40-hex> # vX.Y.Z
 ```
 
+The App's push of `release-verify/vX.Y.Z` starts any workflow that runs on push to every branch.
+
+## Permissions
+
+The reusable workflows ask for narrow job tokens:
+
+- dispatch: `contents: read`, `pull-requests: read` and `actions: write`;
+- evidence: `actions: read`;
+- signer: `contents: read`.
+
+The generated `release.yml` sets `contents: write` at its root. `github-custom-job-permissions`
+sets the custom jobs' tokens only. The plan, build, host and announce jobs keep dist's defaults.
+The plan job writes the dispatch's `tag` input into a `run:` line before any custom job runs.
+
 ## Limits
 
-- dist's generated `host` job checks the result of the build jobs and the local and global
-  artifacts jobs, but not of the plan jobs. When a plan job fails, dist skips the builds and still
-  runs `host`, skips the publish jobs, and runs `announce`. Run the tests as a
-  local-artifacts job.
+- The generated plan and build jobs install dist by piping dist's installer script to a shell.
+  They check no digest, and they run before the evidence job. dist 0.34.0 has no setting for a
+  digest-verified install. The generated file stays unedited. The `github-action-commits`
+  table pins the actions, not dist itself. `actions/dist-plan` installs a digest-pinned dist in
+  CI, but the release workflow does not use it.
 - dist skips a publish job whose plan is a prerelease unless `publish-prereleases = true`, and
   `announce` accepts the skip. `cargo-dist-sign.yml` refuses a prerelease unless
-  `allow-prerelease` is true.
+  `allow-prerelease` is true. The evidence job refuses a tag that differs from the
+  `release-verify` branch, and the ruleset lets only the dispatcher create one, for a stable
+  version.
 - `announce` creates the tag with `GITHUB_TOKEN`. A tag ruleset that restricts who creates `v*`
-  tags needs the GitHub Actions app as a bypass actor, or the release fails at `announce`.
-- `workflow_dispatch` takes a branch, not a commit. dist releases the head of the default branch
-  when the dispatched run starts. Merge nothing else between the release PR and that start.
+  tags needs the GitHub Actions app as a bypass actor, or the release fails at `announce`. A tag
+  created by `GITHUB_TOKEN` starts no tag-push workflow; dispatch those from a post-announce job.
 - With `github-release = "announce"`, dist's own Homebrew publish job pushes the formula before
   the release exists (dist's config reference describes the window). A formula that reaches users
   through a pull request on the tap, merged after the release, has no such window.

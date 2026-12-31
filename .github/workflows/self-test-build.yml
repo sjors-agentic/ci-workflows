@@ -11,7 +11,8 @@
 #   js       build script and pack, stamped 0.3.0-rc.2
 #   assert   names, archive contents, stamped versions inside the outputs, final-* copies equal to
 #            build-*, and SHA256SUMS
-#   dist-plan  actions/dist-plan on fixtures/dist-plan: a good plan with a tag and one without, then an unknown
+#   dist-plan  actions/dist-plan on fixtures/dist-plan: a good plan with a tag and one without, and the documented
+#            cargo-dist recipe, pass; an unknown
 #            target, a dist-version mismatch, an unknown tag and a stale generated workflow must fail
 #
 # build.yml names a leg build-<kind>-<target>, and one run shares one artifact namespace. This file
@@ -128,7 +129,8 @@ jobs:
       - name: Assert the artifacts
         run: python3 scripts/selftest_build.py artifacts
 
-  # actions/dist-plan against fixtures/dist-plan: a good plan passes with a tag and without one; an unknown
+  # actions/dist-plan against fixtures/dist-plan: a good plan passes with a tag and without one, and so does the
+  # recipe of docs/cargo-dist.md; an unknown
   # target, a dist-version other than the fixture's cargo-dist-version, a tag no package carries and a stale
   # generated workflow each fail.
   dist-plan:
@@ -148,6 +150,7 @@ jobs:
         run: |
           git init -q fixtures/dist-plan/app
           git init -q fixtures/dist-plan/stale-workflow
+          git init -q fixtures/dist-plan/recipe
       - name: A good plan
         id: good
         uses: ./actions/dist-plan # zizmor: ignore[self-repository] (this job tests this commit's actions)
@@ -197,6 +200,16 @@ jobs:
           tag: v9.9.9
           working-directory: fixtures/dist-plan/app
           artifact: dist-plan-tag
+      # docs/cargo-dist.md's dist-workspace.toml: dist must generate the committed release.yml from it, with every
+      # action pinned by the github-action-commits table (tests/test_cargo_dist_recipe.py checks the pins).
+      - name: The documented recipe
+        id: recipe
+        uses: ./actions/dist-plan # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          dist-version: ${{ env.DIST_VERSION }}
+          dist-sha256: ${{ env.DIST_SHA256 }}
+          working-directory: fixtures/dist-plan/recipe
+          artifact: dist-plan-recipe
       - name: A stale generated workflow
         id: stale
         continue-on-error: true
@@ -219,6 +232,7 @@ jobs:
           UNTAGGED_TAG: ${{ steps.untagged.outputs.tag }}
           UNTAGGED_ARTIFACTS: ${{ steps.untagged.outputs.artifacts }}
           STALE: ${{ steps.stale.outcome }}
+          RECIPE: ${{ steps.recipe.outcome }}
         run: |
           set -euo pipefail
           bad=0
@@ -232,6 +246,7 @@ jobs:
           expect "plan with no tag, tag output" "$UNTAGGED_TAG" ""
           expect "plan with no tag, artifacts" "$UNTAGGED_ARTIFACTS" "$GOOD_ARTIFACTS"
           expect "stale generated workflow" "$STALE" failure
+          expect "documented recipe" "$RECIPE" success
           [[ $GOOD_ID =~ ^[1-9][0-9]*$ ]] || { echo "::error::dist-plan good plan: no artifact id ('$GOOD_ID')"; bad=1; }
           for a in ciwf-distfix-aarch64-apple-darwin.tar.gz ciwf-distfix-x86_64-unknown-linux-musl.tar.gz ciwf-distfix.rb sha256.sum; do
             jq -e --arg a "$a" 'index($a) != null' <<<"$GOOD_ARTIFACTS" >/dev/null || { echo "::error::dist-plan good plan: $a not planned"; bad=1; }
