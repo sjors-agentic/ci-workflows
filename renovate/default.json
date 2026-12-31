@@ -36,8 +36,8 @@
       "labels": ["dependencies", "deps:routine"]
     },
     {
-      "description": "One PR per manager for stable minor and patch updates. Only versions at 1.0 or later: a group takes its automerge and approval policy from all its members, so 0.x updates (which differ in policy) stay out and get their own PR. The ci-workflows pins are excluded: they keep their own fast-lane group from ci-workflows.json. cargo-dist is excluded: cargo-dist.json keeps it in its own PR. matchCurrentVersion regexes match currentVersion, lockedVersion or currentValue, so the pattern tolerates a v prefix and range operators.",
-      "matchPackageNames": ["!sjors-agentic/ci-workflows", "!axodotdev/cargo-dist"],
+      "description": "One PR per manager for stable minor and patch updates. Only versions at 1.0 or later: a group takes its automerge and approval policy from all its members, so 0.x updates (which differ in policy) stay out and get their own PR. The ci-workflows pins are excluded: they keep their own fast-lane group from ci-workflows.json. matchCurrentVersion regexes match currentVersion, lockedVersion or currentValue, so the pattern tolerates a v prefix and range operators.",
+      "matchPackageNames": ["!sjors-agentic/ci-workflows"],
       "matchUpdateTypes": ["minor", "patch"],
       "matchCurrentVersion": "!/^[^0-9]*0(\\.|$)/",
       "groupName": "{{manager}} minor and patch"
@@ -58,8 +58,7 @@
       "groupName": "github actions"
     },
     {
-      "description": "Automerge minor and patch updates at 1.0 or later, once CI passes. A 0.x minor is treated as a major below, and a 0.x patch is neither grouped nor automerged. cargo-dist never automerges (cargo-dist.json).",
-      "matchPackageNames": ["!axodotdev/cargo-dist"],
+      "description": "Automerge minor and patch updates at 1.0 or later, once CI passes. A 0.x minor is treated as a major below, and a 0.x patch is neither grouped nor automerged.",
       "matchUpdateTypes": ["minor", "patch"],
       "matchCurrentVersion": "!/^[^0-9]*0(\\.|$)/",
       "automerge": true
@@ -93,7 +92,7 @@
       "branchTopic": "{{{depNameSanitized}}}-{{{newMajor}}}.{{{newMinor}}}.x"
     },
     {
-      "description": "Vulnerability fixes keep the security label, stay out of every group, skip dashboard approval and automerge once CI passes, through the usual PR automerge and merge queue. Security fixes automerge once CI passes, including a major fix version or a 0.x minor; CI and the merge queue are the guard. Last, so it overrides every rule above, including the major and 0.x rules. This catches updates that config:recommended's security:php2shell marks isVulnerabilityAlert without force; Renovate's vulnerabilityAlerts option covers the rest. The branchTopic is Renovate's own vulnerability topic, so a fix never shares a branch with a routine update of the same dependency. A repository opts out by setting vulnerabilityAlerts.automerge to false and overriding this rule.",
+      "description": "Vulnerability fixes keep the security label, stay out of every group, skip dashboard approval and automerge once CI passes, through the usual PR automerge and merge queue. Security fixes automerge once CI passes, including a major fix version or a 0.x minor; CI and the merge queue are the guard. After every routine rule, so it overrides them all, including the major and 0.x rules. This catches updates that config:recommended's security:php2shell marks isVulnerabilityAlert without force; Renovate's vulnerabilityAlerts option covers the rest. The branchTopic is Renovate's own vulnerability topic, so a fix never shares a branch with a routine update of the same dependency. A repository opts out by setting vulnerabilityAlerts.automerge to false and overriding this rule.",
       "matchJsonata": ["isVulnerabilityAlert = true"],
       "labels": ["dependencies", "security"],
       "groupName": null,
@@ -101,6 +100,12 @@
       "dependencyDashboardApproval": false,
       "minimumReleaseAge": null,
       "branchTopic": "{{{datasource}}}-{{{depNameSanitized}}}-vulnerability"
+    },
+    {
+      "description": "The cargo-dist pin (depType from cargo-dist.json) needs its release workflow regenerated, so it is never grouped or automerged, not even as a security fix. Last, because every rule above runs after the extended preset's and would otherwise turn these back on. It cannot reach the forced rule of Renovate's own alert path, which has no advisories for its github-releases datasource.",
+      "matchDepTypes": ["cargo-dist"],
+      "groupName": null,
+      "automerge": false
     }
   ]
 }

@@ -107,11 +107,11 @@ try {
 
 const UPDATE_TYPES = ["major", "minor", "patch", "pin", "digest", "lockFileMaintenance", "replacement"];
 
-async function evaluate(rawUpgrade, alert, repoConfig = {}) {
+async function evaluate(rawUpgrade, alert, repoConfig = {}, base = config) {
   const upper = (s) => s[0].toUpperCase() + s.slice(1);
   // A repository's own packageRules come after the preset's, as in an extending config.
-  const rules = [...config.packageRules, ...(repoConfig.packageRules ?? [])];
-  let cfg = { ...config, ...repoConfig, packageRules: rules, ...rawUpgrade };
+  const rules = [...base.packageRules, ...(repoConfig.packageRules ?? [])];
+  let cfg = { ...base, ...repoConfig, packageRules: rules, ...rawUpgrade };
   cfg.packageName ??= cfg.depName;
   if (alert) {
     // init/vulnerability.js appends one forced rule per advisory, after every other packageRule.
@@ -195,9 +195,13 @@ const NPM_GROUP = "npm minor and patch";
 const ACTIONS_GROUP = "github actions";
 const GOMOD_GROUP = "gomod minor and patch";
 
-const cargoDist = (type, from, to) =>
-  dep("custom.regex", "github-releases", "semver-coerced", "axodotdev/cargo-dist", type, from, to);
-const CARGO_DIST_FIELDS = { addLabels: ["cargo-dist"], minimumReleaseAge: "7 days" };
+// depType marks the custom manager's dependency in renovate/cargo-dist.json.
+const cargoDist = (type, from, to, extra) =>
+  dep("custom.regex", "github-releases", "semver-coerced", "axodotdev/cargo-dist", type, from, to, { depType: "cargo-dist", ...extra });
+const CARGO_DIST_NOTES = JSON.parse(readFileSync(path.join(repo, "renovate", "cargo-dist.json"), "utf8")).packageRules[0].prBodyNotes;
+const CARGO_DIST_FIELDS = { addLabels: ["cargo-dist"], minimumReleaseAge: "7 days", prBodyNotes: CARGO_DIST_NOTES };
+// renovate/cargo-dist.json on its own, which sets no labels of its own besides addLabels.
+const standalone = mergeChildConfig(getConfig(), await expand(path.join(repo, "renovate", "cargo-dist.json")));
 
 // expect: one entry per resulting PR branch, in order of first upgrade.
 // fields: values every evaluated upgrade of the case must carry.
@@ -216,6 +220,22 @@ const cases = [
     ] },
   { name: "cargo-dist major waits for approval", upgrades: [cargoDist("major", "1.1.0", "2.0.0")], fields: CARGO_DIST_FIELDS,
     expect: [{ labels: MAJOR, automerge: false, approval: true, group: null, size: 1 }] },
+  { name: "cargo-dist security fix does not automerge", fields: { ...CARGO_DIST_FIELDS, minimumReleaseAge: null },
+    upgrades: [cargoDist("patch", "1.1.0", "1.1.1", { isVulnerabilityAlert: true })],
+    expect: [{ labels: SECURITY, automerge: false, approval: false, group: null, size: 1 }] },
+  { name: "cargo-dist standalone: major waits for approval", base: standalone, fields: CARGO_DIST_FIELDS,
+    upgrades: [cargoDist("major", "1.1.0", "2.0.0")],
+    expect: [{ labels: [], automerge: false, approval: true, group: null, size: 1 }] },
+  { name: "cargo-dist standalone: 0.x minor waits for approval", base: standalone, fields: CARGO_DIST_FIELDS,
+    upgrades: [cargoDist("minor", "0.34.0", "0.35.0")],
+    expect: [{ labels: [], automerge: false, approval: true, group: null, size: 1 }] },
+  { name: "control: the same name from github-tags keeps the default policy",
+    fields: { addLabels: [], minimumReleaseAge: "3 days", prBodyNotes: [] },
+    upgrades: [
+      dep("custom.regex", "github-tags", "semver", "axodotdev/cargo-dist", "minor", "1.0.0", "1.1.0"),
+      dep("custom.regex", "pypi", "pep440", "ast-grep-cli", "patch", "1.0.0", "1.0.1"),
+    ],
+    expect: [{ labels: ROUTINE, automerge: true, approval: false, group: "custom.regex minor and patch", size: 2 }] },
   { name: "stable minor (npm)", upgrades: [npm("lodash", "minor", "4.1.0", "4.2.0")],
     expect: [{ labels: ROUTINE, automerge: true, approval: false, group: null, size: 1 }] },
   { name: "stable patch (npm)", upgrades: [npm("lodash", "patch", "4.1.0", "4.1.1")],
@@ -521,7 +541,7 @@ for (const c of all) {
     laneUpgrades = upgrades;
     for (const u of c.upgrades) {
       const alert = c.alert ?? c.alerts?.[u.depName];
-      upgrades.push(await evaluate(u, alert, c.repo));
+      upgrades.push(await evaluate(u, alert, c.repo, c.base));
     }
     evaluated.push(...upgrades.map((u) => ({ caseName: c.name, u })));
     got = branches(upgrades);

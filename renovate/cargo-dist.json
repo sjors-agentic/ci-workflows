@@ -4,18 +4,24 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "cargo-dist-version under [dist] (dist-workspace.toml) or [workspace.metadata.dist] (Cargo.toml).",
+      "description": "cargo-dist-version under [dist] (dist-workspace.toml) or [workspace.metadata.dist] (Cargo.toml). The first pattern runs from that table header to the pin, skipping only lines that do not open another table (RE2 has no lookahead, hence the character classes). The second captures the version from the pin line, so Renovate rewrites that line alone: with one table-wide pattern, an update fails when the same version appears earlier in the table.",
       "managerFilePatterns": ["/(^|/)dist-workspace\\.toml$/", "/(^|/)Cargo\\.toml$/"],
-      "matchStrings": ["(?:^|\\n)[ \\t]*cargo-dist-version[ \\t]*=[ \\t]*\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""],
+      "matchStringsStrategy": "recursive",
+      "matchStrings": [
+        "(?:^|\\n)[ \\t]*\\[(?:dist|workspace\\.metadata\\.dist)\\][^\\n]*\\n(?:[ \\t]*(?:[^ \\t\\[\\n][^\\n]*)?\\n)*?[ \\t]*cargo-dist-version[ \\t]*=[^\\n]*",
+        "(?:^|\\n)[ \\t]*cargo-dist-version[ \\t]*=[ \\t]*\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
+      ],
       "datasourceTemplate": "github-releases",
       "depNameTemplate": "axodotdev/cargo-dist",
+      "depTypeTemplate": "cargo-dist",
       "extractVersionTemplate": "^v?(?<version>\\d+\\.\\d+\\.\\d+)$"
     }
   ],
   "packageRules": [
     {
-      "matchPackageNames": ["axodotdev/cargo-dist"],
+      "matchDepTypes": ["cargo-dist"],
       "automerge": false,
+      "groupName": null,
       "minimumReleaseAge": "7 days",
       "addLabels": ["cargo-dist"],
       "prBodyNotes": [
@@ -23,12 +29,12 @@
       ]
     },
     {
-      "matchPackageNames": ["axodotdev/cargo-dist"],
+      "matchDepTypes": ["cargo-dist"],
       "matchUpdateTypes": ["major"],
       "dependencyDashboardApproval": true
     },
     {
-      "matchPackageNames": ["axodotdev/cargo-dist"],
+      "matchDepTypes": ["cargo-dist"],
       "matchCurrentVersion": "/^0\\./",
       "matchUpdateTypes": ["minor"],
       "dependencyDashboardApproval": true

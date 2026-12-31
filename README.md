@@ -307,7 +307,7 @@ No ruleset requires them.
 - `"github>sjors-agentic/ci-workflows//renovate/ci-workflows"` bumps the ci-workflows pins at any
   time, with no release-age wait, and automerges minor, patch and digest updates.
 - `"github>sjors-agentic/ci-workflows//renovate/cargo-dist"` bumps `cargo-dist-version` in
-  `dist-workspace.toml` or `Cargo.toml`. It waits 7 days, adds the `cargo-dist` label and opens a
+  the `[dist]` table of `dist-workspace.toml`, or `[workspace.metadata.dist]` in `Cargo.toml`. It waits 7 days, adds the `cargo-dist` label and opens a
   separate PR that never automerges. Run `dist generate` (or the repository's generator script) and
   commit the output in that PR. Majors and 0.x minors wait for dashboard approval.
 
