@@ -1285,7 +1285,8 @@ jobs:
         with:
           pattern: "{junit,coverage}-st-*"
           path: ${{ runner.temp }}/st
-      - env:
+      - if: ${{ always() }}
+        env:
           NEEDS: ${{ toJSON(needs) }}
           LANES: ${{ toJSON(needs.changes.outputs) }}
           MACOS_LANES: ${{ toJSON(needs.macos-select.outputs) }}

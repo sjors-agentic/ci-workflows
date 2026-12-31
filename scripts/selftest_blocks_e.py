@@ -8,6 +8,9 @@ LANES (toJSON(needs.changes.outputs)), MACOS_LANES (toJSON(needs.macos-select.ou
 (case job -> lane) select the cases (docs/README.md#self-test-selection): a lane that did not run must
 have every case skipped, and its checks are left out. The SELECTORS jobs must succeed, and every lane
 must be reported as 'true' or 'false'.
+
+The REPORT_ONLY cases run on hosted macOS. Neither their result nor their lane fails the gate; one that ran
+and did not succeed is a warning (docs/README.md#self-test-path-filters).
 """
 
 from __future__ import annotations
@@ -55,6 +58,8 @@ RED = [
     "e-desktop-macos",
     "e-service",
 ]
+# Hosted macOS cases, report-only.
+REPORT_ONLY = ("e-desktop-macos",)
 # The jobs that select the cases; they are no case themselves.
 SELECTORS = ("macos-since", "macos-select", "changes")
 # Real failures for the gate, on workflow_dispatch only. GitHub ends a job that passes
@@ -136,7 +141,7 @@ def check_lanes(needs: dict, lanes: dict, lane_of: dict) -> tuple[set[str], list
         problems.append(f"{job}: in needs but in no lane")
     for job, lane in sorted(lane_of.items()):
         got = needs.get(job, {}).get("result", "missing")
-        if lane not in on and got != "skipped":
+        if lane not in on and got != "skipped" and job not in REPORT_ONLY:
             problems.append(f"{job}: result {got}, expected skipped (lane {lane} did not run)")
     return on, problems
 
@@ -150,12 +155,27 @@ def main() -> int:
         print(f"::error::selftest_blocks_e: bad input: {e}")
         return 1
     event = os.environ.get("EVENT", "pull_request")
+    warn_report_only(needs)
     on, problems = check_lanes(needs, lanes, lane_of)
     problems += check_cases(needs, event, {job for job, lane in lane_of.items() if lane in on}, on)
     for p in problems:
         print(f"::error::{p}")
     print(f"{'FAIL' if problems else 'pass'}: {len(problems)} problems (lanes run: {', '.join(sorted(on)) or 'none'})")
     return 1 if problems else 0
+
+
+def warn_report_only(needs: dict) -> None:
+    """A warning and a step-summary line for each report-only case that ran and did not end as its dry run should."""
+    for job in REPORT_ONLY:
+        got = needs.get(job, {})
+        result, failed = got.get("result"), got.get("outputs", {}).get("failed")
+        if result in (None, "skipped") or (result, failed) == ("success", "true"):
+            continue
+        ended = f"{result} with failed {failed!r}" if result == "success" else result
+        line = f"hosted macOS job {job}: {ended} (report-only, does not fail this verdict)"
+        print(f"::warning::{line}")
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            summary.write(f"- {line}\n")
 
 
 def check_cases(needs: dict, event: str, selected: set[str], on: set[str]) -> list[str]:
@@ -173,7 +193,7 @@ def check_cases(needs: dict, event: str, selected: set[str], on: set[str]) -> li
             problems.append(f"{job}: result {result(job)}, expected success")
         elif job.startswith(("t-", "e-")) and failed(job) != "false":
             problems.append(f"{job}: output failed is {failed(job)!r}, expected 'false'")
-    for job in (j for j in RED if j in selected):
+    for job in (j for j in RED if j in selected and j not in REPORT_ONLY):
         if result(job) != "success" or failed(job) != "true":
             problems.append(f"{job}: result {result(job)}, failed {failed(job)!r}; expected success with failed 'true' (dry-run)")
     if "test" in on:

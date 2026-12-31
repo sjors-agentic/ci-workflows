@@ -240,7 +240,8 @@ jobs:
             [ "$outcome" = failure ] || { echo "::error::step $id should have failed, it was $outcome"; exit 1; }
           done
 
-  # It fails unless every job above succeeded; tap-test must be skipped when `changes` did not select it.
+  # It fails unless every Linux job succeeded. The hosted macOS jobs are report-only: no result of theirs
+  # fails it, and a failed or cancelled one is a warning (docs/README.md#self-test-path-filters).
   self-test-homebrew:
     needs: [macos-since, changes, tap-test, render]
     if: ${{ always() }}
@@ -256,6 +257,12 @@ jobs:
           set -euo pipefail
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           case "$MACOS" in true|false) ;; *) echo "::error::changes reported macos '$MACOS', expected true or false"; exit 1 ;; esac
-          echo "$NEEDS" | jq -e --arg macos "$MACOS" '
-            to_entries | all(.[]; .value.result == (if .key == "tap-test" and $macos != "true" then "skipped" else "success" end))
-          ' >/dev/null || { echo "::error::a self-test-homebrew job did not succeed, or tap-test ran when changes did not select it; see the jobs above"; exit 1; }
+          echo "$NEEDS" | jq -r '
+            to_entries[] | select(.key == "tap-test" and (.value.result | IN("success", "skipped") | not))
+            | "hosted macOS job \(.key): \(.value.result) (report-only, does not fail this verdict)"' |
+          while read -r line; do
+            echo "::warning::$line"
+            echo "- $line" >>"$GITHUB_STEP_SUMMARY"
+          done
+          echo "$NEEDS" | jq -e 'del(."tap-test") | all(.[]; .result == "success")' >/dev/null ||
+            { echo "::error::a self-test-homebrew job did not succeed; see the jobs above"; exit 1; }

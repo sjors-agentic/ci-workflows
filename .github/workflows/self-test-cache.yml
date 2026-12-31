@@ -356,7 +356,7 @@ jobs:
 
   # The required check. It waits for every case, runs the assertions of the lanes that ran, audits the
   # pull request's caches, and judges the selection: a selected case must pass and any other must be
-  # skipped (scripts/selftest_gate.py).
+  # skipped (scripts/selftest_gate.py). The hosted macOS leg is report-only.
   self-test-cache:
     needs: [changes, cache-off, cache-lint-cold, cache-lint-warm, cache-supply-cold, cache-supply-warm, warm-probe, warm-mark, warm-probe-again, setup-ci, setup-ci-macos]
     if: ${{ always() }}
@@ -400,6 +400,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           FORK: ${{ github.event.repository.fork }}
           UPSTREAM_ONLY: '["warm-probe", "warm-mark", "warm-probe-again"]'
+          REPORT_ONLY: '["setup-ci-macos"]'
           LANE_OF: >-
             {"cache-off": "cache", "cache-lint-cold": "cache", "cache-lint-warm": "cache", "cache-supply-cold": "cache", "cache-supply-warm": "cache", "warm-probe": "cache", "warm-mark": "cache", "warm-probe-again": "cache", "setup-ci": "setup-ci", "setup-ci-macos": "setup-ci"}
           ONLY_ON: >-

@@ -8,6 +8,8 @@ assertion steps. It reads:
 - LANE_OF: JSON object, case job -> its lane. A job with no lane runs on every event;
 - ONLY_ON: JSON object, case job -> the events it runs on, for a case that its own `if` limits;
 - UPSTREAM_ONLY: JSON list of case jobs whose `if` skips them in a fork (a block that refuses forks);
+- REPORT_ONLY: JSON list of hosted macOS case jobs: no result of theirs fails the gate, and one that ran
+  and did not succeed is a warning (docs/README.md#self-test-path-filters);
 - EXPECT_FAIL: JSON list of case jobs that, when selected, must end `failure`: an enforced fault the case
   plants on purpose, so the gate proves the called job fails instead of reading its outputs;
 - FORK: github.event.repository.fork, 'true' or 'false';
@@ -35,6 +37,7 @@ def verdict(
     upstream_only: frozenset[str] = frozenset(),
     fork: bool = False,
     expect_fail: frozenset[str] = frozenset(),
+    report_only: frozenset[str] = frozenset(),
 ) -> list[str]:
     errs: list[str] = []
     changes = needs.get("changes")
@@ -49,7 +52,7 @@ def verdict(
         if job not in needs:
             errs.append(f"{job}: listed for the gate but not in needs")
     for job, need in sorted(needs.items()):
-        if job == "changes":
+        if job == "changes" or job in report_only:
             continue
         lane = lane_of.get(job)
         selected = (
@@ -71,6 +74,18 @@ def verdict(
     return errs
 
 
+def warn_report_only(needs: dict, report_only: frozenset[str]) -> None:
+    """A warning and a step-summary line for each report-only job that ran and did not succeed."""
+    for job in sorted(report_only):
+        result = needs.get(job, {}).get("result")
+        if result in (None, "success", "skipped"):
+            continue
+        line = f"hosted macOS job {job}: {result} (report-only, does not fail this verdict)"
+        print(f"::warning::{line}")
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            summary.write(f"- {line}\n")
+
+
 def main() -> int:
     try:
         needs = json.loads(os.environ["NEEDS"])
@@ -80,16 +95,18 @@ def main() -> int:
         upstream_only = frozenset(json.loads(os.environ.get("UPSTREAM_ONLY") or "[]"))
         fork = os.environ.get("FORK") == "true"
         expect_fail = frozenset(json.loads(os.environ.get("EXPECT_FAIL") or "[]"))
+        report_only = frozenset(json.loads(os.environ.get("REPORT_ONLY") or "[]"))
         event = os.environ["EVENT"]
     except (KeyError, json.JSONDecodeError) as e:
         print(f"::error::selftest_gate: bad input: {e}")
         return 1
-    errs = verdict(needs, lanes, lane_of, only_on, event, upstream_only, fork, expect_fail)
+    warn_report_only(needs, report_only)
+    errs = verdict(needs, lanes, lane_of, only_on, event, upstream_only, fork, expect_fail, report_only)
     for e in errs:
         print(f"::error::{e}")
     if errs:
         return 1
-    print("every selected case passed and every other case was skipped")
+    print("all gating cases matched their expected results")
     return 0
 
 

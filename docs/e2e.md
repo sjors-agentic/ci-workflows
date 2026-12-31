@@ -44,7 +44,8 @@ jobs:
 - `cli` with a golden directory that expects a wrong line must fail;
 - `web` serves `fixtures/e2e/web/site` with `python3 -m http.server` and passes; `site-bad` must
   fail;
-- `desktop` on macOS and `service` must fail.
+- `desktop` on macOS and `service` must fail. The macOS case runs on hosted macOS, so it is report-only
+  ([self-test path filters](README.md#self-test-path-filters)).
 
 A real Tauri desktop run is not exercised.
 
