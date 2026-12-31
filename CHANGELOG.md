@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.12.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.11.0...v3.12.0) (2026-12-31)
+
+
+### Features
+
+* **homebrew-tap-test:** an online input for a Linux cask check, and the self-tests' macOS legs off pull requests ([#277](https://github.com/sjors-agentic/ci-workflows/issues/277)) ([f54b118](https://github.com/sjors-agentic/ci-workflows/commit/f54b1185f42e41b1abae8868d87e84008be259b9))
+* **renovate:** a cargo-dist preset that bumps cargo-dist-version, for review with the regenerated workflow ([#278](https://github.com/sjors-agentic/ci-workflows/issues/278)) ([c219d05](https://github.com/sjors-agentic/ci-workflows/commit/c219d05fbe2f9f0897796f1ef1b9588665e1af58))
+
+
+### Bug Fixes
+
+* **release:** catch a Cargo.lock that release-please left stale ([#272](https://github.com/sjors-agentic/ci-workflows/issues/272)) ([282224c](https://github.com/sjors-agentic/ci-workflows/commit/282224cb74f0b7c6c2671511804da43e267fbaf0))
+
 ## [3.11.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.10.3...v3.11.0) (2026-12-30)
 
 
