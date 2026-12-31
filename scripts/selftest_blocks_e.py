@@ -54,6 +54,8 @@ RED = [
     "e-desktop-macos",
     "e-service",
 ]
+# Hosted macOS cases: their `if` skips them on a pull request, a release PR included.
+OFF_PULL_REQUEST = ["e-desktop-macos"]
 # Real failures for the gate, on workflow_dispatch only. GitHub ends a job that passes
 # timeout-minutes as cancelled or failure; either must fail the gate.
 DISPATCH_ONLY = {
@@ -86,6 +88,7 @@ LIVE_STAGES = {"lint": "fast", "build": "fast", "never": "slow"}
 SHARDED = {"st-rust": (3, 13), "st-python": (3, 21), "st-vitest": (3, 10), "st-bun": (3, 10), "st-go": (3, 4)}
 LIVE_LANES = {
     "pull_request": {"lint": True, "build": True, "never": False},
+    "schedule": {"lint": True, "build": True, "never": True},
     "workflow_dispatch": {"lint": True, "build": True, "never": True},
 }
 
@@ -163,6 +166,11 @@ def check_cases(needs: dict, event: str, selected: set[str], on: set[str]) -> li
     def failed(job: str) -> str | None:
         return needs.get(job, {}).get("outputs", {}).get("failed")
 
+    if event == "pull_request":
+        for job in OFF_PULL_REQUEST:
+            if result(job) != "skipped":
+                problems.append(f"{job}: result {result(job)}, expected skipped on pull_request")
+        selected = selected - set(OFF_PULL_REQUEST)
     for job in (j for j in PASS if j in selected):
         if result(job) != "success":
             problems.append(f"{job}: result {result(job)}, expected success")
@@ -238,7 +246,7 @@ def check_plan(needs: dict, event: str) -> list[str]:
             problems.append(f"plan-live: wrote the removed output {key}")
     # A PR with the ci:heavy label runs the heavy tier; the assert job passes HEAVY_LABEL.
     labelled = os.environ.get("HEAVY_LABEL") == "true"
-    want_heavy = {"pull_request": str(labelled).lower(), "workflow_dispatch": "true"}.get(event)
+    want_heavy = {"pull_request": str(labelled).lower(), "schedule": "true", "workflow_dispatch": "true"}.get(event)
     if want_heavy and out.get("heavy") != want_heavy:
         problems.append(
             f"plan-live: heavy is {out.get('heavy')!r}, expected {want_heavy!r} on {event} ({out.get('heavy-reason')})"
@@ -291,7 +299,7 @@ def check_stages(needs: dict, dispatch: bool) -> list[str]:
 
 def check_since(needs: dict, event: str) -> list[str]:
     """nightly-since.yml: the live read is well formed, a missing workflow fails closed to run,
-    and a non-schedule event runs without a read."""
+    and a non-schedule event runs without a read. On a schedule the event case reads too."""
     problems = []
     live = needs.get("since-live", {}).get("outputs", {})
     if live.get("changed") not in ("true", "false") or not live.get("reason"):
@@ -304,7 +312,10 @@ def check_since(needs: dict, event: str) -> list[str]:
     if missing.get("changed") != "true" or "does-not-exist.yml" not in (missing.get("reason") or ""):
         problems.append(f"since-missing: expected changed true naming the workflow, got {missing}")
     ev = needs.get("since-event", {}).get("outputs", {})
-    if ev.get("changed") != "true" or f"{event} is not a schedule" not in (ev.get("reason") or ""):
+    if event == "schedule":
+        if ev.get("changed") not in ("true", "false") or not ev.get("reason"):
+            problems.append(f"since-event: outputs {ev}")
+    elif ev.get("changed") != "true" or f"{event} is not a schedule" not in (ev.get("reason") or ""):
         problems.append(f"since-event: expected changed true on {event} without a read, got {ev}")
     return problems
 

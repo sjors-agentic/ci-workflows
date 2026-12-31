@@ -26,7 +26,11 @@ on:
         type: string
         default: ""
       install:
-        description: Install each file with brew and uninstall it again (a formula also runs brew test).
+        description: "Install each file with brew and uninstall it again (a formula also runs brew test). A cask tap on Linux passes false: a macOS cask cannot install there."
+        type: boolean
+        default: true
+      online:
+        description: "Run brew audit with --online, which calls the GitHub API and downloads what it checks. A cask tap on Linux passes false: the online cask checks need macOS tools."
         type: boolean
         default: true
       tap-dir:
@@ -364,6 +368,7 @@ jobs:
         env:
           KIND: ${{ inputs.kind }}
           NAMES: ${{ steps.select.outputs.names }}
+          ONLINE: ${{ inputs.online }}
           # --online calls the GitHub API. Unauthenticated, every job on a hosted runner's IP shares one
           # small hourly limit and the audit fails with "API rate limit exceeded". The job token
           # (contents: read) gives the audit the repository's authenticated limit instead.
@@ -371,9 +376,11 @@ jobs:
         run: |
           set -uo pipefail
           rc=0
+          flags=("--$KIND")
+          if [ "$ONLINE" = true ]; then flags=(--online "--$KIND"); fi
           for name in $(jq -r '.[]' <<<"$NAMES"); do
             echo "::group::brew audit $name"
-            brew audit --online "--$KIND" "ciwf-test/tap/$name" || { rc=1; echo "::error::brew audit failed for $name"; }
+            brew audit "${flags[@]}" "ciwf-test/tap/$name" || { rc=1; echo "::error::brew audit failed for $name"; }
             echo "::endgroup::"
           done
           exit "$rc"

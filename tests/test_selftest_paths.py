@@ -29,9 +29,6 @@ MODULES = REPO / "scripts" / "ciwf"
 BLOCKS = ("blocks-e", "build", "contracts", "homebrew", "hygiene", "presets", "publish", "sign")
 # What a release-please PR changes: it must start every block.
 RELEASE_FILES = ("CHANGELOG.md", ".release-please-manifest.json")
-# blocks-e has no nightly run: its assert job (scripts/selftest_blocks_e.py) knows the plan outputs
-# of pull_request, merge_group and workflow_dispatch only, so a schedule would fail its gate.
-NO_NIGHTLY = {"blocks-e"}
 # What setup-ci reads at the repository root (scripts/ciwf/setup_ci.py): a block that runs it there starts
 # on any of these, present or not.
 SETUP_CI_ROOT = {
@@ -80,10 +77,9 @@ def _starts(block: str, changed: str) -> bool:
     return _selects(_paths(block), changed)
 
 
-# A fail-safe filter starts on every path except a list of known non-inputs: `**` first, then `!` patterns. blocks-e
-# has no nightly run to catch a file its list missed, so an unknown path must run its hosted macOS job.
+# A fail-safe filter starts on every path except a list of known non-inputs: `**` first, then `!` patterns. An
+# unknown path must run blocks-e on the pull request, not only in its nightly run.
 FAIL_SAFE_BLOCKS = {"blocks-e"}
-FAIL_SAFE_LANES = {("self-test-blocks-e", "e2e-macos")}
 
 
 @functools.cache
@@ -266,11 +262,8 @@ def test_filter_shape(block: str) -> None:
     # run the full matrix.
     assert "merge_group" not in on
     assert "workflow_dispatch" in on
-    if block in NO_NIGHTLY:
-        assert "schedule" not in on
-    else:
-        assert len(on["schedule"]) == 1
-        assert re.fullmatch(r"\d+ \d+ \* \* \*", on["schedule"][0]["cron"]), "the schedule is nightly"
+    assert len(on["schedule"]) == 1
+    assert re.fullmatch(r"\d+ \d+ \* \* \*", on["schedule"][0]["cron"]), "the schedule is nightly"
     assert _starts(block, f".github/workflows/self-test-{block}.yml")
     for pattern in RELEASE_FILES:
         assert _starts(block, pattern), "a release PR must run the full matrix"
@@ -527,11 +520,6 @@ def _starts_lane(gate: str, lane: str, changed: str) -> bool:
     return _selects(_filters(gate)[lane], changed)
 
 
-# What the walk reaches through a reusable workflow's `uses` but the lane's case never runs: e2e.yml calls the CLI
-# and web actions under `if: inputs.type == ...`, and e-desktop-macos fixes `type: desktop`.
-LANE_NON_INPUTS = {("self-test-blocks-e", "e2e-macos"): ("actions/e2e-cli/", "actions/e2e-web/")}
-
-
 @functools.cache
 def lane_files(gate: str, lane: str) -> frozenset[str]:
     """What a lane's cases reach, the shard's own workflow, and what its gate steps run. The gate's
@@ -548,11 +536,19 @@ def lane_files(gate: str, lane: str) -> frozenset[str]:
             continue
         edges = _node_edges(step)
         files |= (edges & RUNNERS) | _walk(edges - RUNNERS)
-    skipped = LANE_NON_INPUTS.get((gate, lane), ())
-    return frozenset(f for f in files if not f.startswith(skipped))
+    return frozenset(files)
 
 
-SHARD_LANES = [(gate, lane) for gate in SELECTING for lane in _lanes(gate)]
+def _runs_on_a_pull_request(gate: str, lane: str) -> bool:
+    jobs = _jobs(gate)
+    return any(
+        "github.event_name != 'pull_request'" not in jobs[n]["if"] for n, (name, _) in _cases(gate).items() if name == lane
+    )
+
+
+# A lane none of whose cases runs on a pull request selects nothing there, and every other event runs every
+# lane, so its filter has no files to cover.
+SHARD_LANES = [(gate, lane) for gate in SELECTING for lane in _lanes(gate) if _runs_on_a_pull_request(gate, lane)]
 
 
 @pytest.mark.parametrize("gate", SHARDS.values())
@@ -643,7 +639,7 @@ def test_lane_filters_have_no_stale_pattern(gate: str) -> None:
     for lane, patterns in _filters(gate).items():
         stale = [p for p in _positive(patterns) if p not in OPTIONAL_PATHS and not any(glob_match(p, f) for f in files)]
         assert not stale, f"{gate}.yml filter {lane} matches no file: {stale}"
-        assert ("**" in patterns) == ((gate, lane) in FAIL_SAFE_LANES), "only a fail-safe lane lists **"
+        assert "**" not in patterns, f"{gate}.yml filter {lane} must list its files"
 
 
 # Files a lane's cases read at run time, which the walk cannot see: a path built in code, a root file
@@ -699,7 +695,7 @@ def _block_macos_filter(block: str) -> list[str]:
 
 
 @pytest.mark.parametrize("block", BLOCK_MACOS_JOBS)
-def test_block_macos_jobs_run_on_the_macos_lane_only(block: str) -> None:
+def test_block_macos_jobs_run_on_the_macos_lane_off_pull_requests(block: str) -> None:
     gate = f"self-test-{block}"
     jobs = _jobs(gate)
     lane_value = {"true": True, "false": False, "": False}
@@ -707,7 +703,10 @@ def test_block_macos_jobs_run_on_the_macos_lane_only(block: str) -> None:
         needs = jobs[name]["needs"]
         assert "changes" in ([needs] if isinstance(needs, str) else needs), name
         for value, runs in lane_value.items():
-            assert condition(jobs[name]["if"], {"needs.changes.outputs.macos": value}) is runs, f"{name} with macos={value!r}"
+            for event in ("pull_request", "schedule", "workflow_dispatch"):
+                ctx = {"needs.changes.outputs.macos": value, "github.event_name": event}
+                want = runs and event != "pull_request"
+                assert condition(jobs[name]["if"], ctx) is want, f"{name} on {event} with macos={value!r}"
     # The lane is true on every event without a diff and on a release-please branch, else what the filter found.
     out = jobs["changes"]["outputs"]["macos"]
     for full, found, want in [("true", "false", "true"), ("true", "", "true"), ("", "true", "true"), ("", "false", "false")]:
@@ -743,21 +742,51 @@ def test_a_release_file_selects_the_block_macos_lane(block: str) -> None:
         assert any(glob_match(p, changed) for p in patterns), changed
 
 
+@pytest.mark.parametrize("block", BLOCK_MACOS_JOBS)
+@pytest.mark.parametrize(
+    ("event", "lane", "macos_result", "passes"),
+    [
+        ("pull_request", "true", "skipped", True),
+        ("pull_request", "false", "skipped", True),
+        ("pull_request", "true", "success", False),
+        ("schedule", "true", "success", True),
+        ("schedule", "true", "skipped", False),
+        ("workflow_dispatch", "true", "success", True),
+        ("workflow_dispatch", "true", "failure", False),
+    ],
+)
+def test_the_block_verdict_expects_macos_jobs_skipped_on_a_pull_request(
+    block: str, event: str, lane: str, macos_result: str, passes: bool
+) -> None:
+    gate = f"self-test-{block}"
+    (step,) = [s for s in _gate_steps(gate) if s.get("name") == "Every selected job succeeded"]
+    assert step["env"]["EVENT"] == "${{ github.event_name }}"
+    needs = {
+        name: {"result": macos_result if name in BLOCK_MACOS_JOBS[block] else "success"} for name in _jobs(gate)[gate]["needs"]
+    }
+    env = {**os.environ, "NEEDS": json.dumps(needs), "MACOS": lane, "EVENT": event}
+    done = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True, check=False)
+    assert (done.returncode == 0) is passes, done.stdout + done.stderr
+
+
 def test_a_release_file_selects_the_blocks_e_macos_lane() -> None:
     assert "e2e-macos" in _lanes("self-test-blocks-e")
     for changed in RELEASE_FILES:
         assert _starts_lane("self-test-blocks-e", "e2e-macos", changed), changed
 
 
-# blocks-e has no nightly run, so nothing but this lane catches a file the macOS job needs.
+def test_the_blocks_e_macos_case_never_runs_on_a_pull_request() -> None:
+    cond = _jobs("self-test-blocks-e")["e-desktop-macos"]["if"]
+    for event in ("pull_request", "schedule", "workflow_dispatch"):
+        ctx = {"needs.changes.outputs.e2e-macos": "true", "github.event_name": event}
+        assert condition(cond, ctx) is (event != "pull_request"), event
+
+
+# blocks-e fails safe: a file nothing lists starts the workflow.
 @pytest.mark.parametrize("changed", ["scripts/ciwf/new_module.py", "actions/new-block/action.yml", "brand-new-root-file.toml"])
-def test_an_unlisted_path_starts_blocks_e_and_its_macos_job(changed: str) -> None:
+def test_an_unlisted_path_starts_blocks_e(changed: str) -> None:
     assert not (REPO / changed).exists()
     assert _starts("blocks-e", changed)
-    assert _starts_lane("self-test-blocks-e", "e2e-macos", changed)
-    assert not any(
-        _starts_lane("self-test-blocks-e", lane, changed) for lane in _lanes("self-test-blocks-e") if lane != "e2e-macos"
-    )
 
 
 @pytest.mark.parametrize(
@@ -770,15 +799,9 @@ def test_a_cli_or_web_only_change_does_not_start_the_macos_job(changed: str, lan
     assert not _starts_lane("self-test-blocks-e", "e2e-macos", changed)
 
 
-@pytest.mark.parametrize(
-    "changed", ["actions/e2e-desktop/action.yml", ".github/workflows/e2e.yml", "scripts/ciwf/e2e.py", "scripts/ciwf/setup_ci.py"]
-)
-def test_a_desktop_input_starts_the_macos_job(changed: str) -> None:
+@pytest.mark.parametrize("changed", ["actions/e2e-desktop/action.yml", ".github/workflows/e2e.yml"])
+def test_a_desktop_input_selects_the_macos_lane(changed: str) -> None:
     assert _starts_lane("self-test-blocks-e", "e2e-macos", changed)
-
-
-def test_the_blocks_e_filter_uses_the_quantifier_that_honours_exclusions() -> None:
-    assert _filter_step("self-test-blocks-e")["with"]["predicate-quantifier"] == "some-with-excludes"
 
 
 @pytest.fixture(scope="module")
@@ -800,7 +823,8 @@ def merge_commit_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def test_a_release_please_branch_runs_every_lane(
     merge_commit_repo: Path, tmp_path: Path, gate: str, head_ref: str, full: bool
 ) -> None:
-    """A release PR checks its exact head, so its `changes` job reports every lane true, the macOS ones included."""
+    """A release PR checks its exact head, so its `changes` job reports every lane true. The macOS jobs still skip
+    it: their `if` leaves out pull requests."""
     (step,) = [s for s in _jobs(gate)["changes"]["steps"] if s.get("id") == "base"]
     out = tmp_path / "out"
     env = {**os.environ, "EVENT": "pull_request", "HEAD_REF": head_ref, "GITHUB_OUTPUT": str(out)}

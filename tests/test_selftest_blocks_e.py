@@ -61,3 +61,33 @@ def test_only_the_lanes_that_ran_are_checked():
     problems = selftest_blocks_e.check_cases(needs, "pull_request", {"tr-report"}, {"test-report"})
     assert "tr-report: result skipped, expected success" in problems
     assert not [p for p in problems if p.startswith(("t-", "plan-", "since-"))]
+
+
+def test_a_hosted_macos_case_must_skip_on_a_pull_request_and_run_elsewhere():
+    selected, on = {"e-desktop-macos"}, {"e2e-macos"}
+
+    def problems(event: str, result: str) -> list[str]:
+        needs = {"e-desktop-macos": {"result": result, "outputs": {"failed": "true"}}}
+        return selftest_blocks_e.check_cases(needs, event, selected, on)
+
+    assert problems("pull_request", "skipped") == []
+    assert problems("pull_request", "success") == ["e-desktop-macos: result success, expected skipped on pull_request"]
+    for event in ("schedule", "workflow_dispatch"):
+        assert problems(event, "success") == []
+        assert problems(event, "skipped")
+
+
+def test_the_since_event_case_reads_on_a_schedule_only():
+    def problems(event: str, changed: str, reason: str) -> list[str]:
+        live = {"changed": "true", "reason": "r", "head-sha": "a", "since-sha": "", "range": ""}
+        needs = {
+            "since-live": {"outputs": live},
+            "since-missing": {"outputs": {"changed": "true", "reason": "does-not-exist.yml"}},
+            "since-event": {"outputs": {"changed": changed, "reason": reason}},
+        }
+        return selftest_blocks_e.check_since(needs, event)
+
+    assert problems("schedule", "false", "tested at this head") == []
+    assert problems("schedule", "", "")
+    assert problems("workflow_dispatch", "true", "workflow_dispatch is not a schedule; the heavy tier runs") == []
+    assert problems("workflow_dispatch", "false", "tested at this head")

@@ -21,7 +21,7 @@ on:
   pull_request:
     # Fail-safe path filter (docs/README.md#self-test-path-filters): every path starts this workflow except the
     # known non-inputs listed below, so a new file runs it. A release PR (CHANGELOG.md and the manifest
-    # change) starts it too. The full matrix runs on dispatch. No check requires a block self-test, so the
+    # change) starts it too. The full matrix runs nightly and on dispatch. No check requires a block self-test, so the
     # merge queue does not run it. tests/test_selftest_paths.py keeps every file the block uses out of this list.
     paths:
       - "**"
@@ -202,6 +202,8 @@ on:
       - "!scripts/vendor_schemas.py"
       - "!taskfiles/**"
       - "!tests/**"
+  schedule:
+    - cron: "43 4 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -235,7 +237,7 @@ jobs:
       # A pull request diffs its merge commit against the first parent, the base branch as it merged; the
       # payload's base.sha may be older. A merge group diffs from its merge base with the base branch, not
       # merge_group.base_sha (the entry ahead). Other events, or no merge base, run every lane.
-      # A release-please branch runs every lane, the macOS lanes included: a release PR checks its exact head.
+      # A release-please branch selects every lane: a release PR checks its exact head.
       - id: base
         env:
           EVENT: ${{ github.event_name }}
@@ -262,8 +264,6 @@ jobs:
           # No token: paths-filter diffs with git and calls no API.
           token: ""
           base: ${{ steps.base.outputs.base }}
-          # A negated pattern ('!...') excludes a file for good; the e2e-macos lane relies on it.
-          predicate-quantifier: some-with-excludes
           filters: |
             shared: &shared
               - ".github/workflows/self-test-blocks-e.yml"
@@ -331,184 +331,11 @@ jobs:
               - pyproject.toml
               - uv.lock
             # The macOS refusal of e2e-desktop (actions/e2e-desktop, `runner.os == 'macOS'`), run on a hosted
-            # macOS runner. Fail-safe: blocks-e has no schedule to catch a missed file, so every path selects
-            # this lane except the known non-inputs below, and a new file runs it. The caller fixes `type:
-            # desktop`, so a change to e2e-cli or e2e-web alone does not start it.
+            # macOS runner: nightly and on dispatch, never on a pull request.
             e2e-macos:
-              - "**"
-              - "!.github/CODEOWNERS"
-              - "!.github/actionlint.yaml"
-              - "!.github/ci-lanes.yml"
-              - "!.github/codeql/**"
-              - "!.github/workflows/affected.yml"
-              - "!.github/workflows/bench.yml"
-              - "!.github/workflows/build.yml"
-              - "!.github/workflows/ci-gate.yml"
-              - "!.github/workflows/codecov.yml"
-              - "!.github/workflows/codeql.yml"
-              - "!.github/workflows/codspeed.yml"
-              - "!.github/workflows/contracts.yml"
-              - "!.github/workflows/docs-publish.yml"
-              - "!.github/workflows/flake-hunt.yml"
-              - "!.github/workflows/flake-report.yml"
-              - "!.github/workflows/fuzz.yml"
-              - "!.github/workflows/heavy.yml"
-              - "!.github/workflows/homebrew-tap-test.yml"
-              - "!.github/workflows/hygiene.yml"
-              - "!.github/workflows/lint.yml"
-              - "!.github/workflows/mutation.yml"
-              - "!.github/workflows/nightly-since.yml"
-              - "!.github/workflows/nightly.yml"
-              - "!.github/workflows/pages-deploy.yml"
-              - "!.github/workflows/plan.yml"
-              - "!.github/workflows/pr-title.yml"
-              - "!.github/workflows/rc-gate.yml"
-              - "!.github/workflows/release-candidate.yml"
-              - "!.github/workflows/release-please.yml"
-              - "!.github/workflows/release.yml"
-              - "!.github/workflows/sarif-upload.yml"
-              - "!.github/workflows/secrets-scan.yml"
-              - "!.github/workflows/security.yml"
-              - "!.github/workflows/self-test-build.yml"
-              - "!.github/workflows/self-test-cache.yml"
-              - "!.github/workflows/self-test-codspeed.yml"
-              - "!.github/workflows/self-test-contracts.yml"
-              - "!.github/workflows/self-test-homebrew.yml"
-              - "!.github/workflows/self-test-hygiene.yml"
-              - "!.github/workflows/self-test-lint.yml"
-              - "!.github/workflows/self-test-presets.yml"
-              - "!.github/workflows/self-test-publish.yml"
-              - "!.github/workflows/self-test-release-fixture.yml"
-              - "!.github/workflows/self-test-release.yml"
-              - "!.github/workflows/self-test-sign.yml"
-              - "!.github/workflows/self-test-supply.yml"
-              - "!.github/workflows/self-test.yml"
-              - "!.github/workflows/static-checks.yml"
-              - "!.github/workflows/supply-chain.yml"
-              - "!.github/workflows/test-report.yml"
-              - "!.github/workflows/test.yml"
-              - "!.github/workflows/warm-cache.yml"
-              - "!.github/zizmor.yml"
-              - "!.gitignore"
-              - "!.pre-commit-hooks.yaml"
-              - "!LICENSE"
-              - "!README.md"
-              - "!SECURITY.md"
-              - "!Taskfile.yml"
-              - "!actions/README.md"
-              - "!actions/affected/**"
-              - "!actions/attest/**"
-              - "!actions/build-js/**"
-              - "!actions/build-python/**"
-              - "!actions/build-rust/**"
-              - "!actions/changed-files/**"
-              - "!actions/ci-gate/**"
-              - "!actions/contracts/**"
-              - "!actions/e2e-cli/**"
-              - "!actions/e2e-web/**"
-              - "!actions/plan/**"
-              - "!actions/publish-crates/**"
-              - "!actions/publish-homebrew/**"
-              - "!actions/publish-npm/**"
-              - "!actions/publish-pypi/**"
-              - "!actions/release-certify/**"
-              - "!actions/release-provenance/**"
-              - "!actions/release-publish/**"
-              - "!actions/secrets-scan/**"
-              - "!actions/security/**"
-              - "!actions/sign-macos/**"
-              - "!actions/sign-minisign/**"
-              - "!actions/sign-windows/**"
-              - "!actions/supply-chain/**"
-              - "!actions/test/**"
-              - "!actions/validate-config/**"
-              - "!actions/version-stamp/**"
-              - "!contracts/breaking-allow.yml"
-              - "!docs/**"
-              - "!fixtures/**"
-              - "!hooks/**"
-              - "!presets/**"
-              - "!release-please-config.json"
-              - "!renovate.json"
-              - "!renovate/**"
-              - "!scripts/ciwf-run"
-              - "!scripts/ciwf/affected.py"
-              - "!scripts/ciwf/attest.py"
-              - "!scripts/ciwf/bench.py"
-              - "!scripts/ciwf/build.py"
-              - "!scripts/ciwf/build_matrix.py"
-              - "!scripts/ciwf/cache.py"
-              - "!scripts/ciwf/candidate.py"
-              - "!scripts/ciwf/cargo.py"
-              - "!scripts/ciwf/certify.py"
-              - "!scripts/ciwf/changed_list.py"
-              - "!scripts/ciwf/checks.py"
-              - "!scripts/ciwf/ci_wall.py"
-              - "!scripts/ciwf/codspeed.py"
-              - "!scripts/ciwf/contract_lint.py"
-              - "!scripts/ciwf/contracts.py"
-              - "!scripts/ciwf/contracts_plan.py"
-              - "!scripts/ciwf/ecosystems.py"
-              - "!scripts/ciwf/families.py"
-              - "!scripts/ciwf/flake_report.py"
-              - "!scripts/ciwf/flakehunt.py"
-              - "!scripts/ciwf/fuzz.py"
-              - "!scripts/ciwf/ghapi.py"
-              - "!scripts/ciwf/globs.py"
-              - "!scripts/ciwf/homebrew.py"
-              - "!scripts/ciwf/homebrew_tap.py"
-              - "!scripts/ciwf/hygiene.py"
-              - "!scripts/ciwf/jsonpath.py"
-              - "!scripts/ciwf/languages.py"
-              - "!scripts/ciwf/lint.py"
-              - "!scripts/ciwf/mutation.py"
-              - "!scripts/ciwf/mutation_scope.py"
-              - "!scripts/ciwf/pins.py"
-              - "!scripts/ciwf/plan.py"
-              - "!scripts/ciwf/pr_title.py"
-              - "!scripts/ciwf/provenance.py"
-              - "!scripts/ciwf/publish.py"
-              - "!scripts/ciwf/registry.py"
-              - "!scripts/ciwf/release_pr.py"
-              - "!scripts/ciwf/results.py"
-              - "!scripts/ciwf/schema_compat.py"
-              - "!scripts/ciwf/security.py"
-              - "!scripts/ciwf/sign.py"
-              - "!scripts/ciwf/sign_macos.py"
-              - "!scripts/ciwf/since.py"
-              - "!scripts/ciwf/stamp.py"
-              - "!scripts/ciwf/supply_plan.py"
-              - "!scripts/ciwf/supply_run.py"
-              - "!scripts/ciwf/supply_verdict.py"
-              - "!scripts/ciwf/t2.py"
-              - "!scripts/ciwf/testreport.py"
-              - "!scripts/ciwf/testrun.py"
-              - "!scripts/ciwf/typecheck.py"
-              - "!scripts/ciwf/validate_config.py"
-              - "!scripts/ciwf/warm_cache.py"
-              - "!scripts/embed.py"
-              - "!scripts/fetch-pinned.sh"
-              - "!scripts/gen_docs.py"
-              - "!scripts/gen_paths.py"
-              - "!scripts/preset_selftest.py"
-              - "!scripts/renovate_rules_check.mjs"
-              - "!scripts/selftest_assert.py"
-              - "!scripts/selftest_build.py"
-              - "!scripts/selftest_contracts.py"
-              - "!scripts/selftest_gate.py"
-              - "!scripts/selftest_hygiene.py"
-              - "!scripts/selftest_merge_group.py"
-              - "!scripts/selftest_plan.py"
-              - "!scripts/selftest_pr_caches.sh"
-              - "!scripts/selftest_publish.py"
-              - "!scripts/selftest_release.py"
-              - "!scripts/selftest_sign.py"
-              - "!scripts/selftest_taskfiles.sh"
-              - "!scripts/selftest_taskfiles_remote.sh"
-              - "!scripts/snippets/**"
-              - "!scripts/vendor_schemas.py"
-              - "!taskfiles/**"
-              - "!tests/**"
+              - *shared
+              - ".github/workflows/e2e.yml"
+              - "actions/e2e-desktop/**"
             plan:
               - *shared
               - ".github/workflows/plan.yml"
@@ -1142,7 +969,7 @@ jobs:
 
   e-desktop-macos:
     needs: changes
-    if: ${{ needs.changes.outputs.e2e-macos == 'true' }}
+    if: ${{ needs.changes.outputs.e2e-macos == 'true' && github.event_name != 'pull_request' }}
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     permissions:
       contents: read
