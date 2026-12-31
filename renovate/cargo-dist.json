@@ -1,0 +1,43 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "The cargo-dist version pinned in a repository's dist config (cargo-dist-version in dist-workspace.toml or Cargo.toml). Renovate has no built-in cargo-dist manager, so this is a regex manager. An upgrade needs the generated release workflow regenerated and reviewed, so it never automerges. A 0.x minor can break, so it waits for dependency dashboard approval like a major.",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "cargo-dist-version under [dist] (dist-workspace.toml) or [workspace.metadata.dist] (Cargo.toml). The first pattern runs from that table header to the pin, skipping every line that is not a table header, so a value line that starts with a bracket does not end the table. RE2 has no lookahead, so the pattern spells out each way a line can fail to be a header. The second captures the version from the pin line, so Renovate rewrites that line alone: with one table-wide pattern, an update fails when the same version appears earlier in the table.",
+      "managerFilePatterns": ["/(^|/)dist-workspace\\.toml$/", "/(^|/)Cargo\\.toml$/"],
+      "matchStringsStrategy": "recursive",
+      "matchStrings": [
+        "(?:^|\\n)[ \\t]*\\[[ \\t]*(?:dist|workspace[ \\t]*\\.[ \\t]*metadata[ \\t]*\\.[ \\t]*dist)[ \\t]*\\][^\\n]*\\n(?:[ \\t]*(?:[^ \\t\\[\\n][^\\n]*|\\[(?:\\r?|[^A-Za-z0-9_.\"' \\t\\-\\r\\n\\[][^\\n]*|[A-Za-z0-9_.\"' \\t\\-]+(?:\\r?|[^A-Za-z0-9_.\"' \\t\\-\\r\\n\\]][^\\n]*|\\][ \\t\\r]*[^ \\t\\r#\\n][^\\n]*))|\\[\\[(?:\\r?|[^A-Za-z0-9_.\"' \\t\\-\\r\\n][^\\n]*|[A-Za-z0-9_.\"' \\t\\-]+(?:\\r?|[^A-Za-z0-9_.\"' \\t\\-\\r\\n\\]][^\\n]*|\\](?:\\r?|[^\\]\\r\\n][^\\n]*|\\][ \\t\\r]*[^ \\t\\r#\\n][^\\n]*))))?\\n)*?[ \\t]*cargo-dist-version[ \\t]*=[^\\n]*",
+        "(?:^|\\n)[ \\t]*cargo-dist-version[ \\t]*=[ \\t]*\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "axodotdev/cargo-dist",
+      "depTypeTemplate": "cargo-dist",
+      "extractVersionTemplate": "^v?(?<version>\\d+\\.\\d+\\.\\d+)$"
+    }
+  ],
+  "packageRules": [
+    {
+      "matchDepTypes": ["cargo-dist"],
+      "automerge": false,
+      "groupName": null,
+      "minimumReleaseAge": "7 days",
+      "addLabels": ["cargo-dist"],
+      "prBodyNotes": [
+        "Before merging, run `dist generate` with the new version (or the repository's generator script) and commit its output in this PR. CI's dist check fails until then."
+      ]
+    },
+    {
+      "matchDepTypes": ["cargo-dist"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "matchDepTypes": ["cargo-dist"],
+      "matchCurrentVersion": "/^0\\./",
+      "matchUpdateTypes": ["minor"],
+      "dependencyDashboardApproval": true
+    }
+  ]
+}

@@ -303,9 +303,13 @@ No ruleset requires them.
 - `"github>sjors-agentic/ci-workflows//renovate/default"` sets weekly updates, automerge for minor and
   patch updates at 1.0 or later once CI passes (production dependencies included), automerge for
   digest, pin and lock file maintenance updates, and dashboard approval for majors and 0.x minors.
-  It also includes the preset below.
+  It also includes the two presets below.
 - `"github>sjors-agentic/ci-workflows//renovate/ci-workflows"` bumps the ci-workflows pins at any
   time, with no release-age wait, and automerges minor, patch and digest updates.
+- `"github>sjors-agentic/ci-workflows//renovate/cargo-dist"` bumps `cargo-dist-version` in
+  the `[dist]` table of `dist-workspace.toml`, or `[workspace.metadata.dist]` in `Cargo.toml`. It waits 7 days, adds the `cargo-dist` label and opens a
+  separate PR that never automerges. Run `dist generate` (or the repository's generator script) and
+  commit the output in that PR. Majors and 0.x minors wait for dashboard approval.
 
 The ci-workflows pins are a fast lane. They are our own releases, already reviewed in this repository
 and gated by its self-test, so Renovate offers a release as soon as it is out. They get their own
@@ -343,13 +347,18 @@ from ones that need a person:
 
 Vulnerability fixes get their own PR, need no dashboard approval and automerge once CI passes,
 through the usual PR automerge and merge queue. Security fixes automerge once CI passes, including a
-major fix version or a 0.x minor; CI and the merge queue are the guard. The last rule overrides the
-major and 0.x rules, and `minimumReleaseAge` is `null` on both paths (`vulnerabilityAlerts` and the last rule), so a fix does not wait; the checker asserts it. This covers
+major fix version or a 0.x minor; CI and the merge queue are the guard. That rule overrides the
+major and 0.x rules, and `minimumReleaseAge` is `null` on both paths (`vulnerabilityAlerts` and that rule), so a fix does not wait; the checker asserts it. This covers
 Renovate's `vulnerabilityAlerts` and the updates that `config:recommended`'s `security:php2shell`
-flags without `force`, through a last rule that matches `isVulnerabilityAlert`. A repository opts
+flags without `force`, through a rule that matches `isVulnerabilityAlert`. A repository opts
 out by setting `vulnerabilityAlerts.automerge` to `false`; a `php2shell` update, which does not go
 through `vulnerabilityAlerts`, also needs its own package rule with `matchJsonata:
 ["isVulnerabilityAlert = true"]` and `automerge: false`.
+
+The exception is the cargo-dist pin (depType `cargo-dist`): the last rule stops it from automerging,
+even as a vulnerability fix. That rule cannot reach the forced rule of `vulnerabilityAlerts`, which
+turns automerge on. Renovate 45.35.2 maps no advisory source to the pin's `github-releases`
+datasource, so that path does not raise alerts for it.
 
 Renovate's `labels` option replaces earlier values rather than adding to them. A repository
 that sets `labels` in a package rule for minor or patch updates, or sets
