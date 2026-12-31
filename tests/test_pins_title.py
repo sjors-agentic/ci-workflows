@@ -17,10 +17,25 @@ DIGEST = "sha256:" + "a" * 64
         (f"      - uses: docker://alpine@{DIGEST}", False),
         ("      - uses: docker://alpine:3", True),
         ("      - uses: 'actions/setup-go@v5'", True),
+        ("    uses: $/.github/workflows/x.yml", False),
+        ("      - uses: $/.github/actions/a", False),
+        ('      - uses: "$/.github/actions/a"', False),
+        ("      - uses: $/x@v1", True),
     ],
 )
 def test_uses_pins(line, flagged):
     assert bool(pins.check_uses("w.yml", line)) is flagged
+
+
+def test_uses_pins_refuse_a_ref_suffix_on_a_self_repository_reference():
+    issues = pins.check_uses("w.yml", f"      - uses: $/.github/actions/a@{SHA}")
+    assert [(i.ref, i.status, i.message) for i in issues] == [
+        (
+            f"$/.github/actions/a@{SHA}",
+            "unpinned",
+            f"$/.github/actions/a@{SHA}: a `$/` reference takes no `@ref`; it always resolves to the running commit",
+        )
+    ]
 
 
 def test_uses_pins_read_quoted_keys_and_skip_shell_text():

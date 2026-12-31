@@ -1,6 +1,7 @@
 """Pin check for security.yml: action and reusable-workflow refs, and container base images.
 
-A `uses:` must be a local path (`./...`), `docker://...@sha256:<64 hex>` or `owner/repo[/path]@<40 hex>`.
+A `uses:` must be a local path (`./...`), a self-repository reference (`$/...`, which takes no `@ref`),
+`docker://...@sha256:<64 hex>` or `owner/repo[/path]@<40 hex>`.
 A Dockerfile `FROM` must end in `@sha256:<64 hex>` once `scratch` and earlier stage names are set
 aside. Simple ARG defaults are substituted; an image that still holds a variable is `unverified`,
 never counted as pinned (review P2).
@@ -131,6 +132,11 @@ def check_uses(path: str, text: str) -> list[Issue]:
 def _check_ref(path: str, no: int, ref: str) -> Issue | None:
     if ref.startswith("./") or EXPRESSION in ref:
         return None
+    if ref.startswith("$/"):
+        if "@" not in ref:
+            return None
+        message = f"{ref}: a `$/` reference takes no `@ref`; it always resolves to the running commit"
+        return Issue(path, no, ref, "unpinned", message)
     if ref.startswith("docker://"):
         if _DIGEST.search(ref):
             return None
