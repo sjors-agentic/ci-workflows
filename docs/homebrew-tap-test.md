@@ -169,7 +169,8 @@ head never runs again. The release workflow calls the macOS job without the `if`
 (the JSON form) on `fixtures/homebrew/tap`, in the lane `homebrew`. It is in the core shard. The required check
 `self-test` waits for it when a file it uses changes, on a pull request and in the merge queue.
 The macOS case, `tap-test` in `self-test-homebrew.yml`, runs on a release-please PR, on dispatch, and
-nightly when the head changed. It is a block self-test, and no required check waits for one
+nightly when the head changed. It is report-only: its result does not fail `self-test-homebrew`. It
+is a block self-test, and no required check waits for one
 ([self-test path filters](README.md#self-test-path-filters)).
 
 <!-- interface:begin -->

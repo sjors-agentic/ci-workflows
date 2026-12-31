@@ -76,7 +76,8 @@ whose files changed ([Self-test selection](#self-test-selection)):
   on `fixtures/cache` ([caching.md](caching.md#self-test)). The `setup-ci` matrix runs
   actions/setup-ci once per language set in `fixtures/setup/`, and once for each Cargo
   target-directory case it must refuse. The job `setup-ci-macos` holds its macOS leg. It runs on the
-  nightly schedule and on dispatch only, because a hosted macOS runner can queue for 10 minutes.
+  nightly schedule and on dispatch only, because a hosted macOS runner can queue for 10 minutes. It is
+  report-only, like every hosted macOS leg of a self-test ([below](#self-test-path-filters)).
 
 This repository's CodeQL and Scorecard scans run every night in `nightly.yml`.
 
@@ -288,13 +289,20 @@ and homebrew, and in the `macos-select` job of blocks-e:
 | `workflow_dispatch` | run |
 | `schedule`, head changed since the last successful scheduled run | run |
 | `schedule`, head unchanged | skipped |
-| `schedule`, the `macos-since` job failed | run, and the gate fails |
+| `schedule`, the `macos-since` job failed | run, and the gate fails on the failed check |
 
 The `macos-since` job calls [nightly-since](nightly-since.md) with `max-age-hours: 0`, so an
 unchanged head never runs them again. They skip on a schedule only when that job succeeds and answers
-`changed: false`. Each gate requires the jobs to succeed when selected and to be skipped otherwise. The
-Windows legs (`self-test-build` rust on Windows, the `npm-windows` leg of `self-test-cache`) start on
-their block's files only, and take under a minute.
+`changed: false`.
+
+The hosted macOS jobs are report-only: no result of theirs fails a gate, on any event, a release-please
+pull request included. When one ran and did not succeed, the gate prints a warning that names the job
+and its result. It adds the same line to the step summary. So a green self-test gate does not prove
+that its macOS jobs passed: read the warnings. The same holds for `setup-ci-macos` in
+`self-test-cache`. The other jobs, `macos-since` and the selecting jobs included, fail a gate as before.
+
+The Windows legs (`self-test-build` rust on Windows, the `npm-windows` leg of `self-test-cache`) start
+on their block's files only, and take under a minute.
 
 blocks-e fails safe on a pull request. Its path filter lists `**` and then the known non-inputs as
 `!` patterns. Those are docs, tests, presets, and the actions, fixtures and modules of other blocks.

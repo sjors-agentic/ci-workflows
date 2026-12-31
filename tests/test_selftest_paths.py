@@ -608,6 +608,7 @@ def test_the_verdict_knows_every_case(gate: str) -> None:
     assert json.loads(env["LANE_OF"]) == {n: lane for n, (lane, _) in cases.items()}
     assert json.loads(env.get("ONLY_ON", "{}")) == {n: list(ev) for n, (_, ev) in cases.items() if ev}
     assert set(json.loads(env.get("UPSTREAM_ONLY", "[]"))) == _upstream_only(gate)
+    assert _report_only(gate) == {n for n in cases if _jobs(gate)[n].get("runs-on") == "macos-latest"}
     assert ("FORK" in env) == bool(_upstream_only(gate))
     if "FORK" in env:
         assert env["FORK"] == "${{ github.event.repository.fork }}"
@@ -690,13 +691,13 @@ def test_shared_inputs_select_every_lane(gate: str) -> None:
         assert all(_starts_lane(gate, lane, changed) for lane in _filtered_lanes(gate)), changed
 
 
-# The block self-tests with a hosted macOS job: a `macos` step selects the jobs by event, and the gate expects
-# them skipped unless selected.
+# The block self-tests with a hosted macOS job: a `macos` step selects the jobs by event, and no result of
+# theirs fails the gate.
 BLOCK_MACOS_JOBS = {
     "sign": ["minisign-macos", "macos", "macos-download"],
     "homebrew": ["tap-test"],
 }
-BLOCK_LINUX_JOB = {"sign": "policy", "homebrew": "render"}
+BLOCK_LINUX_JOB = {"sign": "policy", "homebrew": "render", "blocks-e": "e-service"}
 MACOS_BLOCKS = [*BLOCK_MACOS_JOBS, "blocks-e"]
 # The job with the `macos` step, and the output it gives.
 MACOS_SELECTOR = {
@@ -746,7 +747,7 @@ def _select_macos(
     return out.read_text(encoding="utf-8").strip().removeprefix("run=")
 
 
-def _run_verdict(step: dict, needs: dict, ctx: dict[str, str]) -> bool:
+def _run_verdict(step: dict, needs: dict, ctx: dict[str, str], summary: str = os.devnull) -> subprocess.CompletedProcess[str]:
     """A gate's verdict step, its env rendered from `ctx` and NEEDS given as `needs`."""
     env = {k: str(render(v, ctx) or "") for k, v in step["env"].items() if k not in ("NEEDS", "LANES", "MACOS_LANES")}
     env["NEEDS"] = json.dumps(needs)
@@ -754,11 +755,14 @@ def _run_verdict(step: dict, needs: dict, ctx: dict[str, str]) -> bool:
         lanes = dict.fromkeys(_filtered_lanes("self-test-blocks-e"), "false")
         env["LANES"] = json.dumps(lanes)
         env["MACOS_LANES"] = json.dumps({BLOCKS_E_MACOS_LANE: ctx[f"needs.macos-select.outputs.{BLOCKS_E_MACOS_LANE}"]})
-    done = subprocess.run(["bash", "-c", step["run"]], cwd=REPO, env={**os.environ, **env}, capture_output=True, check=False)
-    return done.returncode == 0
+    env["GITHUB_STEP_SUMMARY"] = summary
+    command = ["bash", "-c", step["run"]]
+    return subprocess.run(command, cwd=REPO, env={**os.environ, **env}, capture_output=True, text=True, check=False)
 
 
-def _block_gate_passes(block: str, event: str, lane: str, macos: str, *, linux: str = "success", probe: str = "success") -> bool:
+def _block_gate_run(
+    block: str, event: str, lane: str, macos: str, *, linux: str = "success", probe: str = "success", summary: str = os.devnull
+) -> subprocess.CompletedProcess[str]:
     """The inline verdict of a sign or homebrew gate, with the macOS jobs ending `macos`."""
     gate = f"self-test-{block}"
     (step,) = [s for s in _gate_steps(gate) if s.get("name") == "Every selected job succeeded"]
@@ -766,10 +770,12 @@ def _block_gate_passes(block: str, event: str, lane: str, macos: str, *, linux: 
     needs |= {name: {"result": macos} for name in BLOCK_MACOS_JOBS[block]}
     needs[BLOCK_LINUX_JOB[block]] = {"result": linux}
     needs[MACOS_SINCE] = {"result": probe}
-    return _run_verdict(step, needs, {"github.event_name": event, "needs.changes.outputs.macos": lane})
+    return _run_verdict(step, needs, {"github.event_name": event, "needs.changes.outputs.macos": lane}, summary)
 
 
-def _blocks_e_gate_passes(event: str, lane: str, macos: str, *, probe: str = "success") -> bool:
+def _blocks_e_gate_run(
+    event: str, lane: str, macos: str, *, linux: str = "skipped", probe: str = "success", summary: str = os.devnull
+) -> subprocess.CompletedProcess[str]:
     """The blocks-e verdict script, with every case but the hosted macOS one in a lane that did not run."""
     gate = "self-test-blocks-e"
     (step,) = [s for s in _gate_steps(gate) if s.get("run") == "python3 scripts/selftest_blocks_e.py"]
@@ -777,17 +783,22 @@ def _blocks_e_gate_passes(event: str, lane: str, macos: str, *, probe: str = "su
     needs |= {name: {"result": "success"} for name in ("changes", "macos-select")}
     needs[MACOS_SINCE] = {"result": probe}
     needs["e-desktop-macos"] = {"result": macos, "outputs": {"failed": "true"}}
+    needs[BLOCK_LINUX_JOB["blocks-e"]] = {"result": linux, "outputs": {}}
     ctx = {"github.event_name": event, f"needs.macos-select.outputs.{BLOCKS_E_MACOS_LANE}": lane}
     # The step's other expressions feed the lanes that did not run.
     ctx |= {"runner.temp": "/nonexistent"}
     step = {**step, "env": {k: v for k, v in step["env"].items() if k != "HEAVY_LABEL"}}
-    return _run_verdict(step, needs, ctx)
+    return _run_verdict(step, needs, ctx, summary)
 
 
-def _gate_passes(block: str, event: str, lane: str, macos: str, *, probe: str = "success") -> bool:
+def _gate_run(block: str, event: str, lane: str, macos: str, **results: str) -> subprocess.CompletedProcess[str]:
     if block == "blocks-e":
-        return _blocks_e_gate_passes(event, lane, macos, probe=probe)
-    return _block_gate_passes(block, event, lane, macos, probe=probe)
+        return _blocks_e_gate_run(event, lane, macos, **results)
+    return _block_gate_run(block, event, lane, macos, **results)
+
+
+def _gate_passes(block: str, event: str, lane: str, macos: str, **results: str) -> bool:
+    return _gate_run(block, event, lane, macos, **results).returncode == 0
 
 
 def _ancestors(jobs: dict, name: str) -> set[str]:
@@ -858,21 +869,89 @@ def test_a_failed_nightly_since_check_still_runs_the_macos_jobs(block: str) -> N
 def test_the_macos_selection_and_its_verdict(
     tmp_path: Path, block: str, event: str, head_ref: str, head_repo: str, probe: str, changed: str, selected: str
 ) -> None:
-    """The gate accepts a macOS job only as the selection says: success when selected, skipped when not. A failed
-    check fails it whatever the macOS jobs did."""
+    """The macOS jobs' results never gate, selected or not. A failed check fails the gate whatever they did."""
     lane = _select_macos(block, tmp_path, event, head_ref, changed, probe=probe, head_repo=head_repo)
     assert lane == selected
-    ran, idle = ("success", "skipped") if selected == "true" else ("skipped", "success")
-    assert _gate_passes(block, event, lane, ran, probe=probe) is (probe == "success")
-    assert not _gate_passes(block, event, lane, idle, probe=probe)
-    assert not _gate_passes(block, event, lane, "failure", probe=probe)
+    for macos in ("success", "failure", "cancelled", "skipped"):
+        assert _gate_passes(block, event, lane, macos, probe=probe) is (probe == "success"), macos
 
 
 @pytest.mark.parametrize("block", BLOCK_MACOS_JOBS)
 def test_a_pull_request_with_a_failed_linux_job_fails_the_gate(tmp_path: Path, block: str) -> None:
     lane = _select_macos(block, tmp_path, "pull_request", "feat/x", "true")
-    assert _block_gate_passes(block, "pull_request", lane, "skipped")
-    assert not _block_gate_passes(block, "pull_request", lane, "skipped", linux="failure")
+    assert _gate_passes(block, "pull_request", lane, "skipped")
+    assert not _gate_passes(block, "pull_request", lane, "skipped", linux="failure")
+
+
+# The order of 2026-12-31: hosted macOS legs only warn (docs/README.md#self-test-path-filters).
+RED_MACOS_RUNS = [("pull_request", RELEASE_HEAD, "cancelled"), ("workflow_dispatch", "", "failure")]
+
+
+def _assert_warns(done: subprocess.CompletedProcess[str], summary: Path, jobs: list[str], result: str) -> None:
+    warnings = [line for line in done.stdout.splitlines() if line.startswith("::warning::")]
+    written = summary.read_text(encoding="utf-8").splitlines()
+    assert len(warnings) == len(written) == len(jobs), (done.stdout, written)
+    for job in jobs:
+        for lines in (warnings, written):
+            assert any(f" {job}: {result} " in line for line in lines), (job, lines)
+
+
+@pytest.mark.parametrize("block", MACOS_BLOCKS)
+@pytest.mark.parametrize(("event", "head_ref", "macos"), RED_MACOS_RUNS)
+def test_a_red_macos_job_only_warns(tmp_path: Path, block: str, event: str, head_ref: str, macos: str) -> None:
+    lane = _select_macos(block, tmp_path, event, head_ref, "true")
+    assert lane == "true"
+    summary = tmp_path / "summary.md"
+    done = _gate_run(block, event, lane, macos, summary=str(summary))
+    assert done.returncode == 0, done.stdout
+    _assert_warns(done, summary, _macos_jobs(block), macos)
+
+
+@pytest.mark.parametrize("block", MACOS_BLOCKS)
+@pytest.mark.parametrize("red", [{"probe": "failure"}, {"linux": "failure"}])
+def test_a_red_macos_job_hides_no_other_failure(tmp_path: Path, block: str, red: dict[str, str]) -> None:
+    lane = _select_macos(block, tmp_path, "pull_request", RELEASE_HEAD, "true")
+    summary = tmp_path / "summary.md"
+    done = _gate_run(block, "pull_request", lane, "cancelled", summary=str(summary), **red)
+    assert done.returncode == 1, done.stdout
+    _assert_warns(done, summary, _macos_jobs(block), "cancelled")
+
+
+@pytest.mark.parametrize("block", MACOS_BLOCKS)
+def test_a_skipped_macos_job_warns_nothing(tmp_path: Path, block: str) -> None:
+    summary = tmp_path / "summary.md"
+    done = _gate_run(block, "workflow_dispatch", "true", "skipped", summary=str(summary))
+    assert done.returncode == 0, done.stdout
+    assert "::warning::" not in done.stdout and not summary.exists()
+
+
+def _cache_gate_run(tmp_path: Path, **results: str) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """self-test-cache's Verdict step on a dispatch with every lane on; `results` override jobs (`_` for `-`)."""
+    gate = "self-test-cache"
+    (step,) = [s for s in _gate_steps(gate) if s.get("name") == "Verdict"]
+    lanes = dict.fromkeys(_lanes(gate), "true")
+    outcomes = _selected(gate, lanes, "workflow_dispatch") | {name.replace("_", "-"): r for name, r in results.items()}
+    env = {k: str(v) for k, v in step["env"].items() if "${{" not in str(v)}
+    env |= {"NEEDS": json.dumps({n: {"result": r} for n, r in outcomes.items()}), "LANES": json.dumps(lanes)}
+    summary = tmp_path / "summary.md"
+    env |= {"EVENT": "workflow_dispatch", "FORK": "false", "GITHUB_STEP_SUMMARY": str(summary)}
+    command = ["bash", "-c", step["run"]]
+    done = subprocess.run(command, cwd=REPO, env={**os.environ, **env}, capture_output=True, text=True, check=False)
+    return done, summary
+
+
+@pytest.mark.parametrize("macos", ["failure", "cancelled"])
+def test_a_red_setup_ci_macos_leg_only_warns(tmp_path: Path, macos: str) -> None:
+    done, summary = _cache_gate_run(tmp_path, setup_ci_macos=macos)
+    assert done.returncode == 0, done.stdout
+    _assert_warns(done, summary, ["setup-ci-macos"], macos)
+
+
+@pytest.mark.parametrize("red", [{"changes": "failure"}, {"setup_ci": "failure"}])
+def test_a_red_setup_ci_macos_leg_hides_no_other_failure(tmp_path: Path, red: dict[str, str]) -> None:
+    done, summary = _cache_gate_run(tmp_path, setup_ci_macos="cancelled", **red)
+    assert done.returncode == 1, done.stdout
+    _assert_warns(done, summary, ["setup-ci-macos"], "cancelled")
 
 
 @pytest.mark.parametrize("block", MACOS_BLOCKS)
@@ -1038,11 +1117,15 @@ def _verdict(gate: str, needs: dict[str, str], lanes: dict[str, str], event: str
     payload = {name: {"result": result, "outputs": {}} for name, result in needs.items()}
     upstream = frozenset(json.loads(env.get("UPSTREAM_ONLY", "[]")))
     lane_of, only_on = json.loads(env["LANE_OF"]), json.loads(env.get("ONLY_ON", "{}"))
-    return verdict(payload, lanes, lane_of, only_on, event, upstream, fork, _expect_fail(gate))
+    return verdict(payload, lanes, lane_of, only_on, event, upstream, fork, _expect_fail(gate), _report_only(gate))
 
 
 def _expect_fail(gate: str) -> frozenset[str]:
     return frozenset(json.loads(_verdict_env(gate).get("EXPECT_FAIL", "[]")))
+
+
+def _report_only(gate: str) -> frozenset[str]:
+    return frozenset(json.loads(_verdict_env(gate).get("REPORT_ONLY", "[]")))
 
 
 def _selected(gate: str, lanes: dict[str, str], event: str, *, fork: bool = False) -> dict[str, str]:
@@ -1081,7 +1164,8 @@ def test_gate_passes_a_correct_selection_and_fails_any_other(gate: str, event: s
                 "skipped": ["success", "failure"],
             }[result]
             for bad in wrong:
-                assert _verdict(gate, {**ok, name: bad}, lanes, event), f"{gate} {event} {chosen}: {name} {bad} must fail"
+                failed = bool(_verdict(gate, {**ok, name: bad}, lanes, event))
+                assert failed is (name not in _report_only(gate)), f"{gate} {event} {chosen}: {name} {bad}"
 
 
 @pytest.mark.parametrize("gate", SHARDS.values())
