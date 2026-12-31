@@ -136,6 +136,24 @@ def test_check_fails_when_path_is_set_and_there_is_no_manifest(repo: Path, out: 
         dist_plan.cmd_check()
 
 
+@pytest.mark.parametrize("version", ["1.2.3 ", " 1.2.3", "1.2.3\n", "1.2.3\nartifacts=[]", "1.2.3\r", "v1.2.3", "1.2", "latest"])
+def test_check_refuses_a_manifest_entry_that_is_not_a_version(repo: Path, out: Path, monkeypatch, version: str):
+    """The tag output is what `plan` runs, so the entry is refused rather than trimmed into another tag."""
+    (repo / ".release-please-manifest.json").write_text(json.dumps({".": version}))
+    monkeypatch.setenv("CIWF_PATH", ".")
+    with pytest.raises(CiwfError, match="not a version"):
+        dist_plan.cmd_check()
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("tag", ["v1.2.3\nartifacts=[]", "v1.2.3\n", "v1.2.3\r", "v1.2\r\n.3"])
+def test_check_refuses_a_tag_with_a_line_break(repo: Path, out: Path, monkeypatch, tag: str):
+    monkeypatch.setenv("CIWF_TAG", tag)
+    with pytest.raises(CiwfError, match="line break"):
+        dist_plan.cmd_check()
+    assert not out.exists()
+
+
 # --- plan ------------------------------------------------------------------------------------
 
 

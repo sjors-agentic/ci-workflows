@@ -165,6 +165,7 @@ jobs:
           dist-sha256: ${{ env.DIST_SHA256 }}
           working-directory: fixtures/dist-plan/app
           artifact: dist-plan-untagged
+      # check-generated is off here, so `dist plan` itself has to reject the config.
       - name: An unknown target
         id: target
         continue-on-error: true
@@ -174,6 +175,7 @@ jobs:
           dist-sha256: ${{ env.DIST_SHA256 }}
           tag: v0.4.0
           working-directory: fixtures/dist-plan/bad-target
+          check-generated: "false"
           artifact: dist-plan-target
       - name: A dist-version the workspace does not pin
         id: mismatch

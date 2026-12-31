@@ -4,7 +4,6 @@ Runs `dist generate --check` and `dist plan`, and uploads the plan as JSON. It b
 needs no secret. It catches these dist errors before the merge:
 
 - an unknown target
-- a missing installer setting, such as the Homebrew `tap`
 - a missing or ambiguous binary
 - a generated `release.yml` that is stale for the pinned dist version
 
@@ -16,7 +15,7 @@ stopgap until dist has a merge-queue trigger
 ([axodotdev/cargo-dist#1069](https://github.com/axodotdev/cargo-dist/issues/1069)):
 
 1. Add a `dist-plan` job to your own CI workflow, on `pull_request` and `merge_group`.
-2. Make your required aggregate job need it.
+2. Add it to your required aggregate job, and keep that job's verdict on your other jobs.
 3. Leave the generated `release.yml` as dist wrote it. Keep `pr-run-mode = "plan"` in
    `dist-workspace.toml`.
 
@@ -40,14 +39,19 @@ jobs:
           dist-sha256: 7fee44ff3ff71ed0064b32d4ec62fee6b58bd37c5887b12a86aedddc5af0c7b5
 
   required:  # your aggregate, the check the branch rules require
-    needs: [dist-plan]  # with your other jobs
+    needs: [dist-plan]  # add every other job it requires
     if: ${{ always() }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - if: ${{ needs.dist-plan.result != 'success' }}
-        run: exit 1
+      - name: Every job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: echo "$NEEDS" | jq -e 'all(.[]; .result == "success")'
 ```
+
+This `required` job fails unless every job in `needs` succeeded. If your aggregate accepts some
+results, such as a skipped job, keep its own check and add `dist-plan` to it.
 
 `dist-sha256` is the sha256 of `cargo-dist-x86_64-unknown-linux-gnu.tar.xz` in the dist release.
 Read it from the release's asset list, never from a file fetched next to the archive:
@@ -83,6 +87,7 @@ A merge group has no release tag. By default, `plan` runs with no `--tag` and co
 workspace. To plan one tag, set `tag`. As an alternative, set `path` to a key of
 `.release-please-manifest.json` at the repository root. The tag is then `v` and that entry, which is
 the version a release PR tags. With a tag, `plan` also fails when dist announces another tag.
+`check` fails on a manifest entry that is not a version, and on a `tag` with a line break.
 
 ## Generated files
 

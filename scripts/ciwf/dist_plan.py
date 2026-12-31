@@ -5,7 +5,7 @@ python -m ciwf.dist_plan check
     archive `dist-sha256` pins), `dist-version` is X.Y.Z, `dist-sha256` is 64 lowercase hex digits, and
     `dist-version` equals `cargo-dist-version` in dist-workspace.toml. Writes `tag`: the `tag` input, else,
     when the `path` input is set, `v` + that entry of .release-please-manifest.json at the repository root,
-    else nothing.
+    else nothing. Fails on a `tag` input with a line break, and on a manifest entry that is not X.Y.Z[-pre].
 python -m ciwf.dist_plan generate_check
     Runs `dist generate --check` in the cargo workspace. Fails when a generated file, such as release.yml, is
     not what the installed dist writes.
@@ -63,6 +63,8 @@ def manifest_tag(path_key: str) -> str:
         raise CiwfError(
             f"{MANIFEST_FILE} has no entry for path '{path_key}'; set path to the package's manifest key, or pass tag"
         )
+    if not VERSION.fullmatch(version):
+        raise CiwfError(f"{MANIFEST_FILE} entry for path '{path_key}' is not a version such as 1.2.3: {version!r}")
     return f"v{version}"
 
 
@@ -85,8 +87,11 @@ def cmd_check() -> int:
             f"dist-version is {version}, but {WORKSPACE_FILE} pins cargo-dist-version {pinned}; "
             "change both in the same commit, with the dist-sha256 of that release's archive"
         )
+    explicit = gha.env_raw("CIWF_TAG")
+    if "\r" in explicit or "\n" in explicit:
+        raise CiwfError(f"tag must be one line, but it has a line break: {explicit!r}")
     path_key = gha.env("CIWF_PATH")
-    tag = gha.env("CIWF_TAG") or (manifest_tag(path_key) if path_key else "")
+    tag = explicit.strip() or (manifest_tag(path_key) if path_key else "")
     gha.write_outputs({"tag": tag})
     return 0
 
