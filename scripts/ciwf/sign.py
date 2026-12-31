@@ -125,8 +125,9 @@ def is_side(name: str) -> bool:
     return name.endswith(SIDE_SUFFIXES) or os.path.basename(name) in SIDE_NAMES
 
 
-def collect(directory: str, patterns: str) -> list[str]:
-    """Files under `directory` that the space-separated globs match, minus the side files."""
+def collect(directory: str, patterns: str, all_files: bool = False) -> list[str]:
+    """Files under `directory` that the space-separated globs match, minus the side files. With `all_files`, only
+    signatures are left out: a caller that publishes every file of the directory signs the side files too."""
     if not os.path.isdir(directory):
         raise CiwfError(f"dir {directory} does not exist; download the artifact into it first (download-artifact)")
     found: set[str] = set()
@@ -138,7 +139,8 @@ def collect(directory: str, patterns: str) -> list[str]:
             full = os.path.join(directory, rel)
             if os.path.islink(full):
                 raise CiwfError(f"{rel} in {directory} is a symbolic link; sign the file it points to")
-            if os.path.isfile(full) and not is_side(rel):
+            side = rel.endswith(".minisig") if all_files else is_side(rel)
+            if os.path.isfile(full) and not side:
                 found.add(rel)
     if not found:
         raise CiwfError(
@@ -349,7 +351,7 @@ def sign_and_verify(
 
 def cmd_minisign() -> int:
     directory = gha.env("CIWF_DIR", "dist")
-    files = collect(directory, gha.env("CIWF_FILES", "*"))
+    files = collect(directory, gha.env("CIWF_FILES", "*"), gha.env_bool("CIWF_ALL_FILES", False))
     public_key = gha.env("CIWF_PUBLIC_KEY")
     if not public_key:
         raise CiwfError("public-key is empty; pass the path of the committed minisign public key")

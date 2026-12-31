@@ -1,0 +1,18 @@
+{
+  "total_count": 1,
+  "workflow_runs": [
+    {
+      "id": 9,
+      "name": "ci",
+      "path": ".github/workflows/ci.yml",
+      "run_attempt": 1,
+      "event": "merge_group",
+      "status": "completed",
+      "conclusion": "success",
+      "head_branch": "gh-readonly-queue/main/pr-41-1111111111111111111111111111111111111111",
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "repository": {"full_name": "o/r"},
+      "head_repository": {"full_name": "o/r"}
+    }
+  ]
+}

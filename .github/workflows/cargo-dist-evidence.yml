@@ -1,0 +1,126 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# cargo-dist-evidence.yml: the proof that a cargo-dist release's commit passed CI, as the caller's dist
+# `local-artifacts-jobs` entry (docs/cargo-dist-evidence.md).
+#
+# A release tests nothing. This job reads the runs of the caller's CI workflow and passes only when one of them,
+# on an accepted event and in its first attempt, completed with success at exactly `github.sha`, in this
+# repository and not a fork, and it reads that run again before it passes. The evidence is for the source commit:
+# dist builds the release again, so it does not prove the shipped bytes. It
+# checks out nothing, holds no secret, downloads nothing and runs no test. dist's `host` waits for it, and fails
+# the release when it fails. On a publishing run it also binds the run to its tag: dist's plan must name the tag
+# that was dispatched, as a stable version, and the run must be on `release-verify/<tag>`, the branch
+# cargo-dist-dispatch.yml creates at the release PR's merge commit.
+#
+# When dist runs it: whenever dist runs local-artifacts jobs, so on every publishing run and on a `dry-run`
+# dispatch, and never on a pull request with `pr-run-mode = "plan"`. dist's `host` accepts a skipped
+# local-artifacts job, so this workflow has no job-level `if`, and the caller must put no plan job ahead of it:
+# a failed plan job would skip this job, and `host` would then run.
+name: cargo-dist-evidence
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        description: dist's plan, as dist passes it to every local-artifacts job.
+        type: string
+        required: true
+      workflow:
+        description: The CI workflow's file name in .github/workflows, for example ci.yml. Its successful run at the release commit is the evidence.
+        type: string
+        required: true
+      events:
+        description: Space-separated events whose run counts, from merge_group, workflow_dispatch and push. Each must run the full suite. The last two are weaker.
+        type: string
+        default: merge_group
+    outputs:
+      run-id:
+        description: The id of the CI run that is the evidence.
+        value: ${{ jobs.evidence.outputs.run-id }}
+
+permissions: {}
+
+jobs:
+  evidence:
+    name: evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # list the runs of the CI workflow
+    env:
+      # The run that counts, as a jq filter on a run object; the lookup and the recheck both apply it. A rerun
+      # could pass a flaky suite, so only a first attempt counts, as in release-verified-run.yml.
+      CIWF_EVIDENCE_RUN: >-
+        select((.event | IN($events[])) and .status == "completed" and .conclusion == "success" and .run_attempt == 1
+        and .head_sha == $sha and .repository.full_name == $repo and .head_repository.full_name == $repo)
+    outputs:
+      run-id: ${{ steps.find.outputs.run-id }}
+    steps:
+      # dist publishes on a workflow_dispatch whose tag is not `dry-run` (`dispatch-releases = true`).
+      - name: Bind the run to its tag
+        env:
+          CIWF_EVENT: ${{ github.event_name }}
+          CIWF_DISPATCH_TAG: ${{ github.event.inputs.tag }}
+          CIWF_PLAN: ${{ inputs.plan }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          if [[ $CIWF_EVENT == pull_request ]] || [[ $CIWF_EVENT == workflow_dispatch && ${CIWF_DISPATCH_TAG:-dry-run} == dry-run ]]; then
+            echo "this $CIWF_EVENT run publishes nothing; it is bound to no tag, and only the CI evidence below is checked"
+            exit 0
+          fi
+          [[ $CIWF_EVENT == workflow_dispatch ]] ||
+            fail "a release publishes only from a workflow_dispatch of dist's release workflow (dispatch-releases = true), not from $CIWF_EVENT; publish nothing"
+          tag=$(jq -er '.announcement_tag | strings' <<<"$CIWF_PLAN" 2>/dev/null) ||
+            fail "dist's plan names no announcement_tag; publish nothing"
+          [[ $tag == "$CIWF_DISPATCH_TAG" ]] || fail "dist's plan names $tag, but the dispatch asked for $CIWF_DISPATCH_TAG; publish nothing"
+          # This runs before `host` and every publisher: `publish-prereleases = true` lets every publish job act on a
+          # prerelease, and the signer's own refusal would come too late for a registry or a tap.
+          prerelease=$(jq -r '.announcement_is_prerelease | if type == "boolean" then . else "unknown" end' <<<"$CIWF_PLAN")
+          [[ $prerelease == false ]] || fail "dist's plan marks $tag as a prerelease ($prerelease); this recipe publishes stable versions only; publish nothing"
+          want="refs/heads/release-verify/$tag"
+          [[ $GITHUB_REF == "$want" ]] ||
+            fail "$tag publishes only from $want, which cargo-dist-dispatch.yml creates at the release PR's merge commit, not from $GITHUB_REF; publish nothing"
+          echo "$tag runs on $want at $GITHUB_SHA"
+
+      - name: Find the CI run of this commit
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CIWF_WORKFLOW: ${{ inputs.workflow }}
+          CIWF_EVENTS: ${{ inputs.events }}
+          CIWF_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          [[ $CIWF_WORKFLOW =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || fail "workflow must be a file name in .github/workflows, not '$CIWF_WORKFLOW'"
+          [[ $CIWF_SHA =~ ^[0-9a-f]{40}$ ]] || fail "the release commit must be a full SHA, not '$CIWF_SHA'"
+          events=$(jq -cn --arg e "$CIWF_EVENTS" '$e | split(" ") | map(select(length > 0))')
+          jq -e 'length > 0 and all(.[]; IN("merge_group", "workflow_dispatch", "push"))' <<<"$events" > /dev/null ||
+            fail "events must name merge_group, workflow_dispatch or push, separated by spaces, not '$CIWF_EVENTS'"
+          wanted="successful first-attempt run of $CIWF_WORKFLOW in $GITHUB_REPOSITORY on $(jq -r 'join(" or ")' <<<"$events") at $CIWF_SHA"
+          url="repos/$GITHUB_REPOSITORY/actions/workflows/$CIWF_WORKFLOW/runs?head_sha=$CIWF_SHA&status=success&per_page=100"
+          runs=$(gh api "$url") || fail "cannot list the runs of $CIWF_WORKFLOW to find a $wanted; publish nothing"
+          # Exactly one JSON object with a runs list and a count. A blank answer gives jq no input and would count
+          # nothing; an empty list is an answer, and finds no run.
+          jq -e -s 'length == 1 and (.[0] | type == "object") and (.[0].workflow_runs | type == "array")
+            and (.[0].total_count | type == "number")' <<<"$runs" > /dev/null 2>&1 ||
+            fail "the answer of gh api '$url' is not one runs list; publish nothing"
+          # A second page could hold the run, so the answer must be whole.
+          jq -e '.total_count == (.workflow_runs | length)' <<<"$runs" > /dev/null ||
+            fail "the runs of $CIWF_WORKFLOW at $CIWF_SHA do not fit one page; publish nothing"
+          # The query filters already; this filter judges each run again, so a filter the API ignores cannot widen it.
+          id=$(jq -r --arg sha "$CIWF_SHA" --arg repo "$GITHUB_REPOSITORY" --argjson events "$events" \
+            "[.workflow_runs[] | $CIWF_EVIDENCE_RUN | .id] | max // empty" <<<"$runs")
+          [[ $id =~ ^[1-9][0-9]*$ ]] || fail "found no $wanted; publish nothing"
+          # The verdict comes from the run as it is now: a rerun started since the list was read makes it no evidence.
+          now=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id") || fail "cannot read run $id again; publish nothing"
+          jq -e --arg sha "$CIWF_SHA" --arg repo "$GITHUB_REPOSITORY" --argjson events "$events" \
+            "$CIWF_EVIDENCE_RUN | .id == $id" <<<"$now" > /dev/null 2>&1 ||
+            fail "run $id is no longer a $wanted; publish nothing"
+          echo "run-id=$id" >> "$GITHUB_OUTPUT"
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id"
+          echo "::notice::the evidence for $CIWF_SHA is $run"
+          echo "The evidence for \`$CIWF_SHA\` is $run." >> "$GITHUB_STEP_SUMMARY"

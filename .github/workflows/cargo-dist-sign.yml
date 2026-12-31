@@ -1,0 +1,176 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# yamllint disable rule:line-length
+#
+# cargo-dist-sign.yml: minisign signatures for a cargo-dist release, as one of dist's
+# `publish-jobs` (docs/cargo-dist.md).
+#
+# dist calls a publish job with the plan and waits for it before `announce`, and with
+# `github-release = "announce"` the announce job uploads every `artifacts-*` artifact of the run to
+# the GitHub Release it creates. This job downloads those artifacts, signs each one, SBOMs and
+# checksums included, with actions/sign-minisign, verifies every signature against the committed
+# public key, and uploads only those signatures as `artifacts-minisign`. So the release goes out
+# with a signature this job verified beside each asset, or not at all: a failed publish job stops
+# `announce`. It fails when an artifact that the plan lists is missing, when a build artifact
+# brings its own signature, and when the release commit holds `artifacts`, the directory announce
+# fills and attaches.
+name: cargo-dist-sign
+on:
+  workflow_call:
+    inputs:
+      plan:
+        description: dist's plan, as dist passes it to every publish job.
+        type: string
+        required: true
+      public-key:
+        description: Path of the committed minisign public key. Every signature is verified against it.
+        type: string
+        required: true
+      trusted-comment:
+        description: One-line trusted comment written into each signature. Empty writes the plan's tag, so each signature names the version it signs.
+        type: string
+        default: ""
+      environment:
+        description: Holds MINISIGN_SECRET_KEY and, for an encrypted key, MINISIGN_PASSWORD. The key comes from it alone. Its deployment rule admits release-verify/v*.
+        type: string
+        default: signing
+      allow-prerelease:
+        description: "true signs a prerelease too. Set `publish-prereleases = true` in the dist config either way: otherwise dist skips this job for a prerelease and announces it unsigned."
+        type: boolean
+        default: false
+permissions: {}
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # announce checks out this commit, downloads the release artifacts over `artifacts/` and attaches every file
+      # there. A tracked file at that path would ship without a signature, so the path must not exist.
+      - name: Reserve announce's artifacts directory
+        run: |
+          set -euo pipefail
+          if [ -e artifacts ] || [ -L artifacts ] || [ -n "$(git ls-files -- artifacts)" ]; then
+            echo "::error::the release commit holds artifacts; announce downloads the release assets into that path and attaches every file in it, so a file there would ship unsigned. Remove it from the repository, and release a new commit"
+            exit 1
+          fi
+
+      # The composite comes from the commit the caller pinned (design §1).
+      - name: Check out ci-workflows
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci-workflows
+          persist-credentials: false
+          sparse-checkout: |
+            actions
+            scripts
+
+      # A fresh directory under runner.temp: a file of the caller's checkout cannot stand in for a missing download.
+      - name: Download the release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: artifacts-*
+          path: ${{ runner.temp }}/cargo-dist-sign
+          merge-multiple: true
+
+      # The plan is validated, and the file list written, by one checked command before any file is looked at, so a
+      # malformed or empty plan fails instead of checking nothing. The plan's and each build's
+      # `*-dist-manifest.json` are not release assets; announce deletes them as well. The aggregate
+      # dist-manifest.json that `host` uploads is one: announce attaches it, so it is signed too.
+      - name: Require every planned artifact
+        id: plan
+        env:
+          PLAN: ${{ inputs.plan }}
+          ALLOW_PRERELEASE: ${{ inputs.allow-prerelease }}
+          CIWF_DIR: ${{ runner.temp }}/cargo-dist-sign
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          [ -d "$CIWF_DIR" ] || fail "the run's artifacts were not downloaded to $CIWF_DIR"
+          planned="$RUNNER_TEMP/cargo-dist-sign-planned.txt"
+          jq -er '
+            if type != "object" then error("not an object") else . end
+            | if (.announcement_is_prerelease | type) != "boolean" then error("announcement_is_prerelease is not a boolean") else . end
+            | if (.releases | type) != "array" or (.releases | length) == 0 then error("releases is not a nonempty list") else . end
+            | [.releases[] | if (.artifacts | type) != "array" then error("a release has no artifacts list") else .artifacts[] end]
+            | if length == 0 then error("no artifacts") else . end
+            | .[] | if type != "string" or (test("^[A-Za-z0-9][A-Za-z0-9._+-]*$") | not) then error("an artifact is not a file name") else . end
+          ' <<<"$PLAN" > "$planned" 2>/dev/null || fail "dist's plan is malformed or lists no artifact; sign nothing"
+          tag=$(jq -er '.announcement_tag | strings | select(test("^[A-Za-z0-9][A-Za-z0-9._+-]*$"))' <<<"$PLAN" 2>/dev/null) ||
+            fail "dist's plan names no one-line announcement_tag; sign nothing"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$(jq -r '.announcement_is_prerelease' <<<"$PLAN")" = true ] && [ "$ALLOW_PRERELEASE" != true ]; then
+            fail "$(jq -r '.announcement_tag' <<<"$PLAN") is a prerelease; set allow-prerelease to sign it"
+          fi
+          # announce downloads the build artifacts too, and a signature there could replace this job's on the release.
+          stale=0
+          while IFS= read -r -d '' sig; do
+            echo "::error::${sig#"$CIWF_DIR"/} arrived with the build artifacts; only this job's signatures may reach the release"
+            stale=1
+          done < <(find "$CIWF_DIR" -name '*.minisig' -print0)
+          [ "$stale" -eq 0 ]
+          echo dist-manifest.json >> "$planned"
+          rm -f "$CIWF_DIR"/*-dist-manifest.json
+          missing=0
+          while IFS= read -r name; do
+            if [ ! -f "$CIWF_DIR/$name" ]; then
+              echo "::error::planned artifact $name was not built"
+              missing=1
+            fi
+          done < "$planned"
+          [ "$missing" -eq 0 ]
+
+      # The key comes only from `environment`'s secrets; the caller passes none, so a repository-level key is never used.
+      - name: Sign and verify
+        id: sign
+        uses: ./.ci-workflows/actions/sign-minisign # zizmor: ignore[self-repository] (checked out at job.workflow_sha, design §1)
+        with:
+          dir: ${{ runner.temp }}/cargo-dist-sign
+          # announce attaches every file, so the SBOMs and checksums the composite skips by default are signed too.
+          all-files: "true"
+          public-key: ${{ inputs.public-key }}
+          trusted-comment: ${{ inputs.trusted-comment || steps.plan.outputs.tag }}
+          secret-key: ${{ secrets.MINISIGN_SECRET_KEY }}
+          password: ${{ secrets.MINISIGN_PASSWORD }}
+
+      # The composite reports the signatures it wrote and then verified against the public key. Each file announce
+      # attaches from this directory must have exactly one of them, and only those are uploaded.
+      - name: Keep only the signatures this job verified
+        env:
+          CIWF_DIR: ${{ runner.temp }}/cargo-dist-sign
+          CIWF_SIGNATURES: ${{ steps.sign.outputs.signatures }}
+          CIWF_OUT: ${{ runner.temp }}/cargo-dist-sign-signatures
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          jq -e 'type == "array" and length > 0 and all(.[]; type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._+-]*[.]minisig$"))' \
+            <<<"$CIWF_SIGNATURES" > /dev/null 2>&1 || fail "the signer reported no list of signatures; upload nothing"
+          [ -f "$CIWF_DIR/dist-manifest.json" ] || fail "release asset dist-manifest.json is missing; upload nothing"
+          verified=$(jq -r '.[]' <<<"$CIWF_SIGNATURES" | LC_ALL=C sort)
+          wanted=$(cd "$CIWF_DIR" && find . -type f ! -name '*.minisig' | sed 's|^[.]/||; s|$|.minisig|' | LC_ALL=C sort)
+          present=$(cd "$CIWF_DIR" && find . -type f -name '*.minisig' | sed 's|^[.]/||' | LC_ALL=C sort)
+          bad=0
+          while IFS= read -r sig; do
+            [ -n "$sig" ] && { echo "::error::release asset ${sig%.minisig} has no signature this job verified"; bad=1; }
+          done < <(LC_ALL=C comm -23 <(echo "$wanted") <(echo "$verified"))
+          while IFS= read -r sig; do
+            [ -n "$sig" ] && { echo "::error::$sig is not a signature this job wrote and verified"; bad=1; }
+          done < <(LC_ALL=C comm -3 <(echo "$present") <(echo "$verified") | tr -d '\t'; LC_ALL=C comm -13 <(echo "$wanted") <(echo "$verified"))
+          [ "$bad" -eq 0 ] || fail "upload nothing"
+          mkdir "$CIWF_OUT"
+          while IFS= read -r sig; do cp "$CIWF_DIR/$sig" "$CIWF_OUT/"; done <<<"$verified"
+
+      - name: Upload the signatures for announce
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: artifacts-minisign
+          path: ${{ runner.temp }}/cargo-dist-sign-signatures/*.minisig
+          if-no-files-found: error
