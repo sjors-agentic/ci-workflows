@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.14.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.13.1...v3.14.0) (2026-12-31)
+
+
+### Features
+
+* cargo-dist releases: dispatch the release PR's merge commit, prove CI with exact-SHA evidence, sign as a dist publish job ([#273](https://github.com/sjors-agentic/ci-workflows/issues/273)) ([8b3a144](https://github.com/sjors-agentic/ci-workflows/commit/8b3a144c797617ef38e2d2c59177d7d15d6d0197))
+
 ## [3.13.1](https://github.com/sjors-agentic/ci-workflows/compare/v3.13.0...v3.13.1) (2026-12-31)
 
 
