@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.12.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.11.0...v3.12.0) (2026-12-31)
+
+
+### Features
+
+* **renovate:** a cargo-dist preset that bumps cargo-dist-version, for review with the regenerated workflow ([#278](https://github.com/sjors-agentic/ci-workflows/issues/278)) ([c219d05](https://github.com/sjors-agentic/ci-workflows/commit/c219d05fbe2f9f0897796f1ef1b9588665e1af58))
+
+
+### Bug Fixes
+
+* **release:** catch a Cargo.lock that release-please left stale ([#272](https://github.com/sjors-agentic/ci-workflows/issues/272)) ([282224c](https://github.com/sjors-agentic/ci-workflows/commit/282224cb74f0b7c6c2671511804da43e267fbaf0))
+
 ## [3.11.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.10.3...v3.11.0) (2026-12-30)
 
 
