@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 from ciwf import homebrew_tap
 from ciwf.gha import CiwfError
+from gha_expr import render
+
+WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "homebrew-tap-test.yml"
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -110,3 +115,22 @@ def test_the_command_writes_names_and_count(repo, monkeypatch, tmp_path):
     assert homebrew_tap.cmd_select() == 0
     lines = out.read_text().splitlines()
     assert f"names={json.dumps(['a', 'b', 'c'])}" in lines and "count=3" in lines and "tap-dir=tap" in lines
+
+
+@pytest.mark.parametrize(("online", "flags"), [(True, ["--online", "--cask"]), (False, ["--cask"])])
+def test_the_online_input_decides_brew_audit_online(tmp_path: Path, online: bool, flags: list[str]):
+    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    assert doc[True]["workflow_call"]["inputs"]["online"]["default"] is True
+    (step,) = [s for s in doc["jobs"]["audit"]["steps"] if s.get("name") == "brew audit"]
+    ctx = {"inputs.kind": "cask", "inputs.online": online, "steps.select.outputs.names": '["a", "b"]', "github.token": "t"}
+    rendered = {name: render(value, ctx) for name, value in step["env"].items()}
+    # The stub writes one line per call, each argument closed by a unit separator.
+    brew = tmp_path / "brew"
+    brew.write_text('#!/usr/bin/env bash\n{ printf \'%s\\037\' "$@"; echo; } >> "$BREW_LOG"\n', encoding="utf-8")
+    brew.chmod(0o755)
+    log = tmp_path / "log"
+    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "BREW_LOG": str(log)}
+    env |= {name: str(value).lower() if isinstance(value, bool) else str(value) for name, value in rendered.items()}
+    subprocess.run(["bash", "-c", step["run"]], env=env, check=True, capture_output=True)
+    calls = [line.split("\x1f")[:-1] for line in log.read_text(encoding="utf-8").splitlines()]
+    assert calls == [["audit", *flags, f"ciwf-test/tap/{name}"] for name in ("a", "b")]

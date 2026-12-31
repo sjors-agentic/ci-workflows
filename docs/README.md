@@ -114,11 +114,12 @@ The release blocks have five more self-test files:
   `ciwf-selftest-v*` tags.
 - `self-test-sign.yml` signs `fixtures/sign/` with throwaway minisign keys and a throwaway
   self-signed macOS identity. It also checks the unsigned policy on RC and stable tags
-  (`scripts/selftest_sign.py`).
+  (`scripts/selftest_sign.py`). Its macOS jobs run on a release-please PR, on dispatch, and nightly
+  when the head changed.
 - `self-test-publish.yml` runs `publish-pypi`, `publish-npm` and `publish-crates` in dry-run
   on `fixtures/publish/`, including their refusals. It publishes nothing.
 - `self-test-homebrew.yml` calls `homebrew-tap-test.yml` on the tap in `fixtures/homebrew/tap`, on
-  hosted macOS. It then renders a formula and a cask with `publish-homebrew` in dry-run, and compares them
+  hosted macOS, when that job is selected ([below](#self-test-path-filters)). It then renders a formula and a cask with `publish-homebrew` in dry-run, and compares them
   with the expected files. The Linux call of `homebrew-tap-test.yml` is `homebrew-tap-test-linux` in
   `self-test.yml`, which the required check `self-test` waits for.
 
@@ -210,7 +211,8 @@ fork's run expects it skipped.
 `self-test-blocks-e.yml` is a block self-test, and its workflow path filter decides
 whether it starts. Inside the run, its `changes` job selects the lanes in the same way.
 `scripts/selftest_blocks_e.py` then checks the lanes that ran, and requires every case of the other
-lanes to be skipped.
+lanes to be skipped. The `e2e-macos` lane
+has no path filter: it is selected by event, as [below](#self-test-path-filters).
 
 `tests/test_selftest_paths.py` guards the selection:
 
@@ -220,9 +222,9 @@ lanes to be skipped.
 - it checks that each assertion step runs with exactly the cases it asserts;
 - it runs the verdict on synthetic job results.
 
-A missed file still skips a case. The nightly run selects every lane, so it is the backstop for
+A missed file still skips a case. The nightly run selects every path-filtered lane, so it is the backstop for
 every case that runs on a schedule. Two cases of `self-test-supply` run only on their own event,
-`supply-merge-group-live` and `supply-dep-review`, and blocks-e has no schedule.
+`supply-merge-group-live` and `supply-dep-review`.
 
 A required check must name the job, and a rule cannot wait on a job of another workflow, so each
 shard has its own gate. The ruleset `main` requires `self-test` (GitHub Actions, integration id
@@ -257,17 +259,18 @@ On a pull request, each block self-test (`self-test-blocks-e`, `-build`, `-contr
 A change to a shared module such as `scripts/ciwf/gha.py` starts every block that imports it.
 
 A release-please PR changes `CHANGELOG.md` and `.release-please-manifest.json`. Every filter
-lists both, including the one in `self-test-release.yml`, so the full matrix runs before a
-release. `workflow_dispatch` has no filter and runs the full matrix. Every block except
-blocks-e also runs nightly. blocks-e has no schedule. `scripts/selftest_blocks_e.py` knows the plan
-outputs of a pull request and a dispatch only, so a schedule would fail that gate. A skipped block on a
-pull request is not a pass, so the filter is best-effort and the nightly run is the backstop.
+lists both, including the one in `self-test-release.yml`. So every block starts and runs its lanes
+on the release PR, which is this repository's release candidate. The legs that run only on a
+schedule or a dispatch do not run there. `workflow_dispatch` has no filter and runs every lane, and
+every block also runs nightly. `scripts/selftest_blocks_e.py` knows the plan outputs of a pull
+request, a schedule and a dispatch. A skipped block on a pull request is not a pass, so the filter
+is best-effort and the nightly run is the backstop.
 
-The hosted macOS jobs select by file inside the run. A hosted macOS runner can fail to start: in a sample of nine
-failed runs of `self-test-sign`, `self-test-homebrew` and `self-test-blocks-e`, the only job besides the gate that did not
-succeed was a macOS job cancelled after 15 minutes (the annotation of the one read: "The job was not acquired by Runner of type hosted
-even after multiple attempts"). Each of those blocks has a `changes` job with one macOS lane that lists only the files its
-macOS jobs use:
+A hosted macOS runner can queue for a long time or fail to start. In a sample of nine failed runs of
+`self-test-sign`, `self-test-homebrew` and `self-test-blocks-e`, the gate was one failed job. The only
+other one was a macOS job, canceled after 15 minutes. The one annotation read was: "The job was not
+acquired by Runner of type hosted even after multiple attempts". So an ordinary pull request runs no
+hosted macOS job of a block self-test.
 
 | Workflow | macOS jobs | Lane |
 | --- | --- | --- |
@@ -275,20 +278,28 @@ macOS jobs use:
 | `self-test-homebrew.yml` | `tap-test` | `macos` |
 | `self-test-blocks-e.yml` | `e-desktop-macos` | `e2e-macos` |
 
-A release PR runs the macOS jobs: its head branch is `release-please--*`, or it changes `CHANGELOG.md` or
-`.release-please-manifest.json`. The `changes` job of each of the three workflows reports every lane `true` for a
-`release-please--*` branch, and each macOS lane lists both release files. The gate of `self-test-sign` and
-`self-test-homebrew` requires the macOS jobs to succeed when the lane is `true` and to be skipped when it is `false`.
-A schedule and a dispatch run them. A change to `actions/sign-windows/**` or `actions/publish-homebrew/**`, or to a module the
-macOS jobs do not import, does not start the sign and Homebrew macOS jobs. The Windows legs (`self-test-build` rust on Windows,
-the `npm-windows` leg of `self-test-cache`) already start on their block's files only, and take under a minute.
+A `macos` step selects these jobs by event, not by changed files. It is in the `changes` job of sign
+and homebrew, and in the `macos-select` job of blocks-e:
 
-blocks-e has no schedule, so nothing else would catch a file its macOS job needs. Its path filter and its `e2e-macos` lane are
-therefore fail-safe: each lists `**` and then the known non-inputs as `!` patterns (docs, other blocks' actions, fixtures and
-modules, tests, presets), so an unknown path runs the workflow and the desktop macOS job. The `changes` step sets
-`predicate-quantifier: some-with-excludes`, so a negated pattern excludes a file for good. `e2e-macos` also excludes
-`actions/e2e-cli/**` and `actions/e2e-web/**`, because `e-desktop-macos` fixes `type: desktop`; those paths still select `e2e`.
-List a new non-input in both; `tests/test_selftest_paths.py` fails when a list hides a file the block uses.
+| Event | macOS jobs |
+| --- | --- |
+| a `release-please--*` pull request from this repository | run |
+| any other pull request, a fork's `release-please--*` branch included | skipped |
+| `workflow_dispatch` | run |
+| `schedule`, head changed since the last successful scheduled run | run |
+| `schedule`, head unchanged | skipped |
+| `schedule`, the `macos-since` job failed | run, and the gate fails |
+
+The `macos-since` job calls [nightly-since](nightly-since.md) with `max-age-hours: 0`, so an
+unchanged head never runs them again. They skip on a schedule only when that job succeeds and answers
+`changed: false`. Each gate requires the jobs to succeed when selected and to be skipped otherwise. The
+Windows legs (`self-test-build` rust on Windows, the `npm-windows` leg of `self-test-cache`) start on
+their block's files only, and take under a minute.
+
+blocks-e fails safe on a pull request. Its path filter lists `**` and then the known non-inputs as
+`!` patterns. Those are docs, tests, presets, and the actions, fixtures and modules of other blocks.
+So an unknown path runs the workflow. List a new non-input there. `tests/test_selftest_paths.py`
+fails when the list hides a file the block uses.
 
 No required check comes from a block self-test, so the merge queue never waits for one. So a block
 self-test has no `merge_group` trigger. Its cases already ran on the pull request. In the queue,

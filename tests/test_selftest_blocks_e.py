@@ -34,7 +34,8 @@ def test_a_release_pr_needs_the_pr_head_on_both_sides():
 
 
 def results(**by_job: str) -> dict:
-    return {"changes": {"result": "success"}, **{job.replace("_", "-"): {"result": r} for job, r in by_job.items()}}
+    selectors = {job: {"result": "success"} for job in selftest_blocks_e.SELECTORS}
+    return {**selectors, **{job.replace("_", "-"): {"result": r} for job, r in by_job.items()}}
 
 
 def test_a_lane_that_did_not_run_must_skip_its_cases():
@@ -61,3 +62,26 @@ def test_only_the_lanes_that_ran_are_checked():
     problems = selftest_blocks_e.check_cases(needs, "pull_request", {"tr-report"}, {"test-report"})
     assert "tr-report: result skipped, expected success" in problems
     assert not [p for p in problems if p.startswith(("t-", "plan-", "since-"))]
+
+
+def test_a_failed_macos_since_job_is_rejected():
+    needs = {**results(t_rust="success", plan_live="success", plan_action="success", tr_report="success")}
+    lanes = {"test": "true", "plan": "true", "test-report": "true"}
+    needs["macos-since"] = {"result": "failure"}
+    assert selftest_blocks_e.check_lanes(needs, lanes, LANE_OF)[1]
+
+
+def test_the_since_event_case_reads_on_a_schedule_only():
+    def problems(event: str, changed: str, reason: str) -> list[str]:
+        live = {"changed": "true", "reason": "r", "head-sha": "a", "since-sha": "", "range": ""}
+        needs = {
+            "since-live": {"outputs": live},
+            "since-missing": {"outputs": {"changed": "true", "reason": "does-not-exist.yml"}},
+            "since-event": {"outputs": {"changed": changed, "reason": reason}},
+        }
+        return selftest_blocks_e.check_since(needs, event)
+
+    assert problems("schedule", "false", "tested at this head") == []
+    assert problems("schedule", "", "")
+    assert problems("workflow_dispatch", "true", "workflow_dispatch is not a schedule; the heavy tier runs") == []
+    assert problems("workflow_dispatch", "false", "tested at this head")

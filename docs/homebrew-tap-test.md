@@ -33,7 +33,8 @@ these steps:
 3. On a Linux runner it puts Homebrew on `PATH` ([below](#homebrew-for-linux)).
 4. It copies `tap-dir` into a temporary git repository and runs `brew tap ciwf-test/tap <that path>`.
    A tap's real name does not matter to the checks. The copy leaves the checkout untouched.
-5. For each file it runs `brew style` and `brew audit --online`, with `--formula` or `--cask`. The
+5. For each file it runs `brew style` and `brew audit --online` (`online: false` drops `--online`),
+   with `--formula` or `--cask`. The
    audit step passes the job token as `HOMEBREW_GITHUB_API_TOKEN`: `--online` calls the GitHub API,
    and without a token a hosted runner's shared IP runs out of its hourly limit ("API rate limit
    exceeded"). The tap's own Ruby runs in that step and can read the token, which has
@@ -65,12 +66,13 @@ and `'["ubuntu-latest"]'` both work.
 - Nothing else in the job depends on the OS. The file selection is Python, and `tar`, `jq` and `git`
   behave the same on both runners.
 - Make the formula install on Linux. A formula that downloads a macOS-only asset, or needs macOS
-  frameworks, fails `brew install` there. A cask is a macOS artifact, so `kind: cask` belongs on macOS.
+  frameworks, fails `brew install` there. A macOS cask cannot install there, so a cask tap splits
+  as in [Cask split](#cask-split).
 - **`brew audit` skips the macOS-only checks on Linux.** A pass on Linux is not a pass on macOS.
   `brew install` and `brew test` also exercise the Linux build only. Keep a macOS run, as the split
   below does.
 
-### Recommended split
+### Formula split
 
 A hosted macOS arm64 runner can queue for longer than the merge queue allows. A required check that
 waits on it can eject a pull request from the queue. So a tap runs both systems and requires them
@@ -103,13 +105,72 @@ jobs:
 The release workflow calls the macOS job without the `if`. Its trigger and its needs are the tap's
 to define.
 
+### Cask split
+
+A macOS cask cannot install on Linux. A required check must not wait for a hosted macOS runner. So a
+cask tap checks the file on Linux and leaves the artifact to macOS:
+
+| When | Runner | Inputs | What runs |
+| --- | --- | --- | --- |
+| `pull_request`, `merge_group` and `push` | `ubuntu-latest` | `install: false`, `online: false` | `brew style` and an offline `brew audit --cask <name>` |
+| nightly when changed, the release and `workflow_dispatch` | `macos-latest` | the defaults | `brew style`, `brew audit --online --cask <name>`, install and uninstall |
+
+The job names each cask on the command line. Keep it so: `brew audit --tap` and `--changed` skip
+macOS-only casks on Linux. CI here has not run the first row on a macOS-only cask: `brew style` plus
+the offline audit on Ubuntu is untested for one. Try it on your tap before you require it.
+
+The second row needs macOS:
+
+- For a cask, `--online` downloads the artifact and opens it to check the app or package inside. It
+  checks the architectures, the minimum macOS version and the case of the file names. Those checks
+  use macOS tools, such as `hdiutil` for a disk image and `lipo` for a binary.
+- Signature and notarization checks use `codesign`, `spctl` and `gktool`, which only macOS has.
+  `brew audit` runs them for Homebrew's official taps only. This workflow does not check the
+  signature of a third-party cask.
+- The install step installs a macOS app or package.
+
+```yaml
+jobs:
+  since:
+    uses: sjors-agentic/ci-workflows/.github/workflows/nightly-since.yml@<sha> # vX.Y.Z
+    permissions:
+      contents: read
+      actions: read
+    with:
+      max-age-hours: 0
+  cask-linux:
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push' }}
+    uses: sjors-agentic/ci-workflows/.github/workflows/homebrew-tap-test.yml@<sha> # vX.Y.Z
+    permissions:
+      contents: read
+    with:
+      kind: cask
+      runs-on: ubuntu-latest
+      install: false
+      online: false
+  cask-macos:
+    needs: since
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' && (needs.since.result != 'success' || needs.since.outputs.changed != 'false')) }}
+    uses: sjors-agentic/ci-workflows/.github/workflows/homebrew-tap-test.yml@<sha> # vX.Y.Z
+    permissions:
+      contents: read
+    with:
+      kind: cask
+```
+
+A dispatch always runs the macOS job. A schedule skips it only when
+[nightly-since](nightly-since.md) succeeds and answers `changed: false`: with `max-age-hours: 0`, an unchanged
+head never runs again. The release workflow calls the macOS job without the `if`. It needs
+`contents: read` only.
+
 ### Self-test
 
 `homebrew-tap-test-linux` in `self-test.yml` calls the workflow with `runs-on: '"ubuntu-latest"'`
 (the JSON form) on `fixtures/homebrew/tap`, in the lane `homebrew`. It is in the core shard. The required check
 `self-test` waits for it when a file it uses changes, on a pull request and in the merge queue.
-The macOS case, `tap-test` in `self-test-homebrew.yml`, is unchanged. It is a block self-test, and
-no required check waits for one ([self-test path filters](README.md#self-test-path-filters)).
+The macOS case, `tap-test` in `self-test-homebrew.yml`, runs on a release-please PR, on dispatch, and
+nightly when the head changed. It is a block self-test, and no required check waits for one
+([self-test path filters](README.md#self-test-path-filters)).
 
 <!-- interface:begin -->
 <!-- Generated by scripts/gen_docs.py from the workflow's on.workflow_call; do not edit. -->
@@ -120,7 +181,8 @@ no required check waits for one ([self-test path filters](README.md#self-test-pa
 |---|---|---|---|
 | `kind` | string | required | formula or cask. Casks are checked with --cask. |
 | `paths` | string | `""` | Space-separated globs of the files to check, relative to tap-dir (`**` crosses `/`). Empty: Formula/** for a formula, Casks/** for a cask. |
-| `install` | boolean | `true` | Install each file with brew and uninstall it again (a formula also runs brew test). |
+| `install` | boolean | `true` | Install each file with brew and uninstall it again (a formula also runs brew test). A cask tap on Linux passes false: a macOS cask cannot install there. |
+| `online` | boolean | `true` | Run brew audit with --online, which calls the GitHub API and downloads what it checks. A cask tap on Linux passes false: the online cask checks need macOS tools. |
 | `tap-dir` | string | `.` | The tap root inside the caller's checkout. The self-test points it at a fixture. |
 | `changed-only` | boolean | `true` | On a pull request, check only the files the change touched. The merge queue and any other event check every file. |
 | `exact-head` | string | `auto` | auto, true or false. true checks out the PR head commit, not the merge commit, so a release PR's evidence names the exact head rc-gate certifies. auto does that for a release-please PR from this repository (head branch release-please--*, not a fork). Events other than pull_request ignore it. |

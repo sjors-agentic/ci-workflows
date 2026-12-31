@@ -4,9 +4,10 @@ Checks every case job's result, the test.yml `failed` output, the gate verdicts,
 outputs for this event, and the JUnit artifacts of the sharded cases: together the shards of a
 case must run every test exactly once, and each shard must run at least one.
 
-LANES (toJSON(needs.changes.outputs)) and LANE_OF (case job -> lane) select the cases
-(docs/README.md#self-test-selection): a lane that did not run must have every case skipped, and its
-checks are left out. `changes` must succeed and report each lane as 'true' or 'false'.
+LANES (toJSON(needs.changes.outputs)), MACOS_LANES (toJSON(needs.macos-select.outputs)) and LANE_OF
+(case job -> lane) select the cases (docs/README.md#self-test-selection): a lane that did not run must
+have every case skipped, and its checks are left out. The SELECTORS jobs must succeed, and every lane
+must be reported as 'true' or 'false'.
 """
 
 from __future__ import annotations
@@ -54,6 +55,8 @@ RED = [
     "e-desktop-macos",
     "e-service",
 ]
+# The jobs that select the cases; they are no case themselves.
+SELECTORS = ("macos-since", "macos-select", "changes")
 # Real failures for the gate, on workflow_dispatch only. GitHub ends a job that passes
 # timeout-minutes as cancelled or failure; either must fail the gate.
 DISPATCH_ONLY = {
@@ -86,6 +89,7 @@ LIVE_STAGES = {"lint": "fast", "build": "fast", "never": "slow"}
 SHARDED = {"st-rust": (3, 13), "st-python": (3, 21), "st-vitest": (3, 10), "st-bun": (3, 10), "st-go": (3, 4)}
 LIVE_LANES = {
     "pull_request": {"lint": True, "build": True, "never": False},
+    "schedule": {"lint": True, "build": True, "never": True},
     "workflow_dispatch": {"lint": True, "build": True, "never": True},
 }
 
@@ -121,13 +125,14 @@ def check_shards(artifacts: Path) -> list[str]:
 def check_lanes(needs: dict, lanes: dict, lane_of: dict) -> tuple[set[str], list[str]]:
     """The lanes that ran, and the problems with the selection itself."""
     problems = []
-    if needs.get("changes", {}).get("result") != "success":
-        problems.append(f"changes: result {needs.get('changes', {}).get('result', 'missing')}, expected success")
+    for job in SELECTORS:
+        if needs.get(job, {}).get("result") != "success":
+            problems.append(f"{job}: result {needs.get(job, {}).get('result', 'missing')}, expected success")
     for lane in sorted(set(lane_of.values())):
         if lanes.get(lane) not in ("true", "false"):
             problems.append(f"lane {lane}: {lanes.get(lane)!r} from changes, expected 'true' or 'false'")
     on = {lane for lane in lane_of.values() if lanes.get(lane) == "true"}
-    for job in sorted(set(needs) - {"changes"} - set(lane_of)):
+    for job in sorted(set(needs) - set(SELECTORS) - set(lane_of)):
         problems.append(f"{job}: in needs but in no lane")
     for job, lane in sorted(lane_of.items()):
         got = needs.get(job, {}).get("result", "missing")
@@ -139,7 +144,7 @@ def check_lanes(needs: dict, lanes: dict, lane_of: dict) -> tuple[set[str], list
 def main() -> int:
     try:
         needs = json.loads(os.environ["NEEDS"])
-        lanes = json.loads(os.environ["LANES"])
+        lanes = json.loads(os.environ["LANES"]) | json.loads(os.environ["MACOS_LANES"])
         lane_of = json.loads(os.environ["LANE_OF"])
     except (KeyError, json.JSONDecodeError) as e:
         print(f"::error::selftest_blocks_e: bad input: {e}")
@@ -238,7 +243,7 @@ def check_plan(needs: dict, event: str) -> list[str]:
             problems.append(f"plan-live: wrote the removed output {key}")
     # A PR with the ci:heavy label runs the heavy tier; the assert job passes HEAVY_LABEL.
     labelled = os.environ.get("HEAVY_LABEL") == "true"
-    want_heavy = {"pull_request": str(labelled).lower(), "workflow_dispatch": "true"}.get(event)
+    want_heavy = {"pull_request": str(labelled).lower(), "schedule": "true", "workflow_dispatch": "true"}.get(event)
     if want_heavy and out.get("heavy") != want_heavy:
         problems.append(
             f"plan-live: heavy is {out.get('heavy')!r}, expected {want_heavy!r} on {event} ({out.get('heavy-reason')})"
@@ -291,7 +296,7 @@ def check_stages(needs: dict, dispatch: bool) -> list[str]:
 
 def check_since(needs: dict, event: str) -> list[str]:
     """nightly-since.yml: the live read is well formed, a missing workflow fails closed to run,
-    and a non-schedule event runs without a read."""
+    and a non-schedule event runs without a read. On a schedule the event case reads too."""
     problems = []
     live = needs.get("since-live", {}).get("outputs", {})
     if live.get("changed") not in ("true", "false") or not live.get("reason"):
@@ -304,7 +309,10 @@ def check_since(needs: dict, event: str) -> list[str]:
     if missing.get("changed") != "true" or "does-not-exist.yml" not in (missing.get("reason") or ""):
         problems.append(f"since-missing: expected changed true naming the workflow, got {missing}")
     ev = needs.get("since-event", {}).get("outputs", {})
-    if ev.get("changed") != "true" or f"{event} is not a schedule" not in (ev.get("reason") or ""):
+    if event == "schedule":
+        if ev.get("changed") not in ("true", "false") or not ev.get("reason"):
+            problems.append(f"since-event: outputs {ev}")
+    elif ev.get("changed") != "true" or f"{event} is not a schedule" not in (ev.get("reason") or ""):
         problems.append(f"since-event: expected changed true on {event} without a read, got {ev}")
     return problems
 
