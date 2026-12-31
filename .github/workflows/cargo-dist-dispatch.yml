@@ -2,16 +2,21 @@
 # SPDX-License-Identifier: Apache-2.0
 # yamllint disable rule:line-length
 #
-# cargo-dist-dispatch.yml: start cargo-dist's release workflow once a merged release PR moves a
-# release-please package to a stable version (docs/cargo-dist.md).
+# cargo-dist-dispatch.yml: start cargo-dist's release workflow on the exact commit of a merged release-please PR
+# that moves a package to a stable version (docs/cargo-dist.md).
 #
-# Call it from a workflow that runs on push to the default branch. The job reads the package's
-# version from the release-please manifest at the pushed commit and at its parent. When the push's
-# own commit changed it, and the new version has no prerelease suffix, it dispatches the release
-# workflow on the default branch with the tag `<tag-prefix><version>`. dist (`dispatch-releases =
-# true`) then runs its plan, the caller's plan-jobs, the builds and the publish jobs, and creates
-# the tag with the GitHub Release last. Nothing here creates a tag. GITHUB_TOKEN may start a
-# workflow_dispatch run, so no App token is needed.
+# Call it from a workflow that runs on push to the default branch. A version edit alone is not a release: the job
+# releases only when the pushed commit is the merge commit of exactly one merged release PR (head `release-branch`,
+# base the default branch, label `autorelease: pending`), and that commit moves the package's manifest version to
+# a stable X.Y.Z. It then creates the branch `release-verify/<tag>` at that commit with the release App's token and
+# dispatches the release workflow on that branch with the tag. The default branch keeps moving after the merge,
+# and dist releases the head of the branch it is dispatched on, so a dispatch on the default branch could release
+# a later commit. The caller deletes the branch after the release (docs/cargo-dist.md). A repository ruleset must
+# let only the release App create, update or delete `release-verify/v*`, or anyone with write access could push
+# such a branch with edited workflows and run them with the release secrets. Nothing here creates a tag.
+#
+# The job runs in `environment` and reads the release App from it: the variable RELEASE_APP_CLIENT_ID and the
+# secret RELEASE_APP_PRIVATE_KEY. The App token only creates the branch; GITHUB_TOKEN reads and dispatches.
 name: cargo-dist-dispatch
 on:
   workflow_call:
@@ -32,10 +37,24 @@ on:
         description: Text before the version in the tag.
         type: string
         default: v
+      release-branch:
+        description: Head branch of the release PR. Empty is release-please's `release-please--branches--<default branch>`.
+        type: string
+        default: ""
+      environment:
+        description: Environment that holds the release App's RELEASE_APP_CLIENT_ID variable and RELEASE_APP_PRIVATE_KEY secret. Its deployment rule must admit the default branch.
+        type: string
+        default: release-app
     outputs:
       tag:
         description: The tag that this job passed to the release workflow. Empty when it started no run.
         value: ${{ jobs.dispatch.outputs.tag }}
+      pull-request:
+        description: Number of the release PR whose merge commit is released. Empty when it started no run.
+        value: ${{ jobs.dispatch.outputs.pull-request }}
+      branch:
+        description: The `release-verify/<tag>` branch the release workflow runs on. Empty when it started no run.
+        value: ${{ jobs.dispatch.outputs.branch }}
 permissions: {}
 jobs:
   dispatch:
@@ -43,19 +62,21 @@ jobs:
     if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    environment: ${{ inputs.environment }}
     permissions:
       contents: read
+      pull-requests: read # the release PR of the pushed commit
       actions: write # workflow_dispatch of the release workflow
     outputs:
       tag: ${{ steps.version.outputs.tag }}
+      pull-request: ${{ steps.pr.outputs.number }}
+      branch: ${{ steps.branch.outputs.branch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2
 
-      # Only the pushed commit itself counts: dist releases the head of the branch it is
-      # dispatched on, so a release PR that is not the push's last commit dispatches nothing.
       - name: Compare the package version with the parent commit
         id: version
         env:
@@ -75,17 +96,83 @@ jobs:
           fi
           if [ "$new" = "$old" ]; then
             echo "$PACKAGE stays at $new; nothing to release"
-          elif ! printf '%s\n' "$new" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+          elif ! grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' <<<"$new"; then
             echo "$PACKAGE moved to $new, not a stable version; nothing to release"
           else
             echo "$PACKAGE moved from ${old:-nothing} to $new"
             echo "tag=${PREFIX}${new}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Dispatch the release workflow
+      # The version moved; only the release PR's own merge commit authorizes a release of it. A manual edit, a
+      # rollback or another PR that changes the manifest fails here and dispatches nothing.
+      - name: Find the merged release PR of this commit
+        id: pr
         if: ${{ steps.version.outputs.tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CIWF_SHA: ${{ github.sha }}
+          CIWF_BASE: ${{ github.event.repository.default_branch }}
+          CIWF_HEAD: ${{ inputs.release-branch || format('release-please--branches--{0}', github.event.repository.default_branch) }}
+          CIWF_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          [[ $CIWF_SHA =~ ^[0-9a-f]{40}$ ]] || fail "the pushed commit must be a full SHA, not '$CIWF_SHA'"
+          url="repos/$GITHUB_REPOSITORY/commits/$CIWF_SHA/pulls?per_page=100"
+          pulls=$(gh api "$url") || fail "cannot list the pull requests of $CIWF_SHA; $CIWF_TAG is not released"
+          jq -e -s 'length == 1 and (.[0] | type == "array")' <<<"$pulls" > /dev/null 2>&1 ||
+            fail "the answer of gh api '$url' is not one pull request list; $CIWF_TAG is not released"
+          numbers=$(jq -c --arg sha "$CIWF_SHA" --arg repo "$GITHUB_REPOSITORY" --arg base "$CIWF_BASE" --arg head "$CIWF_HEAD" '
+            [.[] | select(.merged_at != null and .merge_commit_sha == $sha
+              and .base.ref == $base and .base.repo.full_name == $repo
+              and .head.ref == $head and .head.repo.full_name == $repo
+              and any(.labels[]?; .name == "autorelease: pending")) | .number]' <<<"$pulls")
+          jq -e 'length == 1 and (.[0] | type == "number")' <<<"$numbers" > /dev/null ||
+            fail "$CIWF_SHA moves the version to $CIWF_TAG, but it is the merge commit of $(jq -r 'length' <<<"$numbers") merged release PRs from $CIWF_HEAD into $CIWF_BASE labelled 'autorelease: pending', not one; $CIWF_TAG is not released"
+          number=$(jq -r '.[0]' <<<"$numbers")
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          echo "release PR #$number merged as $CIWF_SHA"
+
+      - name: Mint the release App token
+        id: token
+        if: ${{ steps.pr.outputs.number != '' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      # The ruleset on release-verify/v* lets only the App create it. A branch left by an earlier attempt at the
+      # same commit is reused; one at another commit stops the release.
+      - name: Create the release-verify branch at the merge commit
+        id: branch
+        if: ${{ steps.pr.outputs.number != '' }}
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          CIWF_SHA: ${{ github.sha }}
+          CIWF_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          branch="release-verify/$CIWF_TAG"
+          if created=$(gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/heads/$branch" -f sha="$CIWF_SHA" 2>&1); then
+            echo "created $branch at $CIWF_SHA"
+          else
+            at=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" |
+              jq -er --arg ref "refs/heads/$branch" 'select(.ref == $ref and .object.type == "commit") | .object.sha') ||
+              fail "cannot create $branch at $CIWF_SHA: $created"
+            [[ $at == "$CIWF_SHA" ]] ||
+              fail "$branch already exists at $at, not at $CIWF_SHA; check that run, delete the branch with the release App, and rerun this job"
+            echo "$branch already exists at $CIWF_SHA; dispatching on it"
+          fi
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+
+      - name: Dispatch the release workflow on the branch
+        if: ${{ steps.branch.outputs.branch != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           WORKFLOW: ${{ inputs.workflow }}
           TAG: ${{ steps.version.outputs.tag }}
-        run: gh workflow run "$WORKFLOW" --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f tag="$TAG"
+          BRANCH: ${{ steps.branch.outputs.branch }}
+        run: gh workflow run "$WORKFLOW" --repo "$GITHUB_REPOSITORY" --ref "$BRANCH" -f tag="$TAG"

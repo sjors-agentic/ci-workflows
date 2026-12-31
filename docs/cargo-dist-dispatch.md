@@ -1,12 +1,24 @@
 # cargo-dist-dispatch.yml
 
-Dispatches cargo-dist's `release.yml` with `tag=<tag-prefix><version>` when the pushed commit moved a
-release-please package to a stable version. The setup and the rest of the flow are in
+Dispatches cargo-dist's `release.yml` with `tag=<tag-prefix><version>` on the branch
+`release-verify/<tag>`, created at the merge commit of the release PR. The setup, the ruleset
+that must protect `release-verify/v*` first, and the rest of the flow are in
 [cargo-dist.md](cargo-dist.md).
 
-The job compares the package's manifest entry at the pushed commit with its parent. A push to
-another branch, a prerelease version or an unchanged version dispatches nothing. It needs
-`contents: read` and `actions: write`, and creates no tag.
+Steps:
+
+1. Compare the package's manifest entry at the pushed commit with its parent. A push to another
+   branch, a prerelease version or an unchanged version dispatches nothing.
+2. Require exactly one merged pull request whose merge commit is the pushed commit, from
+   `release-branch` into the default branch, labelled `autorelease: pending`. Anything else,
+   including a read error, fails, so a hand edit of the version releases nothing.
+3. Mint the release App's token in `environment`, from the variable `RELEASE_APP_CLIENT_ID` and
+   the secret `RELEASE_APP_PRIVATE_KEY`, and create `release-verify/<tag>` at the pushed commit.
+   A branch already at that commit is reused; one at another commit fails.
+4. Dispatch the release workflow on that branch with GITHUB_TOKEN.
+
+The job needs `contents: read`, `pull-requests: read` and `actions: write`, and creates no tag.
+The caller deletes the branch after announce.
 
 ## Interface
 
@@ -21,12 +33,16 @@ another branch, a prerelease version or an unchanged version dispatches nothing.
 | `package` | string | `.` | Manifest key of the package dist releases. |
 | `workflow` | string | `release.yml` | File name of dist's release workflow. |
 | `tag-prefix` | string | `v` | Text before the version in the tag. |
+| `release-branch` | string | `""` | Head branch of the release PR. Empty is release-please's `release-please--branches--<default branch>`. |
+| `environment` | string | `release-app` | Environment that holds the release App's RELEASE_APP_CLIENT_ID variable and RELEASE_APP_PRIVATE_KEY secret. Its deployment rule must admit the default branch. |
 
 #### Outputs
 
 | Output | Description |
 |---|---|
 | `tag` | The tag that this job passed to the release workflow. Empty when it started no run. |
+| `pull-request` | Number of the release PR whose merge commit is released. Empty when it started no run. |
+| `branch` | The `release-verify/<tag>` branch the release workflow runs on. Empty when it started no run. |
 
 #### Secrets
 
