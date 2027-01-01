@@ -7,6 +7,7 @@
 # (docs/build.md; scripts/selftest_build.py). `self-test-build` is the gate job.
 #
 #   rust     linux and windows legs, stamped 0.3.0-rc.2, finalize on, maturin-bin wheel on each leg
+#   pyo3     library-only PyO3 crate: wheel-only abi3 wheel at manylinux 2_28 through zig, and sdist-only
 #   python   uv build, stamped 0.3.0-rc.2 (the wheel is 0.3.0rc2), smoke install
 #   js       build script and pack, stamped 0.3.0-rc.2
 #   assert   names, archive contents, stamped versions inside the outputs, final-* copies equal to
@@ -109,6 +110,53 @@ jobs:
       version: 0.3.0-rc.2
       setup: '{"tools": "node@24.24.0", "install-dirs": ["fixtures/build/js"]}'
       build: '{"working-directory": "fixtures/build/js"}'
+
+  # A library-only PyO3 crate whose pyproject.toml is in another directory (docs/build.md): an abi3 wheel
+  # with no cargo build, and its sdist. The actions run directly: a second rust leg through build.yml
+  # would upload the same artifact name as the rust job's.
+  pyo3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      PROJECT: fixtures/build/pyo3/packages/python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./actions/setup-ci # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          tools: rust@1.100.1 uv@0.13.16 python@3.12.16
+          install: none
+      - uses: ./actions/build-rust # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          target: x86_64-unknown-linux-gnu
+          working-directory: ${{ env.PROJECT }}
+          wheel: maturin-abi3
+          wheel-only: "true"
+          manylinux: "2_28"
+          zig: "true"
+      - uses: ./actions/build-python # zizmor: ignore[self-repository] (this job tests this commit's actions)
+        with:
+          working-directory: ${{ env.PROJECT }}
+          sdist-only: "true"
+          out-dir: dist-sdist
+      - name: Assert the wheel and the sdist
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls "$PROJECT/dist" "$PROJECT/dist-sdist"
+          wheel=$(ls "$PROJECT"/dist/hello_pyo3-0.1.0-cp312-abi3-manylinux_2_28_x86_64.whl)
+          [ "$(grep -c . "$PROJECT/dist/BUILD-SHA256SUMS")" = 1 ]
+          [ -z "$(find "$PROJECT/dist" -name '*.tar.gz')" ]
+          [ -z "$(find "$PROJECT/dist-sdist" -name '*.whl')" ]
+          tar -tzf "$PROJECT/dist-sdist/hello_pyo3-0.1.0.tar.gz" > "$RUNNER_TEMP/sdist.txt"
+          grep -x 'hello_pyo3-0.1.0/crates/hello-py/Cargo.toml' "$RUNNER_TEMP/sdist.txt"
+          grep -x 'hello_pyo3-0.1.0/crates/hello-py/src/lib.rs' "$RUNNER_TEMP/sdist.txt"
+          uv venv "$RUNNER_TEMP/pyo3-venv"
+          uv pip install --python "$RUNNER_TEMP/pyo3-venv/bin/python" "$wheel"
+          "$RUNNER_TEMP/pyo3-venv/bin/python" -c 'import hello_pyo3; assert hello_pyo3.hello() == "hello"'
 
   assert:
     needs: [rust, python, js]
@@ -268,7 +316,7 @@ jobs:
 
   # The required check. It fails unless every job above succeeded.
   self-test-build:
-    needs: [rust, python, js, assert, dist-plan]
+    needs: [rust, python, js, pyo3, assert, dist-plan]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

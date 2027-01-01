@@ -4,7 +4,7 @@
 # actions/build-rust: one target: build, package, checksum (README.md beside this file, design §6.5).
 # The build logic is scripts/ciwf/build.py; it writes BUILD-SHA256SUMS beside the artifacts.
 name: build-rust
-description: Build one Rust target, package it as an archive, and checksum it.
+description: Build one Rust target, package it as an archive or a maturin wheel, and checksum it.
 
 inputs:
   target:
@@ -38,8 +38,14 @@ inputs:
     description: Version in the archive name. Empty reads it from cargo metadata.
     default: ""
   wheel:
-    description: "off, maturin-bin or maturin-abi3: also build a wheel with maturin 1.13.1 through uvx."
+    description: "off, maturin-bin or maturin-abi3: also build a wheel with maturin through uvx (version: MATURIN in scripts/ciwf/build.py)."
     default: "off"
+  wheel-only:
+    description: "Build only the wheel, for a library crate with no binary: no cargo build and no archive. Needs wheel."
+    default: "false"
+  manylinux:
+    description: "Platform tag of a gnu Linux wheel, for example 2_28 (maturin --compatibility). Empty keeps maturin's default. Ignored on other targets."
+    default: ""
   zig:
     description: Add --zig to maturin on Linux, in place of a manylinux container.
     default: "false"
@@ -77,6 +83,8 @@ runs:
         CIWF_NAME: ${{ inputs.name }}
         CIWF_VERSION: ${{ inputs.version }}
         CIWF_WHEEL: ${{ inputs.wheel }}
+        CIWF_WHEEL_ONLY: ${{ inputs.wheel-only }}
+        CIWF_MANYLINUX: ${{ inputs.manylinux }}
         CIWF_ZIG: ${{ inputs.zig }}
         CIWF_WORKDIR: ${{ inputs.working-directory }}
         CIWF_OUT_DIR: ${{ inputs.out-dir }}

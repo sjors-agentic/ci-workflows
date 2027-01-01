@@ -13,6 +13,9 @@ inputs:
   sdist:
     description: Build the sdist too. false builds wheels only.
     default: "true"
+  sdist-only:
+    description: Build the sdist and no wheel (uv build --sdist), so nothing is smoke-tested.
+    default: "false"
   smoke:
     description: Install each new wheel into a fresh uv venv and run smoke-command, or import its top-level module.
     default: "true"
@@ -44,6 +47,7 @@ runs:
         CIWF_ACTION: ${{ github.action_path }}
         CIWF_PACKAGES: ${{ inputs.packages }}
         CIWF_SDIST: ${{ inputs.sdist }}
+        CIWF_SDIST_ONLY: ${{ inputs.sdist-only }}
         CIWF_SMOKE: ${{ inputs.smoke }}
         CIWF_SMOKE_COMMAND: ${{ inputs.smoke-command }}
         CIWF_OUT_DIR: ${{ inputs.out-dir }}
