@@ -11,10 +11,11 @@
 # the release commit, and `announce` then attaches the GitHub Release to that existing tag. It runs only on a
 # publishing dispatch of that tag on `release-verify/<tag>`, for a stable version, and an existing tag counts only
 # when it already points at that commit. Before it creates the tag, it requires active tag rulesets that forbid
-# updating and deleting the tag and that GitHub reports the App cannot bypass. With `ruleset-pins`, those rulesets
-# must also match pins an admin committed after checking that their bypass lists are empty; without it, the check
-# shows only that the App itself cannot move the tag. The App's tag starts tag-push workflows before `announce`
-# uploads the assets, so the caller starts asset consumers after announce, not on the tag push.
+# updating and deleting the tag and that GitHub reports the App cannot bypass. Those rulesets must also match the
+# `ruleset-pins` an admin committed after checking that their bypass lists are empty. A caller without pins must set
+# `allow-unpinned: true`, and then the check shows only that the App itself cannot move the tag. The App's tag starts
+# tag-push workflows before `announce` uploads the assets, so the caller starts asset consumers after announce, not
+# on the tag push.
 #
 # The job runs in `environment` and reads the release App from it: the variable RELEASE_APP_CLIENT_ID and the
 # secret RELEASE_APP_PRIVATE_KEY. The App needs Contents: write.
@@ -32,9 +33,13 @@ on:
         type: string
         default: release-app
       ruleset-pins:
-        description: JSON file in this repository, read at the release commit, that pins the immutable tag rulesets. Empty checks only that the App cannot bypass them.
+        description: JSON file in this repository, read at the release commit, that pins the immutable tag rulesets. Required unless allow-unpinned is true.
         type: string
         default: ""
+      allow-unpinned:
+        description: Create the tag without ruleset-pins, on a weaker check. It covers only the release App. Fails with ruleset-pins.
+        type: boolean
+        default: false
     outputs:
       tag:
         description: The tag that points at the release commit.
@@ -59,6 +64,20 @@ jobs:
     outputs:
       tag: ${{ steps.bind.outputs.tag }}
     steps:
+      - name: Require ruleset pins or the opt-out
+        env:
+          CIWF_PINS: ${{ inputs.ruleset-pins }}
+          CIWF_ALLOW_UNPINNED: ${{ inputs.allow-unpinned }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          if [[ $CIWF_ALLOW_UNPINNED == true ]]; then
+            [[ -z $CIWF_PINS ]] || fail "pass ruleset-pins or allow-unpinned: true, not both; create no tag"
+          else
+            [[ -n $CIWF_PINS ]] ||
+              fail "ruleset-pins is empty; create no tag. Record pins through setup step 7 of docs/cargo-dist.md and pass ruleset-pins, or set allow-unpinned: true to accept the weaker guarantee that only the release App itself cannot move or delete the tag"
+          fi
+
       - name: Bind the tag to the run
         id: bind
         env:
@@ -92,7 +111,7 @@ jobs:
       # itself instead: current_user_can_bypass. A ruleset counts when it is active, surely covers the tag, excludes
       # nothing and reports `never`. Together the counted rulesets must forbid update and deletion. With
       # `ruleset-pins`, each counted ruleset must also match the id and updated_at an admin pinned after seeing its
-      # bypass list empty. Reading rulesets needs Metadata: read, which every installation token has. Modelled on
+      # bypass list empty; only `allow-unpinned` gets here without them. Reading rulesets needs Metadata: read, which every installation token has. Modelled on
       # slopvac's release_ruleset.py check.
       - name: Require an immutable release tag
         env:
@@ -149,7 +168,7 @@ jobs:
           jq -e 'contains(["update", "deletion"])' <<<"$enforced" > /dev/null ||
             fail "no active tag ruleset that the release App cannot bypass forbids both update and deletion of $ref (${notes[*]:-none counted}); create no tag"
           if [[ $pins == null ]]; then
-            echo "::notice::the release App cannot move or delete $ref. With no pin file, this does not show that no other actor can; see docs/cargo-dist.md"
+            echo "::warning::the release App cannot move or delete $ref. With no pin file, this does not show that no other actor can; see docs/cargo-dist.md"
           else
             echo "$ref is immutable: its rulesets match the pins in $CIWF_PINS"
           fi
