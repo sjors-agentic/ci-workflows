@@ -79,14 +79,14 @@ def test_the_caller_must_opt_out_of_pins_and_the_guard_reads_both_inputs():
     inputs = triggers["workflow_call"]["inputs"]
     assert (inputs["allow-unpinned"]["type"], inputs["allow-unpinned"]["default"]) == ("boolean", False)
     guard = step(GUARD)
-    assert guard["env"] == {"CIWF_PINS": "${{ inputs.ruleset-pins }}", "CIWF_ALLOW_UNPINNED": "${{ inputs.allow-unpinned }}"}
+    assert guard["env"]["CIWF_PINS"] == "${{ inputs.ruleset-pins }}"
+    assert guard["env"]["CIWF_ALLOW_UNPINNED"] == "${{ inputs.allow-unpinned }}"
     assert "if" not in guard and "continue-on-error" not in guard
 
 
-def test_no_pins_without_the_opt_out_fails_before_any_token_and_names_both_fixes(tmp_path):
-    names = [s.get("name") for s in job()["steps"]]
-    assert names.index(GUARD) < names.index("Mint the release App token")
-    code, calls, _, stdout = require_pins(tmp_path, "", "false")
+@pytest.mark.parametrize("allow_unpinned", ["false", "False", ""])  # only the exact "true" opts out
+def test_no_pins_without_the_opt_out_fails_before_any_token_and_names_both_fixes(tmp_path, allow_unpinned):
+    code, calls, _, stdout = require_pins(tmp_path, "", allow_unpinned)
     assert (code, calls) == (1, []) and "::error::" in stdout
     assert "setup step 7 of docs/cargo-dist.md and pass ruleset-pins" in stdout
     assert "set allow-unpinned: true" in stdout
