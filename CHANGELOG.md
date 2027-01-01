@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.16.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.15.0...v3.16.0) (2027-01-01)
+
+
+### Features
+
+* **build:** library-only maturin wheels, manylinux compatibility and sdist-only builds ([#297](https://github.com/sjors-agentic/ci-workflows/issues/297)) ([50a0904](https://github.com/sjors-agentic/ci-workflows/commit/50a09045fcc1fa510d63c805b2966b429239a721))
+* **release-verified-run:** wait for a merge_group run that is still going ([#300](https://github.com/sjors-agentic/ci-workflows/issues/300)) ([ce5aac7](https://github.com/sjors-agentic/ci-workflows/commit/ce5aac7b28bd30a0f50066717978d75bf91cde2c))
+
 ## [3.15.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.14.0...v3.15.0) (2027-01-01)
 
 
