@@ -14,7 +14,7 @@ inputs:
     description: Build the sdist too. false builds wheels only.
     default: "true"
   sdist-only:
-    description: Build the sdist and no wheel (uv build --sdist), so nothing is smoke-tested.
+    description: Build the sdist and no wheel (uv build --sdist), so nothing is smoke-tested. Needs an empty or missing out-dir.
     default: "false"
   smoke:
     description: Install each new wheel into a fresh uv venv and run smoke-command, or import its top-level module.

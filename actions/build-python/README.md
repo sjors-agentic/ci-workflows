@@ -33,11 +33,15 @@ A maturin project builds its sdist here and its wheels, one per target, with
 PEP 517 backend puts the crate and its path dependencies into the sdist. It needs cargo, so
 `setup-ci` installs Rust too.
 
+With `sdist-only: true`, `out-dir` must be empty or missing: the action fails before `uv build`
+otherwise, and deletes nothing. Keep it apart from the wheel's directory.
+
 ```yaml
 - uses: sjors-agentic/ci-workflows/actions/build-python@<40-hex> # vX.Y.Z
   with:
     working-directory: packages/python
     sdist-only: "true"
+    out-dir: dist-sdist
 ```
 
 ## Interface
@@ -51,7 +55,7 @@ PEP 517 backend puts the crate and its path dependencies into the sdist. It need
 |---|---|---|---|
 | `packages` | string | `--all-packages` | --all-packages, or a space list of package directories, each built with `uv build <dir>`. |
 | `sdist` | string | `true` | Build the sdist too. false builds wheels only. |
-| `sdist-only` | string | `false` | Build the sdist and no wheel (uv build --sdist), so nothing is smoke-tested. |
+| `sdist-only` | string | `false` | Build the sdist and no wheel (uv build --sdist), so nothing is smoke-tested. Needs an empty or missing out-dir. |
 | `smoke` | string | `true` | Install each new wheel into a fresh uv venv and run smoke-command, or import its top-level module. |
 | `smoke-command` | string | `""` | A shell command run with the venv first on PATH, in a temporary directory. CIWF_WHEEL holds the wheel path. Empty imports the top-level module. |
 | `out-dir` | string | `dist` | Output directory, relative to working-directory. |

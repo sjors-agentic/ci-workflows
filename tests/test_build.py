@@ -114,9 +114,9 @@ def test_manylinux_sets_the_compatibility_of_gnu_wheels_only(target, manylinux, 
     assert (cmd[cmd.index("--compatibility") :][:2] if "--compatibility" in cmd else []) == want
 
 
-def library_only_build(tmp_path, monkeypatch, **env):
+def library_only_build(tmp_path, monkeypatch, ran=None, cwds=None, **env):
     """build_rust over a workspace with no bin target, with cargo, rustup and maturin faked. Returns the commands run."""
-    ran = []
+    ran = [] if ran is None else ran
     meta = {
         "target_directory": str(tmp_path / "target"),
         "workspace_members": ["lib 1"],
@@ -129,6 +129,8 @@ def library_only_build(tmp_path, monkeypatch, **env):
 
     def must(cmd, cwd=None, env=None):
         ran.append(cmd)
+        if cwds is not None:
+            cwds[" ".join(cmd[:3])] = cwd
         if cmd[0] == "uvx":
             (Path(cmd[cmd.index("--out") + 1]) / "lib-1.0.0-cp312-abi3-manylinux_2_28_x86_64.whl").write_bytes(b"w")
 
@@ -160,8 +162,8 @@ def test_wheel_only_without_a_wheel_kind_is_refused(tmp_path, monkeypatch):
         library_only_build(tmp_path, monkeypatch, CIWF_WHEEL="off", CIWF_WHEEL_ONLY="true")
 
 
-def uv_build_commands(tmp_path, monkeypatch, **env):
-    ran = []
+def uv_build_commands(tmp_path, monkeypatch, ran=None, **env):
+    ran = [] if ran is None else ran
 
     def must(cmd, cwd=None, env=None):
         ran.append(cmd)
@@ -185,6 +187,58 @@ def test_sdist_only_builds_the_sdist_and_no_wheel(tmp_path, monkeypatch):
 def test_sdist_only_with_sdist_off_is_refused(tmp_path, monkeypatch):
     with pytest.raises(CiwfError, match="sdist-only"):
         uv_build_commands(tmp_path, monkeypatch, CIWF_SDIST_ONLY="true", CIWF_SDIST="false")
+
+
+def test_wheel_only_adds_the_target_to_the_toolchain_of_the_working_directory(tmp_path, monkeypatch):
+    cwds: dict[str, Path | None] = {}
+    library_only_build(
+        tmp_path, monkeypatch, cwds=cwds, CIWF_WHEEL="maturin-abi3", CIWF_WHEEL_ONLY="true", CIWF_WORKDIR="packages/python"
+    )
+    assert cwds["rustup target add"] == tmp_path.resolve() / "packages" / "python"
+
+
+def test_wheel_only_ignores_the_binary_tool_so_cross_passes_on_the_pool(tmp_path, monkeypatch):
+    ran = library_only_build(
+        tmp_path,
+        monkeypatch,
+        CIWF_WHEEL="maturin-abi3",
+        CIWF_WHEEL_ONLY="true",
+        CIWF_TOOL="cross",
+        CIWF_RUNNER_ENVIRONMENT="self-hosted",
+    )
+    assert [c[0] for c in ran] == ["rustup", "rustup", "uvx"]
+
+
+def seed_dist(tmp_path: Path, name: str) -> Path:
+    seeded = tmp_path / "dist" / name
+    seeded.parent.mkdir()
+    seeded.write_bytes(b"caller's")
+    return seeded
+
+
+def test_wheel_only_refuses_an_out_dir_that_holds_files(tmp_path, monkeypatch):
+    seeded = seed_dist(tmp_path, "lib-0.9.0.tar.gz")
+    ran: list = []
+    with pytest.raises(CiwfError, match=rf"{re.escape(str(seeded.parent.resolve()))}.*separate out-dir"):
+        library_only_build(tmp_path, monkeypatch, ran=ran, CIWF_WHEEL="maturin-abi3", CIWF_WHEEL_ONLY="true")
+    assert ran == []
+    assert seeded.read_bytes() == b"caller's"
+
+
+def test_sdist_only_refuses_an_out_dir_that_holds_files(tmp_path, monkeypatch):
+    seeded = seed_dist(tmp_path, "lib-0.9.0-py3-none-any.whl")
+    ran: list = []
+    with pytest.raises(CiwfError, match=rf"{re.escape(str(seeded.parent.resolve()))}.*separate out-dir"):
+        uv_build_commands(tmp_path, monkeypatch, ran=ran, CIWF_SDIST_ONLY="true", CIWF_SMOKE="false")
+    assert ran == []
+    assert seeded.read_bytes() == b"caller's"
+
+
+@pytest.mark.parametrize("build_one", [library_only_build, uv_build_commands])
+def test_an_exclusive_mode_takes_an_existing_empty_out_dir(tmp_path, monkeypatch, build_one):
+    (tmp_path / "dist").mkdir()
+    env = {"CIWF_SDIST_ONLY": "true", "CIWF_WHEEL_ONLY": "true", "CIWF_WHEEL": "maturin-abi3"}
+    assert build_one(tmp_path, monkeypatch, **env)
 
 
 def step_of(path: Path, step_id: str) -> dict:

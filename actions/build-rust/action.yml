@@ -41,7 +41,7 @@ inputs:
     description: "off, maturin-bin or maturin-abi3: also build a wheel with maturin through uvx (version: MATURIN in scripts/ciwf/build.py)."
     default: "off"
   wheel-only:
-    description: "Build only the wheel, for a library crate with no binary: no cargo build and no archive. Needs wheel."
+    description: "Build only the wheel, for a library crate with no binary: no cargo build and no archive. Needs wheel, and an empty or missing out-dir."
     default: "false"
   manylinux:
     description: "Platform tag of a gnu Linux wheel, for example 2_28 (maturin --compatibility). Empty keeps maturin's default. Ignored on other targets."

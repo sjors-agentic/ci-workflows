@@ -68,6 +68,10 @@ maturin.
 `working-directory` is the directory of `pyproject.toml`. The crate may be elsewhere: name it with
 `manifest-path` under `[tool.maturin]`.
 
+`out-dir` must be empty or missing, so that no file of another build ships with the wheel. The action
+fails before it builds anything otherwise, and deletes nothing. Give the wheel and the sdist separate
+directories.
+
 ```yaml
 - uses: sjors-agentic/ci-workflows/actions/build-rust@<40-hex> # vX.Y.Z
   with:
@@ -77,6 +81,7 @@ maturin.
     wheel-only: "true"
     manylinux: "2_28"
     zig: "true"
+    out-dir: dist-wheel
 ```
 
 The sdist comes from [build-python](../build-python/README.md) with `sdist-only: "true"`.
@@ -102,7 +107,7 @@ The sdist comes from [build-python](../build-python/README.md) with `sdist-only:
 | `name` | string | `""` | Archive name stem. Empty uses the first bin. |
 | `version` | string | `""` | Version in the archive name. Empty reads it from cargo metadata. |
 | `wheel` | string | `off` | off, maturin-bin or maturin-abi3: also build a wheel with maturin through uvx (version: MATURIN in scripts/ciwf/build.py). |
-| `wheel-only` | string | `false` | Build only the wheel, for a library crate with no binary: no cargo build and no archive. Needs wheel. |
+| `wheel-only` | string | `false` | Build only the wheel, for a library crate with no binary: no cargo build and no archive. Needs wheel, and an empty or missing out-dir. |
 | `manylinux` | string | `""` | Platform tag of a gnu Linux wheel, for example 2_28 (maturin --compatibility). Empty keeps maturin's default. Ignored on other targets. |
 | `zig` | string | `false` | Add --zig to maturin on Linux, in place of a manylinux container. |
 | `working-directory` | string | `.` | Directory of the crate or workspace, relative to the repository root. |
