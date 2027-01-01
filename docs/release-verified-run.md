@@ -53,9 +53,11 @@ comes right after the merge would find no successful run, fail, and roll back a 
 
 So when no run qualifies yet, and a first-attempt `merge_group` run of `workflow` for `sha` in
 this repository has not completed (it is queued or in progress), the job lists the runs again
-every 30 seconds, for up to `wait-minutes`. Each poll logs the run's id and status. When the run
-completes, the rules above apply unchanged. The job fails when the run does not succeed, when a
-rerun replaces the first attempt, or when the time is up.
+every 30 seconds, for up to `wait-minutes`. Each poll logs the run's id and status. Every poll
+applies the rules above to all candidate runs. The job selects a run as soon as one qualifies, and
+keeps waiting while another first-attempt run is still pending, even when an earlier candidate
+failed or was rerun. It fails when no candidate is left that qualifies or can still qualify, or
+when the time is up.
 
 It does not wait when no such run is left: a tag on a commit that never went through the queue,
 or whose only run failed or was rerun, fails at once. It does not wait either when a run already
