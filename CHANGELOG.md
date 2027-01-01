@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.15.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.14.0...v3.15.0) (2027-01-01)
+
+
+### Features
+
+* **cargo-dist-tag:** fail without ruleset-pins unless allow-unpinned is set ([#294](https://github.com/sjors-agentic/ci-workflows/issues/294)) ([99975ad](https://github.com/sjors-agentic/ci-workflows/commit/99975ad6a57804b2edbac68df914d2fb8e6c3e48))
+
 ## [3.14.0](https://github.com/sjors-agentic/ci-workflows/compare/v3.13.1...v3.14.0) (2026-12-31)
 
 
