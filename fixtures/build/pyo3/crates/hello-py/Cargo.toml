@@ -1,0 +1,13 @@
+[package]
+name = "hello-py"
+version = "0.1.0"
+edition = "2021"
+description = "Smallest PyO3 library crate for the build composites' fixtures"
+license = "Apache-2.0"
+
+[lib]
+name = "hello_pyo3"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.29", features = ["abi3-py312"] }

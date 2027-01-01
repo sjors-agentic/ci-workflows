@@ -1,6 +1,6 @@
 # actions/build-rust
 
-Builds one Rust target, packages it, and checksums it (design §6.5). Call `setup-ci` first: it
+Builds one Rust target, packages its binaries or its wheel, and checksums them (design §6.5). Call `setup-ci` first: it
 installs Rust, uv and the other tools. The job needs `permissions: contents: read`. The action
 takes no secrets.
 
@@ -23,6 +23,8 @@ steps:
 ```
 
 ## What it does
+
+With `wheel-only: true`, steps 1 and 3 are skipped, and step 2 only adds the target.
 
 1. `cargo metadata` lists the bin targets of the selected packages. `bins` narrows them.
 2. `rustup target add <target>` runs when the target is not installed. Then `cargo build --locked` builds.
@@ -47,9 +49,43 @@ The action never sets `CARGO_TARGET_DIR` (design §20.5). It reads the target di
 ## Wheels
 
 `wheel: maturin-bin` or `maturin-abi3` also builds a wheel into `out-dir`, with
-`uvx maturin==1.13.1 build --locked --target <t>`. The project needs a `pyproject.toml` with a
-`[tool.maturin]` table. The runner needs uv. `zig: true` adds `--zig` on Linux, as a replacement
-for the manylinux container (design §6.5; untested there).
+`uvx maturin==<MATURIN> build --locked --target <t>`; `MATURIN` is the pin in
+`scripts/ciwf/build.py`, which Renovate bumps. maturin runs in `working-directory`, which holds a
+`pyproject.toml` with a `[tool.maturin]` table. The runner needs uv.
+
+- `zig: true` adds `--zig` on Linux, as a replacement for the manylinux container (design §6.5).
+- `manylinux: "2_28"` adds `--compatibility 2_28` on a gnu target. A musl target keeps maturin's
+  `musllinux_1_2`, and macOS and Windows have no such tag. Without `zig`, the runner's own glibc
+  has to satisfy the tag, and a hosted Ubuntu runner's is newer than 2.28.
+
+## Library-only PyO3 wheels
+
+A PyO3 library has no bin target, so set `wheel-only: true`. It skips the bin selection, `cargo
+build` and the archive, keeps `rustup target add`, and needs `wheel`. `packages`, `bins`,
+`archive`, `include`, `name`, `version`, and `tool` do not apply. `profile` and `features` go to
+maturin.
+
+`working-directory` is the directory of `pyproject.toml`. The crate may be elsewhere: name it with
+`manifest-path` under `[tool.maturin]`.
+
+`out-dir` must be empty or missing, so that no file of another build ships with the wheel. The action
+fails before it builds anything otherwise, and deletes nothing. Give the wheel and the sdist separate
+directories.
+
+```yaml
+- uses: sjors-agentic/ci-workflows/actions/build-rust@<40-hex> # vX.Y.Z
+  with:
+    target: x86_64-unknown-linux-gnu
+    working-directory: packages/python
+    wheel: maturin-abi3
+    wheel-only: "true"
+    manylinux: "2_28"
+    zig: "true"
+    out-dir: dist-wheel
+```
+
+The sdist comes from [build-python](../build-python/README.md) with `sdist-only: "true"`.
+[docs/build.md](../../docs/build.md#library-only-pyo3-wheels) shows both through build.yml.
 
 ## Interface
 
@@ -70,7 +106,9 @@ for the manylinux container (design §6.5; untested there).
 | `include` | string | `LICENSE,README.md` | Comma list of files added to the archive when they exist. |
 | `name` | string | `""` | Archive name stem. Empty uses the first bin. |
 | `version` | string | `""` | Version in the archive name. Empty reads it from cargo metadata. |
-| `wheel` | string | `off` | off, maturin-bin or maturin-abi3: also build a wheel with maturin 1.13.1 through uvx. |
+| `wheel` | string | `off` | off, maturin-bin or maturin-abi3: also build a wheel with maturin through uvx (version: MATURIN in scripts/ciwf/build.py). |
+| `wheel-only` | string | `false` | Build only the wheel, for a library crate with no binary: no cargo build and no archive. Needs wheel, and an empty or missing out-dir. |
+| `manylinux` | string | `""` | Platform tag of a gnu Linux wheel, for example 2_28 (maturin --compatibility). Empty keeps maturin's default. Ignored on other targets. |
 | `zig` | string | `false` | Add --zig to maturin on Linux, in place of a manylinux container. |
 | `working-directory` | string | `.` | Directory of the crate or workspace, relative to the repository root. |
 | `out-dir` | string | `dist` | Output directory, relative to working-directory. |

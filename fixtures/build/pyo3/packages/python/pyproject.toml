@@ -1,0 +1,13 @@
+[build-system]
+requires = ["maturin>=1.14,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "hello-pyo3"
+version = "0.1.0"
+description = "Fixture: a PyO3 library shipped as an abi3 wheel"
+requires-python = ">=3.12"
+
+[tool.maturin]
+manifest-path = "../../crates/hello-py/Cargo.toml"
+module-name = "hello_pyo3"

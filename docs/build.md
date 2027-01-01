@@ -52,6 +52,54 @@ jobs:
 the `kind`. The input tables are in `actions/build-rust`, `actions/build-python` and
 `actions/build-js`. `version`, `extra` and `stamp-command` go to `version-stamp`.
 
+## Library-only PyO3 wheels
+
+A PyO3 library ships one wheel per target and one sdist. `working-directory` is the directory of
+`pyproject.toml`; `manifest-path` under `[tool.maturin]` may point at a crate elsewhere. The wheels
+are `kind: rust` legs with `wheel-only: true`, and the sdist is one `kind: python` call with
+`sdist-only: true`. Leg artifacts are named `build-<kind>-<target>`, so one run takes one call per
+kind and target. Publish the `final-<component>-*` artifacts of `finalize: true`: they leave out
+`BUILD-SHA256SUMS`, which a package index refuses.
+
+`wheel-only` and `sdist-only` need an empty or missing `out-dir`, and delete nothing. The examples
+name one directory for each, so the two also work as steps of one job.
+
+```yaml
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
+jobs:
+  wheels:
+    uses: sjors-agentic/ci-workflows/.github/workflows/build.yml@<sha> # vX.Y.Z
+    permissions:
+      contents: read
+    with:
+      kind: rust
+      component: mylib
+      finalize: true
+      targets: >-
+        [{"target": "x86_64-unknown-linux-gnu", "os": "ubuntu-latest"},
+        {"target": "aarch64-unknown-linux-gnu", "os": "ubuntu-24.04-arm"},
+        {"target": "x86_64-unknown-linux-musl", "os": "ubuntu-latest"},
+        {"target": "aarch64-unknown-linux-musl", "os": "ubuntu-24.04-arm"},
+        {"target": "aarch64-apple-darwin", "os": "macos-latest"},
+        {"target": "x86_64-pc-windows-msvc", "os": "windows-latest"}]
+      setup: '{"tools": "rust@1.100.1 uv@0.13.16", "install": "none"}'
+      build: '{"working-directory": "packages/python", "wheel": "maturin-abi3", "wheel-only": true, "manylinux": "2_28", "zig": true, "out-dir": "dist-wheel"}'
+  sdist:
+    uses: sjors-agentic/ci-workflows/.github/workflows/build.yml@<sha> # vX.Y.Z
+    permissions:
+      contents: read
+    with:
+      kind: python
+      component: mylib-sdist
+      finalize: true
+      setup: '{"tools": "rust@1.100.1 uv@0.13.16 python@3.12.16", "install": "none"}'
+      build: '{"working-directory": "packages/python", "sdist-only": true, "out-dir": "dist-sdist"}'
+```
+
+`zig` and `manylinux` apply to the Linux legs only; `manylinux` skips the musl legs, which get
+`musllinux_1_2`. `self-test-build`'s `pyo3` job builds x86_64 gnu and the sdist; it runs none of
+the musl, arm64, macOS or Windows legs of this recipe.
+
 ## Interface
 
 <!-- interface:begin -->

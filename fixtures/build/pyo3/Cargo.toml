@@ -1,0 +1,4 @@
+# Fixture: a library-only PyO3 crate whose pyproject.toml lives in another directory than the crate.
+[workspace]
+members = ["crates/hello-py"]
+resolver = "2"

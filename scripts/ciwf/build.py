@@ -27,7 +27,8 @@ from pathlib import Path
 from ciwf import gha
 from ciwf.gha import CiwfError
 
-MATURIN = "1.13.1"
+# renovate: datasource=pypi depName=maturin
+MATURIN = "1.17.3"
 SUMS = "BUILD-SHA256SUMS"
 
 
@@ -75,6 +76,14 @@ def out_dir_of(base: Path, name: str) -> Path:
     out = (base / rel).resolve()
     out.mkdir(parents=True, exist_ok=True)
     return out
+
+
+def require_empty_out_dir(out_dir: Path, mode: str) -> None:
+    """Callers publish or upload all of out-dir, so a file left by another build would ship with an exclusive mode."""
+    if out_dir.is_dir() and any(out_dir.iterdir()):
+        raise CiwfError(
+            f"{mode} needs an empty or missing output directory, but {out_dir} holds files; set a separate out-dir for this build"
+        )
 
 
 def capture(cmd: list[str], cwd: Path) -> str:
@@ -173,7 +182,7 @@ def cargo_cmd(tool: str, target: str, profile: str, packages: str, bins: str, fe
     return cmd
 
 
-def maturin_cmd(wheel: str, target: str, profile: str, out_dir: Path, zig: bool, features: str) -> list[str]:
+def maturin_cmd(wheel: str, target: str, profile: str, out_dir: Path, zig: bool, features: str, manylinux: str = "") -> list[str]:
     spec = f"maturin[zig]=={MATURIN}" if zig else f"maturin=={MATURIN}"
     cmd = [
         "uvx",
@@ -192,6 +201,9 @@ def maturin_cmd(wheel: str, target: str, profile: str, out_dir: Path, zig: bool,
         cmd += ["--bindings", "bin"]
     if zig:
         cmd.append("--zig")
+    # A musl wheel keeps maturin's musllinux_1_2; a manylinux tag only fits glibc.
+    if manylinux and "linux-gnu" in target:
+        cmd += ["--compatibility", manylinux]
     feats = split_list(features)
     if feats:
         cmd += ["--features", ",".join(feats)]
@@ -232,29 +244,15 @@ def include_files(include: str, base: Path) -> list[Path]:
     return [base / i for i in split_list(include) if (base / i).is_file()]
 
 
-def build_rust() -> int:
-    root = Path.cwd()
-    base = (root / gha.normalize_root(gha.env("CIWF_WORKDIR", "."))).resolve()
-    target = gha.env("CIWF_TARGET")
-    tool = gha.env("CIWF_TOOL", "cargo")
-    profile = gha.env("CIWF_PROFILE", "release")
-    wheel = gha.env("CIWF_WHEEL", "off")
-    if not target:
-        raise CiwfError("target is required, for example x86_64-unknown-linux-gnu")
-    if tool not in ("cargo", "cross", "dist"):
-        raise CiwfError(f"tool must be cargo, cross or dist, not '{tool}'")
-    if wheel not in ("off", "maturin-bin", "maturin-abi3"):
-        raise CiwfError(f"wheel must be off, maturin-bin or maturin-abi3, not '{wheel}'")
-    if tool == "cross" and gha.env("CIWF_RUNNER_ENVIRONMENT") != "github-hosted":
-        raise CiwfError(
-            "build-rust tool=cross needs a hosted runner (cross runs its build in Docker, which the pool lacks); route this job to ubuntu-latest"
-        )
-    if os.environ.get("CARGO_TARGET_DIR") or os.environ.get("CARGO_BUILD_TARGET_DIR"):
-        gha.annotate(
-            "warning",
-            "CARGO_TARGET_DIR is set; build-rust reads the target directory from cargo metadata, but design §20.5 forbids setting it",
-        )
-    out_dir = out_dir_of(base, gha.env("CIWF_OUT_DIR", "dist"))
+def add_rust_target(target: str, base: Path) -> None:
+    if shutil.which("rustup"):
+        installed = capture(["rustup", "target", "list", "--installed"], base).split()
+        if target not in installed:
+            must(["rustup", "target", "add", target], base)
+
+
+def build_binaries(base: Path, target: str, tool: str, profile: str, out_dir: Path) -> list[Path]:
+    """cargo (or cross, dist) build of the selected bins, then their archive or bare copies in out_dir."""
     fmt = archive_format(gha.env("CIWF_ARCHIVE", "auto"), target)
 
     meta = json.loads(capture(["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"], base))
@@ -263,10 +261,8 @@ def build_rust() -> int:
     version = gha.env("CIWF_VERSION") or bins[0].version
     files: list[Path] = []
 
-    if tool != "cross" and shutil.which("rustup"):
-        installed = capture(["rustup", "target", "list", "--installed"], base).split()
-        if target not in installed:
-            must(["rustup", "target", "add", target])
+    if tool != "cross":
+        add_rust_target(target, base)
     must(
         cargo_cmd(tool, target, profile, gha.env("CIWF_PACKAGES", "--workspace"), gha.env("CIWF_BINS"), gha.env("CIWF_FEATURES")),
         base,
@@ -296,11 +292,48 @@ def build_rust() -> int:
             dest = out_dir / f"{stem}.{fmt}"
             write_archive(dest, fmt, stem, members)
             files.append(dest)
+    return files
+
+
+def build_rust() -> int:
+    root = Path.cwd()
+    base = (root / gha.normalize_root(gha.env("CIWF_WORKDIR", "."))).resolve()
+    target = gha.env("CIWF_TARGET")
+    tool = gha.env("CIWF_TOOL", "cargo")
+    profile = gha.env("CIWF_PROFILE", "release")
+    wheel = gha.env("CIWF_WHEEL", "off")
+    if not target:
+        raise CiwfError("target is required, for example x86_64-unknown-linux-gnu")
+    if wheel not in ("off", "maturin-bin", "maturin-abi3"):
+        raise CiwfError(f"wheel must be off, maturin-bin or maturin-abi3, not '{wheel}'")
+    wheel_only = gha.env_bool("CIWF_WHEEL_ONLY")
+    if wheel_only and wheel == "off":
+        raise CiwfError("wheel-only needs wheel: maturin-abi3 or maturin-bin")
+    # wheel-only runs no binary build, so `tool` does not apply to it.
+    if not wheel_only:
+        if tool not in ("cargo", "cross", "dist"):
+            raise CiwfError(f"tool must be cargo, cross or dist, not '{tool}'")
+        if tool == "cross" and gha.env("CIWF_RUNNER_ENVIRONMENT") != "github-hosted":
+            raise CiwfError(
+                "build-rust tool=cross needs a hosted runner (cross runs its build in Docker, which the pool lacks); route this job to ubuntu-latest"
+            )
+    if os.environ.get("CARGO_TARGET_DIR") or os.environ.get("CARGO_BUILD_TARGET_DIR"):
+        gha.annotate(
+            "warning",
+            "CARGO_TARGET_DIR is set; build-rust reads the target directory from cargo metadata, but design §20.5 forbids setting it",
+        )
+    out_dir = out_dir_of(base, gha.env("CIWF_OUT_DIR", "dist"))
+    if wheel_only:
+        require_empty_out_dir(out_dir, "wheel-only")
+        add_rust_target(target, base)
+        files: list[Path] = []
+    else:
+        files = build_binaries(base, target, tool, profile, out_dir)
 
     if wheel != "off":
         zig = gha.env_bool("CIWF_ZIG") and gha.env("CIWF_RUNNER_OS") == "Linux"
         before = set(out_dir.glob("*.whl"))
-        must(maturin_cmd(wheel, target, profile, out_dir, zig, gha.env("CIWF_FEATURES")), base)
+        must(maturin_cmd(wheel, target, profile, out_dir, zig, gha.env("CIWF_FEATURES"), gha.env("CIWF_MANYLINUX")), base)
         new = sorted(set(out_dir.glob("*.whl")) - before)
         if not new:
             raise CiwfError("maturin produced no wheel; check [tool.maturin] in pyproject.toml")
@@ -369,7 +402,12 @@ def build_python() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     packages = gha.env("CIWF_PACKAGES", "--all-packages")
     sdist = gha.env_bool("CIWF_SDIST", True)
-    extra = [] if sdist else ["--wheel"]
+    sdist_only = gha.env_bool("CIWF_SDIST_ONLY")
+    if sdist_only and not sdist:
+        raise CiwfError("sdist-only builds the sdist, which sdist: false turns off; remove one of the two")
+    if sdist_only:
+        require_empty_out_dir(out_dir, "sdist-only")
+    extra = ["--sdist"] if sdist_only else [] if sdist else ["--wheel"]
     before = set(out_dir.iterdir())
     if packages == "--all-packages":
         must(["uv", "build", "--all-packages", "--out-dir", str(out_dir), *extra], wd)

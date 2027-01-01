@@ -5,6 +5,14 @@
     "github>sjors-agentic/ci-workflows//renovate/default",
     "customManagers:githubActionsVersions"
   ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The maturin that actions/build-rust runs through uvx.",
+      "managerFilePatterns": ["/^scripts/ciwf/build\\.py$/"],
+      "matchStrings": ["# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)\\nMATURIN = \"(?<currentValue>[^\"]+)\""]
+    }
+  ],
   "ignorePaths": [
     "**/node_modules/**",
     "**/vendor/**",

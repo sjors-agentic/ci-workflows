@@ -1,6 +1,7 @@
 import gzip
 import io
 import json
+import re
 import shutil
 import subprocess
 import tarfile
@@ -8,10 +9,12 @@ import zipfile
 from pathlib import Path
 
 import pytest
+import yaml
 from ciwf import build, build_matrix
 from ciwf.gha import CiwfError
 
-FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "build"
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURES = ROOT / "fixtures" / "build"
 
 
 def cargo_works() -> bool:
@@ -84,15 +87,193 @@ def test_dist_command_ignores_profile_and_packages():
 
 def test_maturin_bin_command():
     assert build.maturin_cmd("maturin-bin", "t", "release", Path("out"), False, "") == [
-        "uvx", "--from", "maturin==1.13.1", "maturin", "build", "--locked", "--release", "--target", "t", "--out", "out", "--bindings", "bin",
+        "uvx", "--from", f"maturin=={build.MATURIN}", "maturin", "build", "--locked", "--release", "--target", "t", "--out", "out", "--bindings", "bin",
     ]  # fmt: skip
 
 
 def test_maturin_abi3_with_zig_installs_the_zig_extra_and_leaves_bindings_to_pyproject():
     cmd = build.maturin_cmd("maturin-abi3", "t", "release", Path("out"), True, "")
-    assert cmd[2] == "maturin[zig]==1.13.1"
+    assert cmd[2] == f"maturin[zig]=={build.MATURIN}"
     assert "--zig" in cmd
     assert "--bindings" not in cmd
+
+
+@pytest.mark.parametrize(
+    ("target", "manylinux", "want"),
+    [
+        ("x86_64-unknown-linux-gnu", "2_28", ["--compatibility", "2_28"]),
+        ("armv7-unknown-linux-gnueabihf", "2_28", ["--compatibility", "2_28"]),
+        ("x86_64-unknown-linux-gnu", "", []),
+        ("x86_64-unknown-linux-musl", "2_28", []),
+        ("aarch64-apple-darwin", "2_28", []),
+        ("x86_64-pc-windows-msvc", "2_28", []),
+    ],
+)
+def test_manylinux_sets_the_compatibility_of_gnu_wheels_only(target, manylinux, want):
+    cmd = build.maturin_cmd("maturin-abi3", target, "release", Path("out"), True, "", manylinux)
+    assert (cmd[cmd.index("--compatibility") :][:2] if "--compatibility" in cmd else []) == want
+
+
+def library_only_build(tmp_path, monkeypatch, ran=None, cwds=None, **env):
+    """build_rust over a workspace with no bin target, with cargo, rustup and maturin faked. Returns the commands run."""
+    ran = [] if ran is None else ran
+    meta = {
+        "target_directory": str(tmp_path / "target"),
+        "workspace_members": ["lib 1"],
+        "packages": [{"id": "lib 1", "name": "lib", "version": "1.0.0", "targets": [{"name": "lib", "kind": ["cdylib"]}]}],
+    }
+
+    def capture(cmd, cwd):
+        ran.append(cmd)
+        return json.dumps(meta) if cmd[:2] == ["cargo", "metadata"] else ""
+
+    def must(cmd, cwd=None, env=None):
+        ran.append(cmd)
+        if cwds is not None:
+            cwds[" ".join(cmd[:3])] = cwd
+        if cmd[0] == "uvx":
+            (Path(cmd[cmd.index("--out") + 1]) / "lib-1.0.0-cp312-abi3-manylinux_2_28_x86_64.whl").write_bytes(b"w")
+
+    monkeypatch.setattr(build, "capture", capture)
+    monkeypatch.setattr(build, "must", must)
+    monkeypatch.setattr(build.shutil, "which", lambda name: name)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    for k, v in {"CIWF_TARGET": "x86_64-unknown-linux-gnu", "CIWF_RUNNER_OS": "Linux", **env}.items():
+        monkeypatch.setenv(k, v)
+    assert build.build_rust() == 0
+    return ran
+
+
+def test_wheel_only_builds_a_library_crate_without_cargo_build_or_archive(tmp_path, monkeypatch):
+    ran = library_only_build(
+        tmp_path, monkeypatch, CIWF_WHEEL="maturin-abi3", CIWF_WHEEL_ONLY="true", CIWF_ZIG="true", CIWF_MANYLINUX="2_28"
+    )
+    assert ran[:2] == [["rustup", "target", "list", "--installed"], ["rustup", "target", "add", "x86_64-unknown-linux-gnu"]]
+    assert [c[0] for c in ran[2:]] == ["uvx"]
+    assert ran[2][ran[2].index("--compatibility") + 1] == "2_28"
+    whl = "lib-1.0.0-cp312-abi3-manylinux_2_28_x86_64.whl"
+    assert sorted(p.name for p in (tmp_path / "dist").iterdir()) == [build.SUMS, whl]
+    assert json.loads((tmp_path / "out").read_text().splitlines()[0].split("=", 1)[1]) == [f"dist/{whl}"]
+
+
+def test_wheel_only_without_a_wheel_kind_is_refused(tmp_path, monkeypatch):
+    with pytest.raises(CiwfError, match="wheel-only needs wheel"):
+        library_only_build(tmp_path, monkeypatch, CIWF_WHEEL="off", CIWF_WHEEL_ONLY="true")
+
+
+def uv_build_commands(tmp_path, monkeypatch, ran=None, **env):
+    ran = [] if ran is None else ran
+
+    def must(cmd, cwd=None, env=None):
+        ran.append(cmd)
+        (Path(cmd[cmd.index("--out-dir") + 1]) / "lib-1.0.0.tar.gz").write_bytes(b"s")
+
+    monkeypatch.setattr(build, "must", must)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    assert build.build_python() == 0
+    return ran
+
+
+def test_sdist_only_builds_the_sdist_and_no_wheel(tmp_path, monkeypatch):
+    [cmd] = uv_build_commands(tmp_path, monkeypatch, CIWF_SDIST_ONLY="true")
+    assert "--sdist" in cmd
+    assert "--wheel" not in cmd
+
+
+def test_sdist_only_with_sdist_off_is_refused(tmp_path, monkeypatch):
+    with pytest.raises(CiwfError, match="sdist-only"):
+        uv_build_commands(tmp_path, monkeypatch, CIWF_SDIST_ONLY="true", CIWF_SDIST="false")
+
+
+def test_wheel_only_adds_the_target_to_the_toolchain_of_the_working_directory(tmp_path, monkeypatch):
+    cwds: dict[str, Path | None] = {}
+    library_only_build(
+        tmp_path, monkeypatch, cwds=cwds, CIWF_WHEEL="maturin-abi3", CIWF_WHEEL_ONLY="true", CIWF_WORKDIR="packages/python"
+    )
+    assert cwds["rustup target add"] == tmp_path.resolve() / "packages" / "python"
+
+
+def test_wheel_only_ignores_the_binary_tool_so_cross_passes_on_the_pool(tmp_path, monkeypatch):
+    ran = library_only_build(
+        tmp_path,
+        monkeypatch,
+        CIWF_WHEEL="maturin-abi3",
+        CIWF_WHEEL_ONLY="true",
+        CIWF_TOOL="cross",
+        CIWF_RUNNER_ENVIRONMENT="self-hosted",
+    )
+    assert [c[0] for c in ran] == ["rustup", "rustup", "uvx"]
+
+
+def seed_dist(tmp_path: Path, name: str) -> Path:
+    seeded = tmp_path / "dist" / name
+    seeded.parent.mkdir()
+    seeded.write_bytes(b"caller's")
+    return seeded
+
+
+def test_wheel_only_refuses_an_out_dir_that_holds_files(tmp_path, monkeypatch):
+    seeded = seed_dist(tmp_path, "lib-0.9.0.tar.gz")
+    ran: list = []
+    with pytest.raises(CiwfError, match=rf"{re.escape(str(seeded.parent.resolve()))}.*separate out-dir"):
+        library_only_build(tmp_path, monkeypatch, ran=ran, CIWF_WHEEL="maturin-abi3", CIWF_WHEEL_ONLY="true")
+    assert ran == []
+    assert seeded.read_bytes() == b"caller's"
+
+
+def test_sdist_only_refuses_an_out_dir_that_holds_files(tmp_path, monkeypatch):
+    seeded = seed_dist(tmp_path, "lib-0.9.0-py3-none-any.whl")
+    ran: list = []
+    with pytest.raises(CiwfError, match=rf"{re.escape(str(seeded.parent.resolve()))}.*separate out-dir"):
+        uv_build_commands(tmp_path, monkeypatch, ran=ran, CIWF_SDIST_ONLY="true", CIWF_SMOKE="false")
+    assert ran == []
+    assert seeded.read_bytes() == b"caller's"
+
+
+@pytest.mark.parametrize("build_one", [library_only_build, uv_build_commands])
+def test_an_exclusive_mode_takes_an_existing_empty_out_dir(tmp_path, monkeypatch, build_one):
+    (tmp_path / "dist").mkdir()
+    env = {"CIWF_SDIST_ONLY": "true", "CIWF_WHEEL_ONLY": "true", "CIWF_WHEEL": "maturin-abi3"}
+    assert build_one(tmp_path, monkeypatch, **env)
+
+
+def step_of(path: Path, step_id: str) -> dict:
+    doc = yaml.safe_load(path.read_text())
+    steps = doc["runs"]["steps"] if "runs" in doc else doc["jobs"]["build"]["steps"]
+    return next(s for s in steps if s.get("id") == step_id)
+
+
+@pytest.mark.parametrize(
+    ("action", "name", "variable"),
+    [
+        ("build-rust", "manylinux", "CIWF_MANYLINUX"),
+        ("build-rust", "wheel-only", "CIWF_WHEEL_ONLY"),
+        ("build-python", "sdist-only", "CIWF_SDIST_ONLY"),
+    ],
+)
+def test_new_inputs_reach_the_script_from_the_action_and_from_build_yml(action, name, variable):
+    path = ROOT / "actions" / action / "action.yml"
+    assert name in yaml.safe_load(path.read_text())["inputs"]
+    assert step_of(path, "build")["env"][variable] == f"${{{{ inputs.{name} }}}}"
+    assert f"fromJSON(inputs.build).{name}" in step_of(ROOT / ".github" / "workflows" / "build.yml", action)["with"][name]
+
+
+def test_renovate_tracks_the_maturin_pin():
+    config = json.loads((ROOT / "renovate.json").read_text())
+    managers = config.get("customManagers", [])
+    text = (ROOT / "scripts" / "ciwf" / "build.py").read_text()
+    found = [
+        m.groupdict()
+        for manager in managers
+        if any(re.search(p.strip("/"), "scripts/ciwf/build.py") for p in manager["managerFilePatterns"])
+        for pattern in manager["matchStrings"]
+        for m in re.finditer(pattern.replace("(?<", "(?P<"), text)
+    ]
+    assert found == [{"datasource": "pypi", "depName": "maturin", "currentValue": build.MATURIN}]
 
 
 META = {
