@@ -10,7 +10,9 @@
 # repository counts, on the merge_group event, with head_sha `sha` and conclusion success: a pull_request run (a
 # fork's included), a workflow_dispatch or push run, a rerun, or a run of another workflow with the same name does
 # not. The run must hold exactly one unexpired artifact `name`; this workflow downloads it by its id and then checks
-# that the run is still that first attempt, so a rerun between the lookup and the download cannot supply it. It
+# that the run is still that first attempt, so a rerun between the lookup and the download cannot supply it. A queue
+# can merge on its required checks while other jobs of the run still go, so a first-attempt run of `sha` that has not
+# completed is polled every 30 seconds for up to `wait-minutes`; with no such run there is nothing to wait for. It
 # fails closed, naming the run it looked for, when any of that does not hold or a list has a next page. The files go
 # into one artifact of the calling run, `artifact`, under the directory `name`, so later jobs read them without
 # `actions: read`.
@@ -35,6 +37,10 @@ on:
         description: The name of the artifact this run gets, holding the fetched files under the directory `name`.
         type: string
         default: verified-run
+      wait-minutes:
+        description: How long to wait for a merge_group run of the commit that is still queued or in progress, 0 to 60 whole minutes; 0 looks once.
+        type: number
+        default: 30
     outputs:
       run-id:
         description: The id of the merge_group run the artifacts came from.
@@ -49,7 +55,7 @@ jobs:
   fetch:
     name: fetch
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 75 # the longest wait-minutes, and 15 for the rest
     permissions:
       actions: read # list the runs and download their artifacts
     env:
@@ -68,21 +74,37 @@ jobs:
           CIWF_WORKFLOW: ${{ inputs.workflow }}
           CIWF_NAME: ${{ inputs.name }}
           CIWF_SHA: ${{ inputs.sha || github.sha }}
+          CIWF_WAIT_MINUTES: ${{ inputs.wait-minutes }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$*"; exit 1; }
           [[ $CIWF_WORKFLOW =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || fail "workflow must be a file name in .github/workflows, not '$CIWF_WORKFLOW'"
           [[ $CIWF_NAME =~ ^[A-Za-z0-9._-]+$ ]] || fail "name must be one artifact name, not '$CIWF_NAME'"
           [[ $CIWF_SHA =~ ^[0-9a-f]{40}$ ]] || fail "sha must be a full commit SHA, not '$CIWF_SHA'"
+          [[ $CIWF_WAIT_MINUTES =~ ^([0-9]|[1-5][0-9]|60)$ ]] || fail "wait-minutes must be a whole number from 0 to 60, not '$CIWF_WAIT_MINUTES'"
           wanted="first-attempt successful merge_group run of $CIWF_WORKFLOW in $GITHUB_REPOSITORY with head_sha $CIWF_SHA"
-          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$CIWF_WORKFLOW/runs?event=merge_group&status=success&head_sha=$CIWF_SHA&per_page=100") ||
-            fail "cannot list the runs of $CIWF_WORKFLOW to find a $wanted; publish nothing"
-          # The query filters already; the filter checks each run again, so a filter the API ignores cannot widen it.
-          # A second page could hold a newer run, so the answer must be whole.
-          id=$(jq -r --arg sha "$CIWF_SHA" --arg repo "$GITHUB_REPOSITORY" "
-            if .total_count != (.workflow_runs | length) then error(\"more than one page\") else . end
-            | [.workflow_runs[] | $CIWF_VERIFIED_RUN | .id] | max // empty" <<<"$runs") ||
-            fail "cannot read the runs of $CIWF_WORKFLOW in one page to find a $wanted; publish nothing"
+          polls=$((CIWF_WAIT_MINUTES * 2)) # one every 30 seconds
+          for ((poll = 0; ; poll++)); do
+            # No status filter: a run that is still going must show, so that it can be waited for.
+            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$CIWF_WORKFLOW/runs?event=merge_group&head_sha=$CIWF_SHA&per_page=100") ||
+              fail "cannot list the runs of $CIWF_WORKFLOW to find a $wanted; publish nothing"
+            # The filter checks each run again, so a query filter the API ignores cannot widen it. A second page could
+            # hold a newer run, so the answer must be whole.
+            id=$(jq -r --arg sha "$CIWF_SHA" --arg repo "$GITHUB_REPOSITORY" "
+              if .total_count != (.workflow_runs | length) then error(\"more than one page\") else . end
+              | [.workflow_runs[] | $CIWF_VERIFIED_RUN | .id] | max // empty" <<<"$runs") ||
+              fail "cannot read the runs of $CIWF_WORKFLOW in one page to find a $wanted; publish nothing"
+            [[ -z $id ]] || break
+            # Only a first attempt that has not completed can still become the run.
+            pending=$(jq -r --arg sha "$CIWF_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              [.workflow_runs[] | select(.event == "merge_group" and .status != "completed" and .run_attempt == 1
+                and .head_sha == $sha and .repository.full_name == $repo and .head_repository.full_name == $repo)
+              | "run \(.id) is \(.status)"] | join(", ")' <<<"$runs")
+            [[ -n $pending ]] || fail "found no $wanted; publish nothing"
+            ((poll < polls)) || fail "found no $wanted after waiting $CIWF_WAIT_MINUTES minutes: $pending; publish nothing"
+            echo "poll $((poll + 1)) of $polls: $pending; looking again in 30 seconds"
+            sleep 30
+          done
           [[ $id =~ ^[1-9][0-9]*$ ]] || fail "found no $wanted; publish nothing"
           echo "run-id=$id" >> "$GITHUB_OUTPUT"
           run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id"

@@ -1,7 +1,8 @@
 """release-verified-run.yml's steps against a fake `gh`: the run must be the first and only attempt of a
 successful merge_group run of the named workflow in this repository for exactly the commit, with exactly one
 artifact of the name; the run must still qualify after the download; and the calling run gets the files under
-the artifact's name, as actions/download-artifact at the pinned SHA lays them out."""
+the artifact's name, as actions/download-artifact at the pinned SHA lays them out. A run that is still queued or
+in progress is polled for, up to `wait-minutes`; the fake `sleep` returns at once and logs its seconds."""
 
 import json
 import os
@@ -13,16 +14,31 @@ import yaml
 
 WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "release-verified-run.yml"
 SHA = "a" * 40
-RUNS = f"repos/o/r/actions/workflows/ci.yml/runs?event=merge_group&status=success&head_sha={SHA}&per_page=100"
+RUNS = f"repos/o/r/actions/workflows/ci.yml/runs?event=merge_group&head_sha={SHA}&per_page=100"
 ARTIFACTS = "repos/o/r/actions/runs/9/artifacts?name=release-dist&per_page=100"
 RUN = "repos/o/r/actions/runs/9"
-# Logs the path it was called with; prints `replies[path]`, or exits 1 when it is null or missing.
+# Logs the path it was called with; prints `replies[path]`, or exits 1 when it is null or missing. A list is the
+# replies of successive calls, the last one repeating. `status=success` filters the runs as the API does.
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
-d = os.environ["FAKE_GH"]
-open(f"{d}/calls", "a").write(sys.argv[-1] + "\\n")
-reply = json.load(open(f"{d}/replies")).get(sys.argv[-1])
-sys.exit(1) if reply is None else print(json.dumps(reply))
+d, path = os.environ["FAKE_GH"], sys.argv[-1]
+key = path.replace("status=success&", "")
+log = f"{d}/calls"
+earlier = open(log).read().splitlines().count(path) if os.path.exists(log) else 0
+open(log, "a").write(path + "\\n")
+reply = json.load(open(f"{d}/replies")).get(key)
+if isinstance(reply, list):
+    reply = reply[min(earlier, len(reply) - 1)]
+if reply is None:
+    sys.exit(1)
+if key != path:
+    found = [r for r in reply["workflow_runs"] if r["conclusion"] == "success"]
+    total = reply["total_count"] - len(reply["workflow_runs"]) + len(found)
+    reply = {"total_count": total, "workflow_runs": found}
+print(json.dumps(reply))
+"""
+FAKE_SLEEP = """#!/usr/bin/env bash
+echo "$1" >> "$FAKE_GH/sleeps"
 """
 
 
@@ -57,8 +73,9 @@ def artifacts(*items: dict, total: int | None = None) -> dict:
 def execute(tmp_path: Path, name: str, replies: dict, env: dict) -> tuple[int, list[str], str, str]:
     """(exit code, the gh calls, the step's outputs, its stdout) of step `name`."""
     (tmp_path / "bin").mkdir(exist_ok=True)
-    (tmp_path / "bin" / "gh").write_text(FAKE_GH, encoding="utf-8")
-    (tmp_path / "bin" / "gh").chmod(0o755)
+    for tool, source in (("gh", FAKE_GH), ("sleep", FAKE_SLEEP)):
+        (tmp_path / "bin" / tool).write_text(source, encoding="utf-8")
+        (tmp_path / "bin" / tool).chmod(0o755)
     (tmp_path / "replies").write_text(json.dumps(replies))
     output = tmp_path / "output"
     output.write_text("")
@@ -72,8 +89,17 @@ def execute(tmp_path: Path, name: str, replies: dict, env: dict) -> tuple[int, l
 
 
 def find(tmp_path: Path, replies: dict, env: dict | None = None) -> tuple[int, list[str], str, str]:
-    values = {"CIWF_WORKFLOW": "ci.yml", "CIWF_NAME": "release-dist", "CIWF_SHA": SHA} | (env or {})
+    values = {"CIWF_WORKFLOW": "ci.yml", "CIWF_NAME": "release-dist", "CIWF_SHA": SHA, "CIWF_WAIT_MINUTES": "0"} | (env or {})
     return execute(tmp_path, "Find the verified run", replies, values)
+
+
+def sleeps(tmp_path: Path) -> list[str]:
+    log = tmp_path / "sleeps"
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def pending(status: str = "in_progress", **changes) -> dict:
+    return run(status=status, conclusion=None, **changes)
 
 
 def recheck(tmp_path: Path, reply: object) -> tuple[int, list[str], str, str]:
@@ -153,6 +179,81 @@ def test_fails_closed(tmp_path, replies, env, calls):
 )
 def test_the_run_must_still_be_the_verified_first_attempt_after_the_download(tmp_path, reply, code):
     assert recheck(tmp_path, reply)[:2] == (code, [RUN])
+
+
+WAIT = {"CIWF_WAIT_MINUTES": "30"}
+
+
+@pytest.mark.parametrize("status", ["queued", "in_progress"])
+def test_waits_for_a_run_that_is_still_going_and_takes_it_when_it_succeeds(tmp_path, status):
+    replies = {RUNS: [runs(pending(status)), runs(pending()), runs(run())], ARTIFACTS: artifacts(artifact())}
+    code, calls, output, stdout = find(tmp_path, replies, WAIT)
+    assert (code, calls, output) == (0, [RUNS, RUNS, RUNS, ARTIFACTS], "run-id=9\nartifact-id=5\n")
+    assert sleeps(tmp_path) == ["30", "30"]
+    assert f"run 9 is {status}" in stdout and "run 9 is in_progress" in stdout
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        run(conclusion="failure"),
+        run(conclusion="cancelled"),
+        run(run_attempt=2),  # rerun during the wait, and finished
+        pending(run_attempt=2),  # rerun during the wait, still going
+    ],
+)
+def test_a_waited_for_run_that_does_not_verify_fails_closed(tmp_path, last):
+    replies = {RUNS: [runs(pending()), runs(last)], ARTIFACTS: artifacts(artifact())}
+    code, calls, output, stdout = find(tmp_path, replies, WAIT)
+    assert (code, calls, output, sleeps(tmp_path)) == (1, [RUNS, RUNS], "", ["30"])
+    assert "::error::found no first-attempt successful merge_group run" in stdout
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        runs(),  # a tag on a commit that never went through the queue
+        runs(run(conclusion="failure")),
+        runs(pending(run_attempt=2)),
+        runs(pending(event="pull_request")),
+        runs(pending(head_sha="b" * 40)),
+        runs(pending(repository={"full_name": "fork/r"})),
+        runs(pending(head_repository={"full_name": "fork/r"})),
+    ],
+)
+def test_does_not_wait_when_no_run_of_the_commit_can_still_verify(tmp_path, found):
+    assert find(tmp_path, {RUNS: found}, WAIT)[:3] == (1, [RUNS], "")
+    assert sleeps(tmp_path) == []
+
+
+def test_a_verified_run_is_taken_without_waiting_for_another_one(tmp_path):
+    replies = {RUNS: runs(run(), pending(id=10)), ARTIFACTS: artifacts(artifact())}
+    assert find(tmp_path, replies, WAIT)[:3] == (0, [RUNS, ARTIFACTS], "run-id=9\nartifact-id=5\n")
+    assert sleeps(tmp_path) == []
+
+
+def test_the_wait_ends_after_wait_minutes(tmp_path):
+    code, calls, output, stdout = find(tmp_path, {RUNS: runs(pending())}, {"CIWF_WAIT_MINUTES": "2"})
+    assert (code, calls, output, sleeps(tmp_path)) == (1, [RUNS] * 5, "", ["30"] * 4)
+    assert "after waiting 2 minutes" in stdout and "run 9 is in_progress" in stdout
+
+
+@pytest.mark.parametrize("later", [None, runs(run(), total=101)])  # the list fails; a next page
+def test_a_list_that_fails_during_the_wait_fails_closed(tmp_path, later):
+    assert find(tmp_path, {RUNS: [runs(pending()), later]}, WAIT)[:3] == (1, [RUNS, RUNS], "")
+
+
+@pytest.mark.parametrize("minutes", ["", "-1", "1.5", "61", "08", "thirty"])
+def test_wait_minutes_outside_0_to_60_fails_closed(tmp_path, minutes):
+    assert find(tmp_path, {RUNS: runs(run())}, {"CIWF_WAIT_MINUTES": minutes})[:3] == (1, [], "")
+
+
+def test_wait_minutes_is_wired_and_the_job_outlives_the_longest_wait():
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    wait = workflow[True]["workflow_call"]["inputs"]["wait-minutes"]
+    assert (wait["type"], wait["default"]) == ("number", 30)
+    assert step("Find the verified run")["env"]["CIWF_WAIT_MINUTES"] == "${{ inputs.wait-minutes }}"
+    assert job()["timeout-minutes"] >= 60 + 15
 
 
 def download_artifact(artifacts: dict[str, dict[str, str]], path: Path) -> None:

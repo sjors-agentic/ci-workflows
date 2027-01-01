@@ -8,9 +8,9 @@ attests and uploads exactly those files.
 It fails closed, and names the run it looked for, when:
 
 - no run of `workflow` in this repository has event `merge_group`, conclusion `success`, run
-  attempt 1 and `head_sha` equal to `sha`. A `pull_request` run, a fork's included, does not
-  count. Nor does a `push` or `workflow_dispatch` run, a rerun, or a run of another workflow with
-  the same name;
+  attempt 1 and `head_sha` equal to `sha`, after [the wait](#waiting-for-the-merge-group-run) for
+  one that is still going. A `pull_request` run, a fork's included, does not count. Nor does a
+  `push` or `workflow_dispatch` run, a rerun, or a run of another workflow with the same name;
 - the runs or the run's artifacts cannot be listed, or the list has a next page;
 - the run has no unexpired artifact `name`, or more than one;
 - after the download, the run is no longer that first attempt: a rerun started meanwhile;
@@ -44,6 +44,29 @@ build: [the build side](#build-side-the-merge-group-run) says how every group se
 
 A tag on a commit that never went through the queue, such as a branch head tagged by hand, has
 no such run either, and its tag run fails closed.
+
+## Waiting for the merge-group run
+
+A merge queue needs only the required checks to merge. Other jobs of the same `merge_group` run,
+the job that uploads the release artifact included, can still be running then. A release tag that
+comes right after the merge would find no successful run, fail, and roll back a healthy release.
+
+So when no run qualifies yet, and a first-attempt `merge_group` run of `workflow` for `sha` in
+this repository has not completed (it is queued or in progress), the job lists the runs again
+every 30 seconds, for up to `wait-minutes`. Each poll logs the run's id and status. Every poll
+applies the rules above to all candidate runs. The job selects a run as soon as one qualifies, and
+keeps waiting while another first-attempt run is still pending, even when an earlier candidate
+failed or was rerun. It fails when no candidate is left that qualifies or can still qualify, or
+when the time is up.
+
+It does not wait when no such run is left: a tag on a commit that never went through the queue,
+or whose only run failed or was rerun, fails at once. It does not wait either when a run already
+qualifies.
+
+`wait-minutes` is 30 by default, takes whole minutes from 0 to 60, and 0 looks once. The wait
+holds a runner, and GitHub bills its minutes in a private repository. A required check is the
+other way to close the gap: when the queue cannot merge before the evidence job finishes, there
+is nothing to wait for.
 
 ## Build side: the merge-group run
 
@@ -174,6 +197,7 @@ workflow on a branch with `sha` left empty, and skips the signing and upload job
 | `name` | string | required | The exact name of the one artifact to fetch from that run. Give the artifact that the build's last job uploads, so no other job of the run can add to it. |
 | `sha` | string | `""` | The commit the run must have tested; the caller's commit when empty. |
 | `artifact` | string | `verified-run` | The name of the artifact this run gets, holding the fetched files under the directory `name`. |
+| `wait-minutes` | number | `30` | How long to wait for a merge_group run of the commit that is still queued or in progress, 0 to 60 whole minutes; 0 looks once. |
 
 #### Outputs
 
