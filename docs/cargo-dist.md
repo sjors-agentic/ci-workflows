@@ -145,8 +145,11 @@ until both pass.
 
    Commit `.github/release-tag-rulesets.json` through a reviewed pull request, and review a
    change to it like a change to the ruleset. Every edit of the ruleset changes its `updated_at`.
-   The next release then stops until an admin pins it again. Without the pin file, the tag job
-   shows only that the App itself cannot move a tag.
+   The next release then stops until an admin pins it again.
+
+   The tag job requires the pins: without `ruleset-pins` it fails before it mints a token. A
+   caller may set `allow-unpinned: true` instead. The job then shows only that the release App
+   itself cannot move or delete a tag, and raises a `::warning::`.
 
 The environment policies trust `release-verify/v*`, so the ruleset and the empty namespace come
 first. Without the ruleset, anyone with write access could push such a branch with edited

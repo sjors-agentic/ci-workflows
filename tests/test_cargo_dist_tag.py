@@ -17,6 +17,7 @@ TAG = "v1.2.3"
 PLAN = json.dumps({"announcement_tag": TAG, "announcement_is_prerelease": False})
 CREATE = "POST repos/o/r/git/refs"
 REF = f"GET repos/o/r/git/ref/tags/{TAG}"
+GUARD = "Require ruleset pins or the opt-out"
 
 
 def job() -> dict:
@@ -64,9 +65,41 @@ def test_one_app_token_checks_the_rulesets_and_then_creates_the_tag():
     for name in ("Require an immutable release tag", "Create the tag at the release commit"):
         assert step(name)["env"]["GH_TOKEN"] == "${{ steps.token.outputs.token }}"
     names = [s.get("name") for s in job()["steps"]]
-    order = ["Bind the tag to the run", "Mint the release App token", "Require an immutable release tag"]
+    order = [GUARD, "Bind the tag to the run", "Mint the release App token", "Require an immutable release tag"]
     order.append("Create the tag at the release commit")
     assert [names.index(n) for n in order] == sorted(names.index(n) for n in order)
+
+
+def require_pins(tmp_path: Path, pins_path: str, allow_unpinned: str) -> tuple[int, list[str], str, str]:
+    return execute(tmp_path, GUARD, {}, {"CIWF_PINS": pins_path, "CIWF_ALLOW_UNPINNED": allow_unpinned})
+
+
+def test_the_caller_must_opt_out_of_pins_and_the_guard_reads_both_inputs():
+    triggers = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))[True]  # YAML 1.1 reads the key `on` as true
+    inputs = triggers["workflow_call"]["inputs"]
+    assert (inputs["allow-unpinned"]["type"], inputs["allow-unpinned"]["default"]) == ("boolean", False)
+    guard = step(GUARD)
+    assert guard["env"]["CIWF_PINS"] == "${{ inputs.ruleset-pins }}"
+    assert guard["env"]["CIWF_ALLOW_UNPINNED"] == "${{ inputs.allow-unpinned }}"
+    assert "if" not in guard and "continue-on-error" not in guard
+
+
+@pytest.mark.parametrize("allow_unpinned", ["false", "False", ""])  # only the exact "true" opts out
+def test_no_pins_without_the_opt_out_fails_before_any_token_and_names_both_fixes(tmp_path, allow_unpinned):
+    code, calls, _, stdout = require_pins(tmp_path, "", allow_unpinned)
+    assert (code, calls) == (1, []) and "::error::" in stdout
+    assert "setup step 7 of docs/cargo-dist.md and pass ruleset-pins" in stdout
+    assert "set allow-unpinned: true" in stdout
+
+
+def test_pins_with_the_opt_out_is_a_caller_error(tmp_path):
+    code, calls, _, stdout = require_pins(tmp_path, ".github/release-tag-rulesets.json", "true")
+    assert (code, calls) == (1, []) and "::error::" in stdout
+
+
+def test_pins_alone_or_the_opt_out_alone_pass_the_guard(tmp_path):
+    assert require_pins(tmp_path / "pinned", ".github/release-tag-rulesets.json", "false")[:2] == (0, [])
+    assert require_pins(tmp_path / "unpinned", "", "true")[:2] == (0, [])
 
 
 LIST = "GET repos/o/r/rulesets?targets=tag&per_page=100"
@@ -110,7 +143,7 @@ def protect(
 def test_an_active_immutable_ruleset_the_app_cannot_bypass_lets_the_tag_be_created(tmp_path):
     code, calls, _, stdout = protect(tmp_path, CREATION, ruleset())
     assert (code, calls) == (0, [LIST, "GET repos/o/r/rulesets/8", "GET repos/o/r/rulesets/7"])
-    assert "no pin file" in stdout  # without pins it says what the check does not prove
+    assert "::warning::" in stdout and "no pin file" in stdout  # without pins it says what the check does not prove
 
 
 def test_update_and_deletion_may_come_from_two_rulesets(tmp_path):
