@@ -16,6 +16,7 @@ import re
 import subprocess
 from pathlib import Path
 
+import preset_selftest
 import pytest
 import yaml
 from ciwf import setup_ci
@@ -244,6 +245,8 @@ def test_own_workflow_and_release_files_start_the_block(block: str) -> None:
     assert _starts(block, f".github/workflows/self-test-{block}.yml")
     for pattern in RELEASE_FILES:
         assert _starts(block, pattern), "a release PR must run the full matrix"
+    types = _on(f"self-test-{block}")["pull_request"].get("types", DEFAULT_PULL_REQUEST_TYPES)
+    assert DEFAULT_PULL_REQUEST_TYPES <= set(types), "a later push to the PR must run the block again"
 
 
 @pytest.mark.parametrize("block", BLOCKS)
@@ -257,8 +260,8 @@ def test_filter_covers_everything_the_block_uses(block: str) -> None:
 _SCHEMAS = ("presets/schemas/openrpc-meta-schema.json", "presets/schemas/json-schema-tools-meta-schema.json")
 BLOCK_RUNTIME_INPUTS = {
     "contracts": {*_SCHEMAS, "contracts/breaking-allow.yml", ".github/ci-lanes.yml"},
-    "presets": {*_SCHEMAS, "presets/ruff/ruff.toml", "hooks/ciwf_hooks/cli.py", ".pre-commit-hooks.yaml",
-                "uv.lock", "pyproject.toml", ".gitignore"},
+    "presets": {*(f"presets/{preset}" for case in preset_selftest.CASES for preset in case.sync), *_SCHEMAS,
+                "hooks/ciwf_hooks/cli.py", ".pre-commit-hooks.yaml", "uv.lock", "pyproject.toml", ".gitignore"},
 }  # fmt: skip
 
 
@@ -455,14 +458,15 @@ def _starts_lane(gate: str, lane: str, changed: str) -> bool:
 
 @functools.cache
 def lane_files(gate: str, lane: str) -> frozenset[str]:
-    """What a lane's cases reach, the shard's own workflow, and what its gate steps run. The gate's
-    assertion runner is one file for every lane, so the walk does not follow it into other lanes' fixtures."""
+    """What a lane's cases reach, the shard's own workflow, and what its gate steps run. The assertion
+    runner is one file for every lane, so the walk does not follow it from a case or a gate step: it would
+    reach other lanes' fixtures and modules."""
     jobs = _jobs(gate)
     start: set[str] = set()
     for name, (case_lane, _) in _cases(gate).items():
         if case_lane == lane:
             start |= _node_edges(jobs[name])
-    files = set(_walk(start)) | {f".github/workflows/{gate}.yml"}
+    files = set(_walk(start - RUNNERS)) | (start & RUNNERS) | {f".github/workflows/{gate}.yml"}
     for step in _gate_steps(gate):
         cond = step.get("if", "")
         if "needs.changes.outputs." in cond and f"needs.changes.outputs.{lane} ==" not in cond:
@@ -584,6 +588,17 @@ _TOOL_PRESETS = (
 )
 # Cargo merges a root .cargo/config.toml into every fixture under it, such as a shared target-dir.
 _CARGO = ".cargo/config.toml"
+
+
+def _typecheck_direct_inputs() -> frozenset[str]:
+    """What `selftest_assert.py typecheck-direct` runs: ciwf.typecheck over each case's fixture root. The lane walk
+    stops at the runner, so these are read from its case table."""
+    from selftest_assert import TYPECHECK_DIRECT
+
+    roots = tuple(f"{case[1]}/" for case in TYPECHECK_DIRECT)
+    return _walk({"scripts/ciwf/typecheck.py"}) | {f for f in _repo_files() if f.startswith(roots)}
+
+
 RUNTIME_INPUTS = {
     # release-please.yml reads the repository's config by default.
     ("self-test", "smoke"): {"release-please-config.json"},
@@ -593,7 +608,7 @@ RUNTIME_INPUTS = {
     ("self-test-lint", "lint"): {*_TOOL_PRESETS, ".gitignore", _CARGO},
     ("self-test-cache", "cache"): {".gitignore", "deny.toml", _CARGO},
     # setup-ci reads the workspace's mise config and mise.lock; typecheck-direct installs from the root.
-    ("self-test-lint", "typecheck-direct"): {*SETUP_CI_ROOT, _CARGO},
+    ("self-test-lint", "typecheck-direct"): {*SETUP_CI_ROOT, _CARGO, *_typecheck_direct_inputs()},
     ("self-test-cache", "setup-ci"): {*setup_ci.MISE_CONFIGS, "mise.lock", _CARGO},
     # supply_run.py falls back to a root deny.toml for cargo-deny; zizmor reads the repository's config.
     ("self-test-supply", "supply"): {"deny.toml", _CARGO, ".github/zizmor.yml"},

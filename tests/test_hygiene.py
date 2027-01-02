@@ -111,6 +111,7 @@ def test_legacy_names_lizard_as_its_own_check_and_knows_no_complexity():
     [
         ("legacy", "lizard", ("pass", [])),
         ("legacy", "jscpd", ("pass", [])),
+        ("ratchet", "jscpd", ("pass", [])),
         ("ratchet", "complexity", ("fail", ["complexity"])),
     ],
 )

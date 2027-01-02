@@ -10,8 +10,12 @@ def cases_pass(monkeypatch):
     monkeypatch.setattr(sc, "run_check", lambda case: [])
 
 
-def test_the_workflow_matrix_runs_every_case(cases_pass):
-    assert sc.run_group("jsonrpc") == 0
+def test_the_workflow_matrix_runs_every_case(monkeypatch):
+    visited: list[str] = []
+    monkeypatch.setattr(sc, "run_check", lambda case: visited.append(case) or [])
+    listed = yaml.safe_load(sc.WORKFLOW.read_text(encoding="utf-8"))["jobs"]["cases"]["strategy"]["matrix"]["group"]
+    assert [sc.run_group(group) for group in listed] == [0] * len(listed)
+    assert sorted(visited) == sc.all_cases()
 
 
 @pytest.mark.parametrize("dropped", sc.GROUPS)

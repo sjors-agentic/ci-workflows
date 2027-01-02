@@ -441,3 +441,64 @@ def test_a_push_runs_the_generated_drift_and_hygiene_hooks_and_no_formatter(tmp_
     assert set(re.findall(r"^- hook id: (\S+)$", run.stdout, re.MULTILINE)) == {"generated-drift", "hygiene-deps"}
     for name, content in unformatted.items():
         assert (tmp_path / name).read_bytes() == content
+
+
+# golangci-lint's .pre-commit-hooks.yaml entry for golangci-lint-fmt at the fragment's rev: what its keys override.
+UPSTREAM_GO_FMT = {"entry": "golangci-lint fmt", "types": ["go"], "language": "golang", "require_serial": True,
+                   "pass_filenames": False}  # fmt: skip
+# `golangci-lint fmt [files]` formats the files it is given, and every .go file of the module without any.
+GOLANGCI_STUB = """#!/usr/bin/env python3
+import pathlib, sys
+for path in [pathlib.Path(a) for a in sys.argv[2:]] or pathlib.Path().rglob("*.go"):
+    path.write_text(path.read_text().replace("  ", " "))
+"""
+
+
+def commit_hook(repo_dir: Path, repo: dict, staged: dict[str, str], unstaged: dict[str, str], **env: str):
+    """Stage `staged`, leave `unstaged` untracked, then run `repo`'s hooks as a commit would."""
+    (repo_dir / ".pre-commit-config.yaml").write_text(yaml.safe_dump({"repos": [repo]}), encoding="utf-8")
+    for name, content in (staged | unstaged).items():
+        (repo_dir / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo_dir / name).write_text(content, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "add", ".pre-commit-config.yaml", *staged], cwd=repo_dir, check=True)
+    return subprocess.run(["prek", "run"], cwd=repo_dir, env={**os.environ, **env}, capture_output=True, text=True, check=False)
+
+
+@pytest.mark.skipif(
+    not all(shutil.which(tool) for tool in ("prek", "cargo", "rustfmt")), reason="prek, cargo or rustfmt is not installed"
+)
+def test_the_rust_formatter_hook_fails_and_rewrites_no_file(tmp_path):
+    staged = {
+        "Cargo.toml": '[package]\nname = "x"\nversion = "0.0.0"\nedition = "2021"\n',
+        "src/lib.rs": "mod unstaged;\nfn  staged() {}\n",
+    }
+    unstaged = {"src/unstaged.rs": "fn  unstaged() {}\n"}
+    (repo,) = load("rust")["repos"]
+
+    run = commit_hook(tmp_path, repo, staged, unstaged)
+
+    assert run.returncode != 0 and "Diff in" in run.stdout + run.stderr, run.stdout + run.stderr
+    for name, content in (staged | unstaged).items():
+        assert (tmp_path / name).read_text(encoding="utf-8") == content, name
+
+
+@pytest.mark.skipif(shutil.which("prek") is None, reason="prek is not installed")
+def test_the_go_formatter_hook_formats_the_staged_file_only(tmp_path):
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "golangci-lint").write_text(GOLANGCI_STUB, encoding="utf-8")
+    (tmp_path / "bin" / "golangci-lint").chmod(0o755)
+    (tmp_path / "repo").mkdir()
+    ((hook,),) = [r["hooks"] for r in load("go")["repos"]]
+    local = {"repo": "local", "hooks": [{**UPSTREAM_GO_FMT, "name": hook["id"], **hook, "language": "system"}]}
+
+    run = commit_hook(
+        tmp_path / "repo",
+        local,
+        {"staged.go": "package  x\n"},
+        {"unstaged.go": "package  x\n"},
+        PATH=f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+    )
+
+    assert (tmp_path / "repo" / "staged.go").read_text(encoding="utf-8") == "package x\n", run.stdout + run.stderr
+    assert (tmp_path / "repo" / "unstaged.go").read_text(encoding="utf-8") == "package  x\n"

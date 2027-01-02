@@ -215,8 +215,10 @@ def test_drift_verified_root_package_needs_its_own_lints(tmp_path):
     package = '[package]\nname = "root"\n\n[workspace]\nmembers = []\n\n'
     write(tmp_path, "Cargo.toml", package + body)
     write_manifest(tmp_path, [{"path": "Cargo.toml", "mode": "verified", "preset": "rust/lints.toml"}])
-    assert len(drift.check(tmp_path)) == sum(len(table) for table in tomllib.loads(baseline).values())
-    assert drift.check(tmp_path)[0] == "Cargo.toml [lints].rust lacks unsafe_code (baseline forbid)"
+    missing = sorted(error.split(" (baseline ")[0] for error in drift.check(tmp_path))
+    assert missing == sorted(
+        f"Cargo.toml [lints].{tool} lacks {name}" for tool, table in tomllib.loads(baseline).items() for name in table
+    )
     write(tmp_path, "Cargo.toml", package + body + "\n[lints]\nworkspace = true\n")
     assert drift.check(tmp_path) == []
 

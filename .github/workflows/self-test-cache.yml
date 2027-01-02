@@ -121,7 +121,6 @@ jobs:
               - scripts/ciwf/languages.py
               - scripts/ciwf/lint.py
               - scripts/ciwf/setup_ci.py
-              - scripts/ciwf/supply_plan.py
               - scripts/ciwf/typecheck.py
               - "fixtures/setup/**"
               - "fixtures/config/**"
