@@ -184,7 +184,8 @@ jobs:
 With `lane`, the plan step does the checks that the gate job did for this one job:
 
 - On a draft PR it fails with ci-gate's message, `draft PR: CI did not run`. Keep `ready_for_review`
-  in the caller's `pull_request` types, so the ready PR runs again.
+  in the caller's `pull_request` types, so the ready PR runs again. A [closed PR](#closed-pull-requests)
+  does not fail: `run` is `false`.
 - A `lane` that the lane file lacks fails the step, so a misspelt name fails the check instead of
   skipping the work.
 - A lane file with a second lane fails the step. No job gates that lane, so a selected second lane
@@ -204,6 +205,17 @@ The check name:
 When the one job holds the work steps itself, use the fast path. A job that calls a reusable
 workflow (`jobs.<id>.uses`) cannot run a step first. A repository with two or more jobs keeps plan.yml or
 [actions/plan](#as-a-step) and a gate job: a step cannot attest to the result of another job.
+
+## Closed pull requests
+
+A `pull_request` run whose PR is closed or merged selects nothing. An `edited` or `labeled` event after a
+merge starts such a run, and its checkout is the base branch, where no merge commit of the PR exists to diff.
+So plan resolves no base, turns every lane off, reports no tier (`heavy: false`, `release-pr: false`) and
+requires no contracts. With `lane`, `run` is `false`.
+
+[ci-gate](ci-gate.md#closed-pull-requests) then passes with every lane skipped. The state comes from the
+event payload, so a run that started while the PR was open still plans it as open. Keep `reopened` in the
+caller's `pull_request` types: a reopened PR needs its own run to replace the closed run's pass.
 
 ## Base and head
 

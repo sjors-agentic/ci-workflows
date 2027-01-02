@@ -46,11 +46,12 @@ def gate(tmp_path: Path, needs: dict[str, str], outputs: dict | None = None, **i
     # ci-gate.yml's folded checks (pr-title, heavy-gate) pass their step results as these variables.
     env["DRY_RUN"] = inputs.pop("dry_run", "false")
     for name in ("PR_TITLE", "TITLE_VERDICT", "TITLE_OVERRIDE", "HEAVY_GATE", "HEAVY_JOB", "HEAVY_OUTCOME",
-                 "HEAVY_VERDICT", "RELEASE_PR", "RELEASE_PR_NEEDS"):  # fmt: skip
+                 "HEAVY_VERDICT", "RELEASE_PR", "RELEASE_PR_NEEDS", "PR_CLOSED", "DRAFT_VERDICT"):  # fmt: skip
         if name.lower() in inputs:
             env[name] = inputs.pop(name.lower())
     assert not inputs, f"unknown inputs {inputs}"
     proc = subprocess.run(["bash", "-c", SCRIPT], env=env, capture_output=True, text=True, check=False)
+    (tmp_path / "stdout").write_text(proc.stdout, encoding="utf-8")
     verdict = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())["verdict"]
     assert (proc.returncode == 0) == (verdict == "pass"), proc.stdout + proc.stderr
     errors = [line.removeprefix("::error::") for line in proc.stdout.splitlines() if line.startswith("::error::")]
@@ -763,3 +764,82 @@ GOOD_PR = {"number": 7, "title": "feat(ci-gate): fold the title check"}
 )  # fmt: skip
 def test_the_folded_title_check_judges_the_events_pr_title_yml_judges(tmp_path, event, pr, verdict):
     assert folded_title(tmp_path, event, pr)[0] == verdict
+
+
+# --- closed pull requests and the draft verdict ----------------------------------------------------
+
+ALL_SKIPPED = {"plan": "success", "lint": "skipped", "unit": "skipped", "integration": "skipped", "e2e": "skipped"}
+NOTHING = json.dumps({"lint": False, "unit": False, "integration": False, "e2e": False})
+
+
+def test_a_closed_draft_pr_with_every_lane_skipped_passes(tmp_path):
+    assert gate(tmp_path, ALL_SKIPPED, plan=NOTHING, draft="true", pr_closed="true") == ("pass", [])
+
+
+def test_a_closed_pr_still_fails_on_a_failed_job(tmp_path):
+    needs = {**ALL_SKIPPED, "unit": "failure"}
+    assert gate(tmp_path, needs, plan=NOTHING, pr_closed="true") == ("fail", ["unit: not selected, result failure"])
+
+
+@pytest.mark.parametrize(("closed", "verdict"), [("true", "pass"), ("false", "fail")])
+def test_only_a_closed_release_pr_may_skip_the_heavy_tier(tmp_path, closed, verdict):
+    needs = {**ALL_SKIPPED, "heavy": "skipped"}
+    plan = json.dumps({**json.loads(NOTHING), "heavy": False})
+    errors = [] if verdict == "pass" else ["heavy-gate: heavy was skipped; a release PR must run the heavy tier"]
+    got = gate(tmp_path, needs, plan=plan, heavy_gate="true", heavy_outcome="skipped",
+               release_pr="true", pr_closed=closed)  # fmt: skip
+    assert got == (verdict, errors)
+
+
+ACTION_ENV = ACTION["runs"]["steps"][0]["env"]
+
+
+@pytest.mark.parametrize("env", [STEPS["gate"]["env"], ACTION_ENV], ids=["workflow", "action"])
+def test_the_gate_step_reads_the_closed_state_of_a_pull_request_event(env):
+    for event, state, closed in [
+        ("pull_request", "closed", True),
+        ("pull_request", "open", False),
+        ("merge_group", None, False),
+    ]:
+        ctx = {"github.event_name": event, "github.event.pull_request.state": state}
+        assert render(env["PR_CLOSED"], ctx) == closed, (event, state)
+
+
+def test_draft_verdict_skip_passes_a_draft_without_judging_needs(tmp_path):
+    # A caller that guards its planner on draft leaves every job skipped, the planner too.
+    needs = {"plan": "skipped", "lint": "skipped"}
+    assert gate(tmp_path, needs, draft="true", draft_verdict="skip") == ("pass", [])
+    [notice] = [x for x in (tmp_path / "stdout").read_text(encoding="utf-8").splitlines() if x.startswith("::notice::")]
+    assert "CI did not run" in notice
+
+
+@pytest.mark.parametrize("policy", ["", "fail"])
+def test_draft_verdict_fails_a_draft_by_default(tmp_path, policy):
+    got = gate(tmp_path, ALL_SKIPPED, plan=NOTHING, draft="true", draft_verdict=policy)
+    assert got == ("fail", ["draft PR: CI did not run. Mark the PR ready for review."])
+
+
+def test_draft_verdict_skip_still_judges_a_ready_pr(tmp_path):
+    needs = {**ALL_SKIPPED, "unit": "failure"}
+    got = gate(tmp_path, needs, plan=NOTHING, draft_verdict="skip")
+    assert got == ("fail", ["unit: not selected, result failure"])
+
+
+@pytest.mark.parametrize("draft", ["true", "false"])
+def test_an_unknown_draft_verdict_fails(tmp_path, draft):
+    got = gate(tmp_path, ALL_SKIPPED, plan=NOTHING, draft=draft, draft_verdict="pass")
+    assert got == ("fail", ["draft-verdict must be fail or skip, not 'pass'"])
+
+
+def gate_inputs() -> dict:
+    return yaml.safe_load(GATE.read_text(encoding="utf-8"))[True]["workflow_call"]["inputs"]
+
+
+@pytest.mark.parametrize(
+    ("inputs", "env"),
+    [(gate_inputs(), STEPS["gate"]["env"]), (ACTION["inputs"], ACTION_ENV)],
+    ids=["workflow", "action"],
+)
+def test_the_gate_step_gets_the_draft_verdict_input(inputs, env):
+    assert inputs["draft-verdict"]["default"] == "fail"
+    assert render(env["DRAFT_VERDICT"], {"inputs.draft-verdict": "skip"}) == "skip"

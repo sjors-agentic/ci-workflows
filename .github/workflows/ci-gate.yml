@@ -6,7 +6,7 @@
 # ci-gate.yml: the single required check, as a called job (docs/ci-gate.md).
 #
 # Passes when the planner succeeded, the selected jobs succeeded and the rest were skipped; a draft
-# PR fails. Adapters and rules: docs/ci-gate.md, ci-standard C4.
+# PR fails unless draft-verdict is skip. Adapters and rules: docs/ci-gate.md, ci-standard C4.
 #
 # Stages: stage fast makes the fast gate; the required gate names it in stage-gate (docs/ci-gate.md).
 # Without a fast gate, the slow jobs `needs` the fast jobs and `stages` alone lets the gate explain a skip.
@@ -59,6 +59,10 @@ on:
         description: 'JSON object, plan key to {"job", "plan", "retry"}: the job counts as passed when the plan job says retry and the retry job passed. The three jobs fold into the plan key (docs/ci-gate.md#retries).'
         type: string
         default: ""
+      draft-verdict:
+        description: "The verdict of a draft PR. fail: the gate fails. skip: it passes with a notice and reads no needs, plan or title. Use skip only with a merge queue that runs CI again and a ready_for_review trigger (docs/ci-gate.md#draft-prs)."
+        type: string
+        default: fail
       pr-title:
         description: "Check the PR title as pr-title.yml does, on the events it checks (pull_request, pull_request_target and any event with a pull request payload; merge_group, push and schedule skip it); a bad title fails the verdict. Drop `pr-title / check` from the ruleset in the same change, and keep `edited` in the PR types (docs/ci-gate.md#pr-title)."
         type: boolean
@@ -467,6 +471,7 @@ jobs:
           RELEASE_PR: ${{ steps.release-pr.outputs.release-pr }}
           RELEASE_PR_NEEDS: ${{ inputs.release-pr-needs }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
+          PR_CLOSED: ${{ github.event_name == 'pull_request' && github.event.pull_request.state == 'closed' }}
           NEEDS: ${{ inputs.needs }}
           PLAN: ${{ inputs.plan }}
           PLANNER: ${{ inputs.planner }}
@@ -477,6 +482,7 @@ jobs:
           STAGE_GATE: ${{ inputs.stage-gate }}
           RETRIES: ${{ inputs.retries }}
           DRY_RUN: ${{ inputs.dry-run }}
+          DRAFT_VERDICT: ${{ inputs.draft-verdict }}
         run: |
           # >>> script ci-gate
           set -euo pipefail
@@ -486,7 +492,17 @@ jobs:
             if [ "$1" = fail ] && [ "$DRY_RUN" != true ]; then exit 1; fi
             exit 0
           }
-          if [ "$DRAFT" = true ] && [ "$DRY_RUN" != true ] && [ "$STAGE" != fast ]; then
+          DRAFT_VERDICT=${DRAFT_VERDICT:-fail}
+          case "$DRAFT_VERDICT" in
+            fail | skip) ;;
+            *) echo "::error::draft-verdict must be fail or skip, not '$DRAFT_VERDICT'"; finish fail ;;
+          esac
+          # A closed or merged PR cannot merge, and plan.yml leaves every lane of it off: its draft flag fails nothing.
+          if [ "$DRAFT" = true ] && [ "${PR_CLOSED:-false}" != true ] && [ "$DRY_RUN" != true ] && [ "$STAGE" != fast ]; then
+            if [ "$DRAFT_VERDICT" = skip ]; then
+              echo "::notice::draft PR: CI did not run. draft-verdict is skip, so the verdict passes; the merge queue runs CI."
+              finish pass
+            fi
             echo "::error::draft PR: CI did not run. Mark the PR ready for review."
             finish fail
           fi
@@ -633,7 +649,7 @@ jobs:
             esac
             if [ "${HEAVY_OUTCOME:-}" = failure ] || [ "${HEAVY_VERDICT:-}" = fail ]; then
               fold_error "heavy-gate: the heavy tier or a release-pr-needs job did not pass (step heavy-gate)"
-            elif [ "${HEAVY_OUTCOME:-}" = skipped ] && [ "${RELEASE_PR:-}" = true ]; then
+            elif [ "${HEAVY_OUTCOME:-}" = skipped ] && [ "${RELEASE_PR:-}" = true ] && [ "${PR_CLOSED:-false}" != true ]; then
               fold_error "heavy-gate: ${HEAVY_JOB:-heavy} was skipped; a release PR must run the heavy tier"
             elif [ "${HEAVY_OUTCOME:-}" != success ] && [ "${HEAVY_OUTCOME:-}" != skipped ]; then
               fold_error "heavy-gate: the heavy-gate step did not finish"
