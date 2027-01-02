@@ -17,23 +17,27 @@ PULLS = f"GET repos/o/r/commits/{SHA}/pulls?per_page=100"
 CREATE = "POST repos/o/r/git/refs"
 REF = f"GET repos/o/r/git/ref/heads/release-verify/{TAG}"
 HEAD = "release-please--branches--main"
-# Logs "METHOD path" for each call; prints `replies[key]` (a string verbatim, anything else as JSON), or exits 1
+# Logs "METHOD path" for each call, and the `-f` fields of a call that has them; prints `replies[key]` (a string verbatim, anything else as JSON), or exits 1
 # when it is null or missing.
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
 d = os.environ["FAKE_GH"]
-args, method, path = sys.argv[2:], "GET", None
+args, method, path, fields = sys.argv[2:], "GET", None, []
 while args:
     a = args.pop(0)
     if a == "-X":
         method = args.pop(0)
-    elif a in ("-f", "-F", "--jq"):
+    elif a in ("-f", "-F"):
+        fields.append(args.pop(0))
+    elif a == "--jq":
         args.pop(0)
     elif path is None:
         path = a
 key = f"{method} {path}"
 seen = open(f"{d}/calls").read().splitlines().count(key) if os.path.exists(f"{d}/calls") else 0
 open(f"{d}/calls", "a").write(key + "\\n")
+if fields:
+    open(f"{d}/fields", "a").write(json.dumps([key, fields]) + "\\n")
 reply = json.load(open(f"{d}/replies")).get(key)
 if isinstance(reply, dict) and "__sequence__" in reply:  # one answer per call, the last one repeated
     reply = reply["__sequence__"][min(seen, len(reply["__sequence__"]) - 1)]
@@ -264,7 +268,7 @@ def test_two_version_changes_in_one_push_fail_and_name_both(tmp_path, git_repo, 
 
 
 def test_a_push_that_ends_without_the_package_key_fails(tmp_path, git_repo):
-    before, _ = push(git_repo, "1.2.2", "1.2.3")
+    before = commit_version(git_repo, "1.2.2")
     git_repo.write(".release-please-manifest.json", "{}")
     git_repo.commit()
     code, output, stdout = compare_versions(tmp_path, git_repo, before)
@@ -322,3 +326,26 @@ def test_the_release_pr_and_the_branch_are_those_of_the_bump_commit_not_of_the_t
     ref = {"ref": f"refs/heads/release-verify/{TAG}", "object": {"type": "commit", "sha": bump}}
     code, _, made, _ = execute(tmp_path / "branch", create, {REF: ref}, {"CIWF_SHA": sha_of(create), "CIWF_TAG": TAG})
     assert (code, made) == (0, f"branch=release-verify/{TAG}\n")
+
+
+def test_the_create_request_names_the_release_verify_branch_and_the_bump_commit(tmp_path, git_repo):
+    before, [bump, tip] = push(git_repo, "1.2.2", "1.2.3", "1.2.3")
+    _, output, _ = compare_versions(tmp_path, git_repo, before)
+    assert output["sha"] == bump
+    env = {"CIWF_SHA": output["sha"], "CIWF_TAG": output["tag"], "GITHUB_SHA": tip}  # the runner's GITHUB_SHA is the tip
+    create = "Create the release-verify branch at the merge commit"
+    reply = {CREATE: {"ref": f"refs/heads/release-verify/{TAG}"}}
+    code, calls, made, _ = execute(tmp_path / "branch", create, reply, env)
+    assert (code, calls, made) == (0, [CREATE], f"branch=release-verify/{TAG}\n")
+    sent = [json.loads(line) for line in (tmp_path / "branch" / "fields").read_text().splitlines()]
+    assert sent == [[CREATE, [f"ref=refs/heads/release-verify/{TAG}", f"sha={bump}"]]]
+
+
+def test_a_first_release_that_is_reverted_in_the_same_push_names_both_commits(tmp_path, git_repo):
+    before, [added] = push(git_repo, None, "1.2.3")
+    git_repo.write(".release-please-manifest.json", "{}")
+    git_repo.commit()
+    removed = git_repo.git("rev-parse", "HEAD").strip()
+    code, output, stdout = compare_versions(tmp_path, git_repo, before)
+    assert (code, output) == (1, {})
+    assert f"{added} (nothing to 1.2.3)" in stdout and f"{removed} (1.2.3 to nothing)" in stdout

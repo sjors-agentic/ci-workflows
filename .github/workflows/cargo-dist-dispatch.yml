@@ -92,10 +92,6 @@ jobs:
           }
           head="$(git rev-parse HEAD)"
           new="$(read_version "$head")"
-          if [ -z "$new" ]; then
-            echo "::error::$MANIFEST has no key $PACKAGE at $head"
-            exit 1
-          fi
           # A merge queue can push several commits at once, so each first-parent commit of the push is compared with
           # its parent. A new branch has a zero `before`, and a forced push replaces history.
           if git merge-base --is-ancestor "$BEFORE" "$head" 2>/dev/null; then
@@ -117,6 +113,10 @@ jobs:
           if [ "${#changes[@]}" -gt 1 ]; then
             list="$(printf '%s, ' "${changes[@]}")"
             echo "::error::this push changes $PACKAGE in ${#changes[@]} commits: ${list%, }; one push releases one version, so nothing is released"
+            exit 1
+          fi
+          if [ -z "$new" ]; then
+            echo "::error::$MANIFEST has no key $PACKAGE at $head"
             exit 1
           fi
           if [ "${#changes[@]}" -eq 0 ]; then
