@@ -77,7 +77,7 @@ def execute(tmp_path: Path, name: str, replies: dict, env: dict) -> tuple[int, l
     values |= {"GITHUB_SERVER_URL": "https://github.com", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
     values |= {"GITHUB_OUTPUT": str(tmp_path / "output"), "GITHUB_SHA": SHA}
     values |= job().get("env", {}) | env
-    done = subprocess.run(["bash", "-c", step(name)["run"]], env=values, capture_output=True, text=True, check=False)
+    done = subprocess.run(["bash", "-c", step(name)["run"]], env=values, capture_output=True, text=True, check=False, timeout=60)
     calls = tmp_path / "calls"
     return done.returncode, calls.read_text().splitlines() if calls.exists() else [], done.stdout
 

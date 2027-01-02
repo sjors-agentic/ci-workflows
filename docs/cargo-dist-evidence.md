@@ -20,9 +20,9 @@ Steps:
 
 ## Waiting for the merge-group run
 
-A merge queue needs only the required checks to merge. Other jobs of the same `merge_group` run,
-the job that uploads the evidence included, can still be running then. A publish run dispatched
-right after the merge would find no successful run and fail.
+A merge queue needs only the required checks to merge. Other jobs of the same `merge_group` run
+can still be running then, so the run has not completed. A publish run dispatched right after the
+merge would find no successful run and fail.
 
 So when no run qualifies yet, and a first-attempt `merge_group` run of `workflow` for
 `github.sha` in this repository has not completed (it is queued or in progress), the job lists
@@ -38,9 +38,9 @@ qualifies. It waits only for a `merge_group` run, and only when `events` names `
 `workflow_dispatch` or `push` run that is still going is not waited for.
 
 `wait-minutes` is 30 by default, takes whole minutes from 0 to 60, and 0 looks once. The wait
-holds a runner, and GitHub bills its minutes in a private repository. A required check is the
-other way to close the gap: when the queue cannot merge before the evidence job finishes, there
-is nothing to wait for.
+holds a runner, and GitHub bills its minutes in a private repository. This job reads the whole
+CI run, not one job of it, so the gap closes without a wait only when the queue cannot merge
+before every job of that run has finished.
 
 ## What counts
 
