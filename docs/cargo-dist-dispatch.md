@@ -7,17 +7,30 @@ that must protect `release-verify/v*` first, and the rest of the flow are in
 
 Steps:
 
-1. Compare the package's manifest entry at the pushed commit with its parent. A push to another
-   branch, a prerelease version or an unchanged version dispatches nothing.
-2. Require exactly one merged pull request whose merge commit is the pushed commit, from
+1. Find the release commit, the commit of the push that changes the package's manifest entry.
+   The job compares each first-parent commit after `github.event.before` with its first parent.
+   So it also finds a release PR that a merge queue pushed below other commits.
+   - A push to another branch dispatches nothing.
+   - A prerelease version or an unchanged version dispatches nothing.
+   - Two or more commits that change the entry fail the job, and the error names them.
+   - The commit before the push can be zero (a new branch), unavailable or not an ancestor (a
+     forced push). The job then compares `github.sha` with its parent only, and logs that.
+2. Require exactly one merged pull request whose merge commit is the release commit, from
    `release-branch` into the default branch, labelled `autorelease: pending`. Anything else,
    including a read error, fails, so a hand edit of the version releases nothing. Right after
    the push, GitHub may list no pull request for the commit yet. An empty list is asked again
    up to five times in all, 5 seconds apart. Any other answer is judged at once.
 3. Mint the release App's token in `environment`, from the variable `RELEASE_APP_CLIENT_ID` and
-   the secret `RELEASE_APP_PRIVATE_KEY`, and create `release-verify/<tag>` at the pushed commit.
+   the secret `RELEASE_APP_PRIVATE_KEY`, and create `release-verify/<tag>` at the release commit.
    A branch already at that commit is reused; one at another commit fails.
 4. Dispatch the release workflow on that branch with GITHUB_TOKEN.
+
+The release run is on that branch, so `github.sha` in it is the release commit. The evidence,
+signing and tag jobs need no input for it.
+
+[cargo-dist-evidence.md](cargo-dist-evidence.md) needs a CI run at that commit. A commit below
+the tip of a push has no `push` run of its own. A `HEADGREEN` queue can also merge it after its
+`merge_group` run failed. In both cases, the evidence job fails and the run publishes nothing.
 
 The job needs `contents: read`, `pull-requests: read` and `actions: write`, and creates no tag.
 The caller deletes the branch after announce.

@@ -197,20 +197,128 @@ def test_a_branch_that_cannot_be_created_at_the_merge_commit_stops_the_release(t
     assert "::error::" in stdout
 
 
+def compare_versions(tmp_path: Path, git_repo, before: str) -> tuple[int, dict[str, str], str]:
+    """(exit code, the step's outputs, stdout) of the version step for a push from `before` to the repository's HEAD."""
+    name = next(s for s in job()["steps"] if s.get("id") == "version")["name"]
+    env = {"MANIFEST": ".release-please-manifest.json", "PACKAGE": ".", "PREFIX": "v", "BEFORE": before}
+    code, _, output, stdout = execute(tmp_path / "gh", name, {}, env, cwd=git_repo.path)
+    return code, dict(line.split("=", 1) for line in output.splitlines()), stdout
+
+
+def commit_version(git_repo, version: str | None) -> str:
+    """Commit the manifest at `version` (None leaves it absent or as it is) and return the commit's SHA."""
+    if version is not None:
+        git_repo.write(".release-please-manifest.json", json.dumps({".": version}))
+    git_repo.write("README.md", git_repo.git("rev-list", "--all", "--count"))
+    git_repo.commit()
+    return git_repo.git("rev-parse", "HEAD").strip()
+
+
+def push(git_repo, before: str | None, *versions: str) -> tuple[str, list[str]]:
+    """A commit with the manifest at `before`, then one commit per pushed version: (the SHA before the push, the pushed SHAs)."""
+    return commit_version(git_repo, before), [commit_version(git_repo, v) for v in versions]
+
+
 @pytest.mark.parametrize(
     ("old", "new", "tag"),
     [("1.2.2", "1.2.3", TAG), ("1.2.3", "1.2.3", ""), ("1.2.2", "1.2.3-rc.1", ""), (None, "0.1.0", "v0.1.0")],
 )
 def test_only_a_move_to_a_stable_version_names_a_tag(tmp_path, git_repo, old, new, tag):
-    if old is not None:
-        git_repo.write(".release-please-manifest.json", json.dumps({".": old}))
-    git_repo.write("README.md", "a")
+    before, [sha] = push(git_repo, old, new)
+    code, output, _ = compare_versions(tmp_path, git_repo, before)
+    assert (code, output) == (0, {"tag": tag, "sha": sha} if tag else {})
+
+
+@pytest.mark.parametrize(
+    ("versions", "bump"),
+    [
+        pytest.param(["1.2.2", "1.2.2", "1.2.3"], 2, id="at-the-tip"),
+        pytest.param(["1.2.2", "1.2.3", "1.2.3"], 1, id="in-the-middle"),
+        pytest.param(["1.2.3", "1.2.3", "1.2.3"], 0, id="first-of-the-push"),
+    ],
+)
+def test_the_commit_of_the_push_that_moves_the_version_is_released(tmp_path, git_repo, versions, bump):
+    before, shas = push(git_repo, "1.2.2", *versions)
+    code, output, _ = compare_versions(tmp_path, git_repo, before)
+    assert (code, output) == (0, {"tag": TAG, "sha": shas[bump]})
+
+
+@pytest.mark.parametrize("versions", [["1.2.2", "1.2.2", "1.2.2"], ["1.2.2", "1.2.3-rc.1", "1.2.3-rc.1"]])
+def test_a_push_without_a_move_to_a_stable_version_releases_nothing(tmp_path, git_repo, versions):
+    before, _ = push(git_repo, "1.2.2", *versions)
+    code, output, stdout = compare_versions(tmp_path, git_repo, before)
+    assert (code, output) == (0, {})
+    assert "nothing to release" in stdout
+
+
+@pytest.mark.parametrize(
+    "versions",
+    [pytest.param(["1.2.3", "1.2.3", "1.2.4"], id="two-releases"), pytest.param(["1.2.3", "1.2.2"], id="bump-and-revert")],
+)
+def test_two_version_changes_in_one_push_fail_and_name_both(tmp_path, git_repo, versions):
+    before, shas = push(git_repo, "1.2.2", *versions)
+    code, output, stdout = compare_versions(tmp_path, git_repo, before)
+    assert (code, output) == (1, {})
+    assert "::error::" in stdout
+    assert shas[0] in stdout and shas[-1] in stdout
+
+
+def test_a_push_that_ends_without_the_package_key_fails(tmp_path, git_repo):
+    before, _ = push(git_repo, "1.2.2", "1.2.3")
+    git_repo.write(".release-please-manifest.json", "{}")
     git_repo.commit()
-    git_repo.write(".release-please-manifest.json", json.dumps({".": new}))
-    git_repo.write("README.md", "b")
-    git_repo.commit()
-    env = {"MANIFEST": ".release-please-manifest.json", "PACKAGE": ".", "PREFIX": "v"}
-    code, _, output, _ = execute(
-        tmp_path / "gh", "Compare the package version with the parent commit", {}, env, cwd=git_repo.path
-    )
-    assert (code, output) == (0, f"tag={tag}\n" if tag else "")
+    code, output, stdout = compare_versions(tmp_path, git_repo, before)
+    assert (code, output) == (1, {})
+    assert "has no key ." in stdout
+
+
+def test_a_merged_branch_counts_as_the_one_change_of_its_merge_commit(tmp_path, git_repo):
+    before = commit_version(git_repo, "1.2.2")
+    git_repo.git("checkout", "-q", "-b", "side")
+    commit_version(git_repo, "1.2.3")
+    git_repo.git("checkout", "-q", "main")
+    git_repo.git("merge", "-q", "--no-ff", "--no-verify", "-m", "merge", "side")
+    merge = git_repo.git("rev-parse", "HEAD").strip()
+    commit_version(git_repo, None)
+    code, output, _ = compare_versions(tmp_path, git_repo, before)
+    assert (code, output) == (0, {"tag": TAG, "sha": merge})
+
+
+@pytest.mark.parametrize("before", [pytest.param("0" * 40, id="new-branch"), pytest.param("b" * 40, id="unavailable")])
+def test_without_the_commit_before_the_push_the_tip_is_compared_with_its_parent(tmp_path, git_repo, before):
+    _, shas = push(git_repo, "1.2.2", "1.2.2", "1.2.3")
+    code, output, stdout = compare_versions(tmp_path, git_repo, before)
+    assert (code, output) == (0, {"tag": TAG, "sha": shas[-1]})
+    assert "with its parent only" in stdout
+
+
+def test_a_commit_before_a_forced_push_is_not_walked_from(tmp_path, git_repo):
+    commit_version(git_repo, "1.2.2")
+    git_repo.git("checkout", "-q", "-b", "replaced")
+    replaced = commit_version(git_repo, None)
+    git_repo.git("checkout", "-q", "main")
+    commit_version(git_repo, "1.2.3")
+    commit_version(git_repo, None)
+    code, output, stdout = compare_versions(tmp_path, git_repo, replaced)
+    assert (code, output) == (0, {})
+    assert "with its parent only" in stdout
+
+
+def test_the_release_pr_and_the_branch_are_those_of_the_bump_commit_not_of_the_tip(tmp_path, git_repo):
+    before, [bump, tip] = push(git_repo, "1.2.2", "1.2.3", "1.2.3")
+    _, output, _ = compare_versions(tmp_path, git_repo, before)
+    context = {"${{ github.sha }}": tip, "${{ steps.version.outputs.sha }}": output.get("sha", "")}
+
+    def sha_of(name: str) -> str:
+        return context[step(name)["env"]["CIWF_SHA"]]
+
+    find = "Find the merged release PR of this commit"
+    env = {"CIWF_SHA": sha_of(find), "CIWF_BASE": "main", "CIWF_HEAD": HEAD, "CIWF_TAG": TAG}
+    pulls = f"GET repos/o/r/commits/{bump}/pulls?per_page=100"
+    code, calls, found, _ = execute(tmp_path / "pr", find, {pulls: [pull(merge_commit_sha=bump)]}, env)
+    assert (code, calls, found) == (0, [pulls], "number=41\n")
+
+    create = "Create the release-verify branch at the merge commit"
+    ref = {"ref": f"refs/heads/release-verify/{TAG}", "object": {"type": "commit", "sha": bump}}
+    code, _, made, _ = execute(tmp_path / "branch", create, {REF: ref}, {"CIWF_SHA": sha_of(create), "CIWF_TAG": TAG})
+    assert (code, made) == (0, f"branch=release-verify/{TAG}\n")

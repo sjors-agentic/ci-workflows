@@ -5,10 +5,11 @@
 # cargo-dist-dispatch.yml: start cargo-dist's release workflow on the exact commit of a merged release-please PR
 # that moves a package to a stable version (docs/cargo-dist.md).
 #
-# Call it from a workflow that runs on push to the default branch. A version edit alone is not a release: the job
-# releases only when the pushed commit is the merge commit of exactly one merged release PR (head `release-branch`,
-# base the default branch, label `autorelease: pending`), and that commit moves the package's manifest version to
-# a stable X.Y.Z. It then creates the branch `release-verify/<tag>` at that commit with the release App's token and
+# Call it from a workflow that runs on push to the default branch. One push can carry several commits (a merge
+# queue), so the job looks for the commit of the push that changes the package's manifest version, and fails when
+# more than one does. A version edit alone is not a release: the job releases only when that commit is the merge
+# commit of exactly one merged release PR (head `release-branch`, base the default branch, label
+# `autorelease: pending`) and moves the version to a stable X.Y.Z. It then creates the branch `release-verify/<tag>` at that commit with the release App's token and
 # dispatches the release workflow on that branch with the tag. The default branch keeps moving after the merge,
 # and dist releases the head of the branch it is dispatched on, so a dispatch on the default branch could release
 # a later commit. The caller deletes the branch after the release (docs/cargo-dist.md). A repository ruleset must
@@ -65,7 +66,7 @@ jobs:
     environment: ${{ inputs.environment }}
     permissions:
       contents: read
-      pull-requests: read # the release PR of the pushed commit
+      pull-requests: read # the release PR of the version change
       actions: write # workflow_dispatch of the release workflow
     outputs:
       tag: ${{ steps.version.outputs.tag }}
@@ -75,49 +76,72 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0 # every commit of the push, back to the one before it
 
-      - name: Compare the package version with the parent commit
+      - name: Find the commit of the push that moves the package version
         id: version
         env:
           MANIFEST: ${{ inputs.manifest-file }}
           PACKAGE: ${{ inputs.package }}
           PREFIX: ${{ inputs.tag-prefix }}
+          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           read_version() {
             git show "$1:$MANIFEST" 2>/dev/null | jq -r --arg p "$PACKAGE" '.[$p] // ""' || true
           }
-          new="$(read_version HEAD)"
-          old="$(read_version HEAD^)"
+          head="$(git rev-parse HEAD)"
+          new="$(read_version "$head")"
           if [ -z "$new" ]; then
-            echo "::error::$MANIFEST has no key $PACKAGE at $(git rev-parse HEAD)"
+            echo "::error::$MANIFEST has no key $PACKAGE at $head"
             exit 1
           fi
-          if [ "$new" = "$old" ]; then
+          # A merge queue can push several commits at once, so each first-parent commit of the push is compared with
+          # its parent. A new branch has a zero `before`, and a forced push replaces history.
+          if git merge-base --is-ancestor "$BEFORE" "$head" 2>/dev/null; then
+            commits="$(git rev-list --first-parent --reverse "$BEFORE..$head")"
+          else
+            echo "the commit before the push, '$BEFORE', is zero, unavailable or not an ancestor of $head; comparing $head with its parent only"
+            commits="$head"
+          fi
+          changes=()
+          for commit in $commits; do
+            at="$(read_version "$commit")"
+            parent="$(read_version "$commit^")"
+            if [ "$at" != "$parent" ]; then
+              changes+=("$commit (${parent:-nothing} to ${at:-nothing})")
+              sha="$commit"
+              old="$parent"
+            fi
+          done
+          if [ "${#changes[@]}" -gt 1 ]; then
+            list="$(printf '%s, ' "${changes[@]}")"
+            echo "::error::this push changes $PACKAGE in ${#changes[@]} commits: ${list%, }; one push releases one version, so nothing is released"
+            exit 1
+          fi
+          if [ "${#changes[@]}" -eq 0 ]; then
             echo "$PACKAGE stays at $new; nothing to release"
           elif ! grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' <<<"$new"; then
             echo "$PACKAGE moved to $new, not a stable version; nothing to release"
           else
-            echo "$PACKAGE moved from ${old:-nothing} to $new"
+            echo "$PACKAGE moved from ${old:-nothing} to $new in $sha"
             echo "tag=${PREFIX}${new}" >> "$GITHUB_OUTPUT"
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
           fi
 
-      # The version moved; only the release PR's own merge commit authorizes a release of it. A manual edit, a
-      # rollback or another PR that changes the manifest fails here and dispatches nothing.
       - name: Find the merged release PR of this commit
         id: pr
         if: ${{ steps.version.outputs.tag != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          CIWF_SHA: ${{ github.sha }}
+          CIWF_SHA: ${{ steps.version.outputs.sha }}
           CIWF_BASE: ${{ github.event.repository.default_branch }}
           CIWF_HEAD: ${{ inputs.release-branch || format('release-please--branches--{0}', github.event.repository.default_branch) }}
           CIWF_TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$*"; exit 1; }
-          [[ $CIWF_SHA =~ ^[0-9a-f]{40}$ ]] || fail "the pushed commit must be a full SHA, not '$CIWF_SHA'"
+          [[ $CIWF_SHA =~ ^[0-9a-f]{40}$ ]] || fail "the release commit must be a full SHA, not '$CIWF_SHA'"
           url="repos/$GITHUB_REPOSITORY/commits/$CIWF_SHA/pulls?per_page=100"
           # Right after the push GitHub can list no pull request for the merge commit yet. Only an empty list is
           # asked again, at most five times in all; any other answer is judged at once, and the step fails closed.
@@ -157,7 +181,7 @@ jobs:
         if: ${{ steps.pr.outputs.number != '' }}
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
-          CIWF_SHA: ${{ github.sha }}
+          CIWF_SHA: ${{ steps.version.outputs.sha }}
           CIWF_TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
