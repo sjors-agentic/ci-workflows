@@ -76,12 +76,20 @@ class Scenario:
     prints: str = ""  # a substring of another line plan must print
 
 
-def pr(ref: str = "feature", author: str = "someone", head_repo: str = "ciwf/fixture", labels: tuple[str, ...] = ()) -> dict:
+def pr(
+    ref: str = "feature",
+    author: str = "someone",
+    head_repo: str = "ciwf/fixture",
+    labels: tuple[str, ...] = (),
+    state: str = "open",
+    draft: bool = False,
+) -> dict:
     return {
         "pull_request": {
             "head": {"ref": ref, "repo": {"full_name": head_repo}},
             "user": {"login": author},
-            "draft": False,
+            "state": state,
+            "draft": draft,
             "labels": [{"name": n} for n in labels],
         }
     }
@@ -227,6 +235,36 @@ SCENARIOS = [
             "profile": "public",
         },
         payload=pr(),
+    ),
+    # A run on a closed or merged PR (docs/plan.md#closed-pull-requests). After a merge the checkout is
+    # the base branch: HEAD is no merge commit, and no lane runs.
+    Scenario(
+        "closed-pull_request-plans-no-lane",
+        "pull_request",
+        {},
+        {
+            "lanes": lanes(lint=False, rust=False, docs=False, fuzz=False, image=False, contracts=False),
+            "heavy": "false",
+            "tiers": "[]",
+            "release-pr": "false",
+            "base-sha": "",
+            "contracts-present": "[]",
+            "contracts-required": "[]",
+            "contracts-skippable": "true",
+        },
+        payload=pr(state="closed"),
+    ),
+    Scenario(
+        "closed-release-pull_request-runs-no-heavy-tier",
+        "pull_request",
+        {"CHANGELOG.md": "# Changelog\n\n## 1.0.0\n"},
+        {
+            "lanes": lanes(lint=False, rust=False, docs=False, fuzz=False, image=False, contracts=False),
+            "heavy": "false",
+            "release-pr": "false",
+        },
+        payload=pr(ref="release-please--branches--main", author="app[bot]", state="closed", draft=True),
+        env={"CIWF_BOT_LOGIN": "app[bot]"},
     ),
     Scenario(
         "paths-excluded-and-reincluded",
@@ -1077,6 +1115,14 @@ SCENARIOS = [
         {"lanes": lanes(rust=True), "run": ""},
         payload=pr(),
         env={"CIWF_LANES": SINGLE_LANE},
+    ),
+    Scenario(
+        "single-lane-closed-draft-skips",
+        "pull_request",
+        {},
+        {"lanes": lanes(rust=False), "run": "false"},
+        payload=pr(state="closed", draft=True),
+        env={"CIWF_LANES": SINGLE_LANE, "CIWF_LANE": "rust"},
     ),
     Scenario(
         "single-lane-unknown-lane",

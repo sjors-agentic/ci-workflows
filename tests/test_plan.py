@@ -1,4 +1,7 @@
+import json
+import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -329,3 +332,58 @@ def test_a_paths_filter_that_exits_nonzero_fails_the_scenario(tmp_path, monkeypa
     problems = selftest_plan.run(scenario)
     assert len(problems) == 1
     assert "paths-filter exited 1" in problems[0]
+
+
+def closed_pr_plan(tmp_path, monkeypatch) -> dict[str, str]:
+    """plan's outputs on the run after a merge: the checkout is the base branch, not a merge commit."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    selftest_plan.git("init", "-q", "-b", "main", cwd=root)
+    selftest_plan.write(root, selftest_plan.BASE_FILES)
+    selftest_plan.git("add", "-A", cwd=root)
+    selftest_plan.git("commit", "-q", "-m", "merged", cwd=root)
+    event = tmp_path / "event.json"
+    payload = {**selftest_plan.pr(state="closed"), "repository": selftest_plan.ORG_PUBLIC}
+    event.write_text(json.dumps(payload), encoding="utf-8")
+    for name in [n for n in os.environ if n.startswith(("CIWF_", "GITHUB_"))]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(root))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    assert plan.main() == 0
+    return selftest_plan.read_outputs(tmp_path / "out")
+
+
+@pytest.mark.skipif(shutil.which("yq") is None, reason="the lane file is YAML; plan converts it with yq")
+def test_a_closed_pr_plan_writes_every_output_plan_yml_declares(tmp_path, monkeypatch):
+    workflow = selftest_plan.REPO / ".github" / "workflows" / "plan.yml"
+    declared = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["plan"]["outputs"]
+    assert set(closed_pr_plan(tmp_path, monkeypatch)) == set(declared)
+
+
+@pytest.mark.skipif(shutil.which("yq") is None or shutil.which("jq") is None, reason="plan runs yq, the gate jq")
+def test_ci_gate_passes_the_plan_of_a_closed_pr_with_every_lane_skipped(tmp_path, monkeypatch):
+    outputs = closed_pr_plan(tmp_path, monkeypatch)
+    lanes = json.loads(outputs["lanes"])
+    needs = {"plan": {"result": "success"}, **{name: {"result": "skipped"} for name in lanes}}
+    env = {
+        "PATH": os.environ["PATH"],
+        "GITHUB_OUTPUT": str(tmp_path / "gate-out"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "DRAFT": "false",
+        "PR_CLOSED": "true",
+        "NEEDS": json.dumps(needs),
+        "PLAN": outputs["lanes"],
+        "PLANNER": "plan",
+        "ADAPTER": "booleans",
+        "ADVISORY": "",
+        "STAGE": "",
+        "STAGES": outputs["stages"],
+        "STAGE_GATE": "",
+        "RETRIES": "",
+        "DRY_RUN": "false",
+    }
+    script = selftest_plan.REPO / "scripts" / "snippets" / "ci-gate.sh"
+    proc = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr

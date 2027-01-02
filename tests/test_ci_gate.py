@@ -46,11 +46,12 @@ def gate(tmp_path: Path, needs: dict[str, str], outputs: dict | None = None, **i
     # ci-gate.yml's folded checks (pr-title, heavy-gate) pass their step results as these variables.
     env["DRY_RUN"] = inputs.pop("dry_run", "false")
     for name in ("PR_TITLE", "TITLE_VERDICT", "TITLE_OVERRIDE", "HEAVY_GATE", "HEAVY_JOB", "HEAVY_OUTCOME",
-                 "HEAVY_VERDICT", "RELEASE_PR", "RELEASE_PR_NEEDS"):  # fmt: skip
+                 "HEAVY_VERDICT", "RELEASE_PR", "RELEASE_PR_NEEDS", "PR_CLOSED"):  # fmt: skip
         if name.lower() in inputs:
             env[name] = inputs.pop(name.lower())
     assert not inputs, f"unknown inputs {inputs}"
     proc = subprocess.run(["bash", "-c", SCRIPT], env=env, capture_output=True, text=True, check=False)
+    (tmp_path / "stdout").write_text(proc.stdout, encoding="utf-8")
     verdict = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())["verdict"]
     assert (proc.returncode == 0) == (verdict == "pass"), proc.stdout + proc.stderr
     errors = [line.removeprefix("::error::") for line in proc.stdout.splitlines() if line.startswith("::error::")]
@@ -763,3 +764,42 @@ GOOD_PR = {"number": 7, "title": "feat(ci-gate): fold the title check"}
 )  # fmt: skip
 def test_the_folded_title_check_judges_the_events_pr_title_yml_judges(tmp_path, event, pr, verdict):
     assert folded_title(tmp_path, event, pr)[0] == verdict
+
+
+# --- closed pull requests and the draft verdict ----------------------------------------------------
+
+ALL_SKIPPED = {"plan": "success", "lint": "skipped", "unit": "skipped", "integration": "skipped", "e2e": "skipped"}
+NOTHING = json.dumps({"lint": False, "unit": False, "integration": False, "e2e": False})
+
+
+def test_a_closed_draft_pr_with_every_lane_skipped_passes(tmp_path):
+    assert gate(tmp_path, ALL_SKIPPED, plan=NOTHING, draft="true", pr_closed="true") == ("pass", [])
+
+
+def test_a_closed_pr_still_fails_on_a_failed_job(tmp_path):
+    needs = {**ALL_SKIPPED, "unit": "failure"}
+    assert gate(tmp_path, needs, plan=NOTHING, pr_closed="true") == ("fail", ["unit: not selected, result failure"])
+
+
+@pytest.mark.parametrize(("closed", "verdict"), [("true", "pass"), ("false", "fail")])
+def test_only_a_closed_release_pr_may_skip_the_heavy_tier(tmp_path, closed, verdict):
+    needs = {**ALL_SKIPPED, "heavy": "skipped"}
+    plan = json.dumps({**json.loads(NOTHING), "heavy": False})
+    errors = [] if verdict == "pass" else ["heavy-gate: heavy was skipped; a release PR must run the heavy tier"]
+    got = gate(tmp_path, needs, plan=plan, heavy_gate="true", heavy_outcome="skipped",
+               release_pr="true", pr_closed=closed)  # fmt: skip
+    assert got == (verdict, errors)
+
+
+ACTION_ENV = ACTION["runs"]["steps"][0]["env"]
+
+
+@pytest.mark.parametrize("env", [STEPS["gate"]["env"], ACTION_ENV], ids=["workflow", "action"])
+def test_the_gate_step_reads_the_closed_state_of_a_pull_request_event(env):
+    for event, state, closed in [
+        ("pull_request", "closed", True),
+        ("pull_request", "open", False),
+        ("merge_group", None, False),
+    ]:
+        ctx = {"github.event_name": event, "github.event.pull_request.state": state}
+        assert render(env["PR_CLOSED"], ctx) == closed, (event, state)

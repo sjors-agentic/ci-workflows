@@ -58,6 +58,7 @@ runs:
       shell: bash
       env:
         DRAFT: ${{ inputs.draft }}
+        PR_CLOSED: ${{ github.event_name == 'pull_request' && github.event.pull_request.state == 'closed' }}
         NEEDS: ${{ inputs.needs }}
         PLAN: ${{ inputs.plan }}
         PLANNER: ${{ inputs.planner }}

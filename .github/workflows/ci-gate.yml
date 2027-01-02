@@ -467,6 +467,7 @@ jobs:
           RELEASE_PR: ${{ steps.release-pr.outputs.release-pr }}
           RELEASE_PR_NEEDS: ${{ inputs.release-pr-needs }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
+          PR_CLOSED: ${{ github.event_name == 'pull_request' && github.event.pull_request.state == 'closed' }}
           NEEDS: ${{ inputs.needs }}
           PLAN: ${{ inputs.plan }}
           PLANNER: ${{ inputs.planner }}
@@ -486,7 +487,8 @@ jobs:
             if [ "$1" = fail ] && [ "$DRY_RUN" != true ]; then exit 1; fi
             exit 0
           }
-          if [ "$DRAFT" = true ] && [ "$DRY_RUN" != true ] && [ "$STAGE" != fast ]; then
+          # A closed or merged PR cannot merge, and plan.yml leaves every lane of it off: its draft flag fails nothing.
+          if [ "$DRAFT" = true ] && [ "${PR_CLOSED:-false}" != true ] && [ "$DRY_RUN" != true ] && [ "$STAGE" != fast ]; then
             echo "::error::draft PR: CI did not run. Mark the PR ready for review."
             finish fail
           fi
@@ -633,7 +635,7 @@ jobs:
             esac
             if [ "${HEAVY_OUTCOME:-}" = failure ] || [ "${HEAVY_VERDICT:-}" = fail ]; then
               fold_error "heavy-gate: the heavy tier or a release-pr-needs job did not pass (step heavy-gate)"
-            elif [ "${HEAVY_OUTCOME:-}" = skipped ] && [ "${RELEASE_PR:-}" = true ]; then
+            elif [ "${HEAVY_OUTCOME:-}" = skipped ] && [ "${RELEASE_PR:-}" = true ] && [ "${PR_CLOSED:-false}" != true ]; then
               fold_error "heavy-gate: ${HEAVY_JOB:-heavy} was skipped; a release PR must run the heavy tier"
             elif [ "${HEAVY_OUTCOME:-}" != success ] && [ "${HEAVY_OUTCOME:-}" != skipped ]; then
               fold_error "heavy-gate: the heavy-gate step did not finish"

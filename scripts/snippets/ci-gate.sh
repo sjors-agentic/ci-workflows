@@ -4,7 +4,7 @@
 #
 # The gate step shared by .github/workflows/ci-gate.yml (embedded by scripts/embed.py) and
 # actions/ci-gate (run from this path). Inputs arrive as environment variables: DRAFT, NEEDS,
-# PLAN, PLANNER, ADAPTER, ADVISORY, STAGE, STAGES, STAGE_GATE, RETRIES and DRY_RUN; the verdict
+# PR_CLOSED, PLAN, PLANNER, ADAPTER, ADVISORY, STAGE, STAGES, STAGE_GATE, RETRIES and DRY_RUN; the verdict
 # goes to $GITHUB_OUTPUT. tests/test_ci_gate.py runs this file on synthetic needs.
 # ci-gate.yml's folded checks add PR_TITLE, TITLE_VERDICT and TITLE_OVERRIDE (pr-title), and HEAVY_GATE,
 # HEAVY_JOB, HEAVY_OUTCOME, HEAVY_VERDICT, RELEASE_PR and RELEASE_PR_NEEDS (heavy-gate); unset or false,
@@ -17,7 +17,8 @@ finish() { # verdict
   if [ "$1" = fail ] && [ "$DRY_RUN" != true ]; then exit 1; fi
   exit 0
 }
-if [ "$DRAFT" = true ] && [ "$DRY_RUN" != true ] && [ "$STAGE" != fast ]; then
+# A closed or merged PR cannot merge, and plan.yml leaves every lane of it off: its draft flag fails nothing.
+if [ "$DRAFT" = true ] && [ "${PR_CLOSED:-false}" != true ] && [ "$DRY_RUN" != true ] && [ "$STAGE" != fast ]; then
   echo "::error::draft PR: CI did not run. Mark the PR ready for review."
   finish fail
 fi
@@ -164,7 +165,7 @@ if [ "${HEAVY_GATE:-false}" = true ]; then
   esac
   if [ "${HEAVY_OUTCOME:-}" = failure ] || [ "${HEAVY_VERDICT:-}" = fail ]; then
     fold_error "heavy-gate: the heavy tier or a release-pr-needs job did not pass (step heavy-gate)"
-  elif [ "${HEAVY_OUTCOME:-}" = skipped ] && [ "${RELEASE_PR:-}" = true ]; then
+  elif [ "${HEAVY_OUTCOME:-}" = skipped ] && [ "${RELEASE_PR:-}" = true ] && [ "${PR_CLOSED:-false}" != true ]; then
     fold_error "heavy-gate: ${HEAVY_JOB:-heavy} was skipped; a release PR must run the heavy tier"
   elif [ "${HEAVY_OUTCOME:-}" != success ] && [ "${HEAVY_OUTCOME:-}" != skipped ]; then
     fold_error "heavy-gate: the heavy-gate step did not finish"

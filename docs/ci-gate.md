@@ -27,6 +27,15 @@ With `plan-adapter: booleans` (the default), the gate passes only when all of th
 `matrix` also accepts arrays, where a non-empty array means selected. `none` requires every
 gated job to succeed. A PR that is not ready for review fails with "Mark the PR ready for review".
 
+## Closed pull requests
+
+On a `pull_request` run of a closed or merged PR, plan.yml turns
+[every lane off](plan.md#closed-pull-requests), and the gate passes when every gated job was skipped. Such a
+PR cannot merge, so the gate asks two things less of it: a closed draft does not fail as a draft, and a
+closed release PR may skip the heavy tier under [heavy-gate](#heavy-gate). A job that ran and failed still
+fails the verdict. The planner job must still succeed, so do not skip it with a job-level `if:` on the
+PR state.
+
 ## Stages
 
 A staged caller runs its fast jobs first and its slow jobs after them
