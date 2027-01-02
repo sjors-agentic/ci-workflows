@@ -69,7 +69,8 @@ def run_lint(
     listing_unlocks: bool = False,
 ) -> tuple[int, str, dict]:
     """One matrix leg's STEPS, with the repository's task as the one lint check. Cargo runs; `task lint` is
-    UNLOCKING_TASK, and with listing_unlocks so is loading the Taskfile. -> the Lint step's result."""
+    UNLOCKING_TASK, and with listing_unlocks so is loading the Taskfile. Every step before Lint must exit 0.
+    -> the Lint step's result."""
     github = {
         "github.event_name": event,
         "github.repository": REPO,
@@ -115,6 +116,8 @@ def run_lint(
             # The words after `-m ciwf.lint` are the step's argv.
             step_env.setattr("sys.argv", ["lint", *step["run"].split("-m ciwf.lint")[1].split()])
             rc = lint.main()
+        # Only the Lint step reports a failed check in its exit code; an earlier failure would skip it.
+        assert step_id == "lint" or rc == 0, f"step {step_id} exited {rc}"
         written = outputs(out) if out.exists() else {}
         github |= {f"steps.{step_id}.outputs.{key}": value for key, value in written.items()}
     return rc, written["verdict"], json.loads(written["results"])
