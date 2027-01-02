@@ -18,8 +18,9 @@ The flow, for version `X.Y.Z`:
 
 1. release-please keeps the release PR. With `skip-github-release: true` its merge creates no tag
    and no release, and the PR keeps the label `autorelease: pending`.
-2. On the push of that merge, `cargo-dist-dispatch.yml` runs. The pushed commit must move the
-   version to `X.Y.Z` and be the merge commit of exactly one merged release PR. It creates
+2. On the push of that merge, `cargo-dist-dispatch.yml` runs. One commit of the push must move
+   the version to `X.Y.Z`. It need not be the tip. It must be the merge commit of exactly one
+   merged release PR. The workflow creates
    `release-verify/vX.Y.Z` at that commit with the release App's token and dispatches
    `release.yml` on it with `tag=vX.Y.Z`.
 3. The release runs `plan`, then the builds and the evidence job side by side. The evidence job
@@ -441,8 +442,8 @@ The dispatch job goes in a workflow of its own, on push to the default branch, w
 concurrency group. The workflow that runs release-please usually sets a group. In that group, a later
 push replaces the merge commit's pending run, even with `cancel-in-progress: false`. The later
 run then finds no version change, and nothing is released. slopvac's `release-stable.yml` (lines
-5-9) gives the same reason. Runs of two pushes do not race: only the merge commit's push creates
-the branch.
+5-9) gives the same reason. Runs of two pushes do not race: only the run of the push that carries
+the merge commit creates the branch.
 
 The job reads the App from its `release-app` environment, so it takes no secrets:
 

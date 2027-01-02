@@ -7,17 +7,33 @@ that must protect `release-verify/v*` first, and the rest of the flow are in
 
 Steps:
 
-1. Compare the package's manifest entry at the pushed commit with its parent. A push to another
-   branch, a prerelease version or an unchanged version dispatches nothing.
-2. Require exactly one merged pull request whose merge commit is the pushed commit, from
+1. Find the release commit, the commit of the push that changes the package's manifest entry.
+   The job compares each first-parent commit after `github.event.before` with its first parent.
+   So it also finds a release PR that a merge queue pushed below other commits.
+   - A push to another branch dispatches nothing.
+   - A prerelease version or an unchanged version dispatches nothing.
+   - Two or more commits that change the entry fail the job, and the error names them. See
+     [Recover from two changes in one push](#recover-from-two-changes-in-one-push).
+   - The commit before the push can be zero (a new branch), unavailable or not an ancestor (a
+     forced push). The job then compares `github.sha` with its parent only, and logs that.
+2. Require exactly one merged pull request whose merge commit is the release commit, from
    `release-branch` into the default branch, labelled `autorelease: pending`. Anything else,
    including a read error, fails, so a hand edit of the version releases nothing. Right after
    the push, GitHub may list no pull request for the commit yet. An empty list is asked again
    up to five times in all, 5 seconds apart. Any other answer is judged at once.
 3. Mint the release App's token in `environment`, from the variable `RELEASE_APP_CLIENT_ID` and
-   the secret `RELEASE_APP_PRIVATE_KEY`, and create `release-verify/<tag>` at the pushed commit.
+   the secret `RELEASE_APP_PRIVATE_KEY`, and create `release-verify/<tag>` at the release commit.
    A branch already at that commit is reused; one at another commit fails.
 4. Dispatch the release workflow on that branch with GITHUB_TOKEN.
+
+The release run is on that branch, so `github.sha` in it is the release commit. The evidence,
+signing and tag jobs need no input for it.
+
+[cargo-dist-evidence.md](cargo-dist-evidence.md) needs an accepted successful run at that commit.
+A commit below the tip of a push has no `push` run of its own. It still passes when its own
+first-attempt `merge_group` run succeeded. The evidence job fails, and the run publishes nothing,
+only when no accepted successful run matches the commit. One such case is a `HEADGREEN` queue
+that merges a commit whose own `merge_group` run failed.
 
 The job needs `contents: read`, `pull-requests: read` and `actions: write`, and creates no tag.
 The caller deletes the branch after announce.
@@ -25,6 +41,29 @@ The caller deletes the branch after announce.
 Call it from a workflow of its own, on push to the default branch, with no concurrency group. In
 a shared group, a later push replaces the merge commit's pending run, and nothing is released.
 [cargo-dist.md](cargo-dist.md) has the caller.
+
+## Recover from two changes in one push
+
+Two version changes in one push, such as a release and its revert, stop the job before it creates
+a branch or a tag. If you rerun the job, it reads the same push and fails again. A later push that keeps the entry
+releases nothing. The merged release PR keeps the label `autorelease: pending`, so release-please
+opens no new one. Recover in this order:
+
+1. Set the manifest entry, the version files and the changelog back to their content before the
+   failed push. Merge that change alone. Skip this step when the push already reverted all of
+   them. The dispatch run of this change fails and releases nothing, because its commit did not
+   come from a release PR.
+2. Retire each release PR that the failed push merged. Remove its pending label, and create no
+   tag and no GitHub Release for it:
+
+   ```sh
+   gh pr edit NUMBER --repo OWNER/REPO --remove-label 'autorelease: pending'
+   ```
+
+3. Rerun the release-please run, or wait for the next push. release-please then opens a release
+   PR for the unreleased commits.
+4. Queue that release PR when the queue holds no other change to the entry. Its push then
+   carries one change.
 
 ## Interface
 
