@@ -138,12 +138,16 @@ jobs:
     permissions: {}
     outputs:
       verdict: ${{ steps.gate.outputs.verdict }}
+    env:
+      # A draft that draft-verdict skip passes unjudged, by the gate script's own test. The folded steps skip it
+      # too: a heavy-gate step that failed would fail the job whatever verdict the gate step wrote.
+      DRAFT_SKIP: ${{ inputs.draft-verdict == 'skip' && github.event.pull_request.draft == true && !(github.event_name == 'pull_request' && github.event.pull_request.merged == true) && !inputs.dry-run && inputs.stage != 'fast' }}
     steps:
       # The title predicate is the same in the unpack and title steps and in the gate's PR_TITLE: the events
       # pr-title.yml checks (pull_request, pull_request_target, any event with a pull request payload), or a
       # dry-run self-test title. So a merge group, a push or a schedule sets up no Python for pr-title alone.
       - name: Unpack ciwf scripts
-        if: ${{ inputs.heavy-gate || inputs.pr-title && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target' || github.event.pull_request.number != null || inputs.dry-run && inputs.pr-title-test-override != '') }}
+        if: ${{ env.DRAFT_SKIP != 'true' && (inputs.heavy-gate || inputs.pr-title && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target' || github.event.pull_request.number != null || inputs.dry-run && inputs.pr-title-test-override != '')) }}
         run: |
           set -euo pipefail
           # >>> embed ciwf pr_title release_pr
@@ -399,7 +403,7 @@ jobs:
           # <<< embed
       - name: Check the title
         id: title
-        if: ${{ inputs.pr-title && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target' || github.event.pull_request.number != null || inputs.dry-run && inputs.pr-title-test-override != '') }}
+        if: ${{ env.DRAFT_SKIP != 'true' && (inputs.pr-title && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target' || github.event.pull_request.number != null || inputs.dry-run && inputs.pr-title-test-override != '')) }}
         env:
           CIWF_EVENT: ${{ github.event_name }}
           CIWF_TITLE: ${{ github.event.pull_request.title }}
@@ -416,7 +420,7 @@ jobs:
         run: PYTHONPATH="$CIWF_LIB" "$CIWF_PYTHON" -P -m ciwf.pr_title
       - name: Release PR
         id: release-pr
-        if: ${{ inputs.heavy-gate }}
+        if: ${{ env.DRAFT_SKIP != 'true' && inputs.heavy-gate }}
         env:
           CIWF_BOT_LOGIN: ${{ inputs.bot-login }}
           CIWF_RELEASE_PR_HEAD_REF: ${{ inputs.release-pr-head-ref }}
@@ -427,7 +431,7 @@ jobs:
       # on a failure, so it takes another name: only an authoritative run is ever named heavy-gate.
       - name: ${{ inputs.dry-run && 'heavy-gate (dry run)' || 'heavy-gate' }}
         id: heavy
-        if: ${{ inputs.heavy-gate && fromJSON(inputs.needs)[inputs.heavy-job].result != 'skipped' }}
+        if: ${{ env.DRAFT_SKIP != 'true' && inputs.heavy-gate && fromJSON(inputs.needs)[inputs.heavy-job].result != 'skipped' }}
         env:
           NEEDS: ${{ inputs.needs }}
           HEAVY_JOB: ${{ inputs.heavy-job }}
@@ -471,7 +475,7 @@ jobs:
           RELEASE_PR: ${{ steps.release-pr.outputs.release-pr }}
           RELEASE_PR_NEEDS: ${{ inputs.release-pr-needs }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
-          PR_CLOSED: ${{ github.event_name == 'pull_request' && github.event.pull_request.state == 'closed' }}
+          PR_MERGED: ${{ github.event_name == 'pull_request' && github.event.pull_request.merged == true }}
           NEEDS: ${{ inputs.needs }}
           PLAN: ${{ inputs.plan }}
           PLANNER: ${{ inputs.planner }}
@@ -492,13 +496,14 @@ jobs:
             if [ "$1" = fail ] && [ "$DRY_RUN" != true ]; then exit 1; fi
             exit 0
           }
-          DRAFT_VERDICT=${DRAFT_VERDICT:-fail}
+          DRAFT_VERDICT=${DRAFT_VERDICT-fail}
           case "$DRAFT_VERDICT" in
             fail | skip) ;;
             *) echo "::error::draft-verdict must be fail or skip, not '$DRAFT_VERDICT'"; finish fail ;;
           esac
-          # A closed or merged PR cannot merge, and plan.yml leaves every lane of it off: its draft flag fails nothing.
-          if [ "$DRAFT" = true ] && [ "${PR_CLOSED:-false}" != true ] && [ "$DRY_RUN" != true ] && [ "$STAGE" != fast ]; then
+          # plan.yml leaves every lane of a merged PR off, and its draft flag fails nothing. A PR closed without a merge
+          # can reopen at the same head, so it is judged as an open one. ci-gate.yml's DRAFT_SKIP repeats this test.
+          if [ "$DRAFT" = true ] && [ "${PR_MERGED:-false}" != true ] && [ "$DRY_RUN" != true ] && [ "$STAGE" != fast ]; then
             if [ "$DRAFT_VERDICT" = skip ]; then
               echo "::notice::draft PR: CI did not run. draft-verdict is skip, so the verdict passes; the merge queue runs CI."
               finish pass
@@ -649,7 +654,7 @@ jobs:
             esac
             if [ "${HEAVY_OUTCOME:-}" = failure ] || [ "${HEAVY_VERDICT:-}" = fail ]; then
               fold_error "heavy-gate: the heavy tier or a release-pr-needs job did not pass (step heavy-gate)"
-            elif [ "${HEAVY_OUTCOME:-}" = skipped ] && [ "${RELEASE_PR:-}" = true ] && [ "${PR_CLOSED:-false}" != true ]; then
+            elif [ "${HEAVY_OUTCOME:-}" = skipped ] && [ "${RELEASE_PR:-}" = true ] && [ "${PR_MERGED:-false}" != true ]; then
               fold_error "heavy-gate: ${HEAVY_JOB:-heavy} was skipped; a release PR must run the heavy tier"
             elif [ "${HEAVY_OUTCOME:-}" != success ] && [ "${HEAVY_OUTCOME:-}" != skipped ]; then
               fold_error "heavy-gate: the heavy-gate step did not finish"

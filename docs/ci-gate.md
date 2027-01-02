@@ -31,8 +31,8 @@ unless [draft-verdict](#draft-prs) is `skip`.
 ## Draft PRs
 
 `draft-verdict: fail` (the default) fails the verdict of a draft PR. `draft-verdict: skip` passes it with
-the notice that CI did not run. The gate then reads no `needs`, plan or title, so a job that ran on the
-draft and failed does not fail the verdict either.
+the notice that CI did not run. The gate then reads no `needs`, plan or title, and ci-gate.yml skips its
+folded pr-title and heavy-gate steps. So a job that ran on the draft and failed does not fail the gate.
 
 With actions/ci-gate, `draft` says whether the PR is a draft, and `draft-verdict` says what a draft's
 verdict is.
@@ -49,13 +49,13 @@ alone do not run for it: the folded [pr-title](#pr-title) and the release-PR rul
 [heavy-gate](#heavy-gate). Keep `fail` where that matters. [ci-gate-carry.yml](ci-gate-carry.md) and the `lane` input of
 [actions/plan](plan.md#single-lane-fast-path) fail a draft whatever `draft-verdict` says.
 
-## Closed pull requests
+## Merged pull requests
 
-On a `pull_request` run of a closed or merged PR, plan.yml turns
-[every lane off](plan.md#closed-pull-requests), and the gate passes when every gated job was skipped. Such a
-PR cannot merge, so the gate asks two things less of it: a closed draft does not fail as a draft, and a
-closed release PR may skip the heavy tier under [heavy-gate](#heavy-gate). A job that ran and failed still
-fails the verdict. The planner job must still succeed, so do not skip it with a job-level `if:` on the
+On a `pull_request` run of a merged PR, plan.yml turns [every lane off](plan.md#merged-pull-requests), and
+the gate passes when every gated job was skipped. A merged PR cannot merge again, so the gate asks two
+things less of it: its draft flag fails nothing, and a merged release PR may skip the heavy tier under
+[heavy-gate](#heavy-gate). A job that ran and failed still fails the verdict. A PR closed without a merge is
+judged as an open one. The planner job must still succeed, so do not skip it with a job-level `if:` on the
 PR state.
 
 ## Stages

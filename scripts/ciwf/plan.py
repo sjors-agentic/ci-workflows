@@ -730,16 +730,17 @@ def exact_head_base(ev: Event, cwd: str) -> str:
         return ""
 
 
-def closed_pr(ev: Event) -> bool:
-    """A pull_request run on a closed or merged PR. After a merge its checkout is the base branch, and no
-    merge commit of the PR exists to diff."""
-    return ev.name == "pull_request" and ev.pr.get("state") == "closed"
+def merged_pr(ev: Event) -> bool:
+    """A pull_request run on a merged PR: its checkout is the base branch, and no merge commit of the PR
+    exists to diff. A PR closed without a merge is not one: it can reopen at the same head, so it needs its
+    real plan."""
+    return ev.name == "pull_request" and ev.pr.get("merged") is True
 
 
 def resolve_base(ev: Event, cwd: str, base_dir: str) -> tuple[str, str]:
     """(base_sha, head_sha); base is "" when the event has no diff."""
     head = git_out("rev-parse", "HEAD", cwd=cwd).strip()
-    if closed_pr(ev):
+    if merged_pr(ev):
         return "", head
     if ev.name in ("pull_request", "pull_request_target"):
         if head == (ev.pr.get("head") or {}).get("sha"):
@@ -899,37 +900,45 @@ def single_lane(ev: Event, lanes: dict, lane: str) -> str:
             f"lane '{lane}' must be the only lane in the lane file, which also has {', '.join(others)}; "
             "use a gate job for two or more lanes (docs/plan.md#single-lane-fast-path)"
         )
-    if ev.pr.get("draft") is True and not closed_pr(ev):
+    if ev.pr.get("draft") is True and not merged_pr(ev):
         raise CiwfError("draft PR: CI did not run. Mark the PR ready for review.")
     return lane
 
 
-def write_closed_pr_plan(s: Setup, *, own_lane: str, profile: str, caps: dict[str, bool]) -> int:
-    """The plan of a closed or merged PR (docs/plan.md#closed-pull-requests): every lane off and no tier, so
-    plan succeeds and ci-gate passes with the lanes skipped. Every declared output is still written."""
-    no_contracts = contracts_plan({}, [], [], [], [], fires_always=False)
+def write_merged_pr_plan(s: Setup, *, own_lane: str, profile: str, caps: dict[str, bool], contracts_mode: str) -> int:
+    """The plan of a merged PR (docs/plan.md#merged-pull-requests): every lane off and no tier, so plan
+    succeeds and ci-gate passes with the lanes skipped. Every declared output is still written."""
+    # No diff, so no contract is required; the kinds at the head are still reported.
+    contracts = contracts_plan(
+        contract_manifest(s.head_doc, contracts_mode),
+        contract_exclude(s.head_doc),
+        [],
+        tree_files(s.head, s.cwd),
+        [],
+        fires_always=False,
+    )
     outputs = {
         "lanes": json.dumps(dict.fromkeys(s.lanes, False), separators=(",", ":")),
         "lane-class": json.dumps({n: lane.cls for n, lane in s.lanes.items()}, separators=(",", ":")),
         "stages": json.dumps({n: lane.stage for n, lane in s.lanes.items()}, separators=(",", ":")),
         "staged": str(any(lane.stage == "slow" for lane in s.lanes.values())).lower(),
         "heavy": "false",
-        "heavy-reason": "the PR is closed",
+        "heavy-reason": "the PR is merged",
         "tiers": "[]",
         "release-pr": "false",
         "profile": profile,
         "capabilities": json.dumps(caps, separators=(",", ":")),
         "base-sha": s.base,
         "head-sha": s.head,
-        "contracts-present": "[]",
+        "contracts-present": json.dumps(contracts["present"]),
         "contracts-required": "[]",
         "contracts-skippable": "true",
-        "contracts-plan-digest": no_contracts["digest"],
+        "contracts-plan-digest": contracts["digest"],
         "run": "false" if own_lane else "",
     }
     gha.write_outputs(outputs)
-    print("plan: the PR is closed or merged, so no lane runs")
-    gha.write_summary("### plan: the PR is closed or merged\n\nNo lane runs.")
+    print("plan: the PR is merged, so no lane runs")
+    gha.write_summary("### plan: the PR is merged\n\nNo lane runs.")
     return 0
 
 
@@ -953,8 +962,8 @@ def main() -> int:
     org = owner_type == "Organization"
     caps_out = capabilities(private=private, org=org, github_plan=github_plan, merge_queue=merge_queue)
     profile = "private-free" if private and github_plan == "free" else "public"
-    if closed_pr(ev):
-        return write_closed_pr_plan(s, own_lane=own_lane, profile=profile, caps=caps_out)
+    if merged_pr(ev):
+        return write_merged_pr_plan(s, own_lane=own_lane, profile=profile, caps=caps_out, contracts_mode=contracts_mode)
 
     heavy_events = json_list(gha.env("CIWF_HEAVY_EVENTS"), "heavy-events", DEFAULT_HEAVY_EVENTS)
     if not caps_out["merge_queue"] and "merge_group" in heavy_events:

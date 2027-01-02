@@ -1,14 +1,17 @@
+import dataclasses
 import json
 import os
 import shutil
 import subprocess
 import sys
+from functools import cache
 from pathlib import Path
 
 import pytest
 import yaml
 from ciwf import plan
 from ciwf.gha import CiwfError
+from gha_expr import render
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import selftest_plan
@@ -334,46 +337,66 @@ def test_a_paths_filter_that_exits_nonzero_fails_the_scenario(tmp_path, monkeypa
     assert "paths-filter exited 1" in problems[0]
 
 
-def closed_pr_plan(tmp_path, monkeypatch) -> dict[str, str]:
-    """plan's outputs on the run after a merge: the checkout is the base branch, not a merge commit."""
-    root = tmp_path / "repo"
+UNIT_LANES = json.dumps(
+    {"lanes": {"unit": {"paths": ["src/**"]}}, "contracts": {"kinds": {"jsonschema": {"paths": ["schemas/**/*.json"]}}}}
+)
+
+
+@pytest.fixture(scope="module")
+def unit_pr(tmp_path_factory):
+    """The one history of the planner integration tests: a PR whose change selects `unit`. Returns
+    planned(merged=..., lane=...), the outputs of a closed PR's run on that same head."""
+    if shutil.which("yq") is None:
+        pytest.skip("plan converts the lane file with yq")
+    root = tmp_path_factory.mktemp("unit-pr") / "repo"
     root.mkdir()
-    selftest_plan.git("init", "-q", "-b", "main", cwd=root)
-    selftest_plan.write(root, selftest_plan.BASE_FILES)
-    selftest_plan.git("add", "-A", cwd=root)
-    selftest_plan.git("commit", "-q", "-m", "merged", cwd=root)
-    event = tmp_path / "event.json"
-    payload = {**selftest_plan.pr(state="closed"), "repository": selftest_plan.ORG_PUBLIC}
-    event.write_text(json.dumps(payload), encoding="utf-8")
-    for name in [n for n in os.environ if n.startswith(("CIWF_", "GITHUB_"))]:
-        monkeypatch.delenv(name)
-    monkeypatch.setenv("GITHUB_WORKSPACE", str(root))
-    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
-    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
-    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
-    assert plan.main() == 0
-    return selftest_plan.read_outputs(tmp_path / "out")
+    history = selftest_plan.Scenario("unit-pr", "pull_request", {"src/lib.rs": "pub fn g() {}\n"}, {})
+    base, head = selftest_plan.build(history, root)
+
+    @cache
+    def planned(*, merged: bool, lane: str = "") -> dict[str, str]:
+        case = dataclasses.replace(
+            history,
+            payload=selftest_plan.pr(state="closed", merged=merged),
+            env={"CIWF_LANES": UNIT_LANES, "CIWF_LANE": lane},
+        )
+        try:
+            proc, outputs = selftest_plan.plan_steps(case, root, base, head, tmp_path_factory.mktemp("planned"))
+        except selftest_plan.PathsFilterUnavailable as exc:
+            pytest.skip(str(exc))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        return outputs
+
+    return planned
 
 
-@pytest.mark.skipif(shutil.which("yq") is None, reason="the lane file is YAML; plan converts it with yq")
-def test_a_closed_pr_plan_writes_every_output_plan_yml_declares(tmp_path, monkeypatch):
+def test_a_merged_pr_plan_writes_every_output_plan_yml_declares(unit_pr):
     workflow = selftest_plan.REPO / ".github" / "workflows" / "plan.yml"
     declared = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["plan"]["outputs"]
-    assert set(closed_pr_plan(tmp_path, monkeypatch)) == set(declared)
+    assert set(unit_pr(merged=True)) == set(declared)
 
 
-@pytest.mark.skipif(shutil.which("yq") is None or shutil.which("jq") is None, reason="plan runs yq, the gate jq")
-def test_ci_gate_passes_the_plan_of_a_closed_pr_with_every_lane_skipped(tmp_path, monkeypatch):
-    outputs = closed_pr_plan(tmp_path, monkeypatch)
-    lanes = json.loads(outputs["lanes"])
-    needs = {"plan": {"result": "success"}, **{name: {"result": "skipped"} for name in lanes}}
+def test_a_merged_pr_plan_still_reports_the_contracts_of_its_head(unit_pr):
+    outputs = unit_pr(merged=True)
+    assert (outputs["contracts-present"], outputs["contracts-required"]) == ('["jsonschema"]', "[]")
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="the gate runs jq")
+@pytest.mark.parametrize(("merged", "passes"), [(False, False), (True, True)])
+def test_only_a_merged_pr_passes_ci_gate_with_unit_skipped(tmp_path, unit_pr, merged, passes):
+    """The planner's outputs and ci-gate.yml's PR_MERGED, each from the same payload, on one head."""
+    outputs = unit_pr(merged=merged)
+    gate = yaml.safe_load((selftest_plan.REPO / ".github" / "workflows" / "ci-gate.yml").read_text(encoding="utf-8"))
+    step = next(s for s in gate["jobs"]["verdict"]["steps"] if s.get("id") == "gate")
+    ctx = {"github.event_name": "pull_request", "github.event.pull_request.state": "closed",
+           "github.event.pull_request.merged": merged}  # fmt: skip
     env = {
         "PATH": os.environ["PATH"],
         "GITHUB_OUTPUT": str(tmp_path / "gate-out"),
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
         "DRAFT": "false",
-        "PR_CLOSED": "true",
-        "NEEDS": json.dumps(needs),
+        "PR_MERGED": str(render(step["env"]["PR_MERGED"], ctx)).lower(),
+        "NEEDS": json.dumps({"plan": {"result": "success"}, "unit": {"result": "skipped"}}),
         "PLAN": outputs["lanes"],
         "PLANNER": "plan",
         "ADAPTER": "booleans",
@@ -384,6 +407,11 @@ def test_ci_gate_passes_the_plan_of_a_closed_pr_with_every_lane_skipped(tmp_path
         "RETRIES": "",
         "DRY_RUN": "false",
     }
-    script = selftest_plan.REPO / "scripts" / "snippets" / "ci-gate.sh"
-    proc = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=False)
-    assert proc.returncode == 0, proc.stdout + proc.stderr
+    proc = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True, check=False)
+    assert (proc.returncode == 0) == passes, proc.stdout + proc.stderr
+    assert ("::error::unit: selected, result skipped" in proc.stdout) != passes
+
+
+@pytest.mark.parametrize(("merged", "run"), [(False, "true"), (True, "false")])
+def test_the_single_lane_job_skips_its_work_only_on_a_merged_pr(unit_pr, merged, run):
+    assert unit_pr(merged=merged, lane="unit")["run"] == run

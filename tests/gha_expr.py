@@ -2,16 +2,19 @@
 
 It covers what these workflows use: string, boolean and null literals, context paths (`inputs.pr-title`,
 `github.event.action`, `needs.check.outputs.run`), the status functions, `!`, `==`, `!=`, `&&` and `||`,
-and parentheses. `&&` and `||` return an operand, as GitHub's do. `ctx` maps a dotted path to its value;
-a path it lacks is null.
+parentheses, and `fromJSON(x)` with `[key]` and `.property` after it. `&&` and `||` return an operand, as
+GitHub's do. `ctx` maps a dotted path to its value; a path it lacks is null.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
-_TOKEN = re.compile(r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<op>&&|\|\||==|!=|!|\(|\))|(?P<word>[A-Za-z_][\w.-]*))")
+_TOKEN = re.compile(
+    r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<op>&&|\|\||==|!=|!|\(|\)|\[|\])|(?P<prop>\.[A-Za-z_][\w-]*)|(?P<word>[A-Za-z_][\w.-]*))"
+)
 _STATUS = {"always": True, "success": True, "cancelled": False, "failure": False}
 
 
@@ -57,11 +60,27 @@ def evaluate(expr: str, ctx: dict[str, Any]) -> Any:
             return t == "true"
         if t == "null":
             return None
+        if t == "fromJSON":
+            assert take() == "("
+            raw = or_()
+            assert take() == ")"
+            return members(None if raw is None else json.loads(raw))
         if peek() == "(":
             take()
             assert take() == ")", f"{t}() takes no arguments here"
             return _STATUS[t]
         return ctx.get(t)
+
+    def members(v: Any) -> Any:
+        while (t := peek()) is not None and (t == "[" or t.startswith(".")):
+            take()
+            if t == "[":
+                key = or_()
+                assert take() == "]"
+            else:
+                key = t[1:]
+            v = None if v is None else v.get(key)
+        return v
 
     def cmp() -> Any:
         v = primary()

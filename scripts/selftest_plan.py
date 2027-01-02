@@ -83,6 +83,7 @@ def pr(
     labels: tuple[str, ...] = (),
     state: str = "open",
     draft: bool = False,
+    merged: bool = False,
 ) -> dict:
     return {
         "pull_request": {
@@ -90,6 +91,7 @@ def pr(
             "user": {"login": author},
             "state": state,
             "draft": draft,
+            "merged": merged,
             "labels": [{"name": n} for n in labels],
         }
     }
@@ -236,10 +238,10 @@ SCENARIOS = [
         },
         payload=pr(),
     ),
-    # A run on a closed or merged PR (docs/plan.md#closed-pull-requests). After a merge the checkout is
-    # the base branch: HEAD is no merge commit, and no lane runs.
+    # A run on a merged PR (docs/plan.md#merged-pull-requests). The checkout is the base branch: HEAD is
+    # no merge commit, and no lane runs. A PR closed without a merge plans as an open one: it can reopen.
     Scenario(
-        "closed-pull_request-plans-no-lane",
+        "merged-pull_request-plans-no-lane",
         "pull_request",
         {},
         {
@@ -248,14 +250,21 @@ SCENARIOS = [
             "tiers": "[]",
             "release-pr": "false",
             "base-sha": "",
-            "contracts-present": "[]",
+            "contracts-present": '["jsonschema"]',
             "contracts-required": "[]",
             "contracts-skippable": "true",
         },
+        payload=pr(state="closed", merged=True),
+    ),
+    Scenario(
+        "closed-unmerged-pull_request-plans-its-changes",
+        "pull_request",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {"lanes": lanes(lint=True, rust=True, docs=False, fuzz=False, image=False, contracts=False)},
         payload=pr(state="closed"),
     ),
     Scenario(
-        "closed-release-pull_request-runs-no-heavy-tier",
+        "merged-release-pull_request-runs-no-heavy-tier",
         "pull_request",
         {"CHANGELOG.md": "# Changelog\n\n## 1.0.0\n"},
         {
@@ -263,7 +272,15 @@ SCENARIOS = [
             "heavy": "false",
             "release-pr": "false",
         },
-        payload=pr(ref="release-please--branches--main", author="app[bot]", state="closed", draft=True),
+        payload=pr(ref="release-please--branches--main", author="app[bot]", state="closed", merged=True),
+        env={"CIWF_BOT_LOGIN": "app[bot]"},
+    ),
+    Scenario(
+        "closed-unmerged-release-pull_request-keeps-the-heavy-tier",
+        "pull_request",
+        {"CHANGELOG.md": "# Changelog\n\n## 1.0.0\n"},
+        {"heavy": "true", "release-pr": "true"},
+        payload=pr(ref="release-please--branches--main", author="app[bot]", state="closed"),
         env={"CIWF_BOT_LOGIN": "app[bot]"},
     ),
     Scenario(
@@ -1117,11 +1134,19 @@ SCENARIOS = [
         env={"CIWF_LANES": SINGLE_LANE},
     ),
     Scenario(
-        "single-lane-closed-draft-skips",
+        "single-lane-merged-pull_request-skips",
         "pull_request",
         {},
         {"lanes": lanes(rust=False), "run": "false"},
-        payload=pr(state="closed", draft=True),
+        payload=pr(state="closed", merged=True),
+        env={"CIWF_LANES": SINGLE_LANE, "CIWF_LANE": "rust"},
+    ),
+    Scenario(
+        "single-lane-closed-unmerged-pull_request-runs",
+        "pull_request",
+        {"src/lib.rs": "pub fn g() {}\n"},
+        {"lanes": lanes(rust=True), "run": "true"},
+        payload=pr(state="closed"),
         env={"CIWF_LANES": SINGLE_LANE, "CIWF_LANE": "rust"},
     ),
     Scenario(
@@ -1299,6 +1324,37 @@ def resolve_one(value, base: str, head: str):
     return {"@base": base, "@head": head}.get(value, value) if isinstance(value, str) else value
 
 
+def plan_steps(sc: Scenario, root: Path, base: str, head: str, tmp: Path) -> tuple[subprocess.CompletedProcess, dict[str, str]]:
+    """render, paths-filter and plan on a built history, as plan.yml runs them: the last process and its outputs."""
+    payload = {**resolve(sc.payload, base, head), "repository": sc.repository}
+    if sc.event == "pull_request":
+        payload["pull_request"]["base"] = {"sha": base}
+        payload["pull_request"]["head"]["sha"] = head if sc.exact_head else ""
+    event_path = tmp / "event.json"
+    event_path.write_text(json.dumps(payload), encoding="utf-8")
+    out_path = tmp / "out"
+    env = {
+        **{k: v for k, v in os.environ.items() if not k.startswith(("CIWF_", "GITHUB_"))},
+        "PYTHONPATH": str(REPO / "scripts"),
+        "GITHUB_WORKSPACE": str(root),
+        "GITHUB_EVENT_NAME": sc.event,
+        "GITHUB_EVENT_PATH": str(event_path),
+        "GITHUB_OUTPUT": str(out_path),
+        # actions/plan's queue-base step: the merge group's merge base with its base branch.
+        **({"CIWF_MERGE_GROUP_BASE": base} if sc.event == "merge_group" else {}),
+        **sc.env,
+    }
+    plan_cmd = [sys.executable, "-P", "-m", "ciwf.plan"]
+    proc = subprocess.run([*plan_cmd, "render"], cwd=root, env=env, capture_output=True, text=True, check=False)
+    if proc.returncode == 0:
+        rendered = read_outputs(out_path)
+        out_path.unlink()
+        if rendered["diff"] == "true":
+            env["CIWF_FILTER_OUTPUTS"] = json.dumps(run_paths_filter(rendered, root, str(tmp), sc.event, event_path))
+        proc = subprocess.run(plan_cmd, cwd=root, env=env, capture_output=True, text=True, check=False)
+    return proc, read_outputs(out_path)
+
+
 def run(sc: Scenario) -> list[str]:
     """Problems with this scenario; empty when it passes."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -1309,36 +1365,10 @@ def run(sc: Scenario) -> list[str]:
             clone = Path(tmp) / "shallow"
             git("clone", "-q", "--depth", "1", "--no-tags", "--branch", "feature", f"file://{root}", str(clone), cwd=root)
             root = clone
-        payload = {**resolve(sc.payload, base, head), "repository": sc.repository}
-        if sc.event == "pull_request":
-            payload["pull_request"]["base"] = {"sha": base}
-            payload["pull_request"]["head"]["sha"] = head if sc.exact_head else ""
-        event_path = Path(tmp) / "event.json"
-        event_path.write_text(json.dumps(payload), encoding="utf-8")
-        out_path = Path(tmp) / "out"
-        env = {
-            **{k: v for k, v in os.environ.items() if not k.startswith(("CIWF_", "GITHUB_"))},
-            "PYTHONPATH": str(REPO / "scripts"),
-            "GITHUB_WORKSPACE": str(root),
-            "GITHUB_EVENT_NAME": sc.event,
-            "GITHUB_EVENT_PATH": str(event_path),
-            "GITHUB_OUTPUT": str(out_path),
-            # actions/plan's queue-base step: the merge group's merge base with its base branch.
-            **({"CIWF_MERGE_GROUP_BASE": base} if sc.event == "merge_group" else {}),
-            **sc.env,
-        }
-        plan_cmd = [sys.executable, "-P", "-m", "ciwf.plan"]
-        proc = subprocess.run([*plan_cmd, "render"], cwd=root, env=env, capture_output=True, text=True, check=False)
-        if proc.returncode == 0:
-            rendered = read_outputs(out_path)
-            out_path.unlink()
-            if rendered["diff"] == "true":
-                try:
-                    filter_out = run_paths_filter(rendered, root, tmp, sc.event, event_path)
-                except PathsFilterFailed as exc:
-                    return [f"{sc.name}: {exc}"]
-                env["CIWF_FILTER_OUTPUTS"] = json.dumps(filter_out)
-            proc = subprocess.run(plan_cmd, cwd=root, env=env, capture_output=True, text=True, check=False)
+        try:
+            proc, got = plan_steps(sc, root, base, head, Path(tmp))
+        except PathsFilterFailed as exc:
+            return [f"{sc.name}: {exc}"]
         if sc.fails_with:
             if proc.returncode == 0:
                 return [f"{sc.name}: plan succeeded, expected an error with '{sc.fails_with}'"]
@@ -1349,7 +1379,6 @@ def run(sc: Scenario) -> list[str]:
             return [f"{sc.name}: plan printed no ::warning:: with '{sc.warns_with}': {proc.stdout[-500:]}"]
         if sc.prints and not any(sc.prints in ln for ln in proc.stdout.splitlines()):
             return [f"{sc.name}: plan printed no line with '{sc.prints}': {proc.stdout[-500:]}"]
-        got = read_outputs(out_path)
         want = {**sc.expect}
         if sc.event in ("push", "merge_group") and "base-sha" not in want:
             want["base-sha"] = base
