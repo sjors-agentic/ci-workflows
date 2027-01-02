@@ -7,8 +7,10 @@
 #
 # A release tests nothing. This job reads the runs of the caller's CI workflow and passes only when one of them,
 # on an accepted event and in its first attempt, completed with success at exactly `github.sha`, in this
-# repository and not a fork, and it reads that run again before it passes. The evidence is for the source commit:
-# dist builds the release again, so it does not prove the shipped bytes. It
+# repository and not a fork, and it reads that run again before it passes. A queue can merge on its required checks
+# while other jobs of the run still go, so a first-attempt merge_group run of `github.sha` that has not completed is
+# polled every 30 seconds for up to `wait-minutes`; with no such run there is nothing to wait for. The evidence is
+# for the source commit: dist builds the release again, so it does not prove the shipped bytes. It
 # checks out nothing, holds no secret, downloads nothing and runs no test. dist's `host` waits for it, and fails
 # the release when it fails. On a publishing run it also binds the run to its tag: dist's plan must name the tag
 # that was dispatched, as a stable version, and the run must be on `release-verify/<tag>`, the branch
@@ -35,6 +37,10 @@ on:
         description: Space-separated events whose run counts, from merge_group, workflow_dispatch and push. Each must run the full suite. The last two are weaker.
         type: string
         default: merge_group
+      wait-minutes:
+        description: How long to wait for a merge_group run of the commit that is still queued or in progress, 0 to 60 whole minutes; 0 looks once.
+        type: number
+        default: 30
     outputs:
       run-id:
         description: The id of the CI run that is the evidence.
@@ -46,7 +52,7 @@ jobs:
   evidence:
     name: evidence
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 75 # the longest wait-minutes, and 15 for the rest
     permissions:
       actions: read # list the runs of the CI workflow
     env:
@@ -92,6 +98,7 @@ jobs:
           CIWF_WORKFLOW: ${{ inputs.workflow }}
           CIWF_EVENTS: ${{ inputs.events }}
           CIWF_SHA: ${{ github.sha }}
+          CIWF_WAIT_MINUTES: ${{ inputs.wait-minutes }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$*"; exit 1; }
@@ -100,20 +107,37 @@ jobs:
           events=$(jq -cn --arg e "$CIWF_EVENTS" '$e | split(" ") | map(select(length > 0))')
           jq -e 'length > 0 and all(.[]; IN("merge_group", "workflow_dispatch", "push"))' <<<"$events" > /dev/null ||
             fail "events must name merge_group, workflow_dispatch or push, separated by spaces, not '$CIWF_EVENTS'"
+          [[ $CIWF_WAIT_MINUTES =~ ^([0-9]|[1-5][0-9]|60)$ ]] || fail "wait-minutes must be a whole number from 0 to 60, not '$CIWF_WAIT_MINUTES'"
           wanted="successful first-attempt run of $CIWF_WORKFLOW in $GITHUB_REPOSITORY on $(jq -r 'join(" or ")' <<<"$events") at $CIWF_SHA"
-          url="repos/$GITHUB_REPOSITORY/actions/workflows/$CIWF_WORKFLOW/runs?head_sha=$CIWF_SHA&status=success&per_page=100"
-          runs=$(gh api "$url") || fail "cannot list the runs of $CIWF_WORKFLOW to find a $wanted; publish nothing"
-          # Exactly one JSON object with a runs list and a count. A blank answer gives jq no input and would count
-          # nothing; an empty list is an answer, and finds no run.
-          jq -e -s 'length == 1 and (.[0] | type == "object") and (.[0].workflow_runs | type == "array")
-            and (.[0].total_count | type == "number")' <<<"$runs" > /dev/null 2>&1 ||
-            fail "the answer of gh api '$url' is not one runs list; publish nothing"
-          # A second page could hold the run, so the answer must be whole.
-          jq -e '.total_count == (.workflow_runs | length)' <<<"$runs" > /dev/null ||
-            fail "the runs of $CIWF_WORKFLOW at $CIWF_SHA do not fit one page; publish nothing"
-          # The query filters already; this filter judges each run again, so a filter the API ignores cannot widen it.
-          id=$(jq -r --arg sha "$CIWF_SHA" --arg repo "$GITHUB_REPOSITORY" --argjson events "$events" \
-            "[.workflow_runs[] | $CIWF_EVIDENCE_RUN | .id] | max // empty" <<<"$runs")
+          # No status filter: a run that is still going must show, so that it can be waited for.
+          url="repos/$GITHUB_REPOSITORY/actions/workflows/$CIWF_WORKFLOW/runs?head_sha=$CIWF_SHA&per_page=100"
+          polls=$((CIWF_WAIT_MINUTES * 2)) # one every 30 seconds
+          for ((poll = 0; ; poll++)); do
+            runs=$(gh api "$url") || fail "cannot list the runs of $CIWF_WORKFLOW to find a $wanted; publish nothing"
+            # Exactly one JSON object with a runs list and a count. A blank answer gives jq no input and would count
+            # nothing; an empty list is an answer, and finds no run.
+            jq -e -s 'length == 1 and (.[0] | type == "object") and (.[0].workflow_runs | type == "array")
+              and (.[0].total_count | type == "number")' <<<"$runs" > /dev/null 2>&1 ||
+              fail "the answer of gh api '$url' is not one runs list; publish nothing"
+            # A second page could hold the run, so the answer must be whole.
+            jq -e '.total_count == (.workflow_runs | length)' <<<"$runs" > /dev/null ||
+              fail "the runs of $CIWF_WORKFLOW at $CIWF_SHA do not fit one page; publish nothing"
+            # The filter checks each run again, so a query filter the API ignores cannot widen it.
+            id=$(jq -r --arg sha "$CIWF_SHA" --arg repo "$GITHUB_REPOSITORY" --argjson events "$events" \
+              "[.workflow_runs[] | $CIWF_EVIDENCE_RUN | .id] | max // empty" <<<"$runs")
+            [[ -z $id ]] || break
+            # Only a first attempt that has not completed can still become the run, and only a merge_group run is
+            # waited for.
+            pending=$(jq -r --arg sha "$CIWF_SHA" --arg repo "$GITHUB_REPOSITORY" --argjson events "$events" '
+              [.workflow_runs[] | select(.event == "merge_group" and (.event | IN($events[])) and .status != "completed"
+                and .run_attempt == 1 and .head_sha == $sha and .repository.full_name == $repo
+                and .head_repository.full_name == $repo)
+              | "run \(.id) is \(.status)"] | join(", ")' <<<"$runs")
+            [[ -n $pending ]] || fail "found no $wanted; publish nothing"
+            ((poll < polls)) || fail "found no $wanted after waiting $CIWF_WAIT_MINUTES minutes: $pending; publish nothing"
+            echo "poll $((poll + 1)) of $polls: $pending; looking again in 30 seconds"
+            sleep 30
+          done
           [[ $id =~ ^[1-9][0-9]*$ ]] || fail "found no $wanted; publish nothing"
           # The verdict comes from the run as it is now: a rerun started since the list was read makes it no evidence.
           now=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id") || fail "cannot read run $id again; publish nothing"

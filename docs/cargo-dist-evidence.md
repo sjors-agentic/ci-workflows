@@ -12,10 +12,35 @@ Steps:
    says so in the log. Any other event fails.
 2. Find the CI run of this commit. The job lists the runs of `workflow` at `github.sha`. One of
    them must be on one of `events`, at exactly that commit, and completed with success in its
-   first attempt. It must be a run of this repository, not of a fork. Any other answer fails,
-   and so does an answer that is not one whole runs list.
+   first attempt. It must be a run of this repository, not of a fork. When none does yet, the
+   job [waits](#waiting-for-the-merge-group-run) for a `merge_group` run that is still going.
+   Any other answer fails, and so does an answer that is not one whole runs list.
 3. Read that run again and judge it with the same filter before the job passes. A rerun started
    since the list was read makes it no evidence.
+
+## Waiting for the merge-group run
+
+A merge queue needs only the required checks to merge. Other jobs of the same `merge_group` run
+can still be running then, so the run has not completed. A publish run dispatched right after the
+merge would find no successful run and fail.
+
+So when no run qualifies yet, and a first-attempt `merge_group` run of `workflow` for
+`github.sha` in this repository has not completed (it is queued or in progress), the job lists
+the runs again every 30 seconds, for up to `wait-minutes`. Each poll logs the run's id and
+status. Every poll applies the rules above to all candidate runs. The job selects a run as soon as
+one qualifies, and keeps waiting while another first-attempt run is still pending, even when an
+earlier candidate failed or was rerun. It fails when no candidate is left that qualifies or can
+still qualify, or when the time is up.
+
+It does not wait when no such run is left: a release commit that never went through the queue,
+or whose only run failed or was rerun, fails at once. It does not wait either when a run already
+qualifies. It waits only for a `merge_group` run, and only when `events` names `merge_group`: a
+`workflow_dispatch` or `push` run that is still going is not waited for.
+
+`wait-minutes` is 30 by default, takes whole minutes from 0 to 60, and 0 looks once. The wait
+holds a runner, and GitHub bills its minutes in a private repository. This job reads the whole
+CI run, not one job of it, so the gap closes without a wait only when the queue cannot merge
+before every job of that run has finished.
 
 ## What counts
 
@@ -54,6 +79,7 @@ nothing and runs no test. It has no job-level `if`.
 | `plan` | string | required | dist's plan, as dist passes it to every local-artifacts job. |
 | `workflow` | string | required | The CI workflow's file name in .github/workflows, for example ci.yml. Its successful run at the release commit is the evidence. |
 | `events` | string | `merge_group` | Space-separated events whose run counts, from merge_group, workflow_dispatch and push. Each must run the full suite. The last two are weaker. |
+| `wait-minutes` | number | `30` | How long to wait for a merge_group run of the commit that is still queued or in progress, 0 to 60 whole minutes; 0 looks once. |
 
 #### Outputs
 
