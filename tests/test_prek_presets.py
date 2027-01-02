@@ -446,12 +446,20 @@ def test_a_push_runs_the_generated_drift_and_hygiene_hooks_and_no_formatter(tmp_
 # golangci-lint's .pre-commit-hooks.yaml entry for golangci-lint-fmt at the fragment's rev: what its keys override.
 UPSTREAM_GO_FMT = {"entry": "golangci-lint fmt", "types": ["go"], "language": "golang", "require_serial": True,
                    "pass_filenames": False}  # fmt: skip
-# `golangci-lint fmt [files]` formats the files it is given, and every .go file of the module without any.
+# `golangci-lint fmt [files]` formats the files it is given, and every .go file of the module without any. No other
+# subcommand formats.
 GOLANGCI_STUB = """#!/usr/bin/env python3
 import pathlib, sys
+if sys.argv[1:2] != ["fmt"]:
+    sys.exit(f"stub golangci-lint: {sys.argv[1:]} is not fmt")
 for path in [pathlib.Path(a) for a in sys.argv[2:]] or pathlib.Path().rglob("*.go"):
     path.write_text(path.read_text().replace("  ", " "))
 """
+
+
+def fragment_hook(fragment: str, hook_id: str) -> dict:
+    (hook,) = [h for r in load(fragment)["repos"] for h in r["hooks"] if h["id"] == hook_id]
+    return hook
 
 
 def commit_hook(repo_dir: Path, repo: dict, staged: dict[str, str], unstaged: dict[str, str], **env: str):
@@ -468,17 +476,18 @@ def commit_hook(repo_dir: Path, repo: dict, staged: dict[str, str], unstaged: di
 @pytest.mark.skipif(
     not all(shutil.which(tool) for tool in ("prek", "cargo", "rustfmt")), reason="prek, cargo or rustfmt is not installed"
 )
-def test_the_rust_formatter_hook_fails_and_rewrites_no_file(tmp_path):
+@pytest.mark.parametrize(("gap", "passes"), [(" ", True), ("  ", False)], ids=["formatted", "unformatted"])
+def test_the_rust_formatter_hook_checks_and_rewrites_no_file(tmp_path, gap, passes):
     staged = {
         "Cargo.toml": '[package]\nname = "x"\nversion = "0.0.0"\nedition = "2021"\n',
-        "src/lib.rs": "mod unstaged;\nfn  staged() {}\n",
+        "src/lib.rs": f"mod unstaged;\nfn{gap}staged() {{}}\n",
     }
-    unstaged = {"src/unstaged.rs": "fn  unstaged() {}\n"}
-    (repo,) = load("rust")["repos"]
+    unstaged = {"src/unstaged.rs": f"fn{gap}unstaged() {{}}\n"}
+    repo = {"repo": "local", "hooks": [fragment_hook("rust", "cargo-fmt")]}
 
     run = commit_hook(tmp_path, repo, staged, unstaged)
 
-    assert run.returncode != 0 and "Diff in" in run.stdout + run.stderr, run.stdout + run.stderr
+    assert (run.returncode == 0) is passes, run.stdout + run.stderr
     for name, content in (staged | unstaged).items():
         assert (tmp_path / name).read_text(encoding="utf-8") == content, name
 
@@ -489,7 +498,7 @@ def test_the_go_formatter_hook_formats_the_staged_file_only(tmp_path):
     (tmp_path / "bin" / "golangci-lint").write_text(GOLANGCI_STUB, encoding="utf-8")
     (tmp_path / "bin" / "golangci-lint").chmod(0o755)
     (tmp_path / "repo").mkdir()
-    ((hook,),) = [r["hooks"] for r in load("go")["repos"]]
+    hook = fragment_hook("go", "golangci-lint-fmt")
     local = {"repo": "local", "hooks": [{**UPSTREAM_GO_FMT, "name": hook["id"], **hook, "language": "system"}]}
 
     run = commit_hook(
