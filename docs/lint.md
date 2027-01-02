@@ -10,7 +10,9 @@
    With `task-required: true` that case is an error instead: an error annotation names the
    cause, no built-in check and no other repository command runs (the typecheck, config and tool
    parts are skipped too), and `results` holds one `task-required` entry with status `error`. The verdict is `error`, so the job fails when
-   `enforce` is true. Set `task-required: true` in every caller whose Taskfile has remote includes
+   `enforce` is true. On a release PR the `cargo-lock` check has run by then; its result is not
+   counted and no further checks run.
+   Set `task-required: true` in every caller whose Taskfile has remote includes
    ([taskfiles.md](taskfiles.md)).
    The task runs in the `lang` part, so `task-required: true` with `parts` that omit `lang` fails
    in the first step, before any setup and whatever `enforce` says: nothing would run the task.
@@ -26,7 +28,13 @@ On a release-please PR from this repository (a `pull_request` run with head bran
 `release-please--*`, not a fork) where Rust is selected, `cargo metadata --locked` runs in `root`,
 with or without a `task`, in a step of its own before any step loads a Taskfile. Its result is
 `cargo-lock` in the verdict, so `enforce` applies
-([release-please.md](release-please.md#cargo-workspaces)).
+([release-please.md](release-please.md#cargo-workspaces)). When a required task is missing (step 2),
+that result is not counted and no further checks run.
+
+Known limitation: with the mise toolchain, the mise install step runs before the lock check. It
+reads and trusts the repository's mise config, which can run repository code and set `PATH` and
+environment variables for later steps. Such a config can rewrite `Cargo.lock` or replace `cargo`,
+so that a stale lock passes. Every other lint check has the same exposure.
 
 ## Parts
 
