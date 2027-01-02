@@ -42,7 +42,7 @@ has; a self-hosted runner must have it too.
 | `stage-gate` | string | `""` | The required gate's fast gate job id in `needs`. It must succeed. |
 | `retries` | string | `""` | JSON object, plan key to {"job", "plan", "retry"}: the job counts as passed when the plan job says retry and the retry job passed. |
 | `draft` | string | `${{ github.event.pull_request.draft == true }}` | 'true' on a draft PR; draft-verdict says what its verdict is. Defaults to the event's own draft flag. |
-| `draft-verdict` | string | `fail` | The verdict of a draft PR. fail: the gate fails. skip: it passes with a notice and reads no needs, plan or title. Use skip only with a merge queue that runs CI again and a ready_for_review trigger (docs/ci-gate.md#draft-prs). |
+| `draft-verdict` | string | `fail` | The verdict of a draft PR. fail: the gate fails. skip: an open draft passes with a notice and reads no needs, plan or title. Use skip only with a merge queue that runs CI again and a ready_for_review trigger (docs/ci-gate.md#draft-prs). |
 | `dry-run` | string | `false` | Self-test only. Report the verdict in the `verdict` output and never fail the step. |
 
 #### Outputs

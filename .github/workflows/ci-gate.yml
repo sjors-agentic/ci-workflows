@@ -60,7 +60,7 @@ on:
         type: string
         default: ""
       draft-verdict:
-        description: "The verdict of a draft PR. fail: the gate fails. skip: it passes with a notice and reads no needs, plan or title. Use skip only with a merge queue that runs CI again and a ready_for_review trigger (docs/ci-gate.md#draft-prs)."
+        description: "The verdict of a draft PR. fail: the gate fails. skip: an open draft passes with a notice and reads no needs, plan or title. Use skip only with a merge queue that runs CI again and a ready_for_review trigger (docs/ci-gate.md#draft-prs)."
         type: string
         default: fail
       pr-title:
@@ -141,7 +141,7 @@ jobs:
     env:
       # A draft that draft-verdict skip passes unjudged, by the gate script's own test. The folded steps skip it
       # too: a heavy-gate step that failed would fail the job whatever verdict the gate step wrote.
-      DRAFT_SKIP: ${{ inputs.draft-verdict == 'skip' && github.event.pull_request.draft == true && !(github.event_name == 'pull_request' && github.event.pull_request.merged == true) && !inputs.dry-run && inputs.stage != 'fast' }}
+      DRAFT_SKIP: ${{ inputs.draft-verdict == 'skip' && github.event.pull_request.draft == true && github.event.pull_request.state == 'open' && !inputs.dry-run && inputs.stage != 'fast' }}
     steps:
       # The title predicate is the same in the unpack and title steps and in the gate's PR_TITLE: the events
       # pr-title.yml checks (pull_request, pull_request_target, any event with a pull request payload), or a
@@ -476,6 +476,7 @@ jobs:
           RELEASE_PR_NEEDS: ${{ inputs.release-pr-needs }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
           PR_MERGED: ${{ github.event_name == 'pull_request' && github.event.pull_request.merged == true }}
+          PR_OPEN: ${{ github.event.pull_request.state == 'open' }}
           NEEDS: ${{ inputs.needs }}
           PLAN: ${{ inputs.plan }}
           PLANNER: ${{ inputs.planner }}
@@ -502,9 +503,10 @@ jobs:
             *) echo "::error::draft-verdict must be fail or skip, not '$DRAFT_VERDICT'"; finish fail ;;
           esac
           # plan.yml leaves every lane of a merged PR off, and its draft flag fails nothing. A PR closed without a merge
-          # can reopen at the same head, so it is judged as an open one. ci-gate.yml's DRAFT_SKIP repeats this test.
+          # can reopen at the same head, so its draft still fails: draft-verdict skip passes an open draft only.
+          # ci-gate.yml's DRAFT_SKIP repeats these tests.
           if [ "$DRAFT" = true ] && [ "${PR_MERGED:-false}" != true ] && [ "$DRY_RUN" != true ] && [ "$STAGE" != fast ]; then
-            if [ "$DRAFT_VERDICT" = skip ]; then
+            if [ "$DRAFT_VERDICT" = skip ] && [ "${PR_OPEN:-false}" = true ]; then
               echo "::notice::draft PR: CI did not run. draft-verdict is skip, so the verdict passes; the merge queue runs CI."
               finish pass
             fi

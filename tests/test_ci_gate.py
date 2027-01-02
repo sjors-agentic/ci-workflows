@@ -46,7 +46,7 @@ def gate(tmp_path: Path, needs: dict[str, str], outputs: dict | None = None, **i
     # ci-gate.yml's folded checks (pr-title, heavy-gate) pass their step results as these variables.
     env["DRY_RUN"] = inputs.pop("dry_run", "false")
     for name in ("PR_TITLE", "TITLE_VERDICT", "TITLE_OVERRIDE", "HEAVY_GATE", "HEAVY_JOB", "HEAVY_OUTCOME",
-                 "HEAVY_VERDICT", "RELEASE_PR", "RELEASE_PR_NEEDS", "PR_MERGED", "DRAFT_VERDICT"):  # fmt: skip
+                 "HEAVY_VERDICT", "RELEASE_PR", "RELEASE_PR_NEEDS", "PR_MERGED", "PR_OPEN", "DRAFT_VERDICT"):  # fmt: skip
         if name.lower() in inputs:
             env[name] = inputs.pop(name.lower())
     assert not inputs, f"unknown inputs {inputs}"
@@ -813,7 +813,7 @@ def test_the_gate_step_reads_the_merged_state_of_a_pull_request_event(env):
 def test_draft_verdict_skip_passes_a_draft_without_judging_needs(tmp_path):
     # A caller that guards its planner on draft leaves every job skipped, the planner too.
     needs = {"plan": "skipped", "lint": "skipped"}
-    assert gate(tmp_path, needs, draft="true", draft_verdict="skip") == ("pass", [])
+    assert gate(tmp_path, needs, draft="true", pr_open="true", draft_verdict="skip") == ("pass", [])
     [notice] = [x for x in (tmp_path / "stdout").read_text(encoding="utf-8").splitlines() if x.startswith("::notice::")]
     assert "CI did not run" in notice
 
@@ -854,7 +854,14 @@ def test_the_gate_step_gets_the_draft_verdict_input(inputs, env):
 # --- the whole verdict job ------------------------------------------------------------------------
 
 
-def verdict_job(tmp_path: Path, needs: dict[str, str], *, draft: bool, draft_verdict: str) -> tuple[bool, list[str], str]:
+def env_text(value: object) -> str:
+    """A rendered expression as the runner puts it in the environment."""
+    return "" if value is None else str(value).lower() if isinstance(value, bool) else str(value)
+
+
+def verdict_job(
+    tmp_path: Path, needs: dict[str, str], *, draft: bool, draft_verdict: str, state: str
+) -> tuple[bool, list[str], str]:
     """ci-gate.yml's verdict job, step by step as the runner runs it, with heavy-gate and pr-title on:
     whether the job passes, the ids of the steps that ran and the verdict output."""
     import sys
@@ -862,7 +869,7 @@ def verdict_job(tmp_path: Path, needs: dict[str, str], *, draft: bool, draft_ver
     workflow = yaml.safe_load(GATE.read_text(encoding="utf-8"))
     job = workflow["jobs"]["verdict"]
     title = "Fold the title check"  # no type, so a title check that runs reports it
-    pr = {"number": 7, "title": title, "draft": draft, "merged": False, "head": {"ref": "feature"},
+    pr = {"number": 7, "title": title, "state": state, "draft": draft, "merged": False, "head": {"ref": "feature"},
           "user": {"login": "someone"}}  # fmt: skip
     event = tmp_path / "event.json"
     event.write_text(json.dumps({"pull_request": pr}), encoding="utf-8")
@@ -872,10 +879,8 @@ def verdict_job(tmp_path: Path, needs: dict[str, str], *, draft: bool, draft_ver
             "inputs.dry-run": False, "github.event_name": "pull_request", "github.head_ref": "feature",
             "github.event.pull_request.number": 7, "github.event.pull_request.title": title,
             "github.event.pull_request.draft": draft, "github.event.pull_request.merged": False,
+            "github.event.pull_request.state": state,
             "github.event.pull_request.user.login": "someone"}  # fmt: skip
-
-    def text(value: object) -> str:
-        return "" if value is None else str(value).lower() if isinstance(value, bool) else str(value)
 
     github_env = tmp_path / "github-env"
     github_env.touch()
@@ -883,7 +888,7 @@ def verdict_job(tmp_path: Path, needs: dict[str, str], *, draft: bool, draft_ver
               "GITHUB_ENV": str(github_env), "GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event),
               "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}  # fmt: skip
     for name, value in (job.get("env") or {}).items():
-        ctx[f"env.{name}"] = runner[name] = text(render(value, ctx))
+        ctx[f"env.{name}"] = runner[name] = env_text(render(value, ctx))
     failed, ran, verdict = False, [], ""
     for number, step in enumerate(job["steps"]):
         name = step.get("id") or step["name"]
@@ -895,7 +900,7 @@ def verdict_job(tmp_path: Path, needs: dict[str, str], *, draft: bool, draft_ver
         out.touch()
         exported = dict(line.split("=", 1) for line in github_env.read_text(encoding="utf-8").splitlines())
         env = {**runner, **exported, "GITHUB_OUTPUT": str(out),
-               **{k: text(render(v, ctx)) for k, v in step.get("env", {}).items()}}  # fmt: skip
+               **{k: env_text(render(v, ctx)) for k, v in step.get("env", {}).items()}}  # fmt: skip
         proc = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True, check=False)
         ran.append(name)
         ctx[f"steps.{name}.outcome"] = "failure" if proc.returncode else "success"
@@ -911,15 +916,34 @@ FOLDED = ["Unpack ciwf scripts", "title", "release-pr", "heavy"]
 
 
 @pytest.mark.parametrize(
-    ("draft", "draft_verdict", "passes", "ran"),
+    ("draft", "state", "draft_verdict", "passes", "ran"),
     [
-        (True, "skip", True, ["gate"]),
-        (False, "skip", False, [*FOLDED, "gate"]),
-        (True, "fail", False, [*FOLDED, "gate"]),
+        (True, "open", "skip", True, ["gate"]),
+        # Closed without a merge, it can reopen at the same head: it keeps the draft failure.
+        (True, "closed", "skip", False, [*FOLDED, "gate"]),
+        (False, "open", "skip", False, [*FOLDED, "gate"]),
+        (True, "open", "fail", False, [*FOLDED, "gate"]),
     ],
-    ids=["opted-in-draft", "the-same-pr-ready", "draft-by-default"],
+    ids=["opted-in-draft", "the-same-draft-closed-unmerged", "the-same-pr-ready", "draft-by-default"],
 )
-def test_an_opted_in_draft_passes_the_whole_verdict_job(tmp_path, draft, draft_verdict, passes, ran):
+def test_an_opted_in_draft_passes_the_whole_verdict_job(tmp_path, draft, state, draft_verdict, passes, ran):
     needs = {"build": "success", "heavy": "failure"}
-    got = verdict_job(tmp_path, needs, draft=draft, draft_verdict=draft_verdict)
+    got = verdict_job(tmp_path, needs, draft=draft, state=state, draft_verdict=draft_verdict)
     assert got == (passes, ran, "pass" if passes else "fail")
+
+
+@pytest.mark.parametrize(("state", "verdict"), [("open", "pass"), ("closed", "fail")])
+def test_the_composite_action_passes_an_opted_in_draft_only_while_it_is_open(tmp_path, state, verdict):
+    step = ACTION["runs"]["steps"][0]
+    event = {"github.event_name": "pull_request", "github.event.pull_request.draft": True,
+             "github.event.pull_request.merged": False, "github.event.pull_request.state": state,
+             "github.action_path": str(REPO_ROOT / "actions" / "ci-gate")}  # fmt: skip
+    ctx = {**event, **{f"inputs.{k}": render(v.get("default"), event) for k, v in ACTION["inputs"].items()}}
+    ctx |= {"inputs.needs": json.dumps({"heavy": {"result": "failure"}}), "inputs.plan-adapter": "none",
+            "inputs.draft-verdict": "skip"}  # fmt: skip
+    out = tmp_path / "out"
+    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(tmp_path / "s"),
+           **{k: env_text(render(v, ctx)) for k, v in step["env"].items()}}  # fmt: skip
+    proc = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True, check=False)
+    assert (proc.returncode == 0) == (verdict == "pass"), proc.stdout + proc.stderr
+    assert out.read_text(encoding="utf-8") == f"verdict={verdict}\n"

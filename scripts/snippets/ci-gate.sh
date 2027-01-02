@@ -4,7 +4,7 @@
 #
 # The gate step shared by .github/workflows/ci-gate.yml (embedded by scripts/embed.py) and
 # actions/ci-gate (run from this path). Inputs arrive as environment variables: DRAFT, NEEDS,
-# PR_MERGED, DRAFT_VERDICT, PLAN, PLANNER, ADAPTER, ADVISORY, STAGE, STAGES, STAGE_GATE, RETRIES and DRY_RUN; the verdict
+# PR_MERGED, PR_OPEN, DRAFT_VERDICT, PLAN, PLANNER, ADAPTER, ADVISORY, STAGE, STAGES, STAGE_GATE, RETRIES and DRY_RUN; the verdict
 # goes to $GITHUB_OUTPUT. tests/test_ci_gate.py runs this file on synthetic needs.
 # ci-gate.yml's folded checks add PR_TITLE, TITLE_VERDICT and TITLE_OVERRIDE (pr-title), and HEAVY_GATE,
 # HEAVY_JOB, HEAVY_OUTCOME, HEAVY_VERDICT, RELEASE_PR and RELEASE_PR_NEEDS (heavy-gate); unset or false,
@@ -23,9 +23,10 @@ case "$DRAFT_VERDICT" in
   *) echo "::error::draft-verdict must be fail or skip, not '$DRAFT_VERDICT'"; finish fail ;;
 esac
 # plan.yml leaves every lane of a merged PR off, and its draft flag fails nothing. A PR closed without a merge
-# can reopen at the same head, so it is judged as an open one. ci-gate.yml's DRAFT_SKIP repeats this test.
+# can reopen at the same head, so its draft still fails: draft-verdict skip passes an open draft only.
+# ci-gate.yml's DRAFT_SKIP repeats these tests.
 if [ "$DRAFT" = true ] && [ "${PR_MERGED:-false}" != true ] && [ "$DRY_RUN" != true ] && [ "$STAGE" != fast ]; then
-  if [ "$DRAFT_VERDICT" = skip ]; then
+  if [ "$DRAFT_VERDICT" = skip ] && [ "${PR_OPEN:-false}" = true ]; then
     echo "::notice::draft PR: CI did not run. draft-verdict is skip, so the verdict passes; the merge queue runs CI."
     finish pass
   fi

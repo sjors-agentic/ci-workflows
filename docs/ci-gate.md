@@ -30,8 +30,9 @@ unless [draft-verdict](#draft-prs) is `skip`.
 
 ## Draft PRs
 
-`draft-verdict: fail` (the default) fails the verdict of a draft PR. `draft-verdict: skip` passes it with
-the notice that CI did not run. The gate then reads no `needs`, plan or title, and ci-gate.yml skips its
+`draft-verdict: fail` (the default) fails the verdict of a draft PR. `draft-verdict: skip` passes an open
+draft with the notice that CI did not run. A draft closed without a merge still fails, because it can reopen
+at the same head. The gate then reads no `needs`, plan or title, and ci-gate.yml skips its
 folded pr-title and heavy-gate steps. So a job that ran on the draft and failed does not fail the gate.
 
 With actions/ci-gate, `draft` says whether the PR is a draft, and `draft-verdict` says what a draft's
@@ -241,7 +242,7 @@ jobs:
 | `stages` | string | `""` | plan.yml's stages output. Required with stage fast. |
 | `stage-gate` | string | `""` | The required gate's fast gate job id in `needs`. It must succeed. |
 | `retries` | string | `""` | JSON object, plan key to {"job", "plan", "retry"}: the job counts as passed when the plan job says retry and the retry job passed. The three jobs fold into the plan key (docs/ci-gate.md#retries). |
-| `draft-verdict` | string | `fail` | The verdict of a draft PR. fail: the gate fails. skip: it passes with a notice and reads no needs, plan or title. Use skip only with a merge queue that runs CI again and a ready_for_review trigger (docs/ci-gate.md#draft-prs). |
+| `draft-verdict` | string | `fail` | The verdict of a draft PR. fail: the gate fails. skip: an open draft passes with a notice and reads no needs, plan or title. Use skip only with a merge queue that runs CI again and a ready_for_review trigger (docs/ci-gate.md#draft-prs). |
 | `pr-title` | boolean | `false` | Check the PR title as pr-title.yml does, on the events it checks (pull_request, pull_request_target and any event with a pull request payload; merge_group, push and schedule skip it); a bad title fails the verdict. Drop `pr-title / check` from the ruleset in the same change, and keep `edited` in the PR types (docs/ci-gate.md#pr-title). |
 | `pr-title-types` | string | `feat fix perf refactor docs chore test ci build style revert` | With pr-title, pr-title.yml's types. |
 | `pr-title-scope-pattern` | string | `[a-z0-9._/-]+` | With pr-title, pr-title.yml's scope-pattern. |
