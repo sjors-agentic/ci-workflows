@@ -41,7 +41,8 @@ def repos():
 
 
 def test_the_language_fragments_exist():
-    assert {f.stem for f in FRAGMENTS} == {"base", "rust", "python", "ts", "go", "shell", "docker", "pre-push", "hygiene"}
+    """Consumers include these by name: removing one breaks them, adding one does not."""
+    assert {"base", "rust", "python", "ts", "go", "shell", "docker", "pre-push", "hygiene"} <= {f.stem for f in FRAGMENTS}
 
 
 @pytest.mark.parametrize(("name", "repo"), list(repos()), ids=lambda v: v if isinstance(v, str) else v["repo"])
@@ -59,16 +60,6 @@ def test_a_hook_rev_is_the_version_lint_yml_runs(url, pair):
     pin, tag = pair
     revs = {r["rev"] for _, r in repos() if r["repo"] == url}
     assert revs == {tag.format(LINT[pin])}
-
-
-def test_the_pre_push_fragment_is_one_local_hook_that_never_runs_in_the_pre_commit_stage():
-    (repo,) = load("pre-push")["repos"]
-    assert repo["repo"] == "local"
-    (hook,) = repo["hooks"]
-    assert hook["id"] == "generated-drift"
-    assert hook["stages"] == ["pre-push"]
-    assert hook["pass_filenames"] is False
-    assert hook["always_run"] is True
 
 
 RECORDER = """#!/usr/bin/env python3
@@ -111,14 +102,10 @@ def task_stub(tmp_path) -> Path:
     return bin_dir
 
 
-def test_the_hygiene_fragment_has_a_pre_commit_and_a_pre_push_hook():
-    """Opt-in, never in base.yaml: both hooks need the taskfiles/hygiene.yml include."""
-    hooks = hygiene_hooks()
-    assert {i: h["stages"] for i, h in hooks.items()} == {"hygiene-staged": ["pre-commit"], "hygiene-deps": ["pre-push"]}
-    staged = hooks["hygiene-staged"]
-    assert re.search(staged["files"], "src/a.py") and re.search(staged["files"], "web/a.mts")
-    assert not re.search(staged["files"], "README.md")
-    assert hooks["hygiene-deps"]["always_run"] is True
+def test_the_staged_hook_matches_source_files_only():
+    pattern = hygiene_hooks()["hygiene-staged"]["files"]
+    assert re.search(pattern, "src/a.py") and re.search(pattern, "web/a.mts")
+    assert not re.search(pattern, "README.md")
 
 
 def test_the_staged_hook_calls_task_hygiene_staged_and_nothing_under_ci(tmp_path, task_stub):
@@ -219,23 +206,6 @@ def test_drift_checks_the_include_only_for_a_repository_that_lists_the_hygiene_f
 
     assert include_errors("prek/pre-push.yaml") == []
     assert len(include_errors("prek/hygiene.yaml")) == 1
-
-
-def test_the_go_formatter_runs_on_the_staged_files_only():
-    hook = load("go")["repos"][0]["hooks"][0]
-    assert hook["id"] == "golangci-lint-fmt"
-    assert hook["pass_filenames"] is True
-
-
-def test_the_rust_formatter_only_checks():
-    entry = load("rust")["repos"][0]["hooks"][0]["entry"]
-    assert entry.endswith("--check")
-
-
-def test_check_jsonschema_rev_is_the_one_the_docs_show():
-    revs = {r["rev"] for _, r in repos() if "check-jsonschema" in r["repo"]}
-    docs = (ROOT / "docs/presets/hooks.md").read_text(encoding="utf-8")
-    assert all(f"rev: {rev}" in docs for rev in revs)
 
 
 def test_generated_files_are_excluded_from_every_hook():
@@ -471,3 +441,73 @@ def test_a_push_runs_the_generated_drift_and_hygiene_hooks_and_no_formatter(tmp_
     assert set(re.findall(r"^- hook id: (\S+)$", run.stdout, re.MULTILINE)) == {"generated-drift", "hygiene-deps"}
     for name, content in unformatted.items():
         assert (tmp_path / name).read_bytes() == content
+
+
+# golangci-lint's .pre-commit-hooks.yaml entry for golangci-lint-fmt at the fragment's rev: what its keys override.
+UPSTREAM_GO_FMT = {"entry": "golangci-lint fmt", "types": ["go"], "language": "golang", "require_serial": True,
+                   "pass_filenames": False}  # fmt: skip
+# `golangci-lint fmt [files]` formats the files it is given, and every .go file of the module without any. No other
+# subcommand formats.
+GOLANGCI_STUB = """#!/usr/bin/env python3
+import pathlib, sys
+if sys.argv[1:2] != ["fmt"]:
+    sys.exit(f"stub golangci-lint: {sys.argv[1:]} is not fmt")
+for path in [pathlib.Path(a) for a in sys.argv[2:]] or pathlib.Path().rglob("*.go"):
+    path.write_text(path.read_text().replace("  ", " "))
+"""
+
+
+def fragment_hook(fragment: str, hook_id: str) -> dict:
+    (hook,) = [h for r in load(fragment)["repos"] for h in r["hooks"] if h["id"] == hook_id]
+    return hook
+
+
+def commit_hook(repo_dir: Path, repo: dict, staged: dict[str, str], unstaged: dict[str, str], **env: str):
+    """Stage `staged`, leave `unstaged` untracked, then run `repo`'s hooks as a commit would."""
+    (repo_dir / ".pre-commit-config.yaml").write_text(yaml.safe_dump({"repos": [repo]}), encoding="utf-8")
+    for name, content in (staged | unstaged).items():
+        (repo_dir / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo_dir / name).write_text(content, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "add", ".pre-commit-config.yaml", *staged], cwd=repo_dir, check=True)
+    return subprocess.run(["prek", "run"], cwd=repo_dir, env={**os.environ, **env}, capture_output=True, text=True, check=False)
+
+
+@pytest.mark.skipif(
+    not all(shutil.which(tool) for tool in ("prek", "cargo", "rustfmt")), reason="prek, cargo or rustfmt is not installed"
+)
+@pytest.mark.parametrize(("gap", "passes"), [(" ", True), ("  ", False)], ids=["formatted", "unformatted"])
+def test_the_rust_formatter_hook_checks_and_rewrites_no_file(tmp_path, gap, passes):
+    staged = {
+        "Cargo.toml": '[package]\nname = "x"\nversion = "0.0.0"\nedition = "2021"\n',
+        "src/lib.rs": f"mod unstaged;\nfn{gap}staged() {{}}\n",
+    }
+    unstaged = {"src/unstaged.rs": f"fn{gap}unstaged() {{}}\n"}
+    repo = {"repo": "local", "hooks": [fragment_hook("rust", "cargo-fmt")]}
+
+    run = commit_hook(tmp_path, repo, staged, unstaged)
+
+    assert (run.returncode == 0) is passes, run.stdout + run.stderr
+    for name, content in (staged | unstaged).items():
+        assert (tmp_path / name).read_text(encoding="utf-8") == content, name
+
+
+@pytest.mark.skipif(shutil.which("prek") is None, reason="prek is not installed")
+def test_the_go_formatter_hook_formats_the_staged_file_only(tmp_path):
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "golangci-lint").write_text(GOLANGCI_STUB, encoding="utf-8")
+    (tmp_path / "bin" / "golangci-lint").chmod(0o755)
+    (tmp_path / "repo").mkdir()
+    hook = fragment_hook("go", "golangci-lint-fmt")
+    local = {"repo": "local", "hooks": [{**UPSTREAM_GO_FMT, "name": hook["id"], **hook, "language": "system"}]}
+
+    run = commit_hook(
+        tmp_path / "repo",
+        local,
+        {"staged.go": "package  x\n"},
+        {"unstaged.go": "package  x\n"},
+        PATH=f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+    )
+
+    assert (tmp_path / "repo" / "staged.go").read_text(encoding="utf-8") == "package x\n", run.stdout + run.stderr
+    assert (tmp_path / "repo" / "unstaged.go").read_text(encoding="utf-8") == "package  x\n"

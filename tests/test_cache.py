@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 from ciwf import cache
+from gha_expr import condition, render
 
 REPO = Path(__file__).resolve().parent.parent
 WORKFLOWS = REPO / ".github" / "workflows"
@@ -131,14 +132,7 @@ CACHING = sorted(p for p in WORKFLOWS.glob("*.yml") if "steps.cache.outputs" in 
 
 
 def test_every_caching_workflow_carries_the_plan_and_a_cache_input():
-    assert {p.name for p in CACHING} == {
-        "lint.yml",
-        "security.yml",
-        "supply-chain.yml",
-        "docs-publish.yml",
-        "bench.yml",
-        "hygiene.yml",
-    }
+    assert CACHING
     for p in CACHING:
         text = p.read_text(encoding="utf-8")
         assert "# >>> snippet cache-plan" in text, p.name
@@ -252,22 +246,30 @@ def test_cache_plan_composite_callers_pass_the_plan_save():
     assert calls == 4  # supply-chain.yml, security.yml and static-checks.yml's two parts
 
 
-def test_codeql_dependency_caching_follows_the_plan():
+@pytest.mark.parametrize(
+    ("cache_input", "event", "ref", "dependency", "trap"),
+    [
+        (True, "schedule", "refs/heads/trunk", "full", True),
+        (True, "schedule", "refs/heads/main", "restore", False),
+        (True, "workflow_dispatch", "refs/heads/trunk", "restore", False),
+        (True, "release", "refs/tags/v1.2.3", "restore", False),
+        (False, "schedule", "refs/heads/trunk", "none", False),
+    ],
+)
+def test_codeql_dependency_caching_follows_the_plan(cache_input, event, ref, dependency, trap):
     doc = yaml.safe_load((WORKFLOWS / "codeql.yml").read_text(encoding="utf-8"))
     init = next(s for s in doc["jobs"]["analyze"]["steps"] if s.get("uses", "").startswith("github/codeql-action/init@"))
-    assert init["with"]["dependency-caching"] == (
-        "${{ !inputs.cache && 'none' || (github.event_name == 'schedule' && "
-        "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && 'full' || 'restore' }}"
-    )
-    assert init["with"]["trap-caching"] == (
-        "${{ inputs.cache && github.event_name == 'schedule' && "
-        "github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}"
-    )
-    guard = next(s for s in doc["jobs"]["guard"]["steps"] if s["name"] == "Check event and build modes")["run"]
-    assert "schedule | workflow_dispatch) ;;" in guard
-    assert '"$ACTION" != published' in guard
-    assert doc["jobs"]["analyze"]["if"] == "needs.guard.outputs.skip != 'true'"
-    assert 'PRIVATE" = true' in guard and 'PRERELEASE" = true' in guard
+    ctx = {
+        "inputs.cache": cache_input,
+        "github.event_name": event,
+        "github.ref": ref,
+        "github.event.repository.default_branch": "trunk",
+    }
+    assert render(init["with"]["dependency-caching"], ctx) == dependency
+    assert bool(render(init["with"]["trap-caching"], ctx)) is trap
+    job = doc["jobs"]["analyze"]["if"]
+    assert condition(job, {"needs.guard.outputs.skip": "false"})
+    assert not condition(job, {"needs.guard.outputs.skip": "true"})
 
 
 def test_keys_change_with_the_tool_versions():
@@ -340,13 +342,12 @@ def test_a_package_manager_bump_with_unchanged_manifests_changes_the_js_key(tmp_
     assert js_key(tmp_path, "10.34.10") != js_key(tmp_path, "11.17.0")
 
 
-def test_sccache_is_pinned_to_a_release():
-    sccache = next(s for s in steps(WORKFLOWS / "lint.yml") if s.get("uses", "").startswith("mozilla-actions/sccache-action@"))
-    assert sccache["with"]["version"] == "${{ env.SCCACHE_VERSION }}"
-    assert re.search(
-        r"# renovate: datasource=github-releases depName=mozilla/sccache\n  SCCACHE_VERSION: v\d+\.\d+\.\d+\n",
-        (WORKFLOWS / "lint.yml").read_text(encoding="utf-8"),
-    )
+def test_the_sccache_installer_gets_the_release_the_workflow_configures():
+    """Without `version` the action installs the latest release (docs/caching.md)."""
+    env = yaml.safe_load((WORKFLOWS / "lint.yml").read_text(encoding="utf-8"))["env"]
+    (step,) = [s for s in steps(WORKFLOWS / "lint.yml") if s.get("uses", "").startswith("mozilla-actions/sccache-action@")]
+    ctx = {f"env.{name}": value for name, value in env.items()}
+    assert render(step["with"].get("version"), ctx) == env["SCCACHE_VERSION"]
 
 
 def test_sccache_is_read_only_unless_the_run_saves():

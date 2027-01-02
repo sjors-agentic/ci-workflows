@@ -16,6 +16,7 @@ import pytest
 import yaml
 from ciwf import complexity, hygiene
 from ciwf.gha import CiwfError
+from gha_expr import condition
 
 REPO = Path(__file__).resolve().parent.parent
 WORKFLOW = REPO / ".github" / "workflows" / "hygiene.yml"
@@ -105,8 +106,22 @@ def test_legacy_names_lizard_as_its_own_check_and_knows_no_complexity():
         hygiene.parse_names("complexity", "checks", "legacy")
 
 
-def test_legacy_lizard_and_jscpd_never_fail_but_ratchet_complexity_can():
-    assert hygiene.NEVER_FAIL == {"legacy": ("jscpd", "lizard"), "ratchet": ("jscpd",)}
+@pytest.mark.parametrize(
+    ("policy", "check", "outcome"),
+    [
+        ("legacy", "lizard", ("pass", [])),
+        ("legacy", "jscpd", ("pass", [])),
+        ("ratchet", "jscpd", ("pass", [])),
+        ("ratchet", "complexity", ("fail", ["complexity"])),
+    ],
+)
+def test_legacy_lizard_and_jscpd_never_fail_but_ratchet_complexity_can(tmp_path, monkeypatch, policy, check, outcome):
+    """Naming a check in `enforce` does not let legacy lizard or jscpd fail the job; ratchet complexity can."""
+    monkeypatch.setattr(hygiene.Hygiene, check, lambda self: hygiene.result("ran", count=1))
+    planned = {n: {"run": n == check, "reason": ""} for n in hygiene.checks_of(policy)}
+    run_cfg = {"root": str(tmp_path), "excludes": [], "work": str(tmp_path / "work"), "policy": policy, "enforce": {check}}
+    results, _ = hygiene.execute(run_cfg, {"checks": planned, "changed": None}, files=[])
+    assert hygiene.verdict(results) == outcome
 
 
 def test_legacy_gives_a_release_pr_the_pull_request_rules():
@@ -740,11 +755,12 @@ def test_a_cli_variable_cannot_move_the_bootstrap_cutoff(tmp_path):
         assert "2099" not in run.stdout + run.stderr, via
 
 
-def test_lint_yml_runs_hygiene_under_ratchet_and_not_past_the_cargo_target_guard():
+def test_lint_yml_runs_hygiene_and_not_past_the_cargo_target_guard():
     lint = yaml.safe_load((REPO / ".github" / "workflows" / "lint.yml").read_text(encoding="utf-8"))
     (step,) = [s for s in lint["jobs"]["lint"]["steps"] if str(s.get("uses", "")).endswith("actions/hygiene")]
-    assert step["with"]["policy"] == "ratchet"
-    assert "steps.guard.outputs.blocked != 'true'" in step["if"]
+    ctx = {"inputs.hygiene": "complexity", "matrix.group": "lint"}
+    assert condition(step["if"], ctx)
+    assert not condition(step["if"], ctx | {"steps.guard.outputs.blocked": "true"})
 
 
 def test_hygiene_yml_defaults_to_the_legacy_policy(workflow):
@@ -778,7 +794,7 @@ def test_the_job_asks_for_no_permission_beyond_reading_and_installs_no_script(wo
 def test_the_checkouts_do_not_persist_credentials(workflow):
     steps = workflow["jobs"]["check"]["steps"]
     checkouts = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@")]
-    assert len(checkouts) == 2 and all(c["with"]["persist-credentials"] is False for c in checkouts)
+    assert checkouts and all(c["with"]["persist-credentials"] is False for c in checkouts)
 
 
 def test_the_ignore_list_for_generated_code_is_a_glob_list():

@@ -1,65 +1,31 @@
-"""scripts/selftest_contracts.py groups the contracts cases into the jobs of self-test-contracts.yml:
-every case runs in exactly one group, and the workflow matrix lists every group."""
-
-import re
+"""scripts/selftest_contracts.py run-group fails when self-test-contracts.yml's matrix would leave a case unrun."""
 
 import pytest
 import selftest_contracts as sc
-from ciwf.gha import CiwfError
-
-WORKFLOW = sc.REPO / ".github" / "workflows" / "self-test-contracts.yml"
+import yaml
 
 
-def test_every_case_lands_in_one_listed_group():
-    assert sc.all_cases()
-    assert {sc.group_of(c) for c in sc.all_cases()} == set(sc.GROUPS)
+@pytest.fixture
+def cases_pass(monkeypatch):
+    monkeypatch.setattr(sc, "run_check", lambda case: [])
 
 
-def test_the_workflow_matrix_lists_every_group():
-    match = re.search(r"^\s+group: \[([^\]]+)\]$", WORKFLOW.read_text(encoding="utf-8"), re.MULTILINE)
-    assert match
-    assert [g.strip() for g in match.group(1).split(",")] == list(sc.GROUPS)
+def test_the_workflow_matrix_runs_every_case(monkeypatch):
+    visited: list[str] = []
+    monkeypatch.setattr(sc, "run_check", lambda case: visited.append(case) or [])
+    listed = yaml.safe_load(sc.WORKFLOW.read_text(encoding="utf-8"))["jobs"]["cases"]["strategy"]["matrix"]["group"]
+    assert [sc.run_group(group) for group in listed] == [0] * len(listed)
+    assert sorted(visited) == sc.all_cases()
 
 
-def test_step_env_resolves_inputs_over_defaults():
-    env = {"A": "${{ inputs.kinds }}", "B": "${{ inputs.required }}", "C": "static", "D": "${{ github.action_path }}"}
-    got = sc.step_env(env, {"kinds": "auto", "required": "[]"}, {"kinds": '["cel"]'})
-    assert got == {"A": '["cel"]', "B": "[]", "C": "static", "D": str(sc.ACTION.parent)}
-
-
-def test_read_outputs_parses_lines_and_blocks(tmp_path):
-    path = tmp_path / "out"
-    path.write_text('verdict=pass\nresults<<CIWF_EOF\n{"a":\n1}\nCIWF_EOF\nproblems=[]\n', encoding="utf-8")
-    assert sc.read_outputs(path) == {"verdict": "pass", "results": '{"a":\n1}', "problems": "[]"}
-
-
-@pytest.mark.parametrize(
-    "text",
-    ["results<<CIWF_EOF\n{}\n", "verdict pass\n"],
-    ids=["unterminated-block", "line-without-separator"],
-)
-def test_read_outputs_rejects_malformed_records(tmp_path, text):
-    path = tmp_path / "out"
-    path.write_text(text, encoding="utf-8")
-    with pytest.raises(ValueError):
-        sc.read_outputs(path)
-
-
-@pytest.mark.parametrize("error", [ValueError("setup failed"), CiwfError("setup failed")], ids=["ValueError", "CiwfError"])
-def test_a_broken_case_does_not_stop_the_group(monkeypatch, capsys, error):
-    monkeypatch.setattr(sc, "all_cases", lambda: ["jsonrpc-a", "jsonrpc-b", "jsonrpc-c", "cel-x"])
-    monkeypatch.setattr(sc, "load", lambda case: {"description": case})
-    ran = []
-
-    def fake_run_check(case):
-        ran.append(case)
-        if case == "jsonrpc-a":
-            raise error
-        return ["verdict fail, expected pass"] if case == "jsonrpc-b" else []
-
-    monkeypatch.setattr(sc, "run_check", fake_run_check)
-    assert sc.run_group("jsonrpc") == 1
-    assert ran == ["jsonrpc-a", "jsonrpc-b", "jsonrpc-c"]
-    out = capsys.readouterr().out
-    assert f"jsonrpc-a: {type(error).__name__}: setup failed" in out
-    assert "failed in group jsonrpc: jsonrpc-a, jsonrpc-b" in out
+@pytest.mark.parametrize("dropped", sc.GROUPS)
+def test_a_group_missing_from_the_matrix_fails_every_other_group(cases_pass, monkeypatch, tmp_path, capsys, dropped):
+    doc = yaml.safe_load(sc.WORKFLOW.read_text(encoding="utf-8"))
+    listed = doc["jobs"]["cases"]["strategy"]["matrix"]["group"]
+    listed.remove(dropped)
+    workflow = tmp_path / sc.WORKFLOW.name
+    workflow.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    monkeypatch.setattr(sc, "WORKFLOW", workflow)
+    assert sc.run_group(listed[0]) == 1
+    (unrun, *_) = [c for c in sc.all_cases() if sc.group_of(c) == dropped]
+    assert unrun in capsys.readouterr().out

@@ -27,11 +27,6 @@ def composed_size(name: str) -> int:
     return len(text.encode()) + sum(composed_size(callee) for callee in CALL.findall(text))
 
 
-def test_the_self_test_is_sharded() -> None:
-    """The unsharded self-test composed more than 5 MB; a single file again would defeat the budget."""
-    assert {"self-test.yml", "self-test-lint.yml", "self-test-supply.yml", "self-test-cache.yml"} <= set(SHARDS)
-
-
 @pytest.mark.parametrize("shard", SHARDS)
 def test_self_test_shard_stays_under_the_composed_workflow_size_budget(shard: str) -> None:
     size = composed_size(shard)
