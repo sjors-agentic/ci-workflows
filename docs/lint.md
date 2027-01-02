@@ -10,8 +10,8 @@
    With `task-required: true` that case is an error instead: an error annotation names the
    cause, no built-in check and no other repository command runs (the typecheck, config and tool
    parts are skipped too), and `results` holds one `task-required` entry with status `error`. The verdict is `error`, so the job fails when
-   `enforce` is true. On a release PR the `cargo-lock` check has run by then; its result is not
-   counted and no further checks run.
+   `enforce` is true. If the `cargo-lock` check ran before that, its result is not counted and no
+   further checks run.
    Set `task-required: true` in every caller whose Taskfile has remote includes
    ([taskfiles.md](taskfiles.md)).
    The task runs in the `lang` part, so `task-required: true` with `parts` that omit `lang` fails
