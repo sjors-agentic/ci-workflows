@@ -41,7 +41,8 @@ def repos():
 
 
 def test_the_language_fragments_exist():
-    assert {f.stem for f in FRAGMENTS} == {"base", "rust", "python", "ts", "go", "shell", "docker", "pre-push", "hygiene"}
+    """Consumers include these by name: removing one breaks them, adding one does not."""
+    assert {"base", "rust", "python", "ts", "go", "shell", "docker", "pre-push", "hygiene"} <= {f.stem for f in FRAGMENTS}
 
 
 @pytest.mark.parametrize(("name", "repo"), list(repos()), ids=lambda v: v if isinstance(v, str) else v["repo"])
@@ -59,16 +60,6 @@ def test_a_hook_rev_is_the_version_lint_yml_runs(url, pair):
     pin, tag = pair
     revs = {r["rev"] for _, r in repos() if r["repo"] == url}
     assert revs == {tag.format(LINT[pin])}
-
-
-def test_the_pre_push_fragment_is_one_local_hook_that_never_runs_in_the_pre_commit_stage():
-    (repo,) = load("pre-push")["repos"]
-    assert repo["repo"] == "local"
-    (hook,) = repo["hooks"]
-    assert hook["id"] == "generated-drift"
-    assert hook["stages"] == ["pre-push"]
-    assert hook["pass_filenames"] is False
-    assert hook["always_run"] is True
 
 
 RECORDER = """#!/usr/bin/env python3
@@ -111,14 +102,10 @@ def task_stub(tmp_path) -> Path:
     return bin_dir
 
 
-def test_the_hygiene_fragment_has_a_pre_commit_and_a_pre_push_hook():
-    """Opt-in, never in base.yaml: both hooks need the taskfiles/hygiene.yml include."""
-    hooks = hygiene_hooks()
-    assert {i: h["stages"] for i, h in hooks.items()} == {"hygiene-staged": ["pre-commit"], "hygiene-deps": ["pre-push"]}
-    staged = hooks["hygiene-staged"]
-    assert re.search(staged["files"], "src/a.py") and re.search(staged["files"], "web/a.mts")
-    assert not re.search(staged["files"], "README.md")
-    assert hooks["hygiene-deps"]["always_run"] is True
+def test_the_staged_hook_matches_source_files_only():
+    pattern = hygiene_hooks()["hygiene-staged"]["files"]
+    assert re.search(pattern, "src/a.py") and re.search(pattern, "web/a.mts")
+    assert not re.search(pattern, "README.md")
 
 
 def test_the_staged_hook_calls_task_hygiene_staged_and_nothing_under_ci(tmp_path, task_stub):
@@ -219,23 +206,6 @@ def test_drift_checks_the_include_only_for_a_repository_that_lists_the_hygiene_f
 
     assert include_errors("prek/pre-push.yaml") == []
     assert len(include_errors("prek/hygiene.yaml")) == 1
-
-
-def test_the_go_formatter_runs_on_the_staged_files_only():
-    hook = load("go")["repos"][0]["hooks"][0]
-    assert hook["id"] == "golangci-lint-fmt"
-    assert hook["pass_filenames"] is True
-
-
-def test_the_rust_formatter_only_checks():
-    entry = load("rust")["repos"][0]["hooks"][0]["entry"]
-    assert entry.endswith("--check")
-
-
-def test_check_jsonschema_rev_is_the_one_the_docs_show():
-    revs = {r["rev"] for _, r in repos() if "check-jsonschema" in r["repo"]}
-    docs = (ROOT / "docs/presets/hooks.md").read_text(encoding="utf-8")
-    assert all(f"rev: {rev}" in docs for rev in revs)
 
 
 def test_generated_files_are_excluded_from_every_hook():

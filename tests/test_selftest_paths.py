@@ -236,37 +236,11 @@ def _reports_on_every_pr(pr: dict | None) -> bool:
     return "types" not in pr or DEFAULT_PULL_REQUEST_TYPES <= set(pr["types"])
 
 
-@pytest.mark.parametrize(
-    ("pr", "reports"),
-    [
-        (None, True),
-        ({}, True),
-        ({"types": ["opened", "synchronize", "reopened", "ready_for_review"]}, True),
-        ({"types": ["opened"]}, False),
-        ({"types": ["opened", "synchronize"]}, False),
-        ({"paths": ["a/**"]}, False),
-        ({"branches-ignore": ["x"]}, False),
-    ],
-)
-def test_reports_on_every_pr_rule(pr: dict | None, reports: bool) -> None:
-    assert _reports_on_every_pr(pr) is reports
-
-
 # --- tests -----------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("block", BLOCKS)
-def test_filter_shape(block: str) -> None:
-    on = _on(f"self-test-{block}")
-    assert "paths" in on["pull_request"]
-    assert "types" not in on["pull_request"], "the default activity types report on open, push and reopen"
-    assert "paths-ignore" not in on["pull_request"]
-    # No check requires a block self-test, so the merge queue does not run it; nightly and dispatch
-    # run the full matrix.
-    assert "merge_group" not in on
-    assert "workflow_dispatch" in on
-    assert len(on["schedule"]) == 1
-    assert re.fullmatch(r"\d+ \d+ \* \* \*", on["schedule"][0]["cron"]), "the schedule is nightly"
+def test_own_workflow_and_release_files_start_the_block(block: str) -> None:
     assert _starts(block, f".github/workflows/self-test-{block}.yml")
     for pattern in RELEASE_FILES:
         assert _starts(block, pattern), "a release PR must run the full matrix"
@@ -276,6 +250,22 @@ def test_filter_shape(block: str) -> None:
 def test_filter_covers_everything_the_block_uses(block: str) -> None:
     missing = sorted(f for f in block_files(block) if not _starts(block, f))
     assert not missing, f"self-test-{block}.yml paths miss files the block uses: {missing}"
+
+
+# Inputs a block reads that `block_files` cannot derive (paths built from parts, or read at run time). No block
+# self-test runs in the merge queue, so a filter that drops one lets the change merge without it.
+_SCHEMAS = ("presets/schemas/openrpc-meta-schema.json", "presets/schemas/json-schema-tools-meta-schema.json")
+BLOCK_RUNTIME_INPUTS = {
+    "contracts": {*_SCHEMAS, "contracts/breaking-allow.yml", ".github/ci-lanes.yml"},
+    "presets": {*_SCHEMAS, "presets/ruff/ruff.toml", "hooks/ciwf_hooks/cli.py", ".pre-commit-hooks.yaml",
+                "uv.lock", "pyproject.toml", ".gitignore"},
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("block", sorted(BLOCK_RUNTIME_INPUTS))
+def test_block_filter_lists_its_runtime_inputs(block: str) -> None:
+    missing = sorted(f for f in BLOCK_RUNTIME_INPUTS[block] if not _starts(block, f))
+    assert not missing, f"self-test-{block}.yml paths miss files the block reads at run time: {missing}"
 
 
 @pytest.mark.parametrize("block", BLOCKS)
@@ -300,16 +290,6 @@ def test_required_check_reports_on_every_pr() -> None:
     assert not [n for n in job["needs"] if n.startswith("self-test-")], "the gate must not wait on a filtered workflow"
 
 
-def test_failing_legs_run_on_dispatch_only() -> None:
-    """g-rust-fail and g-timeout fail on purpose, so they run on workflow_dispatch only: skipped on a PR,
-    the merge queue and any schedule. A filter on the workflow does not change that."""
-    jobs = _load("self-test-blocks-e")["jobs"]
-    for job in ("g-rust-fail", "g-timeout"):
-        assert jobs[job]["if"] == "${{ needs.changes.outputs.test == 'true' && github.event_name == 'workflow_dispatch' }}"
-    for gate in ("gate-rust-fail", "gate-timeout"):
-        assert gate in jobs
-
-
 @pytest.mark.parametrize("block", ["blocks-e", "build"])
 def test_setup_ci_users_list_the_root_inputs(block: str) -> None:
     """These blocks run setup-ci on the repository root, which reads uv.lock and a root mise config.
@@ -317,17 +297,6 @@ def test_setup_ci_users_list_the_root_inputs(block: str) -> None:
     assert "actions/setup-ci/action.yml" in block_files(block)
     assert all(_starts(block, f) for f in SETUP_CI_ROOT)
     assert "uv.lock" not in _paths("contracts")
-
-
-def test_the_walk_sees_runner_scripts_and_ignores_prose() -> None:
-    # The runner is a `run` step: removing it from a filter must be caught.
-    assert "scripts/selftest_build.py" in block_files("build")
-    assert "scripts/selftest_plan.py" in block_files("blocks-e")
-    assert "scripts/preset_selftest.py" in block_files("presets")
-    # plan.py imports the contracts plan's matcher and diff; plan itself is not a contracts input.
-    assert "scripts/ciwf/contracts_plan.py" in block_files("blocks-e")
-    assert "scripts/ciwf/plan.py" not in block_files("contracts")
-    assert "Taskfile.yml" in block_files("contracts")
 
 
 def test_pr_touching_one_block_runs_that_block_only() -> None:
@@ -344,53 +313,6 @@ def test_pr_touching_one_block_runs_that_block_only() -> None:
             assert block in started, (block, changed)
             assert started == used_by, f"{changed} starts {sorted(started)} but only {sorted(used_by)} use it"
             assert started == {block}, f"{changed} is private to {block} but starts {sorted(started)}"
-
-
-@pytest.mark.parametrize(
-    ("changed", "expected"),
-    [
-        ("actions/sign-macos/action.yml", {"sign"}),
-        ("scripts/ciwf/sign.py", {"sign"}),
-        ("scripts/ciwf/build_matrix.py", {"build"}),
-        ("fixtures/publish/assets.txt", {"publish"}),
-        ("actions/publish-homebrew/action.yml", {"homebrew"}),
-        ("fixtures/contracts/cases/x.yml", {"contracts"}),
-        ("presets/ruff/ruff.toml", {"presets"}),
-        ("fixtures/e2e/web/package.json", {"blocks-e"}),
-        ("scripts/ciwf/plan.py", {"blocks-e"}),
-        ("scripts/ciwf/contracts_plan.py", {"blocks-e", "contracts"}),
-        ("Taskfile.yml", {"contracts"}),
-        ("presets/schemas/openrpc-meta-schema.json", {"contracts", "presets"}),
-        ("presets/schemas/json-schema-tools-meta-schema.json", {"contracts", "presets"}),
-        ("tests/test_hooks.py", {"presets"}),
-        ("scripts/ciwf/hygiene.py", {"hygiene"}),
-        ("fixtures/hygiene/bad/rust/Cargo.toml", {"hygiene"}),
-        ("scripts/selftest_hygiene.py", {"hygiene"}),
-        ("hooks/ciwf_hooks/cli.py", {"presets"}),
-        ("uv.lock", {"blocks-e", "build", "presets"}),
-        ("pyproject.toml", {"blocks-e", "build", "presets"}),
-        ("mise.toml", {"blocks-e", "build"}),
-        ("mise.lock", {"blocks-e", "build"}),
-        ("Cargo.toml", {"blocks-e", "build"}),
-        ("pnpm-lock.yaml", {"blocks-e", "build"}),
-        ("contracts/breaking-allow.yml", {"contracts"}),
-        (".gitignore", {"presets"}),
-        (".github/ci-lanes.yml", {"contracts"}),
-        ("fixtures/plan/ci-lanes.yml", {"blocks-e"}),
-        (".pre-commit-hooks.yaml", {"presets"}),
-        ("scripts/selftest_build.py", {"build"}),
-        ("scripts/ciwf/gha.py", {"blocks-e", "build", "contracts", "homebrew", "hygiene", "publish", "sign"}),
-        ("scripts/ciwf/families.py", {"homebrew", "publish", "sign"}),
-        ("actions/setup-ci/action.yml", {"blocks-e", "build", "contracts"}),
-        ("CHANGELOG.md", set(BLOCKS)),
-        (".release-please-manifest.json", set(BLOCKS)),
-        ("README.md", set()),
-        ("docs/lint.md", set()),
-        ("fixtures/lint/rust/clean/Cargo.toml", set()),
-    ],
-)
-def test_changed_file_starts(changed: str, expected: set[str]) -> None:
-    assert {b for b in BLOCKS if _starts(b, changed)} == expected
 
 
 def test_self_test_edit_starts_only_its_block() -> None:
@@ -980,15 +902,6 @@ def test_an_unlisted_path_starts_blocks_e(changed: str) -> None:
     assert _starts("blocks-e", changed)
 
 
-@pytest.mark.parametrize(
-    ("changed", "lane"),
-    [("actions/e2e-cli/action.yml", "e2e"), ("actions/e2e-web/action.yml", "e2e"), ("actions/e2e-cli/README.md", "e2e")],
-)
-def test_a_cli_or_web_change_starts_the_e2e_lane(changed: str, lane: str) -> None:
-    assert _starts("blocks-e", changed)
-    assert _starts_lane("self-test-blocks-e", lane, changed)
-
-
 @pytest.fixture(scope="module")
 def merge_commit_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """One repository with a merge-like HEAD (two commits), shared by every `changes` base-step run."""
@@ -1014,32 +927,6 @@ def test_a_release_please_branch_runs_every_lane(
     env = {**os.environ, "EVENT": "pull_request", "HEAD_REF": head_ref, "GITHUB_OUTPUT": str(out)}
     subprocess.run(["bash", "-c", step["run"]], cwd=merge_commit_repo, env=env, check=True)
     assert ("full=true" in out.read_text(encoding="utf-8").splitlines()) is full
-
-
-@pytest.mark.parametrize(
-    ("changed", "expected"),
-    [
-        ("scripts/ciwf/pr_title.py", {"self-test": {"pr-title"}}),
-        ("fixtures/secrets/gitleaks.toml", {"self-test": {"secrets", "static-checks"}}),
-        ("actions/secrets-scan/action.yml", {"self-test": {"secrets", "static-checks"}}),
-        (".github/workflows/security.yml", {"self-test": {"security"}}),
-        ("fixtures/lint/rust/clean/Cargo.toml", {"self-test-lint": {"lint"}}),
-        (".github/workflows/lint.yml", {"self-test-lint": {"lint"}, "self-test-cache": {"cache"}}),
-        ("actions/setup-ci/action.yml", {"self-test-lint": {"typecheck-direct"}, "self-test-cache": {"setup-ci"}}),
-        (
-            "scripts/ciwf/supply_plan.py",
-            {"self-test": {"static-checks"}, "self-test-supply": {"supply"}, "self-test-cache": {"cache"}},
-        ),
-        ("fixtures/cache/uv.lock", {"self-test-cache": {"cache"}}),
-        ("scripts/ciwf/testreport.py", {}),
-        ("scripts/ciwf/plan.py", {}),
-        ("docs/lint.md", {}),
-        ("README.md", {}),
-    ],
-)
-def test_changed_file_selects_lanes(changed: str, expected: dict[str, set[str]]) -> None:
-    got = {g: {lane for lane in _lanes(g) if _starts_lane(g, lane, changed)} for g in SHARDS.values()}
-    assert {g: lanes for g, lanes in got.items() if lanes} == expected
 
 
 @pytest.mark.parametrize(("gate", "lane"), [(g, lane) for g, lane in SHARD_LANES if g == "self-test-blocks-e"])

@@ -1,7 +1,7 @@
 """Evaluate the GitHub Actions expressions of a workflow's `if:`, `name:` and `env:` values in tests.
 
 It covers what these workflows use: string, boolean and null literals, context paths (`inputs.pr-title`,
-`github.event.action`, `needs.check.outputs.run`), the status functions, `!`, `==`, `!=`, `&&` and `||`,
+`github.event.action`, `needs.check.outputs.run`), the status functions, `format()`, `!`, `==`, `!=`, `&&` and `||`,
 and parentheses. `&&` and `||` return an operand, as GitHub's do. `ctx` maps a dotted path to its value;
 a path it lacks is null.
 """
@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-_TOKEN = re.compile(r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<op>&&|\|\||==|!=|!|\(|\))|(?P<word>[A-Za-z_][\w.-]*))")
+_TOKEN = re.compile(r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<op>&&|\|\||==|!=|!|\(|\)|,)|(?P<word>[A-Za-z_][\w.-]*))")
 _STATUS = {"always": True, "success": True, "cancelled": False, "failure": False}
 
 
@@ -59,6 +59,13 @@ def evaluate(expr: str, ctx: dict[str, Any]) -> Any:
             return None
         if peek() == "(":
             take()
+            if t == "format":
+                args = [or_()]
+                while peek() == ",":
+                    take()
+                    args.append(or_())
+                assert take() == ")"
+                return str(args[0]).format(*args[1:])
             assert take() == ")", f"{t}() takes no arguments here"
             return _STATUS[t]
         return ctx.get(t)

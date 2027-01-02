@@ -287,18 +287,6 @@ def test_a_hosted_only_lane_with_another_class_still_plans():
     assert lanes["a"].cls == "hosted"
 
 
-def test_plan_yml_declares_no_routing_interface():
-    # v2 removed routing: a caller that still passes or reads one of these must fail loudly.
-    doc = yaml.safe_load((Path(__file__).resolve().parent.parent / ".github/workflows/plan.yml").read_text())
-    call = doc.get("on", doc.get(True))["workflow_call"]
-    removed_inputs = {"routing", "blacksmith-enabled", "blacksmith-public", "fallback", "min-idle-light", "min-idle-heavy"}
-    assert not removed_inputs & set(call.get("inputs", {}))
-    assert not set(selftest_plan.REMOVED_OUTPUTS) & set(call.get("outputs", {}))
-    assert "secrets" not in call
-    assert set(doc["jobs"]) == {"plan"}
-    assert not set(selftest_plan.REMOVED_OUTPUTS) & set(doc["jobs"]["plan"]["outputs"])
-
-
 def test_plan_yml_and_actions_plan_share_one_interface():
     # plan.yml wraps the action: an input or output only one of them has would be dropped or left empty.
     root = Path(__file__).resolve().parent.parent

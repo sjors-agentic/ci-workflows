@@ -21,7 +21,6 @@ ID = {
 
 
 # Every auditor supply-chain reports, in its results output (ciwf.supply_plan.AUDITORS).
-SUPPLY_AUDITORS = ("osv-scanner", "dependency-review", "cargo-deny", "pip-audit", "govulncheck", "bundler-audit", "zizmor")
 
 
 def supply(verdict: str, languages: list[str], **auditors) -> dict:
@@ -316,6 +315,8 @@ def check_supply(out: dict, exp: dict) -> list[str]:
 
 def check_merge_group(out: dict) -> list[str]:
     # The live merge queue run: the base commit was found, and nothing errored.
+    from ciwf.supply_plan import AUDITORS  # the shards that assert supply check out scripts/ciwf
+
     errs = []
     if out.get("mode-reason") == "no merge group diff base":
         errs.append("the merge group diff base was not resolved")
@@ -324,7 +325,7 @@ def check_merge_group(out: dict) -> list[str]:
     if mode == "no-op":
         if verdict != "skipped":
             errs.append(f"no-op run has verdict {verdict!r}, expected 'skipped'")
-        if sorted(results) != sorted(SUPPLY_AUDITORS):
+        if sorted(results) != sorted(AUDITORS):
             errs.append(f"no-op results cover {sorted(results)}, expected every auditor")
         ran = [n for n, r in results.items() if r.get("status") != "skipped"]
         if ran:

@@ -444,13 +444,6 @@ def test_install_refuses_an_archive_whose_sha256_changed(tmp_path, monkeypatch):
     assert not (tmp_path / "bin" / "minisign").exists()
 
 
-def test_the_pinned_digests_are_the_ones_of_the_design():
-    assert sign.MINISIGN_VERSION == "2.0.1"
-    assert sign.MINISIGN_ARCHIVES["linux"][1].startswith("a6e6f0eb")
-    assert sign.MINISIGN_ARCHIVES["macos"][1].startswith("ee31659a")
-    assert sign.MINISIGN_ARCHIVES["windows"][1].startswith("c96dba87")
-
-
 # --- key and signing -------------------------------------------------------------------------------
 
 

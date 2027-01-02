@@ -40,6 +40,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 CASES = REPO / "fixtures" / "contracts" / "cases"
 ACTION = REPO / "actions" / "contracts" / "action.yml"
+WORKFLOW = REPO / ".github" / "workflows" / "self-test-contracts.yml"
 # A case belongs to the group of its name prefix; every other prefix (proto, plan, required,
 # typespec) falls in "other". self-test-contracts.yml lists the same groups in its matrix.
 GROUPS = ("cel", "jsonrpc", "jsonschema", "openapi", "other")
@@ -157,6 +158,14 @@ def group_of(case: str) -> str:
     return prefix if prefix in GROUPS else "other"
 
 
+def unlisted_cases() -> list[str]:
+    """Cases whose group the workflow's job matrix does not list, so no job would run them."""
+    import yaml
+
+    listed = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["cases"]["strategy"]["matrix"]["group"]
+    return [c for c in all_cases() if group_of(c) not in listed]
+
+
 def check_step() -> tuple[dict[str, str], dict[str, str], str]:
     """The composite's check step: its env block, the input defaults and the run script."""
     import yaml
@@ -249,6 +258,9 @@ def run_check(case: str) -> list[str]:
 
 
 def run_group(group: str) -> int:
+    if unlisted := unlisted_cases():
+        print(f"::error::selftest_contracts: {WORKFLOW.name} matrix lists no group for: {', '.join(unlisted)}")
+        return 1
     cases = [c for c in all_cases() if group_of(c) == group]
     if not cases:
         print(f"::error::selftest_contracts: no cases in group {group!r} (groups: {', '.join(GROUPS)})")
