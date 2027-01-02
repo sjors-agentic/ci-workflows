@@ -46,7 +46,7 @@ def gate(tmp_path: Path, needs: dict[str, str], outputs: dict | None = None, **i
     # ci-gate.yml's folded checks (pr-title, heavy-gate) pass their step results as these variables.
     env["DRY_RUN"] = inputs.pop("dry_run", "false")
     for name in ("PR_TITLE", "TITLE_VERDICT", "TITLE_OVERRIDE", "HEAVY_GATE", "HEAVY_JOB", "HEAVY_OUTCOME",
-                 "HEAVY_VERDICT", "RELEASE_PR", "RELEASE_PR_NEEDS", "PR_CLOSED"):  # fmt: skip
+                 "HEAVY_VERDICT", "RELEASE_PR", "RELEASE_PR_NEEDS", "PR_CLOSED", "DRAFT_VERDICT"):  # fmt: skip
         if name.lower() in inputs:
             env[name] = inputs.pop(name.lower())
     assert not inputs, f"unknown inputs {inputs}"
@@ -803,3 +803,43 @@ def test_the_gate_step_reads_the_closed_state_of_a_pull_request_event(env):
     ]:
         ctx = {"github.event_name": event, "github.event.pull_request.state": state}
         assert render(env["PR_CLOSED"], ctx) == closed, (event, state)
+
+
+def test_draft_verdict_skip_passes_a_draft_without_judging_needs(tmp_path):
+    # A caller that guards its planner on draft leaves every job skipped, the planner too.
+    needs = {"plan": "skipped", "lint": "skipped"}
+    assert gate(tmp_path, needs, draft="true", draft_verdict="skip") == ("pass", [])
+    [notice] = [x for x in (tmp_path / "stdout").read_text(encoding="utf-8").splitlines() if x.startswith("::notice::")]
+    assert "CI did not run" in notice
+
+
+@pytest.mark.parametrize("policy", ["", "fail"])
+def test_draft_verdict_fails_a_draft_by_default(tmp_path, policy):
+    got = gate(tmp_path, ALL_SKIPPED, plan=NOTHING, draft="true", draft_verdict=policy)
+    assert got == ("fail", ["draft PR: CI did not run. Mark the PR ready for review."])
+
+
+def test_draft_verdict_skip_still_judges_a_ready_pr(tmp_path):
+    needs = {**ALL_SKIPPED, "unit": "failure"}
+    got = gate(tmp_path, needs, plan=NOTHING, draft_verdict="skip")
+    assert got == ("fail", ["unit: not selected, result failure"])
+
+
+@pytest.mark.parametrize("draft", ["true", "false"])
+def test_an_unknown_draft_verdict_fails(tmp_path, draft):
+    got = gate(tmp_path, ALL_SKIPPED, plan=NOTHING, draft=draft, draft_verdict="pass")
+    assert got == ("fail", ["draft-verdict must be fail or skip, not 'pass'"])
+
+
+def gate_inputs() -> dict:
+    return yaml.safe_load(GATE.read_text(encoding="utf-8"))[True]["workflow_call"]["inputs"]
+
+
+@pytest.mark.parametrize(
+    ("inputs", "env"),
+    [(gate_inputs(), STEPS["gate"]["env"]), (ACTION["inputs"], ACTION_ENV)],
+    ids=["workflow", "action"],
+)
+def test_the_gate_step_gets_the_draft_verdict_input(inputs, env):
+    assert inputs["draft-verdict"]["default"] == "fail"
+    assert render(env["DRAFT_VERDICT"], {"inputs.draft-verdict": "skip"}) == "skip"
